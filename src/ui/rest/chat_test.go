@@ -87,6 +87,7 @@ func TestChatJIDParamRejectsMalformedEscape(t *testing.T) {
 type requestChatHistorySpy struct {
 	lastRequest domainChat.RequestChatHistoryRequest
 	lastRead    domainChat.MarkChatAsReadRequest
+	lastMute    domainChat.MuteChatRequest
 	calls       int
 }
 
@@ -114,6 +115,12 @@ func (s *requestChatHistorySpy) MarkChatAsRead(_ context.Context, request domain
 	s.calls++
 	s.lastRead = request
 	return domainChat.MarkChatAsReadResponse{Status: "success", ChatJID: request.ChatJID}, nil
+}
+
+func (s *requestChatHistorySpy) MuteChat(_ context.Context, request domainChat.MuteChatRequest) (domainChat.MuteChatResponse, error) {
+	s.calls++
+	s.lastMute = request
+	return domainChat.MuteChatResponse{Status: "success", ChatJID: request.ChatJID, Muted: request.Muted}, nil
 }
 
 func (s *requestChatHistorySpy) RequestChatHistory(_ context.Context, request domainChat.RequestChatHistoryRequest) (domainChat.RequestChatHistoryResponse, error) {
@@ -200,4 +207,24 @@ func TestMarkChatAsReadKeepsMissingFlagNil(t *testing.T) {
 		resp.Body.Close()
 		require.Nil(t, spy.lastRead.Read, "body %s must not turn into mark as unread", body)
 	}
+}
+
+func TestMuteChatUsesRouteJIDAndBody(t *testing.T) {
+	app := fiber.New()
+	spy := &requestChatHistorySpy{}
+	controller := &Chat{Service: spy}
+	app.Post("/chat/:chat_jid/mute", controller.MuteChat)
+
+	body := `{"chat_jid":"other@s.whatsapp.net","muted":true,"duration_seconds":28800}`
+	req := httptest.NewRequest("POST", "/chat/120363025982934543%40g.us/mute", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+	require.Equal(t, 1, spy.calls)
+	require.Equal(t, "120363025982934543@g.us", spy.lastMute.ChatJID)
+	require.True(t, spy.lastMute.Muted)
+	require.Equal(t, int64(28800), spy.lastMute.DurationSeconds)
 }

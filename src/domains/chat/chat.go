@@ -126,6 +126,27 @@ type MarkChatAsReadResponse struct {
 	Read    bool   `json:"read"`
 }
 
+// Mute Chat operations
+type MuteChatRequest struct {
+	ChatJID string `json:"chat_jid" uri:"chat_jid"`
+	Muted   bool   `json:"muted"`
+	// DurationSeconds is how long the chat stays muted when Muted is true:
+	// 28800 (8 hours), 604800 (1 week) or 0 (always). It is ignored when
+	// Muted is false.
+	DurationSeconds int64 `json:"duration_seconds"`
+}
+
+type MuteChatResponse struct {
+	Status          string `json:"status"`
+	Message         string `json:"message"`
+	ChatJID         string `json:"chat_jid"`
+	Muted           bool   `json:"muted"`
+	DurationSeconds int64  `json:"duration_seconds"`
+	// MutedUntil is the RFC3339 end of a timed mute; empty when the chat is
+	// muted until it is unmuted, or when it is unmuted.
+	MutedUntil string `json:"muted_until,omitempty"`
+}
+
 // Archive Chat operations
 type ArchiveChatRequest struct {
 	ChatJID  string `json:"chat_jid" uri:"chat_jid"`
