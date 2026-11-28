@@ -43,13 +43,14 @@ func normalizeMessageTimestamps(tx *sql.Tx, version int) error {
 		id   int64
 		time string
 	}
+	var changes []change
 	for first := int64(math.MinInt64); ; {
 		rows, err := tx.Query(`SELECT rowid, CAST(timestamp AS TEXT), timestamp
 			FROM messages WHERE rowid >= ? ORDER BY rowid LIMIT ?`, first, batchSize)
 		if err != nil {
 			return err
 		}
-		var changes []change
+		changes = changes[:0]
 		var last int64
 		var count int
 		for rows.Next() {
@@ -92,7 +93,7 @@ func legacyMessageTime(raw string, decoded any) (time.Time, error) {
 	// modernc historically wrote time.Time.String(), including a zone name
 	// and possibly a monotonic suffix. mattn cannot decode those databases.
 	parts := strings.Fields(raw)
-	if len(parts) >= 3 && len(parts[2]) == 5 && (parts[2][0] == '+' || parts[2][0] == '-') {
+	if len(parts) >= 3 {
 		if t, err := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(parts[:3], " ")); err == nil {
 			return t, nil
 		}
