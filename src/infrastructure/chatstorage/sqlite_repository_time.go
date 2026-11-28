@@ -15,6 +15,9 @@ func formatMessageTime(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04:05.999999999-07:00")
 }
 
+// ErrMessageTimestampMigration means chronological queries cannot safely start.
+var ErrMessageTimestampMigration = errors.New("message timestamp migration failed")
+
 const updateMessageTimestamp = "UPDATE messages SET timestamp = ? WHERE rowid = ?"
 
 func normalizeMessageTimestamps(tx *sql.Tx, version int) error {

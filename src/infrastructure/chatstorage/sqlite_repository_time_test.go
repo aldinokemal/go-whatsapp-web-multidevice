@@ -102,7 +102,9 @@ func TestMessageTimestampMigrationRollsBackAndRetries(t *testing.T) {
 		INSERT INTO messages(id, chat_jid, device_id, sender, timestamp)
 		SELECT i, 'chat', 'device', 'sender', CASE WHEN i=513 THEN '0001-01-01 broken' ELSE ? END FROM ids`, original)
 	require.NoError(t, err)
-	require.Error(t, repo.InitializeSchema())
+	err = repo.InitializeSchema()
+	require.ErrorIs(t, err, ErrMessageTimestampMigration)
+	require.ErrorContains(t, err, "message rowid 513")
 
 	var raw string
 	const first = "SELECT CAST(timestamp AS TEXT) FROM messages WHERE id = '1'"
@@ -142,4 +144,14 @@ func TestConcurrentMessageTimestampMigration(t *testing.T) {
 	var count int
 	require.NoError(t, repo.db.QueryRow("SELECT COUNT(*) FROM messages WHERE timestamp = ?", "2026-11-18 10:00:00+00:00").Scan(&count))
 	require.Equal(t, 600, count)
+}
+
+func TestEarlierSchemaFailureKeepsItsError(t *testing.T) {
+	repo := legacyMessageTimeRepository(t)
+	// Force migration 54 to retry an ALTER TABLE that has already succeeded.
+	_, err := repo.db.Exec("DELETE FROM schema_info WHERE version = 54")
+	require.NoError(t, err)
+	err = repo.InitializeSchema()
+	require.ErrorContains(t, err, "failed to run migration 54")
+	require.NotErrorIs(t, err, ErrMessageTimestampMigration)
 }

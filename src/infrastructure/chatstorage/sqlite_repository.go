@@ -3199,6 +3199,9 @@ func (r *SQLiteRepository) InitializeSchema() error {
 	migrations := r.getMigrations()
 	for i := version; i < len(migrations); i++ {
 		if err := r.runMigration(migrations[i], i+1); err != nil {
+			if migrations[i] == updateMessageTimestamp {
+				err = fmt.Errorf("%w: %w", ErrMessageTimestampMigration, err)
+			}
 			return fmt.Errorf("failed to run migration %d: %w", i+1, err)
 		}
 	}
