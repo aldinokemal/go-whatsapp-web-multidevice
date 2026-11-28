@@ -53,7 +53,7 @@ type BusinessProduct struct {
 	Description         string `json:"description,omitempty"`
 	CurrencyCode        string `json:"currency_code,omitempty"`
 	PriceAmount1000     int64  `json:"price_amount_1000,omitempty"`
-	SalePriceAmount1000 int64  `json:"sale_price_amount_1000,omitempty"`
+	SalePriceAmount1000 *int64 `json:"sale_price_amount_1000,omitempty"`
 	RetailerID          string `json:"retailer_id,omitempty"`
 	URL                 string `json:"url,omitempty"`
 	CatalogTitle        string `json:"catalog_title,omitempty"`
@@ -252,20 +252,23 @@ func BuildProductPayload(msg *waE2E.Message) *BusinessProduct {
 		return nil
 	}
 	product := pm.GetProduct()
-	return &BusinessProduct{
-		ProductID:           product.GetProductID(),
-		Title:               product.GetTitle(),
-		Description:         product.GetDescription(),
-		CurrencyCode:        product.GetCurrencyCode(),
-		PriceAmount1000:     product.GetPriceAmount1000(),
-		SalePriceAmount1000: product.GetSalePriceAmount1000(),
-		RetailerID:          product.GetRetailerID(),
-		URL:                 product.GetURL(),
-		CatalogTitle:        pm.GetCatalog().GetTitle(),
-		Body:                pm.GetBody(),
-		Footer:              pm.GetFooter(),
-		BusinessOwnerJID:    pm.GetBusinessOwnerJID(),
+	payload := &BusinessProduct{
+		ProductID:        product.GetProductID(),
+		Title:            product.GetTitle(),
+		Description:      product.GetDescription(),
+		CurrencyCode:     product.GetCurrencyCode(),
+		PriceAmount1000:  product.GetPriceAmount1000(),
+		RetailerID:       product.GetRetailerID(),
+		URL:              product.GetURL(),
+		CatalogTitle:     pm.GetCatalog().GetTitle(),
+		Body:             pm.GetBody(),
+		Footer:           pm.GetFooter(),
+		BusinessOwnerJID: pm.GetBusinessOwnerJID(),
 	}
+	if product != nil {
+		payload.SalePriceAmount1000 = product.SalePriceAmount1000
+	}
+	return payload
 }
 
 // BuildSelectionPayload returns the list, buttons, template or native-flow
@@ -329,8 +332,12 @@ func extractBusinessMessageText(msg *waE2E.Message) string {
 		if product.Title != "" {
 			line += ": " + product.Title
 		}
-		if price := cmp.Or(product.SalePriceAmount1000, product.PriceAmount1000); price > 0 && product.CurrencyCode != "" {
-			line += fmt.Sprintf(" (%s %.2f)", product.CurrencyCode, float64(price)/1000)
+		price := product.SalePriceAmount1000
+		if price == nil && product.PriceAmount1000 > 0 {
+			price = &product.PriceAmount1000
+		}
+		if price != nil && *price >= 0 && product.CurrencyCode != "" {
+			line += fmt.Sprintf(" (%s %.2f)", product.CurrencyCode, float64(*price)/1000)
 		}
 		return joinNonEmptyLines(line, product.Body, product.Footer)
 	}

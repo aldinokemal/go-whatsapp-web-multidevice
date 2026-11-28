@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -419,6 +420,40 @@ func TestBuildProductPayload(t *testing.T) {
 	if product.ProductID != "p-77" || product.PriceAmount1000 != 3500000 || product.CatalogTitle != "Packages" ||
 		product.BusinessOwnerJID != "628111222333@s.whatsapp.net" {
 		t.Fatalf("product not kept: %+v", product)
+	}
+}
+
+func TestProductSalePrice(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		sale     *int64
+		wantJSON string
+		wantText string
+	}{
+		{"absent", nil, "", "Product: Sample (USD 10.00)"},
+		{"zero", proto.Int64(0), "0", "Product: Sample (USD 0.00)"},
+		{"positive", proto.Int64(7500), "7500", "Product: Sample (USD 7.50)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := &waE2E.Message{ProductMessage: &waE2E.ProductMessage{Product: &waE2E.ProductMessage_ProductSnapshot{
+				Title: proto.String("Sample"), CurrencyCode: proto.String("USD"),
+				PriceAmount1000: proto.Int64(10000), SalePriceAmount1000: tt.sale,
+			}}}
+			data, err := json.Marshal(BuildProductPayload(msg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(fields["sale_price_amount_1000"]); got != tt.wantJSON {
+				t.Errorf("sale_price_amount_1000 = %q, want %q", got, tt.wantJSON)
+			}
+			if got := ExtractMessageTextFromProto(msg); got != tt.wantText {
+				t.Errorf("product text = %q, want %q", got, tt.wantText)
+			}
+		})
 	}
 }
 
