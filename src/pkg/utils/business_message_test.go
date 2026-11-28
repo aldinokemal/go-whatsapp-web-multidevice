@@ -457,6 +457,40 @@ func TestProductSalePrice(t *testing.T) {
 	}
 }
 
+func TestProductSalePriceJSONRoundTrip(t *testing.T) {
+	for _, raw := range []string{`{"title":"Sample"}`, `{"title":"Sample","sale_price_amount_1000":0}`, `{"title":"Sample","sale_price_amount_1000":10}`} {
+		var product BusinessProduct
+		if err := json.Unmarshal([]byte(raw), &product); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(product)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != raw {
+			t.Errorf("round trip = %s, want %s", data, raw)
+		}
+	}
+}
+
+func TestProductSalePriceUsesCurrentScalarValue(t *testing.T) {
+	source := &waE2E.ProductMessage_ProductSnapshot{SalePriceAmount1000: proto.Int64(0)}
+	payload := BuildProductPayload(&waE2E.Message{ProductMessage: &waE2E.ProductMessage{Product: source}})
+	payload.SalePriceAmount1000 = 2500
+	if source.GetSalePriceAmount1000() != 0 {
+		t.Fatal("changing the payload changed the source sale price")
+	}
+	for _, product := range []BusinessProduct{*payload, {SalePriceAmount1000: 2500}} {
+		data, err := json.Marshal(product)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != `{"sale_price_amount_1000":2500}` {
+			t.Errorf("unexpected sale price payload: %s", data)
+		}
+	}
+}
+
 func TestBuildSelectionPayloadListReplyWithoutTitle(t *testing.T) {
 	selection := BuildSelectionPayload(listReplyWithoutTitle())
 	if selection == nil || selection.Kind != "list" || selection.SelectedID != "row-void-pnr" {
