@@ -1,0 +1,120 @@
+package chatstorage
+
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+	"time"
+
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	"github.com/stretchr/testify/require"
+)
+
+func legacyMessageTimeRepository(t *testing.T) *SQLiteRepository {
+	t.Helper()
+	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "legacy.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	repo := &SQLiteRepository{db: db}
+
+	_, err = repo.getSchemaVersion()
+	require.NoError(t, err)
+	// Version 54 is the last schema that stored driver-specific timestamps.
+	for i, migration := range repo.getMigrations()[:54] {
+		require.NoError(t, repo.runMigration(migration, i+1))
+	}
+
+	return repo
+}
+
+func TestMixedOffsetMessageTimestamps(t *testing.T) {
+	repo := legacyMessageTimeRepository(t)
+	db := repo.db
+	const device, chat = "device", "chat"
+	base := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: device, JID: chat, Name: chat, LastMessageTime: base}))
+	message := func(id string, ts time.Time) *domainChatStorage.Message {
+		return &domainChatStorage.Message{ID: id, DeviceID: device, ChatJID: chat, Sender: chat, Content: "hello", Timestamp: ts}
+	}
+	// Store each driver's historical representation directly, so neither
+	// fixture benefits from normalization performed by the new write paths.
+	for id, raw := range map[string]string{
+		"old-history": "2026-11-18 15:30:00.000000001+05:30",
+		"old-live":    "2026-11-18 05:00:00.000000003 -0500 EST",
+	} {
+		require.NoError(t, repo.StoreMessage(message(id, base)))
+		_, err := db.Exec("UPDATE messages SET timestamp = ? WHERE id = ?", raw, id)
+		require.NoError(t, err)
+	}
+	require.NoError(t, repo.InitializeSchema())
+	require.NoError(t, repo.InitializeSchema())
+
+	east := time.FixedZone("IST", 5*3600+1800)
+	west := time.FixedZone("EST", -5*3600)
+	require.NoError(t, repo.StoreMessagesBatch([]*domainChatStorage.Message{message("history", base.In(east))}))
+	require.NoError(t, repo.StoreMessage(message("live", base.Add(2*time.Nanosecond).In(west))))
+
+	assertMessages := func(messages []*domainChatStorage.Message, want []string) {
+		t.Helper()
+		var ids []string
+		for _, m := range messages {
+			ids = append(ids, m.ID)
+		}
+		require.Equal(t, want, ids)
+	}
+	filter := &domainChatStorage.MessageFilter{DeviceID: device, ChatJID: chat}
+	got, err := repo.GetMessages(filter)
+	require.NoError(t, err)
+	want := []string{"old-live", "live", "old-history", "history"}
+	assertMessages(got, want)
+	for i, m := range got {
+		ts := base.Add(time.Duration(len(got)-i-1) * time.Nanosecond)
+		require.True(t, m.Timestamp.Equal(ts))
+		var raw string
+		require.NoError(t, db.QueryRow("SELECT CAST(timestamp AS TEXT) FROM messages WHERE id = ?", m.ID).Scan(&raw))
+		require.Equal(t, ts.Format("2006-01-02 15:04:05.999999999-07:00"), raw)
+	}
+
+	for _, loc := range []*time.Location{time.UTC, east, west} {
+		start, end := base.Add(time.Nanosecond).In(loc), base.Add(2*time.Nanosecond).In(loc)
+		filter.StartTime, filter.EndTime = &start, &end
+		got, err := repo.GetMessages(filter)
+		require.NoError(t, err)
+		assertMessages(got, []string{"live", "old-history"})
+	}
+	found, err := repo.SearchMessages(device, chat, "hello", 4)
+	require.NoError(t, err)
+	assertMessages(found, want)
+	oldest, err := repo.GetOldestMessageByDevice(device, chat)
+	require.NoError(t, err)
+	require.NotNil(t, oldest)
+	require.Equal(t, "history", oldest.ID)
+}
+
+// The invalid value follows a full page of valid rows. No partial rewrite or
+// schema-version advance may survive a failed upgrade.
+func TestMessageTimestampMigrationRollsBackAndRetries(t *testing.T) {
+	repo := legacyMessageTimeRepository(t)
+	const original = "2026-11-18 15:30:00.123456789+05:30"
+	_, err := repo.db.Exec(`
+		WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 513)
+		INSERT INTO messages(id, chat_jid, device_id, sender, timestamp)
+		SELECT i, 'chat', 'device', 'sender', CASE WHEN i=513 THEN '0001-01-01 broken' ELSE ? END FROM ids`, original)
+	require.NoError(t, err)
+	require.Error(t, repo.InitializeSchema())
+
+	var raw string
+	const first = "SELECT CAST(timestamp AS TEXT) FROM messages WHERE id = '1'"
+	require.NoError(t, repo.db.QueryRow(first).Scan(&raw))
+	require.Equal(t, original, raw)
+	version, err := repo.getSchemaVersion()
+	require.NoError(t, err)
+	require.Equal(t, 54, version)
+
+	_, err = repo.db.Exec("UPDATE messages SET timestamp = ? WHERE id = '513'", original)
+	require.NoError(t, err)
+	require.NoError(t, repo.InitializeSchema())
+	require.NoError(t, repo.db.QueryRow(first).Scan(&raw))
+	require.Equal(t, "2026-11-18 10:00:00.123456789+00:00", raw)
+}

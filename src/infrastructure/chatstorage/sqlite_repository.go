@@ -369,6 +369,7 @@ func (r *SQLiteRepository) StoreMessage(message *domainChatStorage.Message) erro
 		return nil
 	}
 
+	messageTime := formatMessageTime(message.Timestamp)
 	// Try update first, then insert if no rows affected (cross-db compatible)
 	result, err := r.db.Exec(`
 		UPDATE messages SET sender = ?, content = ?, timestamp = ?, is_from_me = ?,
@@ -376,7 +377,7 @@ func (r *SQLiteRepository) StoreMessage(message *domainChatStorage.Message) erro
 			file_enc_sha256 = ?, file_length = ?, referral_metadata = ?,
 			context_metadata = COALESCE(NULLIF(?, ''), context_metadata, ''), updated_at = ?
 		WHERE id = ? AND chat_jid = ? AND device_id = ?
-	`, message.Sender, message.Content, message.Timestamp, message.IsFromMe,
+	`, message.Sender, message.Content, messageTime, message.IsFromMe,
 		message.MediaType, message.CallMetadata, message.Filename, message.URL, message.DirectPath, message.MediaKey, message.FileSHA256,
 		message.FileEncSHA256, message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.UpdatedAt,
 		message.ID, message.ChatJID, message.DeviceID)
@@ -393,7 +394,7 @@ func (r *SQLiteRepository) StoreMessage(message *domainChatStorage.Message) erro
 				file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, message.ID, message.ChatJID, message.DeviceID, message.Sender, message.Content,
-			message.Timestamp, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
+			messageTime, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
 			message.URL, message.DirectPath, message.MediaKey, message.FileSHA256, message.FileEncSHA256,
 			message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.CreatedAt, message.UpdatedAt)
 	}
@@ -434,8 +435,9 @@ func (r *SQLiteRepository) storeSentMessagePreservingEdits(message *domainChatSt
 			context_metadata = COALESCE(NULLIF(?, ''), context_metadata, ''), updated_at = ?
 		WHERE id = ? AND chat_jid = ? AND device_id = ?
 	`
+	messageTime := formatMessageTime(message.Timestamp)
 	updateArgs := []any{
-		message.Sender, message.Content, message.Timestamp, message.IsFromMe,
+		message.Sender, message.Content, messageTime, message.IsFromMe,
 		message.MediaType, message.CallMetadata, message.Filename, message.URL, message.DirectPath,
 		message.MediaKey, message.FileSHA256, message.FileEncSHA256, message.FileLength,
 		message.ReferralMetadata, message.ContextMetadata, message.UpdatedAt,
@@ -457,7 +459,7 @@ func (r *SQLiteRepository) storeSentMessagePreservingEdits(message *domainChatSt
 			file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, message.ID, message.ChatJID, message.DeviceID, message.Sender, message.Content,
-		message.Timestamp, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
+		messageTime, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
 		message.URL, message.DirectPath, message.MediaKey, message.FileSHA256, message.FileEncSHA256,
 		message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.CreatedAt, message.UpdatedAt)
 	if insertErr == nil {
@@ -544,8 +546,9 @@ func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Mess
 		message.CreatedAt = now
 		message.UpdatedAt = now
 
+		messageTime := formatMessageTime(message.Timestamp)
 		result, err := updateStmt.Exec(
-			message.Sender, message.Content, message.Timestamp, message.IsFromMe,
+			message.Sender, message.Content, messageTime, message.IsFromMe,
 			message.MediaType, message.CallMetadata, message.Filename, message.URL, message.DirectPath, message.MediaKey, message.FileSHA256,
 			message.FileEncSHA256, message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.UpdatedAt,
 			message.ID, message.ChatJID, message.DeviceID,
@@ -558,7 +561,7 @@ func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Mess
 		if rowsAffected == 0 {
 			_, err = insertStmt.Exec(
 				message.ID, message.ChatJID, message.DeviceID, message.Sender, message.Content,
-				message.Timestamp, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
+				messageTime, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
 				message.URL, message.DirectPath, message.MediaKey, message.FileSHA256, message.FileEncSHA256,
 				message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.CreatedAt, message.UpdatedAt,
 			)
@@ -638,12 +641,12 @@ func (r *SQLiteRepository) GetMessages(filter *domainChatStorage.MessageFilter) 
 	// Timestamps are stored as UTC text and compared as strings, so bounds must be UTC too.
 	if filter.StartTime != nil {
 		query += " AND timestamp >= ?"
-		args = append(args, filter.StartTime.UTC())
+		args = append(args, formatMessageTime(*filter.StartTime))
 	}
 
 	if filter.EndTime != nil {
 		query += " AND timestamp <= ?"
-		args = append(args, filter.EndTime.UTC())
+		args = append(args, formatMessageTime(*filter.EndTime))
 	}
 
 	if filter.MediaOnly {
@@ -2691,7 +2694,7 @@ func (r *SQLiteRepository) storeEditedMessage(ctx context.Context, evt *events.M
 				file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, currentMessage.ID, currentMessage.ChatJID, currentMessage.DeviceID, currentMessage.Sender, currentMessage.Content,
-			currentMessage.Timestamp, currentMessage.IsFromMe, currentMessage.MediaType, currentMessage.CallMetadata, currentMessage.Filename,
+			formatMessageTime(currentMessage.Timestamp), currentMessage.IsFromMe, currentMessage.MediaType, currentMessage.CallMetadata, currentMessage.Filename,
 			currentMessage.URL, currentMessage.DirectPath, currentMessage.MediaKey, currentMessage.FileSHA256, currentMessage.FileEncSHA256,
 			currentMessage.FileLength, currentMessage.ReferralMetadata, currentMessage.ContextMetadata, now, now); err != nil {
 			return fmt.Errorf("failed to insert edited message %s: %w", originalMessageID, err)
@@ -3234,8 +3237,12 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 	}
 	defer tx.Rollback()
 
-	// Execute migration (single statement)
-	if _, err := tx.Exec(migration); err != nil {
+	if migration == updateMessageTimestamp {
+		err = normalizeMessageTimestamps(tx)
+	} else {
+		_, err = tx.Exec(migration)
+	}
+	if err != nil {
 		return err
 	}
 
@@ -3538,5 +3545,8 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 54: Poll retries must reuse the secret as well as the ID.
 		`ALTER TABLE scheduled_sends ADD COLUMN pending_poll_secret BLOB`,
+
+		// Migration 55: Normalize legacy message timestamps for indexed ordering and filters.
+		updateMessageTimestamp,
 	}
 }
