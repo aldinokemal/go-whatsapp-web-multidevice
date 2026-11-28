@@ -17,7 +17,19 @@ func formatMessageTime(t time.Time) string {
 
 const updateMessageTimestamp = "UPDATE messages SET timestamp = ? WHERE rowid = ?"
 
-func normalizeMessageTimestamps(tx *sql.Tx) error {
+func normalizeMessageTimestamps(tx *sql.Tx, version int) error {
+	// Take the SQLite write lock before the first read. A concurrent upgrader
+	// then sees the committed version and skips the scan. Rollback removes
+	// this marker together with any timestamp changes.
+	result, err := tx.Exec("INSERT INTO schema_info (version) VALUES (?) ON CONFLICT(version) DO NOTHING", version)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil || inserted == 0 {
+		return err
+	}
+
 	update, err := tx.Prepare(updateMessageTimestamp)
 	if err != nil {
 		return err

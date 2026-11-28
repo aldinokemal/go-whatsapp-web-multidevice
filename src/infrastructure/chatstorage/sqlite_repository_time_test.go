@@ -13,7 +13,7 @@ import (
 
 func legacyMessageTimeRepository(t *testing.T) *SQLiteRepository {
 	t.Helper()
-	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "legacy.db"))
+	db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(filepath.Join(t.TempDir(), "legacy.db"), true, false))
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	repo := &SQLiteRepository{db: db}
@@ -117,4 +117,29 @@ func TestMessageTimestampMigrationRollsBackAndRetries(t *testing.T) {
 	require.NoError(t, repo.InitializeSchema())
 	require.NoError(t, repo.db.QueryRow(first).Scan(&raw))
 	require.Equal(t, "2026-11-18 10:00:00.123456789+00:00", raw)
+}
+
+func TestConcurrentMessageTimestampMigration(t *testing.T) {
+	repo := legacyMessageTimeRepository(t)
+	_, err := repo.db.Exec(`
+		WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 600)
+		INSERT INTO messages(id, chat_jid, device_id, sender, timestamp)
+		SELECT i, 'chat', 'device', 'sender', '2026-11-18 15:30:00+05:30' FROM ids`)
+	require.NoError(t, err)
+
+	start, results := make(chan struct{}), make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			// Both instances have already observed schema version 54.
+			results <- repo.runMigration(updateMessageTimestamp, 55)
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	require.NoError(t, first)
+	require.NoError(t, second)
+	var count int
+	require.NoError(t, repo.db.QueryRow("SELECT COUNT(*) FROM messages WHERE timestamp = ?", "2026-11-18 10:00:00+00:00").Scan(&count))
+	require.Equal(t, 600, count)
 }

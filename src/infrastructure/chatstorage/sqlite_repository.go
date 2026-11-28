@@ -3238,11 +3238,13 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 	defer tx.Rollback()
 
 	if migration == updateMessageTimestamp {
-		err = normalizeMessageTimestamps(tx)
-	} else {
-		_, err = tx.Exec(migration)
+		if err := normalizeMessageTimestamps(tx, version); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
-	if err != nil {
+
+	if _, err := tx.Exec(migration); err != nil {
 		return err
 	}
 
