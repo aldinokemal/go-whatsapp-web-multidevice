@@ -997,7 +997,7 @@ paths:
                         example: 'my-device'
                       proxy_url:
                         type: string
-                        description: The device's own proxy with its credentials masked. Empty when the device uses WHATSAPP_PROXY.
+                        description: The device's own proxy as scheme, host and port, with its credentials masked. Empty when the device uses WHATSAPP_PROXY.
                         example: 'socks5://***@relay.example.com:1080'
         '404':
           description: Device not found
@@ -1039,7 +1039,7 @@ paths:
               properties:
                 proxy_url:
                   type: string
-                  description: http, https or socks5 proxy URL for this device. Set to empty string to clear.
+                  description: http, https or socks5 proxy URL for this device, with optional credentials, a host and a port; a path, query or fragment is rejected. Set to empty string to clear.
                   example: 'socks5://user:pass@relay.example.com:1080'
               required:
                 - proxy_url
@@ -1069,7 +1069,7 @@ paths:
                         example: 'my-device'
                       proxy_url:
                         type: string
-                        description: The device's own proxy with its credentials masked. Empty when the device uses WHATSAPP_PROXY.
+                        description: The device's own proxy as scheme, host and port, with its credentials masked. Empty when the device uses WHATSAPP_PROXY.
                         example: 'socks5://***@relay.example.com:1080'
         '400':
           description: Bad Request

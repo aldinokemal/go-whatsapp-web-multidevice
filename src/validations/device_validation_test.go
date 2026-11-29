@@ -26,6 +26,11 @@ func TestValidateDeviceProxy(t *testing.T) {
 		{name: "missing host", proxyURL: "socks5://", valid: false},
 		{name: "port without a host", proxyURL: "http://:3128", valid: false},
 		{name: "port out of range", proxyURL: "socks5://relay.internal:70000", valid: false},
+		{name: "trailing slash", proxyURL: "http://relay.internal:3128/", valid: true},
+		{name: "path", proxyURL: "socks5://relay.internal:1080/s3cret", valid: false},
+		{name: "query", proxyURL: "socks5://relay.internal:1080?token=s3cret", valid: false},
+		{name: "empty query", proxyURL: "socks5://relay.internal:1080/?", valid: false},
+		{name: "fragment", proxyURL: "socks5://relay.internal:1080#s3cret", valid: false},
 	}
 
 	for _, tt := range tests {

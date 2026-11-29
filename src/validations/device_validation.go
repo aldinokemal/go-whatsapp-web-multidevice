@@ -24,6 +24,8 @@ func ValidateDeviceID(_ context.Context, deviceID string) error {
 
 // ValidateDeviceProxy accepts what whatsmeow's SetProxyAddress accepts: an http,
 // https or socks5 URL with a host, and a port in range when it names one. An empty value clears the device's proxy.
+// A proxy dial uses none of a path, query or fragment, so they are rejected rather than
+// stored where a token in them could reach the logs or the API.
 // Errors never echo the URL, since it usually carries credentials.
 func ValidateDeviceProxy(_ context.Context, proxyURL string) error {
 	if proxyURL == "" {
@@ -37,6 +39,9 @@ func ValidateDeviceProxy(_ context.Context, proxyURL string) error {
 		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 			return pkgError.ValidationError("proxy_url port must be between 1 and 65535")
 		}
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return pkgError.ValidationError("proxy_url must not have a path, query or fragment")
 	}
 	switch u.Scheme {
 	case "http", "https", "socks5":

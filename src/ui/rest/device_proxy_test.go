@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
-	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -24,8 +24,8 @@ type proxyStubUsecase struct {
 
 func (s *proxyStubUsecase) SetDeviceProxy(_ context.Context, _ string, proxyURL string) error {
 	s.calls++
-	if strings.HasPrefix(proxyURL, "ftp://") {
-		return pkgError.ValidationError("proxy_url scheme must be http, https or socks5")
+	if err := validations.ValidateDeviceProxy(context.Background(), proxyURL); err != nil {
+		return err
 	}
 	s.stored = proxyURL
 	return nil
@@ -92,5 +92,14 @@ func TestUpdateDeviceProxy_InvalidURLIsABadRequest(t *testing.T) {
 
 	if status != http.StatusBadRequest || !strings.Contains(body, "VALIDATION_ERROR") {
 		t.Fatalf("status = %d, body = %s", status, body)
+	}
+}
+
+func TestUpdateDeviceProxy_RejectsATokenOutsideTheCredentialsWithoutEchoingIt(t *testing.T) {
+	stub := &proxyStubUsecase{}
+	status, body := patchDeviceProxy(t, stub, `{"proxy_url":"socks5://relay.internal:1080/?token=DUMMY_TOKEN"}`)
+
+	if status != http.StatusBadRequest || stub.stored != "" || strings.Contains(body, "DUMMY_TOKEN") {
+		t.Fatalf("status = %d, stored = %q, body = %s", status, stub.stored, body)
 	}
 }

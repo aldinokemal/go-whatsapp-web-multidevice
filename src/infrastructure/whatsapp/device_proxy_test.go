@@ -360,6 +360,55 @@ func TestTheStartupClientIsBlockedWhenTheRegistryCannotBeRead(t *testing.T) {
 	}
 }
 
+// With the registry unreadable, the sessions restored from the store have no known
+// slot and so no known proxy: none of them may connect through WHATSAPP_PROXY, and
+// none may be moved there by a proxy change.
+func TestRestoredSessionsStayBlockedWhileTheRegistryCannotBeRead(t *testing.T) {
+	addr, first := standInProxy(t)
+	setGlobalProxyForTest(t, "http://"+addr)
+	ctx := context.Background()
+	container := newTestSQLStore(t)
+	for _, ad := range []types.JID{
+		types.NewADJID("6281777000099", types.WhatsAppDomain, 28),
+		types.NewADJID("6281777000011", types.WhatsAppDomain, 5),
+	} {
+		require.NoError(t, newTestStoreDevice(container, ad, "Sales").Save(ctx))
+	}
+	isolateStartupGlobals(t)
+
+	InitWaCLI(ctx, container, nil, unreadableRegistry{proxyTestRepo(t)})
+	manager := GetDeviceManager()
+	require.NoError(t, manager.LoadExistingDevices(ctx))
+	devices := manager.ListDevices()
+	require.Len(t, devices, 2)
+	for _, listed := range devices {
+		inst, err := manager.EnsureClient(ctx, listed.ID())
+		require.NoError(t, err)
+		require.ErrorIs(t, <-connectInBackground(t, inst.GetClient()), errDeviceProxyUnavailable, listed.ID())
+		require.ErrorIs(t, manager.SetDeviceProxy(listed.ID(), ""), errDeviceRegistryUnreadable, listed.ID())
+		require.ErrorIs(t, <-connectInBackground(t, inst.GetClient()), errDeviceProxyUnavailable, listed.ID())
+	}
+	select {
+	case <-first:
+		t.Fatal("a restored session connected through WHATSAPP_PROXY")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// GET and PATCH answer with DeviceProxy, so a token anywhere in a stored proxy,
+// including one saved before paths and queries were rejected, must not show.
+func TestDeviceProxyShowsNoToken(t *testing.T) {
+	repo := proxyTestRepo(t)
+	manager := NewDeviceManager(newTestSQLStore(t), nil, repo)
+	manager.AddDevice(NewDeviceInstance("slot-a", nil, nil))
+	stored := "socks5://DUMMY_TOKEN:DUMMY_TOKEN@relay.internal:1080/DUMMY_TOKEN?token=DUMMY_TOKEN#DUMMY_TOKEN"
+	require.NoError(t, repo.SetDeviceProxyURL("slot-a", &stored))
+
+	shown, err := manager.DeviceProxy("slot-a")
+	require.NoError(t, err)
+	require.Equal(t, "socks5://***@relay.internal:1080", shown)
+}
+
 // Go reads the proxy environment once per process, so the test re-runs itself
 // with HTTPS_PROXY set.
 func TestADeviceSOCKSProxyIgnoresTheProxyEnvironment(t *testing.T) {

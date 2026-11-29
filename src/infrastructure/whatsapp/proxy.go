@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -18,6 +17,10 @@ import (
 // errDeviceProxyUnavailable fails every connection of a device whose own proxy
 // cannot be applied, so the device never falls back to a direct or shared route.
 var errDeviceProxyUnavailable = errors.New("device proxy is configured but could not be applied")
+
+// errDeviceRegistryUnreadable refuses a proxy change while the registry, which says
+// which slot and so which proxy a restored session belongs to, could not be read.
+var errDeviceRegistryUnreadable = errors.New("device registry could not be read at startup; restart once it can be read to change device proxies")
 
 // refuseConnections is installed as the client's proxy when the device's own
 // proxy cannot be applied or loaded.
@@ -78,21 +81,20 @@ func deviceProxyURL(repo domainChatStorage.IChatStorageRepository, deviceID stri
 	return *proxyURL, nil
 }
 
-// redactProxyURL returns a form of the proxy URL safe for logging: the
-// userinfo (and any unparseable URL entirely) is masked so credentials from
-// WHATSAPP_PROXY never reach the logs. A parse without a host counts as
-// unparseable: "user:pass@host:1080" reads as scheme "user" with the
-// credentials left in Opaque, which Redacted would print unchanged.
+// redactProxyURL returns a form of the proxy URL safe for logs and API responses:
+// only its scheme, hostname and port, with "***@" standing for any userinfo, so a
+// token in the credentials, path, query or fragment never shows. A parse without a
+// host counts as unparseable: "user:pass@host:1080" reads as scheme "user" with the
+// credentials left in Opaque.
 func redactProxyURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return "<unparseable-proxy-url>"
 	}
+	userinfo := ""
 	if u.User != nil {
-		// Redacted keeps the username, which can be an access token, and
-		// url.User("***") would print escaped, so write the mask as text.
-		u.User = nil
-		return strings.Replace(u.String(), "//", "//***@", 1)
+		userinfo = "***@"
 	}
-	return u.Redacted()
+	// u.Host is the hostname and port, brackets kept around an IPv6 address.
+	return u.Scheme + "://" + userinfo + u.Host
 }

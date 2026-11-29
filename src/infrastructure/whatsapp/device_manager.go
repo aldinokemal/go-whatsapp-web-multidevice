@@ -31,8 +31,11 @@ type DeviceManager struct {
 	store     *sqlstore.Container
 	keys      *sqlstore.Container
 	storage   domainChatStorage.IChatStorageRepository
-	initted   bool
-	initOnce  sync.Once
+	// registryUnreadable is set when LoadExistingDevices could not read the registry:
+	// no restored session can then be matched to its slot's proxy.
+	registryUnreadable bool
+	initted            bool
+	initOnce           sync.Once
 }
 
 func NewDeviceManager(store *sqlstore.Container, keys *sqlstore.Container, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceManager {
@@ -797,11 +800,14 @@ func (m *DeviceManager) applySlotProxy(client *whatsmeow.Client, deviceID string
 }
 
 // blockStartupClients refuses the connections of the clients registered before the
-// registry was read. Without the registry nothing says which slot, and so which
-// proxy, such a client serves, so it must not fall back to another route.
+// registry was read, and marks the registry unreadable so that EnsureClient refuses
+// those of every other restored session. Without the registry nothing says which
+// slot, and so which proxy, such a session serves, so it must not fall back to
+// another route.
 func (m *DeviceManager) blockStartupClients() {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.registryUnreadable = true
 	for _, inst := range m.devices {
 		if client := inst.GetClient(); client != nil {
 			client.SetProxy(refuseConnections)
@@ -875,7 +881,13 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 
 	baseLogger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
 	client := whatsmeow.NewClient(storeDevice, newFilteredLogger(baseLogger))
-	applyProxy(client, deviceID, deviceProxy, baseLogger)
+	if storeDevice.ID != nil && m.isRegistryUnreadable() {
+		// A restored session; which slot's proxy it takes is unknown until a restart reads the registry.
+		client.SetProxy(refuseConnections)
+		baseLogger.Errorf("device registry could not be read, so the proxy of device %s is unknown; blocking its connections", deviceID)
+	} else {
+		applyProxy(client, deviceID, deviceProxy, baseLogger)
+	}
 	client.EnableAutoReconnect = true
 	client.AutoTrustIdentity = true
 
@@ -905,6 +917,11 @@ func (m *DeviceManager) SetDeviceProxy(deviceID, proxyURL string) error {
 	inst, ok := m.GetDevice(deviceID)
 	if !ok {
 		return pkgError.ErrDeviceNotFound
+	}
+	// The route of a restored session stays blocked: storing under an id that may not
+	// be its slot, or clearing to WHATSAPP_PROXY, would move it off its own proxy.
+	if m.isRegistryUnreadable() {
+		return errDeviceRegistryUnreadable
 	}
 	inst.routeMu.Lock()
 	defer inst.routeMu.Unlock()
@@ -939,6 +956,12 @@ func (m *DeviceManager) SetDeviceProxy(deviceID, proxyURL string) error {
 	}
 	inst.UpdateStateFromClient()
 	return nil
+}
+
+func (m *DeviceManager) isRegistryUnreadable() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.registryUnreadable
 }
 
 // DeviceProxy returns the device's own proxy with its credentials masked, or ""
