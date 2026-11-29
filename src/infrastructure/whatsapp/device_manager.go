@@ -587,7 +587,8 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 	if m.storage != nil {
 		records, err := m.storage.ListDeviceRecords()
 		if err != nil {
-			logrus.WithError(err).Warn("[DEVICE_MANAGER] failed to load device registry")
+			logrus.WithError(err).Warn("[DEVICE_MANAGER] failed to load device registry, blocking the startup client")
+			m.blockStartupClients()
 		} else {
 			logrus.Infof("[DEVICE_MANAGER] discovered %d device records in registry", len(records))
 			m.loadFromRegistry(records)
@@ -792,6 +793,19 @@ func (m *DeviceManager) applySlotProxy(client *whatsmeow.Client, deviceID string
 	}
 	if proxyURL != "" {
 		applyProxy(client, deviceID, proxyURL, logger)
+	}
+}
+
+// blockStartupClients refuses the connections of the clients registered before the
+// registry was read. Without the registry nothing says which slot, and so which
+// proxy, such a client serves, so it must not fall back to another route.
+func (m *DeviceManager) blockStartupClients() {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, inst := range m.devices {
+		if client := inst.GetClient(); client != nil {
+			client.SetProxy(refuseConnections)
+		}
 	}
 }
 

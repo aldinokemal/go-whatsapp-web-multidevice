@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -183,6 +184,13 @@ func (s *proxyStubStorage) GetDeviceProxyURL(deviceID string) (*string, error) {
 	return &proxyURL, nil
 }
 
+// unreadableRegistry fails every attempt to list the device registry.
+type unreadableRegistry struct{ *proxyStubStorage }
+
+func (unreadableRegistry) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
+	return nil, errors.New("database is locked")
+}
+
 func setGlobalProxyForTest(t *testing.T, proxyURL string) {
 	t.Helper()
 	old := config.WhatsappProxy
@@ -331,6 +339,25 @@ func TestTheStartupClientTakesTheProxyOfItsSlot(t *testing.T) {
 	require.NoError(t, GetDeviceManager().LoadExistingDevices(ctx))
 	connectInBackground(t, client)
 	requireDialedThrough(t, first, 0x05)
+}
+
+// When the registry cannot be read, nothing tells the startup client which slot,
+// and so which proxy, it serves; it must not connect through WHATSAPP_PROXY.
+func TestTheStartupClientIsBlockedWhenTheRegistryCannotBeRead(t *testing.T) {
+	addr, first := standInProxy(t)
+	setGlobalProxyForTest(t, "http://"+addr)
+	ctx := context.Background()
+	container, _, _ := pairedTestClient(t)
+	isolateStartupGlobals(t)
+
+	client := InitWaCLI(ctx, container, nil, unreadableRegistry{proxyTestRepo(t)})
+	require.NoError(t, GetDeviceManager().LoadExistingDevices(ctx))
+	require.ErrorIs(t, <-connectInBackground(t, client), errDeviceProxyUnavailable)
+	select {
+	case <-first:
+		t.Fatal("the startup client connected through WHATSAPP_PROXY")
+	case <-time.After(200 * time.Millisecond):
+	}
 }
 
 // Go reads the proxy environment once per process, so the test re-runs itself
