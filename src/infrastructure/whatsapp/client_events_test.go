@@ -14,16 +14,9 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-func TestStartupEventsFollowRegistryOwner(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	container := newTestSQLStore(t)
-	keys := newTestSQLStore(t)
-	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
-	require.NoError(t, newTestStoreDevice(container, ad, "Sales").Save(ctx))
-	storage := &registryStubStorage{records: []*domainChatStorage.DeviceRecord{
-		{DeviceID: "slot-a", DisplayName: "Sales", JID: ad.ToNonAD().String(), ADJID: ad.String()},
-	}}
+// isolateStartupGlobals lets a test run InitWaCLI and puts back the globals it sets.
+func isolateStartupGlobals(t *testing.T) {
+	t.Helper()
 	globalStateMu.Lock()
 	oldManager, oldClient, oldDB, oldKeys := deviceManager, cli, db, keysDB
 	deviceManager = nil
@@ -41,6 +34,19 @@ func TestStartupEventsFollowRegistryOwner(t *testing.T) {
 		deviceManager, cli, db, keysDB = oldManager, oldClient, oldDB, oldKeys
 		globalStateMu.Unlock()
 	})
+}
+
+func TestStartupEventsFollowRegistryOwner(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	container := newTestSQLStore(t)
+	keys := newTestSQLStore(t)
+	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
+	require.NoError(t, newTestStoreDevice(container, ad, "Sales").Save(ctx))
+	storage := &registryStubStorage{records: []*domainChatStorage.DeviceRecord{
+		{DeviceID: "slot-a", DisplayName: "Sales", JID: ad.ToNonAD().String(), ADJID: ad.String()},
+	}}
+	isolateStartupGlobals(t)
 	got := captureDeviceWebhooks(t)
 	client := InitWaCLI(ctx, container, keys, storage)
 	manager := GetDeviceManager()

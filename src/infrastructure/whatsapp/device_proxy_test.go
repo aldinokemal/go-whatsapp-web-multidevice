@@ -11,12 +11,23 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 )
+
+// pairedTestClient returns a client whose store holds a paired session.
+func pairedTestClient(t *testing.T) (*sqlstore.Container, types.JID, *whatsmeow.Client) {
+	t.Helper()
+	container := newTestSQLStore(t)
+	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
+	storeDevice := newTestStoreDevice(container, ad, "Sales")
+	require.NoError(t, storeDevice.Save(context.Background()))
+	client := whatsmeow.NewClient(storeDevice, nil)
+	t.Cleanup(client.Disconnect)
+	return container, ad, client
+}
 
 // standInProxy accepts connections and reports the first byte each one sends:
 // 0x05 opens a SOCKS5 handshake, 'C' an HTTP CONNECT.
@@ -174,12 +185,7 @@ func TestSetDeviceProxyMovesALoggedInClientToTheNewRoute(t *testing.T) {
 	repo := proxyTestRepo(t)
 	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a"}))
 
-	container := newTestSQLStore(t)
-	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
-	storeDevice := newTestStoreDevice(container, ad, "Sales")
-	require.NoError(t, storeDevice.Save(context.Background()))
-	client := whatsmeow.NewClient(storeDevice, nil)
-	t.Cleanup(client.Disconnect)
+	container, _, client := pairedTestClient(t)
 	manager := NewDeviceManager(container, nil, repo)
 	manager.AddDevice(NewDeviceInstance("slot-a", client, nil))
 
@@ -201,12 +207,7 @@ func TestSetDeviceProxyLeavesAnUnchangedProxyAlone(t *testing.T) {
 	repo := proxyTestRepo(t)
 	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a"}))
 
-	container := newTestSQLStore(t)
-	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
-	storeDevice := newTestStoreDevice(container, ad, "Sales")
-	require.NoError(t, storeDevice.Save(context.Background()))
-	client := whatsmeow.NewClient(storeDevice, nil)
-	t.Cleanup(client.Disconnect)
+	container, _, client := pairedTestClient(t)
 	manager := NewDeviceManager(container, nil, repo)
 	manager.AddDevice(NewDeviceInstance("slot-a", client, nil))
 
@@ -225,12 +226,7 @@ func TestSetDeviceProxyLeavesAnUnchangedProxyAlone(t *testing.T) {
 func TestSetDeviceProxyGivesARestoredSessionARegistryRow(t *testing.T) {
 	addr, first := standInProxy(t)
 	repo := proxyTestRepo(t)
-	container := newTestSQLStore(t)
-	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
-	storeDevice := newTestStoreDevice(container, ad, "Sales")
-	require.NoError(t, storeDevice.Save(context.Background()))
-	client := whatsmeow.NewClient(storeDevice, nil)
-	t.Cleanup(client.Disconnect)
+	container, ad, client := pairedTestClient(t)
 	manager := NewDeviceManager(container, nil, repo)
 	// InitWaCLI registers a restored session this way, without a registry row.
 	manager.EnsureDefault(NewDeviceInstance(ad.String(), client, nil))
@@ -259,23 +255,7 @@ func TestTheStartupClientTakesTheProxyOfItsSlot(t *testing.T) {
 	proxyURL := "socks5://" + addr
 	require.NoError(t, repo.SetDeviceProxyURL("slot-a", &proxyURL))
 
-	globalStateMu.Lock()
-	oldManager, oldClient, oldDB, oldKeys := deviceManager, cli, db, keysDB
-	deviceManager = nil
-	globalStateMu.Unlock()
-	oldOS, oldPlatform := store.DeviceProps.Os, store.DeviceProps.PlatformType
-	oldChatwoot := config.ChatwootEnabled
-	config.ChatwootEnabled = false
-	oldBroadcast := websocket.Broadcast
-	websocket.Broadcast = make(chan websocket.BroadcastMessage, 10)
-	t.Cleanup(func() {
-		websocket.Broadcast = oldBroadcast
-		config.ChatwootEnabled = oldChatwoot
-		store.DeviceProps.Os, store.DeviceProps.PlatformType = oldOS, oldPlatform
-		globalStateMu.Lock()
-		deviceManager, cli, db, keysDB = oldManager, oldClient, oldDB, oldKeys
-		globalStateMu.Unlock()
-	})
+	isolateStartupGlobals(t)
 
 	client := InitWaCLI(ctx, container, nil, repo)
 	require.NoError(t, GetDeviceManager().LoadExistingDevices(ctx))
