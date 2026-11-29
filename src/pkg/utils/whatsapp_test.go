@@ -637,6 +637,23 @@ func TestExtractMediaInfoIncludesDirectPath(t *testing.T) {
 			}},
 			wantType: "sticker",
 		},
+		{
+			name: "ProductImage",
+			msg: &waE2E.Message{ProductMessage: &waE2E.ProductMessage{
+				Product: &waE2E.ProductMessage_ProductSnapshot{
+					Title: proto.String("Day trip"),
+					ProductImage: &waE2E.ImageMessage{
+						URL:           proto.String(mediaURL),
+						DirectPath:    proto.String(directPath),
+						MediaKey:      mediaKey,
+						FileSHA256:    fileSHA256,
+						FileEncSHA256: fileEncSHA256,
+						FileLength:    proto.Uint64(fileLength),
+					},
+				},
+			}},
+			wantType: "image",
+		},
 	}
 
 	for _, tt := range tests {
