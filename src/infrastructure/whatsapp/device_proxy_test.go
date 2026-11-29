@@ -105,13 +105,28 @@ func socksDestination(t *testing.T) (string, <-chan string) {
 				var host string
 				switch request[3] {
 				case 0x01:
-					host = net.IP(read(4)).String()
+					ip := read(4)
+					if ip == nil {
+						return
+					}
+					host = net.IP(ip).String()
 				case 0x03:
-					host = string(read(int(read(1)[0])))
+					size := read(1)
+					if size == nil {
+						return
+					}
+					name := read(int(size[0]))
+					if name == nil {
+						return
+					}
+					host = string(name)
 				default:
 					return
 				}
 				port := read(2)
+				if port == nil {
+					return
+				}
 				dest <- net.JoinHostPort(host, strconv.Itoa(int(port[0])<<8|int(port[1])))
 			}()
 		}
@@ -322,7 +337,8 @@ func TestTheStartupClientTakesTheProxyOfItsSlot(t *testing.T) {
 // with HTTPS_PROXY set.
 func TestADeviceSOCKSProxyIgnoresTheProxyEnvironment(t *testing.T) {
 	if os.Getenv("GOWA_TEST_ENV_PROXY") == "" {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestADeviceSOCKSProxyIgnoresTheProxyEnvironment$")
+		// os.Args[0] is this test binary, re-run with a fixed argument.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestADeviceSOCKSProxyIgnoresTheProxyEnvironment$") // nosemgrep
 		cmd.Env = append(os.Environ(), "GOWA_TEST_ENV_PROXY=1", "HTTPS_PROXY=http://127.0.0.1:3128", "NO_PROXY=")
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
