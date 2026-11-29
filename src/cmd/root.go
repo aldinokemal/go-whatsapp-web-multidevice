@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -824,10 +823,7 @@ func initApp() {
 
 	chatStorageRepo = chatstorage.NewStorageRepository(chatStorageDB)
 	if err := chatStorageRepo.InitializeSchema(); err != nil {
-		if errors.Is(err, chatstorage.ErrMessageTimestampMigration) {
-			logrus.WithError(err).Fatal("Cannot serve messages until the timestamp migration succeeds")
-		}
-		logrus.WithError(err).Error("Failed to initialize chat storage schema")
+		logrus.WithError(err).Fatal("Failed to initialize chat storage schema")
 	}
 
 	whatsappDB := whatsapp.InitWaDB(ctx, config.DBURI)

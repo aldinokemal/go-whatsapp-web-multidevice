@@ -92,6 +92,43 @@ func TestMixedOffsetMessageTimestamps(t *testing.T) {
 	require.Equal(t, "history", oldest.ID)
 }
 
+func TestLegacyWritesAfterMessageTimestampMigration(t *testing.T) {
+	repo := legacyMessageTimeRepository(t)
+	require.NoError(t, repo.runMigration(updateMessageTimestamp, 55))
+
+	// Keep the old writer's connection open across the upgrade. It binds time.Time
+	// directly and has none of the upgraded application's formatting code.
+	writer, err := repo.db.Conn(t.Context())
+	require.NoError(t, err)
+	defer writer.Close()
+	const insert = `INSERT INTO messages(id, chat_jid, device_id, sender, content, media_type, filename, url, timestamp)
+		VALUES (?, 'chat', 'device', 'sender', 'hello', '', '', '', ?)`
+	base := time.Date(2026, 11, 18, 23, 0, 0, 0, time.UTC)
+	east := time.FixedZone("IST", 5*3600+1800)
+	_, err = writer.ExecContext(t.Context(), insert, "between-upgrades", base.In(east))
+	require.NoError(t, err)
+	require.NoError(t, repo.InitializeSchema())
+
+	_, err = writer.ExecContext(t.Context(), insert, "old-insert", base.Add(time.Nanosecond).In(east))
+	require.NoError(t, err)
+	_, err = writer.ExecContext(t.Context(), insert, "old-update", base)
+	require.NoError(t, err)
+	// modernc's legacy encoding includes a zone name and can have a monotonic suffix.
+	_, err = writer.ExecContext(t.Context(), "UPDATE messages SET timestamp = ? WHERE id = 'old-update'",
+		"2026-11-18 18:00:00.999999999 -0500 EST m=+1.23")
+	require.NoError(t, err)
+	end := base.Add(999999999 * time.Nanosecond)
+	got, err := repo.GetMessages(&domainChatStorage.MessageFilter{
+		DeviceID: "device", ChatJID: "chat", StartTime: &base, EndTime: &end,
+	})
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	require.Equal(t, "old-update", got[0].ID)
+	require.True(t, got[0].Timestamp.Equal(end))
+	require.Equal(t, "old-insert", got[1].ID)
+	require.Equal(t, "between-upgrades", got[2].ID)
+}
+
 // The invalid value follows a full page of valid rows. No partial rewrite or
 // schema-version advance may survive a failed upgrade.
 func TestMessageTimestampMigrationRollsBackAndRetries(t *testing.T) {
@@ -103,7 +140,7 @@ func TestMessageTimestampMigrationRollsBackAndRetries(t *testing.T) {
 		SELECT i, 'chat', 'device', 'sender', CASE WHEN i=513 THEN '0001-01-01 broken' ELSE ? END FROM ids`, original)
 	require.NoError(t, err)
 	err = repo.InitializeSchema()
-	require.ErrorIs(t, err, ErrMessageTimestampMigration)
+	require.ErrorContains(t, err, "failed to run migration 55")
 	require.ErrorContains(t, err, "message rowid 513")
 
 	var raw string
@@ -134,7 +171,13 @@ func TestConcurrentMessageTimestampMigration(t *testing.T) {
 		go func() {
 			<-start
 			// Both instances have already observed schema version 54.
-			results <- repo.runMigration(updateMessageTimestamp, 55)
+			for i, migration := range repo.getMigrations()[54:] {
+				if err := repo.runMigration(migration, 55+i); err != nil {
+					results <- err
+					return
+				}
+			}
+			results <- nil
 		}()
 	}
 	close(start)
@@ -153,5 +196,4 @@ func TestEarlierSchemaFailureKeepsItsError(t *testing.T) {
 	require.NoError(t, err)
 	err = repo.InitializeSchema()
 	require.ErrorContains(t, err, "failed to run migration 54")
-	require.NotErrorIs(t, err, ErrMessageTimestampMigration)
 }

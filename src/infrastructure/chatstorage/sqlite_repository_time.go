@@ -15,24 +15,37 @@ func formatMessageTime(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04:05.999999999-07:00")
 }
 
-// ErrMessageTimestampMigration means chronological queries cannot safely start.
-var ErrMessageTimestampMigration = errors.New("message timestamp migration failed")
-
 const updateMessageTimestamp = "UPDATE messages SET timestamp = ? WHERE rowid = ?"
 
-func normalizeMessageTimestamps(tx *sql.Tx, version int) error {
-	// Take the SQLite write lock before the first read. A concurrent upgrader
-	// then sees the committed version and skips the scan. Rollback removes
-	// this marker together with any timestamp changes.
-	result, err := tx.Exec("INSERT INTO schema_info (version) VALUES (?) ON CONFLICT(version) DO NOTHING", version)
-	if err != nil {
-		return err
-	}
-	inserted, err := result.RowsAffected()
-	if err != nil || inserted == 0 {
-		return err
-	}
+// Both legacy drivers can write through an already-open connection. Keep the
+// conversion in SQLite so those connections need no application-defined function.
+// Convert whole seconds separately: SQLite date functions round fractional seconds
+// to milliseconds, but messages and their inclusive query bounds use nanoseconds.
+const normalizeLegacyMessageWrite = ` ON messages
+	WHEN ltrim(substr(NEW.timestamp, 20), '.0123456789') <> '+00:00'
+	BEGIN
+		UPDATE messages SET timestamp = (
+			WITH stamp(seconds, tail) AS (
+				SELECT substr(NEW.timestamp, 1, 19), substr(NEW.timestamp, 20)
+			), parts(seconds, tail, zone) AS (
+				SELECT seconds, tail, ltrim(tail, '.0123456789') FROM stamp
+			)
+			SELECT datetime(seconds || CASE
+				-- modernc writes " -0500 EST", mattn writes "-05:00".
+				WHEN zone GLOB ' [+-][0-9][0-9][0-9][0-9] *'
+					THEN substr(zone, 2, 3) || ':' || substr(zone, 5, 2)
+				ELSE zone END)
+				|| substr(tail, 1, length(tail) - length(zone)) || '+00:00'
+			FROM parts
+		) WHERE rowid = NEW.rowid;
+	END;`
 
+const legacyMessageTimestampTriggers = `CREATE TRIGGER IF NOT EXISTS messages_legacy_time_insert AFTER INSERT` + normalizeLegacyMessageWrite +
+	`CREATE TRIGGER IF NOT EXISTS messages_legacy_time_update AFTER UPDATE OF timestamp` + normalizeLegacyMessageWrite +
+	// Repair legacy writes made after migration 55 and before these triggers existed.
+	`UPDATE messages SET timestamp = timestamp WHERE ltrim(substr(timestamp, 20), '.0123456789') <> '+00:00'`
+
+func normalizeMessageTimestamps(tx *sql.Tx) error {
 	update, err := tx.Prepare(updateMessageTimestamp)
 	if err != nil {
 		return err

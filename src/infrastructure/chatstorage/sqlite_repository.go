@@ -3199,9 +3199,6 @@ func (r *SQLiteRepository) InitializeSchema() error {
 	migrations := r.getMigrations()
 	for i := version; i < len(migrations); i++ {
 		if err := r.runMigration(migrations[i], i+1); err != nil {
-			if migrations[i] == updateMessageTimestamp {
-				err = fmt.Errorf("%w: %w", ErrMessageTimestampMigration, err)
-			}
 			return fmt.Errorf("failed to run migration %d: %w", i+1, err)
 		}
 	}
@@ -3240,20 +3237,25 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 	}
 	defer tx.Rollback()
 
-	if migration == updateMessageTimestamp {
-		if err := normalizeMessageTimestamps(tx, version); err != nil {
-			return err
-		}
-		return tx.Commit()
+	// Claim the version before reading any rows or schema. SQLite obtains the
+	// write lock here; concurrent upgraders then skip already committed work.
+	// A failed migration rolls back its marker along with its changes.
+	result, err := tx.Exec(`INSERT INTO schema_info (version)
+		SELECT ? WHERE NOT EXISTS (SELECT 1 FROM schema_info WHERE version = ?)`, version, version)
+	if err != nil {
+		return err
 	}
-
-	if _, err := tx.Exec(migration); err != nil {
+	inserted, err := result.RowsAffected()
+	if err != nil || inserted == 0 {
 		return err
 	}
 
-	// Update schema version - delete then insert for cross-db compatibility
-	_, _ = tx.Exec("DELETE FROM schema_info WHERE version = ?", version)
-	if _, err := tx.Exec("INSERT INTO schema_info (version) VALUES (?)", version); err != nil {
+	if migration == updateMessageTimestamp {
+		err = normalizeMessageTimestamps(tx)
+	} else {
+		_, err = tx.Exec(migration)
+	}
+	if err != nil {
 		return err
 	}
 
@@ -3553,5 +3555,8 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 55: Normalize legacy message timestamps for indexed ordering and filters.
 		updateMessageTimestamp,
+
+		// Migration 56: Normalize writes from older instances sharing this database.
+		legacyMessageTimestampTriggers,
 	}
 }
