@@ -530,6 +530,9 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 			}
 			return response, pkgError.ValidationError(fmt.Sprintf("media_type: message %s is %s, not %s.", request.MessageID, storedType, request.MediaType))
 		}
+		if stored != nil && utils.IsProductMedia(stored.Filename) {
+			return response, pkgError.ValidationError(fmt.Sprintf("media_type: message %s is a catalog product, its caption cannot be edited.", request.MessageID))
+		}
 	}
 
 	text := request.Message
