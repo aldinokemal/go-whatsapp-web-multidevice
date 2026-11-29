@@ -12,7 +12,6 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/store"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
@@ -30,6 +29,9 @@ func refuseConnections(*http.Request) (*url.URL, error) {
 // and through WHATSAPP_PROXY otherwise. A device proxy that cannot be applied
 // blocks the client's connections rather than letting it connect another way.
 func applyProxy(client *whatsmeow.Client, deviceID, deviceProxy string, logger waLog.Logger) {
+	// Start from whatsmeow's default route: NewClient clones http.DefaultTransport,
+	// which reads the proxy environment, so a cleared proxy leaves nothing behind.
+	client.SetProxy(http.ProxyFromEnvironment)
 	if deviceProxy == "" {
 		if proxyURL := config.WhatsappProxy; proxyURL != "" {
 			if err := client.SetProxyAddress(proxyURL); err != nil {
@@ -68,24 +70,6 @@ func deviceProxyURL(repo domainChatStorage.IChatStorageRepository, deviceID stri
 		return "", err
 	}
 	return *proxyURL, nil
-}
-
-// startupDeviceProxy returns the proxy of the registry slot that owns the
-// session InitWaCLI starts with, trying the AD JID before the bare JID.
-func startupDeviceProxy(repo domainChatStorage.IChatStorageRepository, device *store.Device) (string, error) {
-	if repo == nil || device.ID == nil {
-		return "", nil
-	}
-	for _, jid := range []string{device.ID.String(), device.ID.ToNonAD().String()} {
-		record, err := repo.GetDeviceRecordByJID(jid)
-		if err != nil {
-			return "", err
-		}
-		if record != nil {
-			return deviceProxyURL(repo, record.DeviceID)
-		}
-	}
-	return "", nil
 }
 
 // redactProxyURL returns a form of the proxy URL safe for logging: the

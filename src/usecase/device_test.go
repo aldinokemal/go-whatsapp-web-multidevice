@@ -43,3 +43,12 @@ func TestSetDeviceProxy_ValidatesBeforeTouchingTheManager(t *testing.T) {
 		t.Fatalf("expected a validation error, got %v", err)
 	}
 }
+
+func TestGetDeviceProxy_ValidatesTheDeviceIDBeforeTouchingTheManager(t *testing.T) {
+	svc := &serviceDevice{manager: nil}
+	_, err := svc.GetDeviceProxy(context.Background(), "  ")
+	var validation pkgError.ValidationError
+	if !errors.As(err, &validation) {
+		t.Fatalf("expected a validation error, got %v", err)
+	}
+}

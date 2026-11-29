@@ -57,6 +57,7 @@ func requireDialedThrough(t *testing.T, first <-chan byte, want byte) {
 type proxyStubStorage struct {
 	domainChatStorage.IChatStorageRepository
 	records map[string]*domainChatStorage.DeviceRecord
+	order   []string
 	proxies map[string]string
 }
 
@@ -66,17 +67,19 @@ func proxyTestRepo(t *testing.T) *proxyStubStorage {
 }
 
 func (s *proxyStubStorage) SaveDeviceRecord(record *domainChatStorage.DeviceRecord) error {
+	if s.records[record.DeviceID] == nil {
+		s.order = append(s.order, record.DeviceID)
+	}
 	s.records[record.DeviceID] = record
 	return nil
 }
 
-func (s *proxyStubStorage) GetDeviceRecordByJID(jid string) (*domainChatStorage.DeviceRecord, error) {
-	for _, record := range s.records {
-		if record.JID == jid || record.ADJID == jid {
-			return record, nil
-		}
+func (s *proxyStubStorage) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
+	records := make([]*domainChatStorage.DeviceRecord, 0, len(s.order))
+	for _, id := range s.order {
+		records = append(records, s.records[id])
 	}
-	return nil, nil
+	return records, nil
 }
 
 func (s *proxyStubStorage) SetDeviceProxyURL(deviceID string, proxyURL *string) error {
@@ -193,13 +196,58 @@ func TestSetDeviceProxyMovesALoggedInClientToTheNewRoute(t *testing.T) {
 	require.Nil(t, stored)
 }
 
+func TestSetDeviceProxyLeavesAnUnchangedProxyAlone(t *testing.T) {
+	addr, first := standInProxy(t)
+	repo := proxyTestRepo(t)
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a"}))
+
+	container := newTestSQLStore(t)
+	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
+	storeDevice := newTestStoreDevice(container, ad, "Sales")
+	require.NoError(t, storeDevice.Save(context.Background()))
+	client := whatsmeow.NewClient(storeDevice, nil)
+	t.Cleanup(client.Disconnect)
+	manager := NewDeviceManager(container, nil, repo)
+	manager.AddDevice(NewDeviceInstance("slot-a", client, nil))
+
+	proxyURL := "socks5://" + addr
+	require.NoError(t, manager.SetDeviceProxy("slot-a", proxyURL))
+	requireDialedThrough(t, first, 0x05)
+
+	require.NoError(t, manager.SetDeviceProxy("slot-a", proxyURL))
+	select {
+	case <-first:
+		t.Fatal("re-sending the current proxy reconnected the device")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestSetDeviceProxyGivesARestoredSessionARegistryRow(t *testing.T) {
+	addr, first := standInProxy(t)
+	repo := proxyTestRepo(t)
+	container := newTestSQLStore(t)
+	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
+	storeDevice := newTestStoreDevice(container, ad, "Sales")
+	require.NoError(t, storeDevice.Save(context.Background()))
+	client := whatsmeow.NewClient(storeDevice, nil)
+	t.Cleanup(client.Disconnect)
+	manager := NewDeviceManager(container, nil, repo)
+	// InitWaCLI registers a restored session this way, without a registry row.
+	manager.EnsureDefault(NewDeviceInstance(ad.String(), client, nil))
+
+	require.NoError(t, manager.SetDeviceProxy(ad.String(), "socks5://"+addr))
+	requireDialedThrough(t, first, 0x05)
+}
+
 func TestSetDeviceProxyRequiresARegisteredDevice(t *testing.T) {
 	manager := NewDeviceManager(newTestSQLStore(t), nil, proxyTestRepo(t))
 
 	require.ErrorIs(t, manager.SetDeviceProxy("missing", "socks5://relay.internal:1080"), pkgError.ErrDeviceNotFound)
 }
 
-func TestInitWaCLIAppliesTheProxyOfTheSlotItStarts(t *testing.T) {
+// The startup client takes the proxy of the slot the registry moves it into,
+// even when an old auto-created row claims the same companion session.
+func TestTheStartupClientTakesTheProxyOfItsSlot(t *testing.T) {
 	addr, first := standInProxy(t)
 	ctx := context.Background()
 	container := newTestSQLStore(t)
@@ -207,6 +255,7 @@ func TestInitWaCLIAppliesTheProxyOfTheSlotItStarts(t *testing.T) {
 	require.NoError(t, newTestStoreDevice(container, ad, "Sales").Save(ctx))
 	repo := proxyTestRepo(t)
 	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a", JID: ad.ToNonAD().String(), ADJID: ad.String()}))
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: ad.String(), JID: ad.ToNonAD().String(), ADJID: ad.String()}))
 	proxyURL := "socks5://" + addr
 	require.NoError(t, repo.SetDeviceProxyURL("slot-a", &proxyURL))
 
@@ -229,6 +278,7 @@ func TestInitWaCLIAppliesTheProxyOfTheSlotItStarts(t *testing.T) {
 	})
 
 	client := InitWaCLI(ctx, container, nil, repo)
+	require.NoError(t, GetDeviceManager().LoadExistingDevices(ctx))
 	connectInBackground(t, client)
 	requireDialedThrough(t, first, 0x05)
 }

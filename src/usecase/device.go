@@ -327,6 +327,9 @@ func (s *serviceDevice) SetDeviceProxy(ctx context.Context, deviceID string, pro
 
 // GetDeviceProxy retrieves the outbound proxy of a specific device, credentials masked.
 func (s *serviceDevice) GetDeviceProxy(ctx context.Context, deviceID string) (string, error) {
+	if err := validations.ValidateDeviceID(ctx, deviceID); err != nil {
+		return "", err
+	}
 	if s.manager == nil {
 		return "", fmt.Errorf("device manager not initialized")
 	}

@@ -773,7 +773,25 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		}
 		m.devices[rec.DeviceID] = instance
 		m.mu.Unlock()
+		if moved := instance.GetClient(); moved != nil {
+			m.applySlotProxy(moved, rec.DeviceID)
+		}
 		m.persistInstanceRecord(instance)
+	}
+}
+
+// applySlotProxy gives the startup client, created before its slot was known, the
+// slot's own proxy. A slot without one keeps the route InitWaCLI gave the client.
+func (m *DeviceManager) applySlotProxy(client *whatsmeow.Client, deviceID string) {
+	logger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
+	proxyURL, err := deviceProxyURL(m.storage, deviceID)
+	if err != nil {
+		client.SetProxy(refuseConnections)
+		logger.Errorf("failed to load the proxy of device %s, blocking its connections: %v", deviceID, err)
+		return
+	}
+	if proxyURL != "" {
+		applyProxy(client, deviceID, proxyURL, logger)
 	}
 }
 
@@ -816,6 +834,10 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	}
 
 	inst := m.ensureInstance(deviceID)
+	// Held until the client is attached, so a concurrent SetDeviceProxy cannot store
+	// a proxy that this client misses.
+	inst.routeMu.Lock()
+	defer inst.routeMu.Unlock()
 	if existing := inst.GetClient(); existing != nil {
 		inst.UpdateStateFromClient()
 		return inst, nil
@@ -870,6 +892,18 @@ func (m *DeviceManager) SetDeviceProxy(deviceID, proxyURL string) error {
 	if !ok {
 		return pkgError.ErrDeviceNotFound
 	}
+	inst.routeMu.Lock()
+	defer inst.routeMu.Unlock()
+
+	current, err := deviceProxyURL(m.storage, inst.ID())
+	if err != nil {
+		return fmt.Errorf("failed to load device proxy: %w", err)
+	}
+	if current == proxyURL {
+		return nil
+	}
+	// A session restored at startup is listed without a registry row; give it one.
+	m.persistInstanceRecord(inst)
 	if err := m.storage.SetDeviceProxyURL(inst.ID(), stored); err != nil {
 		return fmt.Errorf("failed to set device proxy: %w", err)
 	}
@@ -882,7 +916,6 @@ func (m *DeviceManager) SetDeviceProxy(deviceID, proxyURL string) error {
 	if loggedIn {
 		client.Disconnect()
 	}
-	client.SetProxy(nil)
 	applyProxy(client, inst.ID(), proxyURL, waLog.Stdout(fmt.Sprintf("Client-%s", inst.ID()), config.WhatsappLogLevel, true))
 	if loggedIn {
 		if err := client.Connect(); err != nil {

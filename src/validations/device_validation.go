@@ -29,7 +29,7 @@ func ValidateDeviceProxy(_ context.Context, proxyURL string) error {
 		return nil
 	}
 	u, err := url.Parse(proxyURL)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return pkgError.ValidationError("proxy_url must be a URL such as socks5://user:pass@host:1080")
 	}
 	switch u.Scheme {

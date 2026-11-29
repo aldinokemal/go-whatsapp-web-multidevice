@@ -35,15 +35,6 @@ func (s *registryStubStorage) GetDeviceWebhookConfig(_ context.Context, id strin
 	return nil, nil
 }
 
-func (s *registryStubStorage) GetDeviceRecordByJID(jid string) (*domainChatStorage.DeviceRecord, error) {
-	for _, rec := range s.records {
-		if rec.JID == jid || rec.ADJID == jid {
-			return rec, nil
-		}
-	}
-	return nil, nil
-}
-
 func (s *registryStubStorage) GetDeviceProxyURL(string) (*string, error) {
 	return nil, nil
 }

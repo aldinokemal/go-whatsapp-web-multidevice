@@ -23,6 +23,7 @@ type DeviceInstance struct {
 	adJID           string // full AD JID (number:NN@s.whatsapp.net): pins the exact companion session
 	createdAt       time.Time
 	onLoggedOut     func(deviceID string) // Callback for remote logout cleanup
+	routeMu         sync.Mutex            // Serializes proxy changes with client creation
 
 	// Pending passkey pairing state, populated by PairPasskey* events during login.
 	passkeyChallenge     *types.WebAuthnPublicKey

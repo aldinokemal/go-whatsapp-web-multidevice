@@ -24,6 +24,7 @@ func TestValidateDeviceProxy(t *testing.T) {
 		{name: "missing scheme with credentials", proxyURL: "user:s3cret@relay.internal:1080", valid: false},
 		{name: "missing scheme", proxyURL: "relay.internal:1080", valid: false},
 		{name: "missing host", proxyURL: "socks5://", valid: false},
+		{name: "port without a host", proxyURL: "http://:3128", valid: false},
 	}
 
 	for _, tt := range tests {
