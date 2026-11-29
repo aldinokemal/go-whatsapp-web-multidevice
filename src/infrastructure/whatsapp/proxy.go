@@ -52,15 +52,17 @@ func applyProxy(client *whatsmeow.Client, deviceID, deviceProxy string, logger w
 		return
 	}
 
-	err := validations.ValidateDeviceProxy(context.Background(), deviceProxy)
-	if err == nil {
-		err = client.SetProxyAddress(deviceProxy)
-	}
-	if err != nil {
+	if err := validations.ValidateDeviceProxy(context.Background(), deviceProxy); err != nil {
 		client.SetProxy(refuseConnections)
 		logger.Errorf("failed to apply proxy %s for device %s, blocking its connections: %v", redactProxyURL(deviceProxy), deviceID, err)
 		return
 	}
+	// SetProxy with the URL itself, not SetProxyAddress: whatsmeow's SOCKS setter
+	// only swaps the dialer and keeps the environment's proxy, so an HTTPS_PROXY
+	// would become the SOCKS destination. net/http dials socks5 proxies itself.
+	// The URL was validated above, so it parses.
+	u, _ := url.Parse(deviceProxy)
+	client.SetProxy(http.ProxyURL(u))
 	logger.Infof("applied outbound proxy %s for device %s", redactProxyURL(deviceProxy), deviceID)
 }
 

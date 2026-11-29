@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"strconv"
 	"testing"
 	"time"
 
@@ -62,6 +65,58 @@ func requireDialedThrough(t *testing.T, first <-chan byte, want byte) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the client never dialed the proxy")
 	}
+}
+
+// socksDestination answers SOCKS5 greetings without auth and reports the
+// destination each CONNECT request asks for.
+func socksDestination(t *testing.T) (string, <-chan string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	dest := make(chan string, 16)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				read := func(n int) []byte {
+					b := make([]byte, n)
+					if _, err := io.ReadFull(conn, b); err != nil {
+						return nil
+					}
+					return b
+				}
+				greeting := read(2)
+				if greeting == nil || read(int(greeting[1])) == nil {
+					return
+				}
+				if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
+					return
+				}
+				request := read(4)
+				if request == nil {
+					return
+				}
+				var host string
+				switch request[3] {
+				case 0x01:
+					host = net.IP(read(4)).String()
+				case 0x03:
+					host = string(read(int(read(1)[0])))
+				default:
+					return
+				}
+				port := read(2)
+				dest <- net.JoinHostPort(host, strconv.Itoa(int(port[0])<<8|int(port[1])))
+			}()
+		}
+	}()
+	return ln.Addr().String(), dest
 }
 
 // proxyStubStorage keeps device records and their proxies in memory.
@@ -261,4 +316,32 @@ func TestTheStartupClientTakesTheProxyOfItsSlot(t *testing.T) {
 	require.NoError(t, GetDeviceManager().LoadExistingDevices(ctx))
 	connectInBackground(t, client)
 	requireDialedThrough(t, first, 0x05)
+}
+
+// Go reads the proxy environment once per process, so the test re-runs itself
+// with HTTPS_PROXY set.
+func TestADeviceSOCKSProxyIgnoresTheProxyEnvironment(t *testing.T) {
+	if os.Getenv("GOWA_TEST_ENV_PROXY") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestADeviceSOCKSProxyIgnoresTheProxyEnvironment$")
+		cmd.Env = append(os.Environ(), "GOWA_TEST_ENV_PROXY=1", "HTTPS_PROXY=http://127.0.0.1:3128", "NO_PROXY=")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return
+	}
+	addr, dest := socksDestination(t)
+	repo := proxyTestRepo(t)
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a"}))
+	proxyURL := "socks5://" + addr
+	require.NoError(t, repo.SetDeviceProxyURL("slot-a", &proxyURL))
+
+	manager := NewDeviceManager(newTestSQLStore(t), nil, repo)
+	inst, err := manager.EnsureClient(context.Background(), "slot-a")
+	require.NoError(t, err)
+	connectInBackground(t, inst.GetClient())
+	select {
+	case got := <-dest:
+		require.Equal(t, "web.whatsapp.com:443", got)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the client never dialed the proxy")
+	}
 }
