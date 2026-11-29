@@ -758,15 +758,20 @@ func TestLastMessageKey(t *testing.T) {
 	})
 }
 
-// lidStoreStub answers GetLIDForPN from a fixed mapping or fails with err.
+// lidStoreStub answers LID lookups from a fixed mapping or fails with err.
 type lidStoreStub struct {
 	store.LIDStore
-	lid types.JID
-	err error
+	lid   types.JID
+	phone types.JID
+	err   error
 }
 
 func (s lidStoreStub) GetLIDForPN(context.Context, types.JID) (types.JID, error) {
 	return s.lid, s.err
+}
+
+func (s lidStoreStub) GetPNForLID(context.Context, types.JID) (types.JID, error) {
+	return s.phone, s.err
 }
 
 func TestSendMarkChatAsRead(t *testing.T) {
@@ -831,6 +836,40 @@ func TestSendMarkChatAsRead(t *testing.T) {
 		assert.False(t, sent[0].Mutations[0].Value.GetMarkChatAsReadAction().GetRead())
 	})
 
+	// For a LID request whose phone number did not resolve, the newer message
+	// sits under the phone JID.
+	newLIDRepo := func() *lastMessageRepoStub {
+		return &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			lid.String():  {{ID: "OLDER", Timestamp: sentAt}},
+			chat.String(): {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
+		}}
+	}
+
+	t.Run("reverse lookup error on a LID request sends nothing", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		repo := newLIDRepo()
+		err := serviceChat{chatStorageRepo: repo}.sendMarkChatAsRead(ctx, lidStoreStub{err: errors.New("database is locked")}, send, lid.String(), lid, true)
+		require.ErrorContains(t, err, "database is locked")
+		assert.Empty(t, sent)
+		assert.Empty(t, repo.filters)
+	})
+
+	t.Run("LID request reads the mapped phone JID", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newLIDRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{phone: chat}, send, lid.String(), lid, true)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "NEWER", rangeEnd(t, sent[0]))
+	})
+
 	t.Run("send error is returned", func(t *testing.T) {
 		send := func(context.Context, appstate.PatchInfo) error { return errors.New("not connected") }
 		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, chat.String(), chat, true)
@@ -838,27 +877,39 @@ func TestSendMarkChatAsRead(t *testing.T) {
 	})
 }
 
-func TestChatLID(t *testing.T) {
+func TestCounterpartJID(t *testing.T) {
 	ctx := context.Background()
 	phone := types.NewJID("628123456789", types.DefaultUserServer)
 	lid := types.NewJID("123456789", types.HiddenUserServer)
+	boom := lidStoreStub{err: errors.New("boom")}
 
-	got, err := chatLID(ctx, lidStoreStub{lid: lid}, phone)
+	got, err := counterpartJID(ctx, lidStoreStub{lid: lid}, phone)
 	require.NoError(t, err)
 	assert.Equal(t, lid, got)
 
-	got, err = chatLID(ctx, lidStoreStub{}, phone)
+	got, err = counterpartJID(ctx, lidStoreStub{phone: phone}, lid)
+	require.NoError(t, err)
+	assert.Equal(t, phone, got)
+
+	got, err = counterpartJID(ctx, lidStoreStub{}, phone)
 	require.NoError(t, err)
 	assert.True(t, got.IsEmpty())
 
-	got, err = chatLID(ctx, lidStoreStub{err: errors.New("boom")}, types.NewJID("120363025982934543", types.GroupServer))
+	got, err = counterpartJID(ctx, lidStoreStub{}, lid)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	got, err = counterpartJID(ctx, boom, types.NewJID("120363025982934543", types.GroupServer))
 	require.NoError(t, err, "group chats are not looked up")
 	assert.True(t, got.IsEmpty())
 
-	got, err = chatLID(ctx, nil, phone)
+	got, err = counterpartJID(ctx, nil, phone)
 	require.NoError(t, err)
 	assert.True(t, got.IsEmpty())
 
-	_, err = chatLID(ctx, lidStoreStub{err: errors.New("boom")}, phone)
+	_, err = counterpartJID(ctx, boom, phone)
+	require.ErrorContains(t, err, "boom")
+
+	_, err = counterpartJID(ctx, boom, lid)
 	require.ErrorContains(t, err, "boom")
 }

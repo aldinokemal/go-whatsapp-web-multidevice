@@ -525,21 +525,21 @@ func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainCha
 type appStateSender func(context.Context, appstate.PatchInfo) error
 
 // sendMarkChatAsRead builds the read or unread patch for a chat and sends it.
-// Nothing is sent when the chat's LID or its last stored message cannot be
-// looked up, since an incomplete lookup could name an older message as the end
+// Nothing is sent when the chat's LID mapping or its last stored message cannot
+// be looked up, since an incomplete lookup could name an older message as the end
 // of the range.
 func (service serviceChat) sendMarkChatAsRead(ctx context.Context, lids store.LIDStore, send appStateSender, requested string, target types.JID, read bool) error {
 	// The message range names the newest message the flag applies to. Without
 	// a stored message, BuildMarkChatAsRead falls back to the current time.
 	// Rows of the same chat can sit under its phone JID and its LID.
 	keys := chatKeys(requested, target)
-	lid, err := chatLID(ctx, lids, target)
+	other, err := counterpartJID(ctx, lids, target)
 	if err != nil {
-		logrus.WithError(err).WithField("chat_jid", requested).Error("Failed to look up the chat's LID")
+		logrus.WithError(err).WithField("chat_jid", requested).Error("Failed to look up the chat's LID mapping")
 		return err
 	}
-	if !lid.IsEmpty() {
-		keys = append(keys, lid.String())
+	if !other.IsEmpty() {
+		keys = append(keys, other.String())
 	}
 	lastTimestamp, lastKey, err := service.lastMessageKey(storageDeviceID(ctx), target, keys...)
 	if err != nil {
@@ -558,19 +558,31 @@ func (service serviceChat) sendMarkChatAsRead(ctx context.Context, lids store.LI
 	return nil
 }
 
-// chatLID returns the LID a phone JID is mapped to. Unlike
-// utils.ResolvePhoneToLID it keeps a failed lookup apart from a missing
-// mapping: a chat that is not a phone chat or has no mapping returns an empty
+// counterpartJID returns the other key a user chat can be stored under: the LID
+// of a phone JID, or the phone JID of a LID. Unlike utils.ResolvePhoneToLID and
+// utils.ResolveLIDToPhone it keeps a failed lookup apart from a missing
+// mapping: a chat that is not a user chat or has no mapping returns an empty
 // JID and no error, and a failed lookup returns the error.
-func chatLID(ctx context.Context, lids store.LIDStore, jid types.JID) (types.JID, error) {
-	if jid.Server != types.DefaultUserServer || lids == nil {
+func counterpartJID(ctx context.Context, lids store.LIDStore, jid types.JID) (types.JID, error) {
+	if lids == nil {
 		return types.JID{}, nil
 	}
-	lid, err := lids.GetLIDForPN(ctx, jid)
-	if err != nil {
-		return types.JID{}, fmt.Errorf("look up LID for %s: %w", jid.String(), err)
+	switch jid.Server {
+	case types.DefaultUserServer:
+		lid, err := lids.GetLIDForPN(ctx, jid)
+		if err != nil {
+			return types.JID{}, fmt.Errorf("look up LID for %s: %w", jid.String(), err)
+		}
+		return lid, nil
+	case types.HiddenUserServer:
+		phone, err := lids.GetPNForLID(ctx, jid)
+		if err != nil {
+			return types.JID{}, fmt.Errorf("look up phone number for %s: %w", jid.String(), err)
+		}
+		return phone, nil
+	default:
+		return types.JID{}, nil
 	}
-	return lid, nil
 }
 
 // lastMessageKeyPage is how many stored rows are read per query while looking
