@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -755,4 +756,109 @@ func TestLastMessageKey(t *testing.T) {
 		assert.Nil(t, key)
 		assert.Empty(t, repo.filters)
 	})
+}
+
+// lidStoreStub answers GetLIDForPN from a fixed mapping or fails with err.
+type lidStoreStub struct {
+	store.LIDStore
+	lid types.JID
+	err error
+}
+
+func (s lidStoreStub) GetLIDForPN(context.Context, types.JID) (types.JID, error) {
+	return s.lid, s.err
+}
+
+func TestSendMarkChatAsRead(t *testing.T) {
+	deviceID := "628999999999@s.whatsapp.net"
+	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, nil))
+	sentAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	chat := types.NewJID("628123456789", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+
+	// An older message is stored under the phone JID and a newer one under
+	// the same contact's LID.
+	newRepo := func() *lastMessageRepoStub {
+		return &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			chat.String(): {{ID: "OLDER", Timestamp: sentAt}},
+			lid.String():  {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
+		}}
+	}
+	rangeEnd := func(t *testing.T, patch appstate.PatchInfo) string {
+		t.Helper()
+		require.Len(t, patch.Mutations, 1)
+		messages := patch.Mutations[0].Value.GetMarkChatAsReadAction().GetMessageRange().GetMessages()
+		require.Len(t, messages, 1)
+		return messages[0].GetKey().GetID()
+	}
+
+	t.Run("LID lookup error sends nothing", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		repo := newRepo()
+		err := serviceChat{chatStorageRepo: repo}.sendMarkChatAsRead(ctx, lidStoreStub{err: errors.New("database is locked")}, send, chat.String(), chat, true)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "database is locked")
+		assert.Empty(t, sent)
+		assert.Empty(t, repo.filters)
+	})
+
+	t.Run("no LID mapping uses the phone JID", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, chat.String(), chat, true)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "OLDER", rangeEnd(t, sent[0]))
+	})
+
+	t.Run("mapped LID picks the newest message", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{lid: lid}, send, chat.String(), chat, false)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "NEWER", rangeEnd(t, sent[0]))
+		assert.False(t, sent[0].Mutations[0].Value.GetMarkChatAsReadAction().GetRead())
+	})
+
+	t.Run("send error is returned", func(t *testing.T) {
+		send := func(context.Context, appstate.PatchInfo) error { return errors.New("not connected") }
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, chat.String(), chat, true)
+		require.EqualError(t, err, "not connected")
+	})
+}
+
+func TestChatLID(t *testing.T) {
+	ctx := context.Background()
+	phone := types.NewJID("628123456789", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+
+	got, err := chatLID(ctx, lidStoreStub{lid: lid}, phone)
+	require.NoError(t, err)
+	assert.Equal(t, lid, got)
+
+	got, err = chatLID(ctx, lidStoreStub{}, phone)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	got, err = chatLID(ctx, lidStoreStub{err: errors.New("boom")}, types.NewJID("120363025982934543", types.GroupServer))
+	require.NoError(t, err, "group chats are not looked up")
+	assert.True(t, got.IsEmpty())
+
+	got, err = chatLID(ctx, nil, phone)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	_, err = chatLID(ctx, lidStoreStub{err: errors.New("boom")}, phone)
+	require.ErrorContains(t, err, "boom")
 }

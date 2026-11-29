@@ -16,6 +16,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -492,26 +493,11 @@ func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainCha
 
 	read := *request.Read
 
-	// The message range names the newest message the flag applies to. Without
-	// a stored message, BuildMarkChatAsRead falls back to the current time.
-	// Rows of the same chat can sit under its phone JID and its LID.
-	keys := chatKeys(request.ChatJID, targetJID)
-	if lid := utils.ResolvePhoneToLID(ctx, targetJID, client); !lid.IsEmpty() {
-		keys = append(keys, lid.String())
+	var lids store.LIDStore
+	if client.Store != nil {
+		lids = client.Store.LIDs
 	}
-	lastTimestamp, lastKey, err := service.lastMessageKey(storageDeviceID(ctx), targetJID, keys...)
-	if err != nil {
-		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to look up the last stored message")
-		return response, err
-	}
-	patchInfo := appstate.BuildMarkChatAsRead(targetJID, read, lastTimestamp, lastKey)
-
-	// Send app state update
-	if err = client.SendAppState(ctx, patchInfo); err != nil {
-		logrus.WithError(err).WithFields(logrus.Fields{
-			"chat_jid": request.ChatJID,
-			"read":     read,
-		}).Error("Failed to send mark chat as read app state")
+	if err = service.sendMarkChatAsRead(ctx, lids, client.SendAppState, request.ChatJID, targetJID, read); err != nil {
 		return response, err
 	}
 
@@ -532,6 +518,59 @@ func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainCha
 	}).Info("Chat read state operation completed successfully")
 
 	return response, nil
+}
+
+// appStateSender sends an app state patch; it is client.SendAppState outside
+// tests.
+type appStateSender func(context.Context, appstate.PatchInfo) error
+
+// sendMarkChatAsRead builds the read or unread patch for a chat and sends it.
+// Nothing is sent when the chat's LID or its last stored message cannot be
+// looked up, since an incomplete lookup could name an older message as the end
+// of the range.
+func (service serviceChat) sendMarkChatAsRead(ctx context.Context, lids store.LIDStore, send appStateSender, requested string, target types.JID, read bool) error {
+	// The message range names the newest message the flag applies to. Without
+	// a stored message, BuildMarkChatAsRead falls back to the current time.
+	// Rows of the same chat can sit under its phone JID and its LID.
+	keys := chatKeys(requested, target)
+	lid, err := chatLID(ctx, lids, target)
+	if err != nil {
+		logrus.WithError(err).WithField("chat_jid", requested).Error("Failed to look up the chat's LID")
+		return err
+	}
+	if !lid.IsEmpty() {
+		keys = append(keys, lid.String())
+	}
+	lastTimestamp, lastKey, err := service.lastMessageKey(storageDeviceID(ctx), target, keys...)
+	if err != nil {
+		logrus.WithError(err).WithField("chat_jid", requested).Error("Failed to look up the last stored message")
+		return err
+	}
+	patchInfo := appstate.BuildMarkChatAsRead(target, read, lastTimestamp, lastKey)
+
+	if err = send(ctx, patchInfo); err != nil {
+		logrus.WithError(err).WithFields(logrus.Fields{
+			"chat_jid": requested,
+			"read":     read,
+		}).Error("Failed to send mark chat as read app state")
+		return err
+	}
+	return nil
+}
+
+// chatLID returns the LID a phone JID is mapped to. Unlike
+// utils.ResolvePhoneToLID it keeps a failed lookup apart from a missing
+// mapping: a chat that is not a phone chat or has no mapping returns an empty
+// JID and no error, and a failed lookup returns the error.
+func chatLID(ctx context.Context, lids store.LIDStore, jid types.JID) (types.JID, error) {
+	if jid.Server != types.DefaultUserServer || lids == nil {
+		return types.JID{}, nil
+	}
+	lid, err := lids.GetLIDForPN(ctx, jid)
+	if err != nil {
+		return types.JID{}, fmt.Errorf("look up LID for %s: %w", jid.String(), err)
+	}
+	return lid, nil
 }
 
 // lastMessageKeyPage is how many stored rows are read per query while looking
