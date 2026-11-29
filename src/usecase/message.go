@@ -733,6 +733,7 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 	response.MessageID = request.MessageID
 	response.Status = fmt.Sprintf("Media downloaded successfully to %s", extractedMedia.MediaPath)
 	response.MediaType = message.MediaType
+	response.MIMEType = extractedMedia.MimeType
 	response.Filename = filepath.Base(extractedMedia.MediaPath)
 	response.FilePath = extractedMedia.MediaPath
 	if fileInfo != nil {

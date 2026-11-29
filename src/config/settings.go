@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
@@ -200,3 +201,16 @@ var (
 	// Chatwoot.
 	ChatwootRevokeOnDelete = false
 )
+
+// BasicAuthComplete reports whether APP_BASIC_AUTH protects the API: it has
+// at least one entry, and every entry has a username and a password. An entry
+// such as "admin:" would admit anyone who knows the username.
+func BasicAuthComplete(credentials []string) bool {
+	for _, credential := range credentials {
+		user, password, ok := strings.Cut(credential, ":")
+		if !ok || user == "" || password == "" {
+			return false
+		}
+	}
+	return len(credentials) > 0
+}

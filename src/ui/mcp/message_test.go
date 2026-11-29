@@ -1,9 +1,15 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +25,7 @@ type stubMessageService struct {
 	played     *domainMessage.MarkAsPlayedRequest
 	starred    *domainMessage.StarRequest
 	downloaded *domainMessage.DownloadMediaRequest
+	media      domainMessage.DownloadMediaResponse
 }
 
 func (s *stubMessageService) ReactMessage(_ context.Context, r domainMessage.ReactionRequest) (domainMessage.GenericResponse, error) {
@@ -51,7 +58,7 @@ func (s *stubMessageService) StarMessage(_ context.Context, r domainMessage.Star
 }
 func (s *stubMessageService) DownloadMedia(_ context.Context, r domainMessage.DownloadMediaRequest) (domainMessage.DownloadMediaResponse, error) {
 	s.downloaded = &r
-	return domainMessage.DownloadMediaResponse{FilePath: "/tmp/x.jpg", MediaType: "image"}, nil
+	return s.media, nil
 }
 
 func TestHandleMessageDispatch(t *testing.T) {
@@ -149,13 +156,111 @@ func TestHandleMessageDispatch(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, svc.starred.IsStarred)
 	})
+}
 
-	t.Run("download_media", func(t *testing.T) {
-		svc := &stubMessageService{}
-		h := InitMcpMessage(svc, &stubResolver{})
-		res, err := h.handleMessage(deviceCtx(), callReq(withAction("download_media", nil)))
+func TestDownloadMediaResult(t *testing.T) {
+	previous, credentials := config.PathMedia, config.AppBasicAuthCredential
+	config.PathMedia = t.TempDir()
+	config.AppBasicAuthCredential = nil
+	t.Cleanup(func() { config.PathMedia, config.AppBasicAuthCredential = previous, credentials })
+
+	path := filepath.Join(config.PathMedia, "download")
+	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{Filename: "download", FilePath: path}}
+	h := InitMcpMessage(svc, &stubResolver{})
+	args := map[string]any{"action": "download_media", "phone": "628", "message_id": "M1"}
+
+	// Legacy callers receive a path without the handler having to open the file.
+	for _, mode := range []string{"", "path"} {
+		if mode != "" {
+			args["return"] = mode
+		}
+		res, err := h.handleMessage(deviceCtx(), callReq(args))
 		require.NoError(t, err)
-		require.NotNil(t, svc.downloaded)
-		assert.False(t, res.IsError)
+		require.False(t, res.IsError)
+		require.Len(t, res.Content, 1)
+		require.Contains(t, resultText(t, res), path)
+		require.Equal(t, svc.media, res.StructuredContent)
+	}
+
+	args["return"] = "content"
+	for _, credentials := range [][]string{nil, {"test:"}} {
+		config.AppBasicAuthCredential = credentials
+		svc.downloaded = nil
+		res, err := h.handleMessage(deviceCtx(), callReq(args))
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		require.Nil(t, svc.downloaded, "incomplete credentials must reject inline content before downloading")
+	}
+	config.AppBasicAuthCredential = []string{"test:fixture"}
+	for _, tc := range []struct{ media, block, storedMIME, mime, data string }{
+		{"image", "image", "image/jpeg", "image/png", "\x89PNG\r\n\x1a\nimage"},
+		{"audio", "audio", "audio/ogg", "audio/ogg", "OggS\x00audio"},
+		{"document", "resource", "application/pdf", "application/pdf", "%PDF-1.7\ndocument"},
+	} {
+		t.Run(tc.media, func(t *testing.T) {
+			svc.media.MediaType = tc.media
+			svc.media.MIMEType = tc.storedMIME
+			require.NoError(t, os.WriteFile(path, []byte(tc.data), 0600))
+			res, err := h.handleMessage(deviceCtx(), callReq(args))
+			require.NoError(t, err)
+			require.False(t, res.IsError, resultText(t, res))
+			require.Len(t, res.Content, 2)
+			require.NotEmpty(t, resultText(t, res))
+			require.NotNil(t, res.StructuredContent)
+
+			encoded := base64.StdEncoding.EncodeToString([]byte(tc.data))
+			wire, err := json.Marshal(res)
+			require.NoError(t, err)
+			require.Equal(t, 1, bytes.Count(wire, []byte(encoded)), "media bytes must appear exactly once")
+			var result struct{ Content []map[string]any }
+			require.NoError(t, json.Unmarshal(wire, &result))
+			block := result.Content[1]
+			require.Equal(t, tc.block, block["type"])
+			payloadKey := "data"
+			if tc.block == "resource" {
+				resource, ok := block["resource"].(map[string]any)
+				require.True(t, ok)
+				require.NotEmpty(t, resource["uri"])
+				block, payloadKey = resource, "blob"
+			}
+			require.Equal(t, tc.mime, block["mimeType"])
+			require.Equal(t, encoded, block[payloadKey])
+		})
+	}
+
+	t.Run("size limit uses the actual file", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(path, nil, 0600))
+		require.NoError(t, os.Truncate(path, (5<<20)+1))
+		svc.media.MediaType, svc.media.MIMEType, svc.media.FileSize = "document", "application/pdf", 1
+		res, err := h.handleMessage(deviceCtx(), callReq(args))
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		require.Len(t, res.Content, 1)
+		require.Regexp(t, "(?i)limit|maximum|too large|exceed", resultText(t, res))
+	})
+
+	t.Run("file outside the media directory", func(t *testing.T) {
+		svc.media = domainMessage.DownloadMediaResponse{
+			FilePath: filepath.Join(t.TempDir(), "outside.pdf"), MediaType: "document", MIMEType: "application/pdf",
+		}
+		require.NoError(t, os.WriteFile(svc.media.FilePath, []byte("%PDF-1.7"), 0600))
+		res, err := h.handleMessage(deviceCtx(), callReq(args))
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		require.Len(t, res.Content, 1)
+	})
+
+	t.Run("invalid requests never download", func(t *testing.T) {
+		svc.downloaded = nil
+		res, err := h.handleMessage(t.Context(), callReq(args))
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		require.Nil(t, svc.downloaded)
+
+		args["return"] = "unsupported"
+		res, err = h.handleMessage(deviceCtx(), callReq(args))
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		require.Nil(t, svc.downloaded)
 	})
 }

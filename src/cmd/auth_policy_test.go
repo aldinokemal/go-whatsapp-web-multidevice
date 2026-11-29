@@ -1,6 +1,10 @@
 package cmd
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+)
 
 func TestBasicAuthComplete(t *testing.T) {
 	for _, tt := range []struct {
@@ -15,7 +19,7 @@ func TestBasicAuthComplete(t *testing.T) {
 		{[]string{"admin"}, false},
 		{[]string{"admin:secret", "guest:"}, false},
 	} {
-		if got := basicAuthComplete(tt.credentials); got != tt.want {
+		if got := config.BasicAuthComplete(tt.credentials); got != tt.want {
 			t.Errorf("basicAuthComplete(%q) = %v, want %v", tt.credentials, got, tt.want)
 		}
 	}

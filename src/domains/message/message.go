@@ -59,5 +59,6 @@ type DownloadMediaResponse struct {
 	Filename  string `json:"filename"`
 	FilePath  string `json:"file_path"`
 	FileURL   string `json:"file_url,omitempty"`
+	MIMEType  string `json:"-"`
 	FileSize  int64  `json:"file_size"`
 }
