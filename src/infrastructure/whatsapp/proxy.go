@@ -28,22 +28,26 @@ func refuseConnections(*http.Request) (*url.URL, error) {
 // applyProxy routes the client through the device's own proxy when it has one,
 // and through WHATSAPP_PROXY otherwise. A device proxy that cannot be applied
 // blocks the client's connections rather than letting it connect another way.
+// Every route is a single whatsmeow setter, each installing a fresh clone of
+// http.DefaultTransport, so nothing of the previous route is left behind and
+// the client never passes through an intermediate one.
 func applyProxy(client *whatsmeow.Client, deviceID, deviceProxy string, logger waLog.Logger) {
-	// Start from whatsmeow's default route: NewClient clones http.DefaultTransport,
-	// which reads the proxy environment, so a cleared proxy leaves nothing behind.
-	client.SetProxy(http.ProxyFromEnvironment)
 	if deviceProxy == "" {
-		if proxyURL := config.WhatsappProxy; proxyURL != "" {
-			if err := client.SetProxyAddress(proxyURL); err != nil {
-				// url.Parse errors include the raw URL, so log only its scheme and host.
-				reason := err.Error()
-				if errors.As(err, new(*url.Error)) {
-					reason = utils.FormatProxyParseFailure(proxyURL)
-				}
-				logger.Errorf("failed to apply WHATSAPP_PROXY for device %s: %s", deviceID, reason)
-			} else {
-				logger.Infof("applied outbound proxy from WHATSAPP_PROXY for device %s", deviceID)
+		// whatsmeow's default route: NewClient clones http.DefaultTransport, which
+		// reads the proxy environment.
+		proxyURL := config.WhatsappProxy
+		if proxyURL == "" {
+			client.SetProxy(http.ProxyFromEnvironment)
+		} else if err := client.SetProxyAddress(proxyURL); err != nil {
+			client.SetProxy(http.ProxyFromEnvironment)
+			// url.Parse errors include the raw URL, so log only its scheme and host.
+			reason := err.Error()
+			if errors.As(err, new(*url.Error)) {
+				reason = utils.FormatProxyParseFailure(proxyURL)
 			}
+			logger.Errorf("failed to apply WHATSAPP_PROXY for device %s: %s", deviceID, reason)
+		} else {
+			logger.Infof("applied outbound proxy from WHATSAPP_PROXY for device %s", deviceID)
 		}
 		return
 	}

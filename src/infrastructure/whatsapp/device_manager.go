@@ -912,17 +912,18 @@ func (m *DeviceManager) SetDeviceProxy(deviceID, proxyURL string) error {
 	if client == nil {
 		return nil
 	}
-	loggedIn := client.Store.ID != nil
-	if loggedIn {
-		client.Disconnect()
-	}
+	// Route first, then drop the connection: any connect from here on, this one or a
+	// concurrent reconnect, dials through the new proxy, and the Disconnect ends one
+	// that was opened on the old route.
 	applyProxy(client, inst.ID(), proxyURL, waLog.Stdout(fmt.Sprintf("Client-%s", inst.ID()), config.WhatsappLogLevel, true))
-	if loggedIn {
-		if err := client.Connect(); err != nil {
-			logrus.Warnf("[DEVICE_MANAGER] device %s did not reconnect through its new proxy: %v", inst.ID(), err)
-		}
-		inst.UpdateStateFromClient()
+	if client.Store.ID == nil {
+		return nil
 	}
+	client.Disconnect()
+	if err := client.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+		logrus.Warnf("[DEVICE_MANAGER] device %s did not reconnect through its new proxy: %v", inst.ID(), err)
+	}
+	inst.UpdateStateFromClient()
 	return nil
 }
 
