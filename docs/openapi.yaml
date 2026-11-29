@@ -3431,7 +3431,7 @@ paths:
       tags:
         - label
       summary: Fetch every label from WhatsApp again
-      description: Runs a full sync of the app state collection that holds labels and label chats, replaces the stored copy for this device and returns it. Use it once after pairing, or when the stored labels drifted. No label webhooks are sent for the resync.
+      description: Downloads a fresh snapshot of the app state collection that holds labels and label chats, replaces the stored copy for this device and returns it. Use it once after pairing, or when the stored labels drifted. No label webhooks are sent for the resync.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       responses:
@@ -3473,6 +3473,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -3562,6 +3563,7 @@ paths:
           description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
           example: '6289685028129@s.whatsapp.net'
       requestBody:
+        required: true
         content:
           application/json:
             schema:

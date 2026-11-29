@@ -3591,11 +3591,12 @@ func (r *SQLiteRepository) getMigrations() []string {
 			PRIMARY KEY (device_id, label_id)
 		)`,
 
-		// Migration 58: Chats added to a label
+		// Migration 58: Chats added to a label (labeled = false keeps a removal)
 		`CREATE TABLE IF NOT EXISTS label_chats (
 			device_id VARCHAR(255) NOT NULL,
 			label_id VARCHAR(64) NOT NULL,
 			chat_jid VARCHAR(255) NOT NULL,
+			labeled BOOLEAN NOT NULL DEFAULT TRUE,
 			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (device_id, label_id, chat_jid)
 		)`,

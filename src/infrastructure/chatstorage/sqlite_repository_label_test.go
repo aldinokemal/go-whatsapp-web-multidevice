@@ -140,3 +140,75 @@ func TestDeletingLabelDropsItsChats(t *testing.T) {
 	require.Len(t, chats, 1, "a reused label ID must not inherit old chats")
 	assert.Equal(t, "2", chats[0].LabelID)
 }
+
+func TestLabelWritesKeepTheNewestState(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	device := "device-a@s.whatsapp.net"
+	older := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	newer := older.Add(time.Second)
+
+	// Echo B (newer) is applied before echo A (older).
+	require.NoError(t, repo.UpsertLabel(&domainChatStorage.Label{DeviceID: device, ID: "7", Name: "Renamed", Color: 5, Active: true, UpdatedAt: newer}))
+	require.NoError(t, repo.UpsertLabel(&domainChatStorage.Label{DeviceID: device, ID: "7", Name: "Old", Color: 1, Active: true, UpdatedAt: older}))
+	got, err := repo.GetLabel(device, "7")
+	require.NoError(t, err)
+	assert.Equal(t, "Renamed", got.Name)
+	assert.Equal(t, int32(5), got.Color)
+
+	// The same write again (the echo of an API edit) is applied.
+	require.NoError(t, repo.UpsertLabel(&domainChatStorage.Label{DeviceID: device, ID: "7", Name: "Echo", Color: 5, Active: true, UpdatedAt: newer}))
+	got, err = repo.GetLabel(device, "7")
+	require.NoError(t, err)
+	assert.Equal(t, "Echo", got.Name)
+
+	// A removal followed by a delayed older add keeps the chat out.
+	chat := "628111@s.whatsapp.net"
+	require.NoError(t, repo.SetLabelChat(device, "7", chat, false, newer))
+	require.NoError(t, repo.SetLabelChat(device, "7", chat, true, older))
+	chats, err := repo.GetLabelChats(device)
+	require.NoError(t, err)
+	assert.Empty(t, chats)
+
+	// A newer add after the removal brings it back.
+	require.NoError(t, repo.SetLabelChat(device, "7", chat, true, newer.Add(time.Second)))
+	chats, err = repo.GetLabelChats(device)
+	require.NoError(t, err)
+	require.Len(t, chats, 1)
+	assert.Equal(t, chat, chats[0].ChatJID)
+}
+
+func TestSetLabelChatDropsAddsOlderThanTheLabelDeletion(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	device := "device-a@s.whatsapp.net"
+	deletedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	require.NoError(t, repo.UpsertLabel(&domainChatStorage.Label{DeviceID: device, ID: "8", Name: "Gone", Deleted: true, UpdatedAt: deletedAt}))
+	require.NoError(t, repo.SetLabelChat(device, "8", "628111@s.whatsapp.net", true, deletedAt.Add(-time.Second)))
+	require.NoError(t, repo.SetLabelChat(device, "8", "628222@s.whatsapp.net", true, deletedAt))
+
+	chats, err := repo.GetLabelChats(device)
+	require.NoError(t, err)
+	assert.Empty(t, chats)
+}
+
+func TestReplaceLabelsSkipsChatsOfDeletedLabels(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	device := "device-a@s.whatsapp.net"
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	require.NoError(t, repo.ReplaceLabels(device,
+		[]*domainChatStorage.Label{
+			{ID: "1", Name: "Kept", Active: true, UpdatedAt: at},
+			{ID: "2", Name: "Gone", Deleted: true, UpdatedAt: at},
+		},
+		[]*domainChatStorage.LabelChat{
+			{LabelID: "1", ChatJID: "628111@s.whatsapp.net", UpdatedAt: at},
+			{LabelID: "2", ChatJID: "628222@s.whatsapp.net", UpdatedAt: at},
+		},
+	))
+
+	chats, err := repo.GetLabelChats(device)
+	require.NoError(t, err)
+	require.Len(t, chats, 1)
+	assert.Equal(t, "1", chats[0].LabelID)
+}

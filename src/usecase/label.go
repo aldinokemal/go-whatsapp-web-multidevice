@@ -52,17 +52,31 @@ func (service *serviceLabel) ResyncLabels(ctx context.Context) (response domainL
 }
 
 // storedLabels lists the labels of a device that are not deleted, each with
-// the chats it holds.
+// the chats it holds. Both reads are made under the device's label lock, so
+// they see the same state of a resync or edit. The caller must not hold it.
 func (service *serviceLabel) storedLabels(deviceID string) (response domainLabel.ListLabelsResponse, err error) {
-	labels, err := service.chatStorageRepo.GetLabels(deviceID)
+	unlock := whatsapp.LockLabels(deviceID)
+	labels, links, err := service.readLabels(deviceID)
+	unlock()
 	if err != nil {
 		return response, err
+	}
+	return labelsResponse(labels, links), nil
+}
+
+func (service *serviceLabel) readLabels(deviceID string) ([]*domainChatStorage.Label, []*domainChatStorage.LabelChat, error) {
+	labels, err := service.chatStorageRepo.GetLabels(deviceID)
+	if err != nil {
+		return nil, nil, err
 	}
 	links, err := service.chatStorageRepo.GetLabelChats(deviceID)
 	if err != nil {
-		return response, err
+		return nil, nil, err
 	}
+	return labels, links, nil
+}
 
+func labelsResponse(labels []*domainChatStorage.Label, links []*domainChatStorage.LabelChat) (response domainLabel.ListLabelsResponse) {
 	chatsByLabel := map[string][]string{}
 	for _, link := range links {
 		if link != nil {
@@ -90,7 +104,7 @@ func (service *serviceLabel) storedLabels(deviceID string) (response domainLabel
 			UpdatedAt:  formatTimestamp(label.UpdatedAt),
 		})
 	}
-	return response, nil
+	return response
 }
 
 func (service *serviceLabel) EditLabel(ctx context.Context, request domainLabel.EditLabelRequest) (response domainLabel.EditLabelResponse, err error) {
@@ -117,6 +131,7 @@ func (service *serviceLabel) EditLabel(ctx context.Context, request domainLabel.
 	}
 
 	patchInfo, label := buildLabelEditPatch(request, stored)
+	patchInfo.Timestamp = time.Now()
 	if err = client.SendAppState(ctx, patchInfo); err != nil {
 		logrus.WithError(err).WithField("label_id", request.LabelID).Error("Failed to send label edit app state")
 		return response, err
@@ -126,7 +141,7 @@ func (service *serviceLabel) EditLabel(ctx context.Context, request domainLabel.
 	// after this call already shows the change.
 	if deviceID != "" {
 		label.DeviceID = deviceID
-		label.UpdatedAt = time.Now().UTC()
+		label.UpdatedAt = appStateWriteTime(patchInfo)
 		if storeErr := service.chatStorageRepo.UpsertLabel(label); storeErr != nil {
 			logrus.WithError(storeErr).WithField("label_id", label.ID).Warn("Failed to store edited label")
 		}
@@ -148,6 +163,13 @@ func (service *serviceLabel) EditLabel(ctx context.Context, request domainLabel.
 		response.Message = "Label updated successfully"
 	}
 	return response, nil
+}
+
+// appStateWriteTime is the time a sent patch is stored under: the mutation
+// time WhatsApp echoes back, at its millisecond precision, so the echo of the
+// patch is not taken for an older write.
+func appStateWriteTime(patch appstate.PatchInfo) time.Time {
+	return time.UnixMilli(patch.Timestamp.UnixMilli()).UTC()
 }
 
 // buildLabelEditPatch builds the label_edit patch on top of whatsmeow's
@@ -209,7 +231,9 @@ func (service *serviceLabel) LabelChat(ctx context.Context, request domainLabel.
 	if deviceID != "" {
 		defer whatsapp.LockLabels(deviceID)()
 	}
-	if err = client.SendAppState(ctx, appstate.BuildLabelChat(targetJID, request.LabelID, labeled)); err != nil {
+	patchInfo := appstate.BuildLabelChat(targetJID, request.LabelID, labeled)
+	patchInfo.Timestamp = time.Now()
+	if err = client.SendAppState(ctx, patchInfo); err != nil {
 		logrus.WithError(err).WithFields(logrus.Fields{
 			"chat_jid": request.ChatJID,
 			"label_id": request.LabelID,
@@ -220,7 +244,7 @@ func (service *serviceLabel) LabelChat(ctx context.Context, request domainLabel.
 	if deviceID != "" {
 		sent := targetJID.ToNonAD().String()
 		chatJID := whatsapp.NormalizeJIDFromLID(ctx, targetJID, client).ToNonAD().String()
-		if storeErr := whatsapp.StoreLabelChat(service.chatStorageRepo, deviceID, request.LabelID, chatJID, sent, labeled, time.Now()); storeErr != nil {
+		if storeErr := whatsapp.StoreLabelChat(service.chatStorageRepo, deviceID, request.LabelID, chatJID, sent, labeled, appStateWriteTime(patchInfo)); storeErr != nil {
 			logrus.WithError(storeErr).WithField("label_id", request.LabelID).Warn("Failed to store label chat")
 		}
 	}

@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,7 +11,9 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waServerSync"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -168,18 +171,17 @@ func labelStateFromEvents(ctx context.Context, client *whatsmeow.Client, deviceI
 	return outLabels, outLinks
 }
 
-// ResyncLabels runs a full sync of the "regular" app state collection, where
+// ResyncLabels reads a snapshot of the "regular" app state collection, where
 // labels and their chats live, and replaces the stored copy of the device with
 // what it holds. Labels created before this device was paired only arrive this
 // way. The device's label lock is held from the fetch to the replacement, so
 // an app state event or API edit that lands meanwhile is applied after it.
 //
-// whatsmeow returns the mutations of a full sync only while
-// EmitAppStateEventsOnFullSync is set and has no per-call option, so the flag
-// is set on this device's client for the length of the call. The events are
-// read here, not dispatched, so a resync does not send label webhooks.
+// The snapshot is decoded apart from the client's own app state (see
+// fetchAppStateSnapshot), so the client's settings and sync state are left
+// alone and a resync does not send label webhooks.
 func ResyncLabels(ctx context.Context, client *whatsmeow.Client, deviceID string, repo domainChatStorage.IChatStorageRepository) error {
-	if client == nil {
+	if client == nil || client.Store == nil {
 		return fmt.Errorf("whatsapp client is not initialized")
 	}
 	if repo == nil || deviceID == "" {
@@ -187,10 +189,7 @@ func ResyncLabels(ctx context.Context, client *whatsmeow.Client, deviceID string
 	}
 	defer LockLabels(deviceID)()
 
-	previous := client.EmitAppStateEventsOnFullSync
-	client.EmitAppStateEventsOnFullSync = true
-	evts, err := client.DangerousInternals().FetchAppState(ctx, appstate.WAPatchRegular, true, false)
-	client.EmitAppStateEventsOnFullSync = previous
+	evts, err := fetchAppStateSnapshot(ctx, client, appstate.WAPatchRegular)
 	if err != nil {
 		return fmt.Errorf("failed to sync labels: %w", err)
 	}
@@ -199,6 +198,108 @@ func ResyncLabels(ctx context.Context, client *whatsmeow.Client, deviceID string
 	if err := repo.ReplaceLabels(deviceID, labels, chats); err != nil {
 		return fmt.Errorf("failed to store labels: %w", err)
 	}
-	logrus.Debugf("[LABEL] Full sync for %s stored %d labels and %d label chats", deviceID, len(labels), len(chats))
+	logrus.Debugf("[LABEL] Snapshot for %s stored %d labels and %d label chats", deviceID, len(labels), len(chats))
 	return nil
+}
+
+// fetchAppStateSnapshot downloads the current snapshot of an app state
+// collection, with the patches that follow it, and returns its values as
+// AppState events without dispatching them. whatsmeow only returns the values
+// of a full sync while the client-wide EmitAppStateEventsOnFullSync flag is
+// set, and a full sync also resets the client's stored version of the
+// collection. Here the patches are decoded by a separate processor whose
+// version and MACs live in memory, so the client's flag, its stored app state
+// and its own syncs are not touched. Only the app state keys are read from the
+// device store.
+func fetchAppStateSnapshot(ctx context.Context, client *whatsmeow.Client, name appstate.WAPatchName) ([]any, error) {
+	device := *client.Store
+	device.AppState = newMemoryAppStateStore()
+	proc := appstate.NewProcessor(&device, client.Log.Sub("LabelSync"))
+	internals := client.DangerousInternals()
+
+	var evts []any
+	var state appstate.HashState
+	wantSnapshot := true
+	for {
+		patches, err := internals.FetchAppStatePatches(ctx, name, state.Version, wantSnapshot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch app state %s: %w", name, err)
+		}
+		wantSnapshot = false
+		mutations, newState, err := proc.DecodePatches(ctx, patches, state, true)
+		if err != nil {
+			if errors.Is(err, appstate.ErrKeyNotFound) {
+				go internals.RequestMissingAppStateKeys(context.WithoutCancel(ctx), patches)
+			}
+			return nil, fmt.Errorf("failed to decode app state %s: %w", name, err)
+		}
+		state = newState
+		for _, mutation := range mutations {
+			if mutation.Operation == waServerSync.SyncdMutation_SET {
+				evts = append(evts, &events.AppState{Index: mutation.Index, SyncActionValue: mutation.Action})
+			}
+		}
+		if !patches.HasMorePatches {
+			return evts, nil
+		}
+	}
+}
+
+// memoryAppStateStore keeps the version, hash and mutation MACs of one
+// decoding run in memory. It backs fetchAppStateSnapshot, so decoding a
+// snapshot does not overwrite the client's stored app state.
+type memoryAppStateStore struct {
+	mu      sync.Mutex
+	version map[string]uint64
+	hash    map[string][128]byte
+	macs    map[string][]byte
+}
+
+func newMemoryAppStateStore() *memoryAppStateStore {
+	return &memoryAppStateStore{version: map[string]uint64{}, hash: map[string][128]byte{}, macs: map[string][]byte{}}
+}
+
+func (s *memoryAppStateStore) PutAppStateVersion(_ context.Context, name string, version uint64, hash [128]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.version[name], s.hash[name] = version, hash
+	return nil
+}
+
+func (s *memoryAppStateStore) GetAppStateVersion(_ context.Context, name string) (uint64, [128]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.version[name], s.hash[name], nil
+}
+
+func (s *memoryAppStateStore) DeleteAppStateVersion(_ context.Context, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.version, name)
+	delete(s.hash, name)
+	return nil
+}
+
+func (s *memoryAppStateStore) PutAppStateMutationMACs(_ context.Context, name string, _ uint64, mutations []store.AppStateMutationMAC) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, mutation := range mutations {
+		s.macs[name+"\x00"+string(mutation.IndexMAC)] = mutation.ValueMAC
+	}
+	return nil
+}
+
+func (s *memoryAppStateStore) DeleteAppStateMutationMACs(_ context.Context, name string, indexMACs [][]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, indexMAC := range indexMACs {
+		delete(s.macs, name+"\x00"+string(indexMAC))
+	}
+	return nil
+}
+
+func (s *memoryAppStateStore) GetAppStateMutationMAC(_ context.Context, name string, indexMAC []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.macs[name+"\x00"+string(indexMAC)], nil
 }

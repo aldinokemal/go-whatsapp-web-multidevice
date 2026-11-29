@@ -134,3 +134,11 @@ func TestBuildLabelEditPatch(t *testing.T) {
 		assert.True(t, label.Deleted)
 	})
 }
+
+func TestAppStateWriteTime(t *testing.T) {
+	sent := time.Date(2026, 1, 2, 3, 4, 5, 678901234, time.FixedZone("x", 3600))
+	got := appStateWriteTime(appstate.PatchInfo{Timestamp: sent})
+	// The echo carries the mutation time in milliseconds.
+	assert.True(t, got.Equal(time.UnixMilli(sent.UnixMilli())))
+	assert.Equal(t, time.UTC, got.Location())
+}

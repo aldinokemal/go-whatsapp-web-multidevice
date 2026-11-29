@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
@@ -197,4 +198,39 @@ func TestLockLabelsIsPerDevice(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the waiting writer never got the lock")
 	}
+}
+
+func TestMemoryAppStateStore(t *testing.T) {
+	ctx := context.Background()
+	s := newMemoryAppStateStore()
+	var _ store.AppStateStore = s
+
+	version, _, err := s.GetAppStateVersion(ctx, "regular")
+	require.NoError(t, err)
+	assert.Zero(t, version)
+
+	hash := [128]byte{1, 2, 3}
+	require.NoError(t, s.PutAppStateVersion(ctx, "regular", 4, hash))
+	version, gotHash, err := s.GetAppStateVersion(ctx, "regular")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(4), version)
+	assert.Equal(t, hash, gotHash)
+
+	require.NoError(t, s.PutAppStateMutationMACs(ctx, "regular", 4, []store.AppStateMutationMAC{{IndexMAC: []byte("i1"), ValueMAC: []byte("v1")}}))
+	mac, err := s.GetAppStateMutationMAC(ctx, "regular", []byte("i1"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("v1"), mac)
+	mac, err = s.GetAppStateMutationMAC(ctx, "regular_low", []byte("i1"))
+	require.NoError(t, err)
+	assert.Nil(t, mac, "MACs are kept per collection")
+
+	require.NoError(t, s.DeleteAppStateMutationMACs(ctx, "regular", [][]byte{[]byte("i1")}))
+	mac, err = s.GetAppStateMutationMAC(ctx, "regular", []byte("i1"))
+	require.NoError(t, err)
+	assert.Nil(t, mac)
+
+	require.NoError(t, s.DeleteAppStateVersion(ctx, "regular"))
+	version, _, err = s.GetAppStateVersion(ctx, "regular")
+	require.NoError(t, err)
+	assert.Zero(t, version)
 }

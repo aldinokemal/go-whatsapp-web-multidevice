@@ -12,6 +12,32 @@ import (
 // sqlExecer is the part of *sql.DB and *sql.Tx the label writes need.
 type sqlExecer interface {
 	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// labelWriteTime is the time a label write is ordered by: the app state
+// mutation time, or now when it has none.
+func labelWriteTime(at time.Time) time.Time {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	return at.UTC()
+}
+
+// storedAfter reports whether the row a query selects was written after at.
+// Label writes reach storage out of order (whatsmeow dispatches the echo of
+// each sent patch in its own goroutine), so a write older than the stored row
+// is dropped instead of overwriting a newer one.
+func storedAfter(db sqlExecer, at time.Time, query string, args ...any) (bool, error) {
+	var stored time.Time
+	err := db.QueryRow(query, args...).Scan(&stored)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return stored.After(at), nil
 }
 
 func validLabel(label *domainChatStorage.Label) error {
@@ -25,10 +51,7 @@ func validLabel(label *domainChatStorage.Label) error {
 }
 
 func upsertLabel(db sqlExecer, label *domainChatStorage.Label) error {
-	updatedAt := label.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = time.Now()
-	}
+	updatedAt := labelWriteTime(label.UpdatedAt)
 	_, err := db.Exec(`
 		INSERT INTO labels (device_id, label_id, name, color, type, order_index, is_active, deleted, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -44,26 +67,36 @@ func upsertLabel(db sqlExecer, label *domainChatStorage.Label) error {
 	return err
 }
 
-// UpsertLabel stores the current state of a label. Deleting a label also
-// drops its chats, so an ID reused later starts empty.
+// UpsertLabel stores the current state of a label, unless the stored row is
+// newer. Deleting a label also drops its chats, so an ID reused later starts
+// empty.
 func (r *SQLiteRepository) UpsertLabel(label *domainChatStorage.Label) error {
 	if err := validLabel(label); err != nil {
 		return err
 	}
-	if !label.Deleted {
-		return upsertLabel(r.db, label)
-	}
+	row := *label
+	row.UpdatedAt = labelWriteTime(label.UpdatedAt)
 
 	tx, err := r.db.Begin()
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
-	if err := upsertLabel(tx, label); err != nil {
+	stale, err := storedAfter(tx, row.UpdatedAt,
+		`SELECT updated_at FROM labels WHERE device_id = ? AND label_id = ?`, row.DeviceID, row.ID)
+	if err != nil {
+		return fmt.Errorf("failed to read label %s: %w", row.ID, err)
+	}
+	if stale {
+		return nil
+	}
+	if err := upsertLabel(tx, &row); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM label_chats WHERE device_id = ? AND label_id = ?`, label.DeviceID, label.ID); err != nil {
-		return fmt.Errorf("failed to delete chats of label %s: %w", label.ID, err)
+	if row.Deleted {
+		if _, err := tx.Exec(`DELETE FROM label_chats WHERE device_id = ? AND label_id = ?`, row.DeviceID, row.ID); err != nil {
+			return fmt.Errorf("failed to delete chats of label %s: %w", row.ID, err)
+		}
 	}
 	return tx.Commit()
 }
@@ -114,28 +147,52 @@ func (r *SQLiteRepository) GetLabels(deviceID string) ([]*domainChatStorage.Labe
 	return labels, rows.Err()
 }
 
+// setLabelChat stores a chat added to or removed from a label. A removal is
+// kept as a row with labeled = false, so an older add that arrives later can
+// be told apart from a new one and dropped. An add older than the deletion of
+// its label is dropped as well.
 func setLabelChat(db sqlExecer, deviceID, labelID, chatJID string, labeled bool, at time.Time) error {
-	if !labeled {
-		_, err := db.Exec(`DELETE FROM label_chats WHERE device_id = ? AND label_id = ? AND chat_jid = ?`, deviceID, labelID, chatJID)
+	at = labelWriteTime(at)
+	stale, err := storedAfter(db, at,
+		`SELECT updated_at FROM label_chats WHERE device_id = ? AND label_id = ? AND chat_jid = ?`, deviceID, labelID, chatJID)
+	if err != nil {
 		return err
 	}
-	if at.IsZero() {
-		at = time.Now()
+	if !stale && labeled {
+		stale, err = storedAfter(db, at.Add(-time.Nanosecond),
+			`SELECT updated_at FROM labels WHERE device_id = ? AND label_id = ? AND deleted`, deviceID, labelID)
+		if err != nil {
+			return err
+		}
 	}
-	_, err := db.Exec(`
-		INSERT INTO label_chats (device_id, label_id, chat_jid, updated_at)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(device_id, label_id, chat_jid) DO UPDATE SET updated_at = excluded.updated_at
-	`, deviceID, labelID, chatJID, at.UTC())
+	if stale {
+		return nil
+	}
+	_, err = db.Exec(`
+		INSERT INTO label_chats (device_id, label_id, chat_jid, labeled, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(device_id, label_id, chat_jid) DO UPDATE SET
+			labeled = excluded.labeled,
+			updated_at = excluded.updated_at
+	`, deviceID, labelID, chatJID, labeled, at)
 	return err
 }
 
-// SetLabelChat adds a chat to a label, or removes it when labeled is false.
+// SetLabelChat adds a chat to a label, or removes it when labeled is false,
+// unless the stored link or the label's deletion is newer.
 func (r *SQLiteRepository) SetLabelChat(deviceID, labelID, chatJID string, labeled bool, at time.Time) error {
 	if strings.TrimSpace(deviceID) == "" || strings.TrimSpace(labelID) == "" || strings.TrimSpace(chatJID) == "" {
 		return fmt.Errorf("label chat requires device_id, label_id, and chat_jid")
 	}
-	return setLabelChat(r.db, deviceID, labelID, chatJID, labeled, at)
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+	if err := setLabelChat(tx, deviceID, labelID, chatJID, labeled, at); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // GetLabelChats returns every chat linked to a label of a device.
@@ -145,7 +202,7 @@ func (r *SQLiteRepository) GetLabelChats(deviceID string) ([]*domainChatStorage.
 	}
 	rows, err := r.db.Query(`
 		SELECT device_id, label_id, chat_jid, updated_at FROM label_chats
-		WHERE device_id = ? ORDER BY label_id, chat_jid
+		WHERE device_id = ? AND labeled ORDER BY label_id, chat_jid
 	`, deviceID)
 	if err != nil {
 		return nil, err
@@ -181,6 +238,8 @@ func (r *SQLiteRepository) ReplaceLabels(deviceID string, labels []*domainChatSt
 	if _, err := tx.Exec(`DELETE FROM labels WHERE device_id = ?`, deviceID); err != nil {
 		return fmt.Errorf("failed to clear labels: %w", err)
 	}
+	// A deleted label keeps no chats, as in UpsertLabel.
+	deleted := map[string]bool{}
 	for _, label := range labels {
 		if label == nil {
 			continue
@@ -193,9 +252,10 @@ func (r *SQLiteRepository) ReplaceLabels(deviceID string, labels []*domainChatSt
 		if err := upsertLabel(tx, &row); err != nil {
 			return fmt.Errorf("failed to store label %s: %w", row.ID, err)
 		}
+		deleted[row.ID] = row.Deleted
 	}
 	for _, chat := range chats {
-		if chat == nil || chat.LabelID == "" || chat.ChatJID == "" {
+		if chat == nil || chat.LabelID == "" || chat.ChatJID == "" || deleted[chat.LabelID] {
 			continue
 		}
 		if err := setLabelChat(tx, deviceID, chat.LabelID, chat.ChatJID, true, chat.UpdatedAt); err != nil {
