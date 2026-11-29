@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -231,6 +232,14 @@ func routingPathKey(p string) string {
 	return key
 }
 
+type mcpSubjectKey struct{}
+
+// MCPSubject returns the account verified by the OAuth-enabled MCP middleware.
+func MCPSubject(ctx context.Context) string {
+	subject, _ := ctx.Value(mcpSubjectKey{}).(string)
+	return subject
+}
+
 func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		scheme, credentials := splitAuthorization(c.Get(fiber.HeaderAuthorization))
@@ -243,6 +252,7 @@ func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 			if err != nil {
 				return s.mcpUnauthorized(c, basic != nil, true)
 			}
+			c.Locals(mcpSubjectKey{}, principal.Subject)
 			c.Locals("oauth_subject", principal.Subject)
 			c.Locals("oauth_client_id", principal.ClientID)
 			return c.Next()
@@ -254,6 +264,7 @@ func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 			if !ok || !basic(username, password) {
 				return s.mcpUnauthorized(c, true, false)
 			}
+			c.Locals(mcpSubjectKey{}, username)
 			return c.Next()
 		default:
 			return s.mcpUnauthorized(c, basic != nil, false)
