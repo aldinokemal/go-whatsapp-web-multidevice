@@ -496,3 +496,13 @@ func (r *deviceChatStorage) SetDeviceWebhookConfig(deviceID string, config *doma
 func (r *deviceChatStorage) GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*domainChatStorage.DeviceWebhookConfig, error) {
 	return r.base.GetDeviceWebhookConfig(ctx, deviceID)
 }
+
+// SetDeviceProxyURL sets or clears the outbound proxy of a device.
+func (r *deviceChatStorage) SetDeviceProxyURL(deviceID string, proxyURL *string) error {
+	return r.base.SetDeviceProxyURL(deviceID, proxyURL)
+}
+
+// GetDeviceProxyURL retrieves the outbound proxy of a device; nil when it has none.
+func (r *deviceChatStorage) GetDeviceProxyURL(deviceID string) (*string, error) {
+	return r.base.GetDeviceProxyURL(deviceID)
+}

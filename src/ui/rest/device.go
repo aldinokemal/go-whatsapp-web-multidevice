@@ -30,6 +30,8 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 	app.Get("/devices/:device_id/status", rest.Status)
 	app.Patch("/devices/:device_id/webhook", rest.UpdateDeviceWebhook)
 	app.Get("/devices/:device_id/webhook", rest.GetDeviceWebhook)
+	app.Patch("/devices/:device_id/proxy", rest.UpdateDeviceProxy)
+	app.Get("/devices/:device_id/proxy", rest.GetDeviceProxy)
 
 	return rest
 }
@@ -249,6 +251,66 @@ func (handler *Device) UpdateDeviceWebhook(c fiber.Ctx) error {
 			"webhook_secret":               req.WebhookSecret,
 			"webhook_events":               req.WebhookEvents,
 			"webhook_insecure_skip_verify": req.WebhookInsecureSkipVerify,
+		},
+	})
+}
+
+// UpdateDeviceProxy handles PATCH /devices/:device_id/proxy.
+func (handler *Device) UpdateDeviceProxy(c fiber.Ctx) error {
+	deviceID := pathDeviceID(c)
+	var req struct {
+		ProxyURL *string `json:"proxy_url"`
+	}
+
+	if err := c.Bind().Body(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
+			Status:  400,
+			Code:    "BAD_REQUEST",
+			Message: "Invalid request body",
+			Results: nil,
+		})
+	}
+
+	if req.ProxyURL == nil {
+		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
+			Status:  400,
+			Code:    "BAD_REQUEST",
+			Message: "proxy_url is required",
+			Results: nil,
+		})
+	}
+
+	err := handler.Service.SetDeviceProxy(c.Context(), deviceID, *req.ProxyURL)
+	utils.PanicIfNeeded(err)
+
+	// Answer with the stored proxy as GET shows it, so credentials are never echoed.
+	proxyURL, err := handler.Service.GetDeviceProxy(c.Context(), deviceID)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Device proxy updated",
+		Results: map[string]any{
+			"device_id": deviceID,
+			"proxy_url": proxyURL,
+		},
+	})
+}
+
+// GetDeviceProxy handles GET /devices/:device_id/proxy.
+func (handler *Device) GetDeviceProxy(c fiber.Ctx) error {
+	deviceID := pathDeviceID(c)
+	proxyURL, err := handler.Service.GetDeviceProxy(c.Context(), deviceID)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Device proxy retrieved",
+		Results: map[string]any{
+			"device_id": deviceID,
+			"proxy_url": proxyURL,
 		},
 	})
 }

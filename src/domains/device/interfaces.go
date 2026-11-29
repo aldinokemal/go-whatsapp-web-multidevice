@@ -28,4 +28,8 @@ type IDeviceUsecase interface {
 	SetDeviceWebhookConfig(ctx context.Context, deviceID string, config *chatstorage.DeviceWebhookConfig) error
 	// GetDeviceWebhookConfig retrieves the complete webhook configuration for a specific device.
 	GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*chatstorage.DeviceWebhookConfig, error)
+	// SetDeviceProxy sets the outbound proxy for a specific device; an empty URL clears it.
+	SetDeviceProxy(ctx context.Context, deviceID string, proxyURL string) error
+	// GetDeviceProxy retrieves the device's own proxy with its credentials masked.
+	GetDeviceProxy(ctx context.Context, deviceID string) (string, error)
 }

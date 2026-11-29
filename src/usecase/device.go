@@ -311,6 +311,28 @@ func (s *serviceDevice) SetDeviceWebhookConfig(ctx context.Context, deviceID str
 	return nil
 }
 
+// SetDeviceProxy sets or clears the outbound proxy of a specific device.
+func (s *serviceDevice) SetDeviceProxy(ctx context.Context, deviceID string, proxyURL string) error {
+	if err := validations.ValidateDeviceID(ctx, deviceID); err != nil {
+		return err
+	}
+	if err := validations.ValidateDeviceProxy(ctx, proxyURL); err != nil {
+		return err
+	}
+	if s.manager == nil {
+		return fmt.Errorf("device manager not initialized")
+	}
+	return s.manager.SetDeviceProxy(deviceID, proxyURL)
+}
+
+// GetDeviceProxy retrieves the outbound proxy of a specific device, credentials masked.
+func (s *serviceDevice) GetDeviceProxy(ctx context.Context, deviceID string) (string, error) {
+	if s.manager == nil {
+		return "", fmt.Errorf("device manager not initialized")
+	}
+	return s.manager.DeviceProxy(deviceID)
+}
+
 // GetDeviceWebhookConfig retrieves the complete webhook configuration for a specific device.
 func (s *serviceDevice) GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*chatstorage.DeviceWebhookConfig, error) {
 	if s.manager == nil {

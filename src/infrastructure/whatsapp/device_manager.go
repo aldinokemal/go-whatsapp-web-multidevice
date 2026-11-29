@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -14,7 +13,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	fiberUtils "github.com/gofiber/utils/v2"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
@@ -833,20 +832,14 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		return nil, fmt.Errorf("failed to configure keys store: %w", err)
 	}
 
+	deviceProxy, err := deviceProxyURL(m.storage, inst.ID())
+	if err != nil {
+		return nil, fmt.Errorf("failed to load device proxy: %w", err)
+	}
+
 	baseLogger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
 	client := whatsmeow.NewClient(storeDevice, newFilteredLogger(baseLogger))
-	if proxyURL := config.WhatsappProxy; proxyURL != "" {
-		if err := client.SetProxyAddress(proxyURL); err != nil {
-			// url.Parse errors include the raw URL, so log only its scheme and host.
-			reason := err.Error()
-			if errors.As(err, new(*url.Error)) {
-				reason = utils.FormatProxyParseFailure(proxyURL)
-			}
-			baseLogger.Errorf("failed to apply WHATSAPP_PROXY for device %s: %s", deviceID, reason)
-		} else {
-			baseLogger.Infof("applied outbound proxy from WHATSAPP_PROXY for device %s", deviceID)
-		}
-	}
+	applyProxy(client, deviceID, deviceProxy, baseLogger)
 	client.EnableAutoReconnect = true
 	client.AutoTrustIdentity = true
 
@@ -862,6 +855,56 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	m.mu.Unlock()
 
 	return inst, nil
+}
+
+// SetDeviceProxy stores the outbound proxy of a device; an empty proxyURL clears
+// it so the device falls back to WHATSAPP_PROXY. A logged-in client reconnects
+// at once so its traffic moves to the new route. The usecase validates proxyURL.
+func (m *DeviceManager) SetDeviceProxy(deviceID, proxyURL string) error {
+	var stored *string
+	if proxyURL != "" {
+		stored = &proxyURL
+	}
+
+	inst, ok := m.GetDevice(deviceID)
+	if !ok {
+		return pkgError.ErrDeviceNotFound
+	}
+	if err := m.storage.SetDeviceProxyURL(inst.ID(), stored); err != nil {
+		return fmt.Errorf("failed to set device proxy: %w", err)
+	}
+
+	client := inst.GetClient()
+	if client == nil {
+		return nil
+	}
+	loggedIn := client.Store.ID != nil
+	if loggedIn {
+		client.Disconnect()
+	}
+	client.SetProxy(nil)
+	applyProxy(client, inst.ID(), proxyURL, waLog.Stdout(fmt.Sprintf("Client-%s", inst.ID()), config.WhatsappLogLevel, true))
+	if loggedIn {
+		if err := client.Connect(); err != nil {
+			logrus.Warnf("[DEVICE_MANAGER] device %s did not reconnect through its new proxy: %v", inst.ID(), err)
+		}
+		inst.UpdateStateFromClient()
+	}
+	return nil
+}
+
+// DeviceProxy returns the device's own proxy with its credentials masked, or ""
+// when the device uses WHATSAPP_PROXY.
+func (m *DeviceManager) DeviceProxy(deviceID string) (string, error) {
+	inst, ok := m.GetDevice(deviceID)
+	if !ok {
+		return "", pkgError.ErrDeviceNotFound
+	}
+	proxyURL, err := deviceProxyURL(m.storage, inst.ID())
+	if err != nil || proxyURL == "" {
+		return "", err
+	}
+	return redactProxyURL(proxyURL), nil
 }
 
 func (m *DeviceManager) ensureInstance(deviceID string) *DeviceInstance {

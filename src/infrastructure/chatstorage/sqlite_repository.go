@@ -2288,6 +2288,52 @@ func (r *SQLiteRepository) GetDeviceWebhookConfig(ctx context.Context, deviceID 
 	return &config, nil
 }
 
+// SetDeviceProxyURL updates or clears the outbound proxy of a device.
+// Use nil for proxyURL to clear it (the device falls back to WHATSAPP_PROXY).
+// Returns sql.ErrNoRows if the device does not exist.
+func (r *SQLiteRepository) SetDeviceProxyURL(deviceID string, proxyURL *string) error {
+	if strings.TrimSpace(deviceID) == "" {
+		return fmt.Errorf("device id is required")
+	}
+	result, err := r.db.Exec(`
+		UPDATE devices SET proxy_url = ?, updated_at = ?
+		WHERE device_id = ?
+	`, proxyURL, time.Now(), deviceID)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// GetDeviceProxyURL retrieves the outbound proxy configured for a device.
+// Returns (nil, nil) when the device has none or is not registered.
+func (r *SQLiteRepository) GetDeviceProxyURL(deviceID string) (*string, error) {
+	if strings.TrimSpace(deviceID) == "" {
+		return nil, fmt.Errorf("device id is required")
+	}
+	var proxyURL string
+	err := r.db.QueryRow(`
+		SELECT COALESCE(proxy_url, '') FROM devices WHERE device_id = ? LIMIT 1
+	`, deviceID).Scan(&proxyURL)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL == "" {
+		return nil, nil
+	}
+	return &proxyURL, nil
+}
+
 // GetChatNameWithPushName determines the appropriate name for a chat with pushname support
 func (r *SQLiteRepository) GetChatNameWithPushName(jid types.JID, chatJID string, senderUser string, pushName string) string {
 	// A participant's push name must never be used as the group's subject.
@@ -3558,5 +3604,8 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 56: Normalize writes from older instances sharing this database.
 		legacyMessageTimestampTriggers,
+
+		// Migration 57: Store per-device outbound proxy overrides
+		`ALTER TABLE devices ADD COLUMN proxy_url TEXT DEFAULT NULL`,
 	}
 }

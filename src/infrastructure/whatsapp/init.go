@@ -102,7 +102,13 @@ func InitWaCLI(ctx context.Context, storeContainer, keysStoreContainer *sqlstore
 	// Create and configure the client with filtered logging to avoid noisy reconnection EOF errors
 	baseLogger := waLog.Stdout("Client", config.WhatsappLogLevel, true)
 	client := whatsmeow.NewClient(device, newFilteredLogger(baseLogger))
-	if proxyURL := config.WhatsappProxy; proxyURL != "" {
+	// This client can end up serving a registry slot, so it must take that slot's proxy.
+	if deviceProxy, err := startupDeviceProxy(chatStorageRepo, device); err != nil {
+		baseLogger.Errorf("failed to load the proxy of device %s, blocking its connections: %v", instanceID, err)
+		client.SetProxy(refuseConnections)
+	} else if deviceProxy != "" {
+		applyProxy(client, instanceID, deviceProxy, baseLogger)
+	} else if proxyURL := config.WhatsappProxy; proxyURL != "" {
 		if err := client.SetProxyAddress(proxyURL); err != nil {
 			// url.Parse errors include the raw URL, so log only its scheme and host.
 			reason := err.Error()
