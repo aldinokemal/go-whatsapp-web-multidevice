@@ -590,8 +590,11 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 	if m.storage != nil {
 		records, err := m.storage.ListDeviceRecords()
 		if err != nil {
-			logrus.WithError(err).Warn("[DEVICE_MANAGER] failed to load device registry, blocking the startup client")
+			logrus.WithError(err).Warn("[DEVICE_MANAGER] failed to load device registry, blocking restored sessions until it can be read")
 			m.blockStartupClients()
+			interval := registryRetryInterval
+			// Started once the store sessions below are registered, so that they are moved too.
+			defer func() { go m.awaitRegistry(interval) }()
 		} else {
 			logrus.Infof("[DEVICE_MANAGER] discovered %d device records in registry", len(records))
 			m.loadFromRegistry(records)
@@ -714,6 +717,10 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		}
 		if !strings.Contains(rec.DeviceID, "@") && rec.JID != "" {
 			manualDeviceJIDs[rec.JID] = true
+			// Auto-created rows can be keyed by the AD JID, not only the bare number.
+			if rec.ADJID != "" {
+				manualDeviceJIDs[rec.ADJID] = true
+			}
 		}
 	}
 
@@ -784,8 +791,8 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 	}
 }
 
-// applySlotProxy gives the startup client, created before its slot was known, the
-// slot's own proxy. A slot without one keeps the route InitWaCLI gave the client.
+// applySlotProxy gives a client created before its slot was known the slot's route:
+// its own proxy, or WHATSAPP_PROXY when it has none.
 func (m *DeviceManager) applySlotProxy(client *whatsmeow.Client, deviceID string) {
 	logger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
 	proxyURL, err := deviceProxyURL(m.storage, deviceID)
@@ -794,8 +801,42 @@ func (m *DeviceManager) applySlotProxy(client *whatsmeow.Client, deviceID string
 		logger.Errorf("failed to load the proxy of device %s, blocking its connections: %v", deviceID, err)
 		return
 	}
-	if proxyURL != "" {
-		applyProxy(client, deviceID, proxyURL, logger)
+	applyProxy(client, deviceID, proxyURL, logger)
+}
+
+// awaitRegistry reads the registry again every interval until it can. Each restored
+// session is then moved into its slot, routed through that slot's proxy and, when
+// logged in, reconnected; until then their connections stay refused.
+func (m *DeviceManager) awaitRegistry(interval time.Duration) {
+	for {
+		time.Sleep(interval)
+		records, err := m.storage.ListDeviceRecords()
+		if err != nil {
+			logrus.WithError(err).Warn("[DEVICE_MANAGER] device registry still unreadable, restored sessions stay blocked")
+			continue
+		}
+		logrus.Infof("[DEVICE_MANAGER] device registry readable again, discovered %d device records", len(records))
+		m.loadFromRegistry(records)
+		m.mu.Lock()
+		m.registryUnreadable = false
+		m.mu.Unlock()
+		for _, inst := range m.ListDevices() {
+			client := inst.GetClient()
+			if client == nil {
+				continue
+			}
+			inst.routeMu.Lock()
+			m.applySlotProxy(client, inst.ID())
+			inst.routeMu.Unlock()
+			if client.Store.ID != nil && !client.IsConnected() {
+				go func(id string) {
+					if err := client.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+						logrus.Warnf("[DEVICE_MANAGER] device %s did not reconnect once the registry was read: %v", id, err)
+					}
+				}(inst.ID())
+			}
+		}
+		return
 	}
 }
 

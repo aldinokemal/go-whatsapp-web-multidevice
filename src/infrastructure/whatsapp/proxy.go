@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -19,8 +20,12 @@ import (
 var errDeviceProxyUnavailable = errors.New("device proxy is configured but could not be applied")
 
 // errDeviceRegistryUnreadable refuses a proxy change while the registry, which says
-// which slot and so which proxy a restored session belongs to, could not be read.
-var errDeviceRegistryUnreadable = errors.New("device registry could not be read at startup; restart once it can be read to change device proxies")
+// which slot and so which proxy a restored session belongs to, cannot be read.
+var errDeviceRegistryUnreadable = errors.New("device registry cannot be read yet; device proxies can be changed once it can")
+
+// registryRetryInterval is how often a device registry that could not be read at
+// startup is read again.
+var registryRetryInterval = 30 * time.Second
 
 // refuseConnections is installed as the client's proxy when the device's own
 // proxy cannot be applied or loaded.

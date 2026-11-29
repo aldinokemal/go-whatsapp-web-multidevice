@@ -157,7 +157,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
   - The URL takes a scheme (`http`, `https` or `socks5`), optional credentials, a host and a port. A path, query or fragment is rejected.
   - The proxy carries the device's WebSocket and its media uploads and downloads. A logged-in device reconnects through it at once.
   - If a device's proxy cannot be applied, that device's connections fail instead of falling back to `WHATSAPP_PROXY` or a direct connection.
-  - If the device registry cannot be read at startup, restored sessions do not connect and proxies cannot be changed until a restart can read it.
+  - If the device registry cannot be read at startup, restored sessions do not connect and proxies cannot be changed until it can be read. It is read again every 30 seconds; then each session connects through its own proxy.
   - Set `proxy_url` to an empty string with `PATCH` to clear it and use `WHATSAPP_PROXY`.
 - **Per-device webhooks** — Each device can have its own webhook URL and event filters.
   - Set via API: `PATCH /devices/:device_id/webhook` with `{"webhook_url": "https://device-webhook.site/handler"}`.

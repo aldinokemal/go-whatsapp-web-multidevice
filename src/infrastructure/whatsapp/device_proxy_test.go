@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,6 +192,26 @@ func (unreadableRegistry) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord
 	return nil, errors.New("database is locked")
 }
 
+// flakyRegistry fails to list the device registry until it is made readable.
+type flakyRegistry struct {
+	*proxyStubStorage
+	readable atomic.Bool
+}
+
+func (s *flakyRegistry) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
+	if !s.readable.Load() {
+		return nil, errors.New("database is locked")
+	}
+	return s.proxyStubStorage.ListDeviceRecords()
+}
+
+func setRegistryRetryForTest(t *testing.T, interval time.Duration) {
+	t.Helper()
+	old := registryRetryInterval
+	registryRetryInterval = interval
+	t.Cleanup(func() { registryRetryInterval = old })
+}
+
 func setGlobalProxyForTest(t *testing.T, proxyURL string) {
 	t.Helper()
 	old := config.WhatsappProxy
@@ -328,8 +349,9 @@ func TestTheStartupClientTakesTheProxyOfItsSlot(t *testing.T) {
 	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
 	require.NoError(t, newTestStoreDevice(container, ad, "Sales").Save(ctx))
 	repo := proxyTestRepo(t)
-	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a", JID: ad.ToNonAD().String(), ADJID: ad.String()}))
+	// ListDeviceRecords orders by created_at, so the old auto-created row comes first.
 	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: ad.String(), JID: ad.ToNonAD().String(), ADJID: ad.String()}))
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a", JID: ad.ToNonAD().String(), ADJID: ad.String()}))
 	proxyURL := "socks5://" + addr
 	require.NoError(t, repo.SetDeviceProxyURL("slot-a", &proxyURL))
 
@@ -390,6 +412,50 @@ func TestRestoredSessionsStayBlockedWhileTheRegistryCannotBeRead(t *testing.T) {
 	}
 	select {
 	case <-first:
+		t.Fatal("a restored session connected through WHATSAPP_PROXY")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// Once the registry can be read again, each restored session is moved into its
+// slot and reconnects through that slot's proxy, never through WHATSAPP_PROXY.
+func TestRestoredSessionsTakeTheirSlotProxiesOnceTheRegistryCanBeRead(t *testing.T) {
+	globalAddr, globalFirst := standInProxy(t)
+	setGlobalProxyForTest(t, "http://"+globalAddr)
+	setRegistryRetryForTest(t, 10*time.Millisecond)
+	ctx := context.Background()
+	container := newTestSQLStore(t)
+	repo := &flakyRegistry{proxyStubStorage: proxyTestRepo(t)}
+	var slotFirst []<-chan byte
+	for i, ad := range []types.JID{
+		types.NewADJID("6281777000099", types.WhatsAppDomain, 28),
+		types.NewADJID("6281777000011", types.WhatsAppDomain, 5),
+	} {
+		require.NoError(t, newTestStoreDevice(container, ad, "Sales").Save(ctx))
+		slot := "slot-" + strconv.Itoa(i)
+		require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: slot, JID: ad.ToNonAD().String(), ADJID: ad.String()}))
+		addr, first := standInProxy(t)
+		proxyURL := "socks5://" + addr
+		require.NoError(t, repo.SetDeviceProxyURL(slot, &proxyURL))
+		slotFirst = append(slotFirst, first)
+	}
+	isolateStartupGlobals(t)
+
+	InitWaCLI(ctx, container, nil, repo)
+	manager := GetDeviceManager()
+	require.NoError(t, manager.LoadExistingDevices(ctx))
+	for _, listed := range manager.ListDevices() {
+		inst, err := manager.EnsureClient(ctx, listed.ID())
+		require.NoError(t, err)
+		require.ErrorIs(t, <-connectInBackground(t, inst.GetClient()), errDeviceProxyUnavailable, listed.ID())
+	}
+
+	repo.readable.Store(true)
+	for _, first := range slotFirst {
+		requireDialedThrough(t, first, 0x05)
+	}
+	select {
+	case <-globalFirst:
 		t.Fatal("a restored session connected through WHATSAPP_PROXY")
 	case <-time.After(200 * time.Millisecond):
 	}
