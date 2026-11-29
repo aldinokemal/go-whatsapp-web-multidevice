@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -168,7 +169,10 @@ func TestAuthorizationCodeFlowBearerAndBasicFallback(t *testing.T) {
 	protected := app.Group("", srv.MCPAuthMiddleware(func(username, password string) bool {
 		return username == "user" && password == "secret"
 	}))
-	protected.Post("/mcp", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
+	protected.Post("/mcp", adaptor.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "user", MCPSubject(r.Context()))
+		w.WriteHeader(http.StatusNoContent)
+	})))
 
 	bearerReq := httptest.NewRequest("POST", "/mcp", nil)
 	bearerReq.Header.Set("Authorization", "Bearer "+tokens.AccessToken)

@@ -159,10 +159,9 @@ func TestHandleMessageDispatch(t *testing.T) {
 }
 
 func TestDownloadMediaResult(t *testing.T) {
-	previous, credentials := config.PathMedia, config.AppBasicAuthCredential
+	previous := config.PathMedia
 	config.PathMedia = t.TempDir()
-	config.AppBasicAuthCredential = nil
-	t.Cleanup(func() { config.PathMedia, config.AppBasicAuthCredential = previous, credentials })
+	t.Cleanup(func() { config.PathMedia = previous })
 
 	path := filepath.Join(config.PathMedia, "download")
 	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{Filename: "download", FilePath: path}}
@@ -183,15 +182,12 @@ func TestDownloadMediaResult(t *testing.T) {
 	}
 
 	args["return"] = "content"
-	for _, credentials := range [][]string{nil, {"test:"}} {
-		config.AppBasicAuthCredential = credentials
-		svc.downloaded = nil
-		res, err := h.handleMessage(deviceCtx(), callReq(args))
-		require.NoError(t, err)
-		require.True(t, res.IsError)
-		require.Nil(t, svc.downloaded, "incomplete credentials must reject inline content before downloading")
-	}
-	config.AppBasicAuthCredential = []string{"test:fixture"}
+	svc.downloaded = nil
+	res, err := h.handleMessage(deviceCtx(), callReq(args))
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	require.Nil(t, svc.downloaded)
+	authCtx := context.WithValue(deviceCtx(), inlineMediaAuthKey{}, true)
 	for _, tc := range []struct{ media, block, storedMIME, mime, data string }{
 		{"image", "image", "image/jpeg", "image/png", "\x89PNG\r\n\x1a\nimage"},
 		{"audio", "audio", "audio/ogg", "audio/ogg", "OggS\x00audio"},
@@ -201,9 +197,10 @@ func TestDownloadMediaResult(t *testing.T) {
 			svc.media.MediaType = tc.media
 			svc.media.MIMEType = tc.storedMIME
 			require.NoError(t, os.WriteFile(path, []byte(tc.data), 0600))
-			res, err := h.handleMessage(deviceCtx(), callReq(args))
+			res, err := h.handleMessage(authCtx, callReq(args))
 			require.NoError(t, err)
 			require.False(t, res.IsError, resultText(t, res))
+			require.Equal(t, &domainMessage.DownloadMediaRequest{MessageID: "M1", Phone: "628@s.whatsapp.net", Inline: true}, svc.downloaded)
 			require.Len(t, res.Content, 2)
 			require.NotEmpty(t, resultText(t, res))
 			require.NotNil(t, res.StructuredContent)
@@ -232,11 +229,11 @@ func TestDownloadMediaResult(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, nil, 0600))
 		require.NoError(t, os.Truncate(path, (5<<20)+1))
 		svc.media.MediaType, svc.media.MIMEType, svc.media.FileSize = "document", "application/pdf", 1
-		res, err := h.handleMessage(deviceCtx(), callReq(args))
+		res, err := h.handleMessage(authCtx, callReq(args))
 		require.NoError(t, err)
 		require.True(t, res.IsError)
 		require.Len(t, res.Content, 1)
-		require.Regexp(t, "(?i)limit|maximum|too large|exceed", resultText(t, res))
+		require.Contains(t, resultText(t, res), "document is 5242881 bytes")
 	})
 
 	t.Run("file outside the media directory", func(t *testing.T) {
@@ -244,7 +241,7 @@ func TestDownloadMediaResult(t *testing.T) {
 			FilePath: filepath.Join(t.TempDir(), "outside.pdf"), MediaType: "document", MIMEType: "application/pdf",
 		}
 		require.NoError(t, os.WriteFile(svc.media.FilePath, []byte("%PDF-1.7"), 0600))
-		res, err := h.handleMessage(deviceCtx(), callReq(args))
+		res, err := h.handleMessage(authCtx, callReq(args))
 		require.NoError(t, err)
 		require.True(t, res.IsError)
 		require.Len(t, res.Content, 1)
@@ -258,7 +255,7 @@ func TestDownloadMediaResult(t *testing.T) {
 		require.Nil(t, svc.downloaded)
 
 		args["return"] = "unsupported"
-		res, err = h.handleMessage(deviceCtx(), callReq(args))
+		res, err = h.handleMessage(authCtx, callReq(args))
 		require.NoError(t, err)
 		require.True(t, res.IsError)
 		require.Nil(t, svc.downloaded)

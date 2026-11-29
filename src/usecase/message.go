@@ -700,6 +700,13 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 		return response, fmt.Errorf("message %s does not contain downloadable media", request.MessageID)
 	}
 
+	if request.Inline {
+		if message.FileLength > utils.InlineMediaMaxBytes {
+			return response, utils.InlineMediaSizeError(message.MediaType, message.FileLength, false)
+		}
+		ctx = utils.WithInlineMediaLimit(ctx, message.MediaType)
+	}
+
 	// Create directory structure for organized storage
 	chatDir := filepath.Join(config.PathMedia, utils.ExtractPhoneNumber(message.ChatJID))
 	dateDir := filepath.Join(chatDir, message.Timestamp.Format("2006-01-02"))

@@ -119,10 +119,10 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		if mode != "path" && mode != "content" {
 			return mcpg.NewToolResultError("return must be path or content"), nil
 		}
-		if mode == "content" && !config.BasicAuthComplete(config.AppBasicAuthCredential) {
+		if mode == "content" && ctx.Value(inlineMediaAuthKey{}) != true {
 			return mcpg.NewToolResultError("Inline media requires MCP authentication. Configure APP_BASIC_AUTH."), nil
 		}
-		resp, err := h.messageService.DownloadMedia(ctx, domainMessage.DownloadMediaRequest{MessageID: messageID, Phone: phone})
+		resp, err := h.messageService.DownloadMedia(ctx, domainMessage.DownloadMediaRequest{MessageID: messageID, Phone: phone, Inline: mode == "content"})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
@@ -136,7 +136,7 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 }
 
 func inlineMediaResult(media domainMessage.DownloadMediaResponse) *mcpg.CallToolResult {
-	const limit = 5 << 20
+	const limit = utils.InlineMediaMaxBytes
 	rel, err := filepath.Rel(config.PathMedia, media.FilePath)
 	if err != nil {
 		return mcpg.NewToolResultError("Invalid downloaded media path")
@@ -151,7 +151,7 @@ func inlineMediaResult(media domainMessage.DownloadMediaResponse) *mcpg.CallTool
 		return mcpg.NewToolResultError("Cannot read downloaded media as a regular file")
 	}
 	if info.Size() > limit {
-		return mcpg.NewToolResultError(fmt.Sprintf("%s is %d bytes. The inline limit is 5 MiB. Use return=path.", media.MediaType, info.Size()))
+		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(info.Size()), false).Error())
 	}
 
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
@@ -159,7 +159,7 @@ func inlineMediaResult(media domainMessage.DownloadMediaResponse) *mcpg.CallTool
 		return mcpg.NewToolResultError(fmt.Sprintf("Cannot read downloaded media: %v", utils.MediaErrorForLog(err)))
 	}
 	if len(data) > limit {
-		return mcpg.NewToolResultError("Downloaded media exceeds the 5 MiB inline limit. Use return=path.")
+		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(len(data)), true).Error())
 	}
 	media.FileSize = int64(len(data))
 	mimeType := media.MIMEType

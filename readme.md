@@ -463,7 +463,9 @@ Remote clients can set `return: "content"` to receive media from the specified c
 Content mode requires GOWA's built-in Basic Auth or MCP OAuth. Both use accounts configured in `APP_BASIC_AUTH`.
 The result's `content` array contains a text summary followed by an image, audio, or embedded binary resource block
 with its MIME type. Clients must support the corresponding block to use the file. `structuredContent` contains only
-metadata. Files larger than 5 MiB before Base64 encoding return a tool error in content mode.
+metadata. The inline limit is 5 MiB before Base64 encoding. GOWA rejects larger files before downloading when
+the message reports their size. Otherwise it bounds the transfer and checks the downloaded bytes. The error gives
+the media type and size, or a lower bound when the transfer stops early.
 
 #### Device selection
 
