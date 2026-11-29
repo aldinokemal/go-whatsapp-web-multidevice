@@ -105,6 +105,8 @@ func TestSchemas(t *testing.T) {
 		{"msg star ok", messageSchema, `{"action":"star","phone":"628","message_id":"M1"}`, false},
 		{"msg unstar ok", messageSchema, `{"action":"unstar","phone":"628","message_id":"M1"}`, false},
 		{"msg download_media ok", messageSchema, `{"action":"download_media","phone":"628","message_id":"M1"}`, false},
+		{"msg download_media content", messageSchema, `{"action":"download_media","phone":"628","message_id":"M1","return":"content"}`, false},
+		{"msg download_media invalid return", messageSchema, `{"action":"download_media","phone":"628","message_id":"M1","return":"other"}`, true},
 		{"msg missing message_id", messageSchema, `{"action":"react","phone":"628"}`, true},
 		{"msg bad action", messageSchema, `{"action":"pin","phone":"628","message_id":"M1"}`, true},
 

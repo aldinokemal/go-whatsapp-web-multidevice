@@ -459,6 +459,15 @@ operation:
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
 
+For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives the server-local path.
+Remote clients can set `return: "content"` to receive media from the specified chat and message on the selected device.
+Content mode requires GOWA's built-in Basic Auth or MCP OAuth. Both use accounts configured in `APP_BASIC_AUTH`.
+The result's `content` array contains a text summary followed by an image, audio, or embedded binary resource block
+with its MIME type. Clients must support the corresponding block to use the file. `structuredContent` contains only
+metadata. The inline limit is 5 MiB before Base64 encoding. GOWA rejects larger files before downloading when
+the message reports their size. Otherwise it bounds the transfer and checks the downloaded bytes. The error gives
+the media type and size, or a lower bound when the transfer stops early.
+
 #### Device selection
 
 For multi-device deployments, the `X-Device-Id` header on the MCP client connection selects the device used by
@@ -669,6 +678,7 @@ You may also fork or modify the source code.
 
 - Check [docs/openapi.yaml](./docs/openapi.yaml) for detailed API specifications.
 - Use [Swagger Editor](https://editor.swagger.io) to visualize the API.
+- See the [official Go, Node, and PHP SDKs](./docs/sdk/readme.md) for installation and release details.
 - Generate HTTP clients using [openapi-generator](https://openapi-generator.tech/#try).
 
 | Status   | Operation                              | Method | URL                                 |

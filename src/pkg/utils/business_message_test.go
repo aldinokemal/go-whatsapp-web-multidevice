@@ -1,12 +1,14 @@
 package utils
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -419,6 +421,50 @@ func TestBuildProductPayload(t *testing.T) {
 	if product.ProductID != "p-77" || product.PriceAmount1000 != 3500000 || product.CatalogTitle != "Packages" ||
 		product.BusinessOwnerJID != "628111222333@s.whatsapp.net" {
 		t.Fatalf("product not kept: %+v", product)
+	}
+}
+
+func TestProductSalePrice(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		sale     *int64
+		wantJSON string
+		wantText string
+	}{
+		{"absent", nil, "", "Product: Sample (USD 10.00)"},
+		{"zero", proto.Int64(0), "0", "Product: Sample (USD 0.00)"},
+		{"positive", proto.Int64(7500), "7500", "Product: Sample (USD 7.50)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := &waE2E.Message{ProductMessage: &waE2E.ProductMessage{Product: &waE2E.ProductMessage_ProductSnapshot{
+				Title: proto.String("Sample"), CurrencyCode: proto.String("USD"),
+				PriceAmount1000: proto.Int64(10000), SalePriceAmount1000: tt.sale,
+			}}}
+			data, err := json.Marshal(BuildProductPayload(msg))
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &fields))
+			require.Equal(t, tt.wantJSON, string(fields["sale_price_amount_1000"]))
+			require.Equal(t, tt.wantText, ExtractMessageTextFromProto(msg))
+
+			var decoded BusinessProduct
+			require.NoError(t, json.Unmarshal(data, &decoded))
+			encoded, err := json.Marshal(decoded)
+			require.NoError(t, err)
+			require.JSONEq(t, string(data), string(encoded))
+		})
+	}
+}
+
+func TestProductSalePriceUsesCurrentScalarValue(t *testing.T) {
+	source := &waE2E.ProductMessage_ProductSnapshot{SalePriceAmount1000: proto.Int64(0)}
+	payload := BuildProductPayload(&waE2E.Message{ProductMessage: &waE2E.ProductMessage{Product: source}})
+	payload.SalePriceAmount1000 = 2500
+	require.Zero(t, source.GetSalePriceAmount1000(), "changing the payload changed the source sale price")
+	for _, product := range []BusinessProduct{*payload, {SalePriceAmount1000: 2500}} {
+		data, err := json.Marshal(product)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"sale_price_amount_1000":2500}`, string(data))
 	}
 }
 

@@ -5,13 +5,38 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
+	"github.com/gofiber/fiber/v3/middleware/basicauth"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/sirupsen/logrus"
 )
+
+type inlineMediaAuthKey struct{}
+
+// Look up only the verified account. Both auth routers use the last configured
+// password for duplicate usernames. An unrelated incomplete entry does not
+// invalidate a request authenticated with a different account.
+func inlineMediaAuthenticated(ctx context.Context) bool {
+	user := oauth.MCPSubject(ctx)
+	if user == "" {
+		user = basicauth.UsernameFromContext(ctx)
+	}
+	if user == "" {
+		return false
+	}
+	for i := len(config.AppBasicAuthCredential) - 1; i >= 0; i-- {
+		account, password, ok := strings.Cut(config.AppBasicAuthCredential[i], ":")
+		if account == user {
+			return ok && password != ""
+		}
+	}
+	return false
+}
 
 // Register mounts the MCP streamable-HTTP endpoint at /mcp on the given
 // router (which already carries AppBasePath and the basic-auth middleware).
@@ -42,6 +67,9 @@ func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
 		// would all be pinned forever through the fasthttp adaptor.
 		server.WithDisableStreaming(true),
 		server.WithHTTPContextFunc(func(ctx context.Context, r *http.Request) context.Context {
+			if inlineMediaAuthenticated(ctx) {
+				ctx = context.WithValue(ctx, inlineMediaAuthKey{}, true)
+			}
 			if dm == nil {
 				return ctx
 			}

@@ -48,6 +48,7 @@ type StarRequest struct {
 }
 
 type DownloadMediaRequest struct {
+	Inline    bool   `json:"-" form:"-"`
 	MessageID string `json:"message_id" uri:"message_id"`
 	Phone     string `json:"phone" form:"phone"`
 }
@@ -59,5 +60,6 @@ type DownloadMediaResponse struct {
 	Filename  string `json:"filename"`
 	FilePath  string `json:"file_path"`
 	FileURL   string `json:"file_url,omitempty"`
+	MIMEType  string `json:"-"`
 	FileSize  int64  `json:"file_size"`
 }

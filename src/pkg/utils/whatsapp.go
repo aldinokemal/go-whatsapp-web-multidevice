@@ -1109,7 +1109,20 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 			_ = os.Remove(file.Name())
 		}
 	}()
-	err = client.DownloadToFile(ctx, mediaFile, downloadFile{file})
+	writer := downloadFile{File: file}
+	inlineType := inlineMediaType(ctx)
+	if inlineType != "" {
+		// Whatsmeow first writes the wire representation, then checks its
+		// hashes and decrypts in place. Encrypted media adds padding and a MAC.
+		writer.maxWireBytes = InlineMediaMaxBytes
+		if mediaFile.GetFileEncSHA256() != nil {
+			writer.maxWireBytes += aesBlockSize + mediaHMACLength
+		}
+	}
+	err = client.DownloadToFile(ctx, mediaFile, writer)
+	if errors.Is(err, errFileTooLarge) && inlineType != "" {
+		err = InlineMediaSizeError(inlineType, InlineMediaMaxBytes+1, true)
+	}
 	head := make([]byte, mediaSniffLength)
 	var n int
 	if err == nil {
@@ -1129,6 +1142,9 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 		return extractedMedia, err
 	}
 	// The announced size can be missing or wrong.
+	if inlineType != "" && info.Size() > InlineMediaMaxBytes {
+		return extractedMedia, InlineMediaSizeError(inlineType, uint64(info.Size()), false)
+	}
 	if info.Size() > maxFileSize {
 		err = fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
 		return extractedMedia, err
@@ -1148,7 +1164,10 @@ const mediaSniffLength = 16 << 10
 // not support it. whatsmeow copies each download attempt into the file with
 // one io.Copy, which calls ReadFrom, but does not rewind the file when it falls
 // back to the next host; ReadFrom starts every attempt on an empty file.
-type downloadFile struct{ *os.File }
+type downloadFile struct {
+	*os.File
+	maxWireBytes int64
+}
 
 func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -1157,7 +1176,15 @@ func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
 	if err := f.Truncate(0); err != nil {
 		return 0, err
 	}
-	return f.File.ReadFrom(r)
+	if f.maxWireBytes == 0 {
+		return f.File.ReadFrom(r)
+	}
+	n, err := f.File.ReadFrom(io.LimitReader(r, f.maxWireBytes+1))
+	if n > f.maxWireBytes {
+		// Whatsmeow stops trying other hosts when this download is canceled.
+		return n, errors.Join(errFileTooLarge, context.Canceled)
+	}
+	return n, err
 }
 
 func storeExtractedMedia(storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
