@@ -70,16 +70,13 @@ func getContactMutex(phone string) *sync.Mutex {
 func forwardPayloadToConfiguredWebhooks(ctx context.Context, payload map[string]any, eventName string) error {
 	deviceJID, _ := payload["device_id"].(string)
 	// Capture the emitting identities once: logout or re-pairing may change them during backoff.
-	var ad, bare string
+	device := webhookDeviceIdentity{payloadID: deviceJID}
 	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
 		inst.mu.RLock()
-		ad, bare = inst.adJID, inst.jid
+		device.slotID, device.ad, device.bare = inst.id, inst.adJID, inst.jid
 		inst.mu.RUnlock()
 	}
-	lookup := func(context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
-		return webhookConfigForJIDs(deviceJID, ad, bare)
-	}
-	webhookConfig, err := lookup(ctx)
+	webhookConfig, err := device.webhookConfig(false)
 	if errors.Is(err, errAmbiguousWebhookDevice) {
 		// Sibling companion slots share the bare account JID. Delivering with the
 		// global policy would replace the originating slot's event filter.
@@ -94,7 +91,9 @@ func forwardPayloadToConfiguredWebhooks(ctx context.Context, payload map[string]
 	}
 
 	if err != nil {
-		webhookConfig, err = retryWebhookConfig(ctx, err, lookup)
+		webhookConfig, err = retryWebhookConfig(ctx, err, func(context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
+			return device.webhookConfig(true)
+		})
 		if err != nil {
 			return err
 		}
@@ -192,8 +191,10 @@ func forwardPayloadWithWebhookConfig(ctx context.Context, payload map[string]any
 // webhookStorageForTest is injectable for unit testing without a real DeviceManager.
 var webhookStorageForTest func(deviceJID string) (*domainChatStorage.DeviceRecord, error)
 
-// getDeviceRecordForTest resolves the device record, using test override if set.
-func getDeviceRecordForTest(deviceJID string) (*domainChatStorage.DeviceRecord, error) {
+func webhookDeviceRecordByJID(deviceJID string) (*domainChatStorage.DeviceRecord, error) {
+	if deviceJID == "" {
+		return nil, nil
+	}
 	if webhookStorageForTest != nil {
 		return webhookStorageForTest(deviceJID)
 	}
@@ -208,28 +209,45 @@ func getDeviceRecordForTest(deviceJID string) (*domainChatStorage.DeviceRecord, 
 // than one companion slot and the originating slot could not be selected.
 var errAmbiguousWebhookDevice = errors.New("webhook device identity is ambiguous across companion slots")
 
-// webhookConfigForJIDs selects policy by the originating companion AD JID when known.
-// The payload keeps its public account JID; multiple matching slots cannot use the global filter.
-func webhookConfigForJIDs(payloadID, ad, bare string) (*domainChatStorage.DeviceWebhookConfig, error) {
-	if ad = strings.TrimSpace(ad); ad != "" && ad != payloadID {
-		rec, err := getDeviceRecordForTest(ad)
-		if err != nil {
-			return nil, err
+type webhookDeviceIdentity struct {
+	payloadID, slotID, ad, bare string
+}
+
+// webhookConfig prefers the exact companion. On retry, a bare JID may now
+// identify a sibling, so require the original slot when one was captured.
+func (device webhookDeviceIdentity) webhookConfig(retry bool) (*domainChatStorage.DeviceWebhookConfig, error) {
+	ad := strings.TrimSpace(device.ad)
+	if ad != "" && ad != device.payloadID {
+		rec, err := webhookDeviceRecordByJID(ad)
+		if err != nil || rec != nil {
+			return webhookConfigFromRecord(rec), err
 		}
-		if rec != nil {
-			return webhookConfigFromRecord(rec), nil
-		}
-		if bare == "" {
-			bare = payloadID
-		}
-		if siblingCompanionCount(bare) > 1 {
+		if device.bare != device.payloadID && siblingCompanionCount(device.bare) > 1 {
 			return nil, errAmbiguousWebhookDevice
 		}
 	}
-	if siblingCompanionCount(payloadID) > 1 {
+	if siblingCompanionCount(device.payloadID) > 1 {
 		return nil, errAmbiguousWebhookDevice
 	}
-	return getWebhookConfigForDevice(payloadID)
+	record, err := webhookDeviceRecordByJID(device.payloadID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get device record: %w", err)
+	}
+	if retry && !device.matchesBareRecord(record) {
+		return nil, errors.New("original webhook device could not be resolved")
+	}
+	return webhookConfigFromRecord(record), nil
+}
+
+func (device webhookDeviceIdentity) matchesBareRecord(record *domainChatStorage.DeviceRecord) bool {
+	if record == nil {
+		return false
+	}
+	if device.slotID != "" {
+		return record.DeviceID == device.slotID
+	}
+	// With no slot to compare, never downgrade a captured companion ID to a bare JID.
+	return device.ad == "" || device.ad == device.payloadID
 }
 
 // siblingCompanionCount reports how many registered slots share a bare account
@@ -263,21 +281,6 @@ func webhookConfigFromRecord(record *domainChatStorage.DeviceRecord) *domainChat
 		WebhookEvents:             record.WebhookEvents,
 		WebhookInsecureSkipVerify: record.WebhookInsecureSkipVerify,
 	}
-}
-
-// getWebhookConfigForDevice returns the webhook configuration to use for a given device.
-// If the device has a custom webhook config, it returns that config.
-// Otherwise, it returns nil (caller should use global config).
-func getWebhookConfigForDevice(deviceJID string) (*domainChatStorage.DeviceWebhookConfig, error) {
-	if deviceJID == "" {
-		return nil, nil
-	}
-
-	record, err := getDeviceRecordForTest(deviceJID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get device record: %w", err)
-	}
-	return webhookConfigFromRecord(record), nil
 }
 
 // getWebhookURLsFromConfig extracts webhook URLs from the config.
