@@ -49,6 +49,130 @@ func TestCreateUserWithLimit(t *testing.T) {
 	}
 }
 
+// TestPlainUsersHaveNoCompany is the existing-behaviour regression test
+// Review Focus calls for: a plain CreateUser/CreateUserWithLimit row is a
+// personal account, unaffected by company membership existing at all.
+func TestPlainUsersHaveNoCompany(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+
+	u, err := st.CreateUser(ctx, "+27825550100")
+	require.NoError(t, err)
+	require.Nil(t, u.CompanyID)
+	require.False(t, u.CompanyAdmin)
+
+	again, err := st.UserByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.Nil(t, again.CompanyID)
+	require.False(t, again.CompanyAdmin)
+
+	w, err := st.CreateUserWithLimit(ctx, "+27825550101", 5)
+	require.NoError(t, err)
+	require.Nil(t, w.CompanyID)
+	require.False(t, w.CompanyAdmin)
+}
+
+func TestCreateUserInCompany(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+
+	c, err := st.CreateCompany(ctx, "Acme Corp")
+	require.NoError(t, err)
+
+	u, err := st.CreateUserInCompany(ctx, "+27825550100", c.ID, 5)
+	require.NoError(t, err)
+	require.NotNil(t, u.CompanyID)
+	require.Equal(t, c.ID, *u.CompanyID)
+	require.False(t, u.CompanyAdmin)
+	require.Equal(t, 5, u.MaxDevices)
+	require.Equal(t, StatusActive, u.Status)
+
+	again, err := st.UserByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.NotNil(t, again.CompanyID)
+	require.Equal(t, c.ID, *again.CompanyID)
+
+	for _, bad := range []int{0, -1, MaxDevicesLimit + 1} {
+		_, err := st.CreateUserInCompany(ctx, "+27825550101", c.ID, bad)
+		require.ErrorIs(t, err, ErrInvalid, bad)
+	}
+}
+
+func TestSetCompanyAdmin(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+
+	c, err := st.CreateCompany(ctx, "Acme Corp")
+	require.NoError(t, err)
+	u, err := st.CreateUserInCompany(ctx, "+27825550100", c.ID, 5)
+	require.NoError(t, err)
+	require.False(t, u.CompanyAdmin)
+
+	promoted, err := st.SetCompanyAdmin(ctx, u.ID, true)
+	require.NoError(t, err)
+	require.True(t, promoted.CompanyAdmin)
+	require.NotNil(t, promoted.CompanyID)
+	require.Equal(t, c.ID, *promoted.CompanyID)
+	require.Equal(t, u.Phone, promoted.Phone)
+	require.Equal(t, u.MaxDevices, promoted.MaxDevices)
+
+	again, err := st.UserByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.True(t, again.CompanyAdmin)
+
+	demoted, err := st.SetCompanyAdmin(ctx, u.ID, false)
+	require.NoError(t, err)
+	require.False(t, demoted.CompanyAdmin)
+	require.NotNil(t, demoted.CompanyID, "demoting leaves CompanyID untouched")
+
+	_, err = st.SetCompanyAdmin(ctx, "u_doesnotexist", true)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestSetUserCompany(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+
+	c, err := st.CreateCompany(ctx, "Acme Corp")
+	require.NoError(t, err)
+	u, err := st.CreateUser(ctx, "+27825550100")
+	require.NoError(t, err)
+	require.Nil(t, u.CompanyID)
+
+	// Assigning: sets CompanyID, leaves CompanyAdmin untouched (false).
+	cid := c.ID
+	assigned, err := st.SetUserCompany(ctx, u.ID, &cid)
+	require.NoError(t, err)
+	require.NotNil(t, assigned.CompanyID)
+	require.Equal(t, c.ID, *assigned.CompanyID)
+	require.False(t, assigned.CompanyAdmin)
+
+	again, err := st.UserByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.NotNil(t, again.CompanyID)
+	require.Equal(t, c.ID, *again.CompanyID)
+
+	// Promote, then remove: must clear BOTH CompanyID and CompanyAdmin.
+	_, err = st.SetCompanyAdmin(ctx, u.ID, true)
+	require.NoError(t, err)
+	promoted, err := st.UserByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.True(t, promoted.CompanyAdmin)
+
+	removed, err := st.SetUserCompany(ctx, u.ID, nil)
+	require.NoError(t, err)
+	require.Nil(t, removed.CompanyID)
+	require.False(t, removed.CompanyAdmin, "removal must clear CompanyAdmin, not just CompanyID")
+
+	final, err := st.UserByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.Nil(t, final.CompanyID)
+	require.False(t, final.CompanyAdmin)
+
+	_, err = st.SetUserCompany(ctx, "u_doesnotexist", &cid)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
 func seedUsers(t *testing.T, st *Store, n int) {
 	t.Helper()
 	tick := clockAt(st, t0)

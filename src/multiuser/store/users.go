@@ -29,14 +29,20 @@ type User struct {
 	MaxDevices  int
 	CreatedAt   time.Time
 	LastLoginAt *time.Time
+	// CompanyID is nil for a personal account. Membership is optional for
+	// every user, now and in the future: nothing defaults or backfills it.
+	CompanyID *string
+	// CompanyAdmin is meaningful only when CompanyID != nil.
+	CompanyAdmin bool
 }
 
-const userCols = `id, phone, status, max_devices, created_at, last_login_at`
+const userCols = `id, phone, status, max_devices, created_at, last_login_at, company_id, company_admin`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var last sql.NullTime
-	if err := row.Scan(&u.ID, &u.Phone, &u.Status, &u.MaxDevices, &u.CreatedAt, &last); err != nil {
+	var companyID sql.NullString
+	if err := row.Scan(&u.ID, &u.Phone, &u.Status, &u.MaxDevices, &u.CreatedAt, &last, &companyID, &u.CompanyAdmin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -45,6 +51,10 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	if last.Valid {
 		t := last.Time
 		u.LastLoginAt = &t
+	}
+	if companyID.Valid {
+		id := companyID.String
+		u.CompanyID = &id
 	}
 	return &u, nil
 }
@@ -71,6 +81,68 @@ func createUser(ctx context.Context, db execer, phone string, maxDevices int, no
 		return nil, fmt.Errorf("create user: %w", err)
 	}
 	return u, nil
+}
+
+// CreateUserInCompany creates a user who belongs to companyID from the
+// start (mirrors CreateUserWithLimit's own shape; see that function). No
+// caller/company check happens here - this is a plain store primitive, same
+// layering SetUserStatus already uses; the route layer above it decides who
+// may call it and on whose behalf.
+func (s *Store) CreateUserInCompany(ctx context.Context, phone, companyID string, maxDevices int) (*User, error) {
+	if maxDevices < 1 || maxDevices > MaxDevicesLimit {
+		return nil, ErrInvalid
+	}
+	now := s.now()
+	u := &User{ID: newID("u_"), Phone: phone, Status: StatusActive, MaxDevices: maxDevices, CreatedAt: now, CompanyID: &companyID}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO users (id, phone, status, max_devices, created_at, company_id) VALUES (?, ?, ?, ?, ?, ?)`,
+		u.ID, u.Phone, u.Status, u.MaxDevices, u.CreatedAt, companyID)
+	if err != nil {
+		return nil, fmt.Errorf("create user in company: %w", err)
+	}
+	return u, nil
+}
+
+// SetCompanyAdmin flips a user's CompanyAdmin flag, leaving everything else
+// (including CompanyID) untouched. A plain, ungated store primitive - no
+// caller/company check inside it, same layering SetUserStatus already uses;
+// a later task's route layer is what enforces who may call it and on whom.
+func (s *Store) SetCompanyAdmin(ctx context.Context, userID string, admin bool) (*User, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE users SET company_admin = ? WHERE id = ?`, admin, userID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.UserByID(ctx, userID)
+}
+
+// SetUserCompany sets or clears a user's company membership. A non-nil
+// companyID sets CompanyID and leaves CompanyAdmin untouched. A nil
+// companyID clears BOTH CompanyID and CompanyAdmin back to their zero
+// values in the same statement - a stale CompanyAdmin=true with no company
+// behind it is exactly the invalid state this design exists to prevent.
+// A plain, ungated store primitive - no caller/company check inside it,
+// same layering SetUserStatus already uses; a later task's route layer is
+// what enforces who may call it and on whom.
+func (s *Store) SetUserCompany(ctx context.Context, userID string, companyID *string) (*User, error) {
+	var res sql.Result
+	var err error
+	if companyID == nil {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE users SET company_id = NULL, company_admin = 0 WHERE id = ?`, userID)
+	} else {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE users SET company_id = ? WHERE id = ?`, *companyID, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.UserByID(ctx, userID)
 }
 
 type execer interface {

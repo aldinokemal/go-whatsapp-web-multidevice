@@ -145,6 +145,16 @@ var migrations = []string{
 	`ALTER TABLE device_owners ADD COLUMN last_attempt_at TIMESTAMP NULL`,
 	// Scoped provisioning keys: every key made before this is ScopeFull.
 	`ALTER TABLE api_keys ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'`,
+	// Company-scoped admin: a company a user may optionally belong to.
+	// company_id stays nullable for every existing and future user -
+	// membership is optional, never defaulted or backfilled.
+	`CREATE TABLE companies (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL)`,
+	`ALTER TABLE users ADD COLUMN company_id TEXT NULL REFERENCES companies(id)`,
+	`ALTER TABLE users ADD COLUMN company_admin BOOLEAN NOT NULL DEFAULT 0`,
+	`CREATE INDEX users_company ON users(company_id)`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
