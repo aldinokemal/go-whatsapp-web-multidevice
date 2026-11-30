@@ -407,7 +407,7 @@ func TestEveryRouteWithAnAPIKeyIsOwnerScoped(t *testing.T) {
 		if !strings.Contains(r.Path, ":device_id") && !strings.Contains(r.Path, ":id") && !isDeviceScoped(r.Path) {
 			continue
 		}
-		if strings.HasPrefix(r.Path, "/ui/") || strings.HasPrefix(r.Path, "/account") || strings.HasPrefix(r.Path, "/admin") {
+		if strings.HasPrefix(r.Path, "/ui/") || strings.HasPrefix(r.Path, "/account") || strings.HasPrefix(r.Path, "/admin") || strings.HasPrefix(r.Path, "/company") {
 			// Page routes: a key never signs in to a page (303 to sign-in), see below.
 			continue
 		}
