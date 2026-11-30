@@ -66,6 +66,8 @@ func TestDeviceEventSQLRepairedSlotKeepsWebhook(t *testing.T) {
 func TestDeviceEventSQLBlockedLookupDoesNotHoldLogout(t *testing.T) {
 	db, repo, got := eventSQLFixture(t)
 	require.NoError(t, repo.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: "slot", JID: "628123@s.whatsapp.net"}))
+	ownURL := "https://device.test/hook"
+	require.NoError(t, repo.SetDeviceWebhookConfig("slot", &domain.DeviceWebhookConfig{WebhookURL: &ownURL}))
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(context.Background())
 	require.NoError(t, err)
@@ -82,18 +84,18 @@ func TestDeviceEventSQLBlockedLookupDoesNotHoldLogout(t *testing.T) {
 		<-reset
 		<-websocket.Broadcast
 		<-done
-		<-got
 		t.Fatal("blocked SQL lookup held logout beyond its budget")
 	}
 	<-websocket.Broadcast
 	<-done
+	require.Empty(t, inst.JID())
+	require.NoError(t, conn.Close()) // The retry can now read the emitting slot, even after reset.
 	select {
 	case url := <-got:
-		require.Equal(t, "https://global.test/hook", url)
-	case <-time.After(time.Second):
-		t.Fatal("missing fallback webhook")
+		require.Equal(t, ownURL, url)
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing device webhook after storage recovered")
 	}
-	require.Empty(t, inst.JID())
 }
 
 func TestDeviceEventSQLWebhookPolicy(t *testing.T) {
