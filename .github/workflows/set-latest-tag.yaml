@@ -10,6 +10,14 @@ on:
         description: Use the same Docker Hub credentials as the image build
         required: true
         type: boolean
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        required: true
+      # Manual dispatch uses these repository secrets. Image builds load them from 1Password.
+      REGISTRY_USERNAME:
+        required: false
+      REGISTRY_PASSWORD:
+        required: false
   workflow_dispatch:
     inputs:
       tag:

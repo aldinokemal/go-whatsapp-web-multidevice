@@ -199,3 +199,5 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
       from_build: true
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
