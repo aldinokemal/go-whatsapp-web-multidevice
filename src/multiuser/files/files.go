@@ -2,6 +2,11 @@
 // /files/<device_id>/<path>. The device is resolved through the owner
 // resolver (another user's device is the same 404 as a missing file), and
 // the path can never leave that device's directory under the media root.
+//
+// The same route serves a device's login QR images: in multi-user mode the
+// usecase writes them to <media root>/<device id>/qrcode/ (the plain
+// /statics route upstream links them under is never mounted here), so
+// GET /app/login's qr_link is /files/<device id>/qrcode/scan-qr-<uuid>.png.
 package files
 
 import (

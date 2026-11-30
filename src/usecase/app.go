@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -74,7 +74,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	// Total QR window: ~160s (first code 60s + five codes at 20s each).
 	qrCtx, qrCancel := context.WithTimeout(context.Background(), 3*time.Minute)
 
-	chImage := make(chan string, 1) // Buffered to prevent goroutine leak
+	chImage := make(chan loginQRImage, 1) // Buffered to prevent goroutine leak
 	ch, err := client.GetQRChannel(qrCtx)
 	if err != nil {
 		qrCancel()
@@ -89,6 +89,10 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		}
 		return response, pkgError.ErrQrChannel
 	}
+
+	// WTF: the QR's location follows the device, so in multi-user mode it is
+	// written under that device's media directory and served owner-checked.
+	qrDeviceCtx := whatsapp.ContextWithDevice(context.Background(), instance)
 
 	go func() {
 		defer qrCancel()
@@ -108,7 +112,11 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 			response.Code = evt.Code
 			response.Duration = evt.Timeout / time.Second / 2
 			if evt.Event == "code" {
-				qrPath := fmt.Sprintf("%s/scan-qr-%s.png", config.PathQrCode, fiberUtils.UUIDv4())
+				qrPath, qrURL := loginQRTarget(qrDeviceCtx, fmt.Sprintf("scan-qr-%s.png", fiberUtils.UUIDv4()))
+				if err := os.MkdirAll(filepath.Dir(qrPath), 0755); err != nil {
+					logrus.Errorf("[LOGIN][%s] Error when create qr code directory: %v", deviceID, err)
+					continue
+				}
 				if err := qrcode.WriteFile(evt.Code, qrcode.Medium, 512, qrPath); err != nil {
 					logrus.Errorf("[LOGIN][%s] Error when write qr code to file: %v", deviceID, err)
 					continue // Skip sending if QR generation failed
@@ -120,7 +128,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 					}
 				}(qrPath, response.Duration)
 				select {
-				case chImage <- qrPath:
+				case chImage <- loginQRImage{path: qrPath, url: qrURL}:
 				case <-qrCtx.Done():
 					logrus.Warnf("[LOGIN][%s] QR context canceled while sending QR path", deviceID)
 					return
@@ -144,11 +152,12 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 
 	// Wait for QR image with timeout to prevent hanging
 	select {
-	case imagePath, ok := <-chImage:
+	case image, ok := <-chImage:
 		if !ok {
 			return response, fmt.Errorf("QR channel closed without receiving image")
 		}
-		response.ImagePath = imagePath
+		response.ImagePath = image.path
+		response.ImageURL = image.url
 	case <-ctx.Done():
 		return response, ctx.Err()
 	case <-time.After(120 * time.Second):

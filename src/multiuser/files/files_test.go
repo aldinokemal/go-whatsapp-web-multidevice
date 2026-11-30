@@ -181,3 +181,26 @@ func TestMediaRootFollowsTheDeviceInContext(t *testing.T) {
 	require.Equal(t, filepath.Join("statics", "media", "d_alice"), dir)
 	require.Equal(t, "https://wtf.example.com/files/d_alice", prefix)
 }
+
+// Behaviour: a login QR the usecase wrote under the device's own directory
+// (<root>/<device>/qrcode/...) is served to its owner, as a PNG, and to
+// nobody else: anonymous is 401, another user's key the same 404 as missing.
+func TestLoginQRIsServedToItsOwnerOnly(t *testing.T) {
+	e := newEnv(t)
+	qr := filepath.Join(e.root, "d_alice", "qrcode", "scan-qr-abc.png")
+	require.NoError(t, os.MkdirAll(filepath.Dir(qr), 0o755))
+	require.NoError(t, os.WriteFile(qr, []byte("png bytes"), 0o644))
+
+	resp, body := e.get(t, e.aliceKey, "/files/d_alice/qrcode/scan-qr-abc.png")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "image/png", resp.Header.Get("Content-Type"))
+	require.Equal(t, "png bytes", body)
+
+	resp, _ = e.get(t, "", "/files/d_alice/qrcode/scan-qr-abc.png")
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+	_, missing := e.get(t, e.bobKey, "/files/d_bob/no-such-file.png")
+	resp, body = e.get(t, e.bobKey, "/files/d_alice/qrcode/scan-qr-abc.png")
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	require.Equal(t, missing, body)
+}

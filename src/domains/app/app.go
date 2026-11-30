@@ -27,9 +27,13 @@ type DevicesResponse struct {
 }
 
 type LoginResponse struct {
-	ImagePath string        `json:"image_path"`
-	Duration  time.Duration `json:"duration"`
-	Code      string        `json:"code"`
+	ImagePath string `json:"image_path"`
+	// ImageURL is WTF's: in multi-user mode, the owner-checked URL the QR
+	// image is fetched from (/files/<device>/qrcode/...). Empty upstream,
+	// where the REST layer builds a /statics link from ImagePath instead.
+	ImageURL string        `json:"image_url,omitempty"`
+	Duration time.Duration `json:"duration"`
+	Code     string        `json:"code"`
 }
 
 type PasskeyChallengeResponse struct {
