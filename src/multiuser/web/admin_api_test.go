@@ -67,6 +67,23 @@ func postAdminAPIUsers(t *testing.T, e *env, bearer, phone string) (*http.Respon
 	return e.do(t, req)
 }
 
+// postAdminAPIUsersWithCompany is postAdminAPIUsers plus an optional
+// company_id field in the same JSON body.
+func postAdminAPIUsersWithCompany(t *testing.T, e *env, bearer, phone, companyID string) (*http.Response, string) {
+	t.Helper()
+	body := map[string]string{"phone": phone}
+	if companyID != "" {
+		body["company_id"] = companyID
+	}
+	b, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/admin/api/users", strings.NewReader(string(b)))
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	return e.do(t, req)
+}
+
 // Security: an ordinary (non-superadmin, full-scope) user's own key is
 // refused - this is still an admin-only action for anyone without a
 // provisioning-scoped key or superadmin status.
@@ -237,4 +254,97 @@ func TestProvisioningKeyStillNeedsNoCSRFAfterTheReorder(t *testing.T) {
 
 	resp, body := postAdminAPIUsers(t, e, provKey, "+15555550196")
 	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+}
+
+// Behaviour: company_id omitted - existing behaviour is completely
+// unchanged. No assignment is attempted and the new user's CompanyID stays
+// nil; this must never become a required field.
+func TestCreatingAUserWithNoCompanyIDLeavesCompanyMembershipUnset(t *testing.T) {
+	e := withAdminAPIRoutes(t, &devStub{})
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+
+	resp, body := postAdminAPIUsers(t, e, provKey, "+15555550301")
+	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+
+	var parsed struct {
+		Results struct {
+			UserID                 string `json:"user_id"`
+			APIKey                 string `json:"api_key"`
+			CompanyAssignmentError string `json:"company_assignment_error"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &parsed))
+	require.Empty(t, parsed.Results.CompanyAssignmentError, "no field at all when company_id was never sent")
+	require.NotEmpty(t, parsed.Results.APIKey)
+
+	u, err := e.st.UserByID(context.Background(), parsed.Results.UserID)
+	require.NoError(t, err)
+	require.Nil(t, u.CompanyID, "no company_id sent means no assignment attempted")
+}
+
+// Behaviour: company_id given and valid - the new user ends up a member of
+// that company, and the response still carries user_id/api_key exactly as
+// before.
+func TestCreatingAUserWithAValidCompanyIDAssignsThem(t *testing.T) {
+	e := withAdminAPIRoutes(t, &devStub{})
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+	co, err := e.st.CreateCompany(context.Background(), "Exclusively Remote")
+	require.NoError(t, err)
+
+	resp, body := postAdminAPIUsersWithCompany(t, e, provKey, "+15555550302", co.ID)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+
+	var parsed struct {
+		Results struct {
+			UserID                 string `json:"user_id"`
+			Phone                  string `json:"phone"`
+			APIKey                 string `json:"api_key"`
+			CompanyAssignmentError string `json:"company_assignment_error"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &parsed))
+	require.NotEmpty(t, parsed.Results.UserID)
+	require.Equal(t, "+15555550302", parsed.Results.Phone)
+	require.True(t, strings.HasPrefix(parsed.Results.APIKey, store.APIKeyPrefix))
+	require.Empty(t, parsed.Results.CompanyAssignmentError)
+
+	u, err := e.st.UserByID(context.Background(), parsed.Results.UserID)
+	require.NoError(t, err)
+	require.NotNil(t, u.CompanyID)
+	require.Equal(t, co.ID, *u.CompanyID)
+}
+
+// Behaviour: company_id given but it names no real company - the user and
+// its key are still created and returned (a working account is not orphaned
+// over a bad company_id), and the response names the assignment failure in
+// company_assignment_error rather than failing the whole request or staying
+// silent about it.
+func TestCreatingAUserWithAnUnknownCompanyIDStillSucceedsButNamesTheFailure(t *testing.T) {
+	e := withAdminAPIRoutes(t, &devStub{})
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+
+	resp, body := postAdminAPIUsersWithCompany(t, e, provKey, "+15555550303", "co_does_not_exist")
+	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+
+	var parsed struct {
+		Results struct {
+			UserID                 string `json:"user_id"`
+			APIKey                 string `json:"api_key"`
+			CompanyAssignmentError string `json:"company_assignment_error"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &parsed))
+	require.NotEmpty(t, parsed.Results.UserID, "the user is still created")
+	require.NotEmpty(t, parsed.Results.APIKey, "and still gets a working key")
+	require.NotEmpty(t, parsed.Results.CompanyAssignmentError, "but the response says the assignment failed")
+
+	u, err := e.st.UserByID(context.Background(), parsed.Results.UserID)
+	require.NoError(t, err)
+	require.Nil(t, u.CompanyID, "never half-assigned to a company that doesn't exist")
 }

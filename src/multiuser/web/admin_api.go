@@ -18,6 +18,20 @@ import (
 // let a leaked provisioning key mint itself a fresh key for anybody,
 // including a superadmin's own account.
 //
+// The body may also carry an optional "company_id": when present and
+// non-empty, the new user is assigned to that company in the same call,
+// through AdminAssignToCompany with the SAME caller already resolved above
+// - never re-resolved - which is accepted there exactly as it is by
+// AdminAddUser, since a provisioning-scoped key's caller is the superadmin
+// who minted it. Omitted or empty, nothing changes: no assignment is
+// attempted and this never becomes a required field. If the assignment
+// fails after the user and its key already exist (a bad or unknown
+// company_id being the only realistic case), the response still succeeds
+// with 201 and the working user_id/api_key - an internal endpoint with
+// exactly one real caller should not orphan a working account over a bad
+// company_id - and carries "company_assignment_error" naming what went
+// wrong, so the caller can see and retry the assignment separately.
+//
 // Reachable by either kind of caller: a provisioning-scoped key, made for
 // exactly this, or a superadmin's own ordinary key, since a superadmin can
 // already do everything this does anyway. Nobody else - mount this right
@@ -34,7 +48,8 @@ func MountAdminAPI(app *fiber.App, d Deps) {
 		}
 
 		var body struct {
-			Phone string `json:"phone"`
+			Phone     string `json:"phone"`
+			CompanyID string `json:"company_id"`
 		}
 		if err := c.Bind().JSON(&body); err != nil || strings.TrimSpace(body.Phone) == "" {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -62,11 +77,34 @@ func MountAdminAPI(app *fiber.App, d Deps) {
 		if err != nil {
 			return err
 		}
+
+		results := fiber.Map{"user_id": userID, "phone": phone, "api_key": raw}
+		if companyID := strings.TrimSpace(body.CompanyID); companyID != "" {
+			if _, assignErr := d.AdminAssignToCompany(c.Context(), caller, companyID, userID, c.IP()); assignErr != nil {
+				results["company_assignment_error"] = companyAssignmentErrorMessage(assignErr)
+			}
+		}
 		return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 			"code": "SUCCESS", "message": "User created",
-			"results": fiber.Map{"user_id": userID, "phone": phone, "api_key": raw},
+			"results": results,
 		})
 	})
+}
+
+// companyAssignmentErrorMessage turns an AdminAssignToCompany failure into
+// the plain message carried in "company_assignment_error" - a *Refusal's own
+// words, store.ErrNotFound as "no such company", or a generic message for
+// anything else, never a raw internal error leaking into a JSON response
+// that otherwise reports success.
+func companyAssignmentErrorMessage(err error) string {
+	var r *Refusal
+	if errors.As(err, &r) {
+		return r.Msg
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return "no company with that id"
+	}
+	return "could not assign the new user to that company"
 }
 
 func forbiddenAdminAPI(c fiber.Ctx) error {
