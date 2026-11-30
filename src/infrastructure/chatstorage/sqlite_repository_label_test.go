@@ -233,3 +233,23 @@ func TestReplaceLabelsKeepsRemovalOrdering(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, chats)
 }
+
+func TestReplaceLabelsKeepsStoredRemovals(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	device := "device-a@s.whatsapp.net"
+	chat := "628111@s.whatsapp.net"
+	added := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	// Remove, then resync with a snapshot that omits the removal.
+	require.NoError(t, repo.SetLabelChat(device, "1", chat, false, added.Add(time.Second)))
+	require.NoError(t, repo.ReplaceLabels(device,
+		[]*domainChatStorage.Label{{ID: "1", Name: "Leads", Active: true, UpdatedAt: added}},
+		nil,
+	))
+
+	// The delayed echo of the older add arrives after the resync.
+	require.NoError(t, repo.SetLabelChat(device, "1", chat, true, added))
+	chats, err := repo.GetLabelChats(device)
+	require.NoError(t, err)
+	assert.Empty(t, chats)
+}

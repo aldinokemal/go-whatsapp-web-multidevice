@@ -221,8 +221,9 @@ func (r *SQLiteRepository) GetLabelChats(deviceID string) ([]*domainChatStorage.
 }
 
 // ReplaceLabels swaps every label and label link of a device in one
-// transaction. Removed links are stored as removals, so a delayed older add
-// stays out after a resync. Rows of other devices are not touched.
+// transaction. Removed links, the snapshot's and those already stored, are
+// kept as removals, so a delayed older add stays out after a resync. Rows of
+// other devices are not touched.
 func (r *SQLiteRepository) ReplaceLabels(deviceID string, labels []*domainChatStorage.Label, chats []*domainChatStorage.LabelChat) error {
 	if strings.TrimSpace(deviceID) == "" {
 		return fmt.Errorf("device id is required")
@@ -233,7 +234,9 @@ func (r *SQLiteRepository) ReplaceLabels(deviceID string, labels []*domainChatSt
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`DELETE FROM label_chats WHERE device_id = ?`, deviceID); err != nil {
+	// Stored removals are kept: a snapshot need not carry every removal, and
+	// they still order a delayed older add after the replacement.
+	if _, err := tx.Exec(`DELETE FROM label_chats WHERE device_id = ? AND labeled`, deviceID); err != nil {
 		return fmt.Errorf("failed to clear label chats: %w", err)
 	}
 	if _, err := tx.Exec(`DELETE FROM labels WHERE device_id = ?`, deviceID); err != nil {
