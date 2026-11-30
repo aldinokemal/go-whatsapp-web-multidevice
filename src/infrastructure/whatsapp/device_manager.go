@@ -797,7 +797,7 @@ func (m *DeviceManager) applySlotProxy(client *whatsmeow.Client, deviceID string
 	logger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
 	proxyURL, err := deviceProxyURL(m.storage, deviceID)
 	if err != nil {
-		client.SetProxy(refuseConnections)
+		routeOf(client).use(refuseConnections, true)
 		logger.Errorf("failed to load the proxy of device %s, blocking its connections: %v", deviceID, err)
 		return
 	}
@@ -851,7 +851,7 @@ func (m *DeviceManager) blockStartupClients() {
 	m.registryUnreadable = true
 	for _, inst := range m.devices {
 		if client := inst.GetClient(); client != nil {
-			client.SetProxy(refuseConnections)
+			routeOf(client).use(refuseConnections, true)
 		}
 	}
 }
@@ -921,10 +921,10 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	}
 
 	baseLogger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
-	client := whatsmeow.NewClient(storeDevice, newFilteredLogger(baseLogger))
+	client := newClient(storeDevice, newFilteredLogger(baseLogger))
 	if storeDevice.ID != nil && m.isRegistryUnreadable() {
 		// A restored session; which slot's proxy it takes is unknown until a restart reads the registry.
-		client.SetProxy(refuseConnections)
+		routeOf(client).use(refuseConnections, true)
 		baseLogger.Errorf("device registry could not be read, so the proxy of device %s is unknown; blocking its connections", deviceID)
 	} else {
 		applyProxy(client, deviceID, deviceProxy, baseLogger)
@@ -971,8 +971,15 @@ func (m *DeviceManager) SetDeviceProxy(deviceID, proxyURL string) error {
 	if err != nil {
 		return fmt.Errorf("failed to load device proxy: %w", err)
 	}
-	if current == proxyURL {
+	client := inst.GetClient()
+	// An unchanged proxy is left alone, unless applying it failed and left the client
+	// blocked; then it is applied again.
+	if current == proxyURL && (client == nil || !routeOf(client).blocked.Load()) {
 		return nil
+	}
+	// Pairing runs on a socket that nothing would move to the new route.
+	if client != nil && clientPairing(client) {
+		return pkgError.ErrDevicePairing
 	}
 	// A session restored at startup is listed without a registry row; give it one.
 	m.persistInstanceRecord(inst)
@@ -980,7 +987,6 @@ func (m *DeviceManager) SetDeviceProxy(deviceID, proxyURL string) error {
 		return fmt.Errorf("failed to set device proxy: %w", err)
 	}
 
-	client := inst.GetClient()
 	if client == nil {
 		return nil
 	}

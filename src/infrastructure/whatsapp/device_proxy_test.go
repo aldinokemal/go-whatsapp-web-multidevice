@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strconv"
@@ -29,7 +31,7 @@ func pairedTestClient(t *testing.T) (*sqlstore.Container, types.JID, *whatsmeow.
 	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
 	storeDevice := newTestStoreDevice(container, ad, "Sales")
 	require.NoError(t, storeDevice.Save(context.Background()))
-	client := whatsmeow.NewClient(storeDevice, nil)
+	client := newClient(storeDevice, nil)
 	t.Cleanup(client.Disconnect)
 	return container, ad, client
 }
@@ -205,6 +207,19 @@ func (s *flakyRegistry) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, 
 	return s.proxyStubStorage.ListDeviceRecords()
 }
 
+// proxyReadFailsOnce fails the first read of a device's proxy.
+type proxyReadFailsOnce struct {
+	*proxyStubStorage
+	read atomic.Bool
+}
+
+func (s *proxyReadFailsOnce) GetDeviceProxyURL(deviceID string) (*string, error) {
+	if !s.read.Swap(true) {
+		return nil, errors.New("database is locked")
+	}
+	return s.proxyStubStorage.GetDeviceProxyURL(deviceID)
+}
+
 func setRegistryRetryForTest(t *testing.T, interval time.Duration) {
 	t.Helper()
 	old := registryRetryInterval
@@ -322,6 +337,73 @@ func TestSetDeviceProxyLeavesAnUnchangedProxyAlone(t *testing.T) {
 	}
 }
 
+// closingProxy accepts connections and closes them at once, so dials through it
+// fail fast.
+func closingProxy(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// Media transfers do not take routeMu, so a proxy change must be safe while one is
+// running; run with -race.
+func TestAProxyChangeDuringAMediaTransferIsRaceFree(t *testing.T) {
+	media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("media")) }))
+	t.Cleanup(media.Close)
+	repo := proxyTestRepo(t)
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a"}))
+	container, _, client := pairedTestClient(t)
+	manager := NewDeviceManager(container, nil, repo)
+	manager.AddDevice(NewDeviceInstance("slot-a", client, nil))
+	proxies := []string{"socks5://" + closingProxy(t), "socks5://" + closingProxy(t)}
+
+	transfers := make(chan struct{})
+	go func() {
+		defer close(transfers)
+		for range 50 {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			if resp, err := client.DangerousInternals().DoMediaDownloadRequest(ctx, media.URL); err == nil {
+				_ = resp.Body.Close()
+			}
+			cancel()
+		}
+	}()
+	for i := range 20 {
+		require.NoError(t, manager.SetDeviceProxy("slot-a", proxies[i%2]))
+	}
+	<-transfers
+}
+
+// A pairing socket is open on the current route and nothing would move it, so a
+// change during pairing is refused before it is stored.
+func TestSetDeviceProxyRefusesAChangeDuringPairing(t *testing.T) {
+	repo := proxyTestRepo(t)
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a"}))
+	container := newTestSQLStore(t)
+	client := newClient(container.NewDevice(), nil)
+	manager := NewDeviceManager(container, nil, repo)
+	manager.AddDevice(NewDeviceInstance("slot-a", client, nil))
+	pairing := clientPairing
+	clientPairing = func(c *whatsmeow.Client) bool { return c == client }
+	t.Cleanup(func() { clientPairing = pairing })
+
+	require.ErrorIs(t, manager.SetDeviceProxy("slot-a", "socks5://"+closingProxy(t)), pkgError.ErrDevicePairing)
+	stored, err := repo.GetDeviceProxyURL("slot-a")
+	require.NoError(t, err)
+	require.Nil(t, stored)
+}
+
 func TestSetDeviceProxyGivesARestoredSessionARegistryRow(t *testing.T) {
 	addr, first := standInProxy(t)
 	repo := proxyTestRepo(t)
@@ -365,6 +447,29 @@ func TestTheStartupClientTakesTheProxyOfItsSlot(t *testing.T) {
 
 // When the registry cannot be read, nothing tells the startup client which slot,
 // and so which proxy, it serves; it must not connect through WHATSAPP_PROXY.
+// A slot whose proxy could not be read is blocked; once storage recovers, sending
+// the same proxy again applies it.
+func TestSetDeviceProxyRetriesARouteThatFailedToApply(t *testing.T) {
+	addr, first := standInProxy(t)
+	ctx := context.Background()
+	container := newTestSQLStore(t)
+	ad := types.NewADJID("6281777000099", types.WhatsAppDomain, 28)
+	require.NoError(t, newTestStoreDevice(container, ad, "Sales").Save(ctx))
+	repo := &proxyReadFailsOnce{proxyStubStorage: proxyTestRepo(t)}
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "slot-a", JID: ad.ToNonAD().String(), ADJID: ad.String()}))
+	proxyURL := "socks5://" + addr
+	require.NoError(t, repo.SetDeviceProxyURL("slot-a", &proxyURL))
+	isolateStartupGlobals(t)
+
+	client := InitWaCLI(ctx, container, nil, repo)
+	manager := GetDeviceManager()
+	require.NoError(t, manager.LoadExistingDevices(ctx))
+	require.ErrorIs(t, <-connectInBackground(t, client), errDeviceProxyUnavailable)
+
+	require.NoError(t, manager.SetDeviceProxy("slot-a", proxyURL))
+	requireDialedThrough(t, first, 0x05)
+}
+
 func TestTheStartupClientIsBlockedWhenTheRegistryCannotBeRead(t *testing.T) {
 	addr, first := standInProxy(t)
 	setGlobalProxyForTest(t, "http://"+addr)

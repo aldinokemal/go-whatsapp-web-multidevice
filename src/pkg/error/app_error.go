@@ -83,6 +83,22 @@ func (err notFoundError) StatusCode() int {
 	return http.StatusNotFound
 }
 
+type conflictError string
+
+func (err conflictError) Error() string {
+	return string(err)
+}
+
+// ErrCode will return the error code based on the error data type
+func (err conflictError) ErrCode() string {
+	return "CONFLICT"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (err conflictError) StatusCode() int {
+	return http.StatusConflict
+}
+
 var (
 	ErrAlreadyLoggedIn       = LoginError("you are already logged in.")
 	ErrNotConnected          = AuthError("you are not connect to services server, please reconnect")
@@ -92,4 +108,5 @@ var (
 	ErrSessionSaved          = sessionSavedError("your session have been saved, please wait to connect 2 second and refresh again")
 	ErrDeviceNotFound        = notFoundError("device not found")
 	ErrScheduledSendNotFound = notFoundError("scheduled send not found")
+	ErrDevicePairing         = conflictError("device is pairing; change its proxy once pairing has finished or timed out")
 )

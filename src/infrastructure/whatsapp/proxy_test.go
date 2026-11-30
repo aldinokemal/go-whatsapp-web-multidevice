@@ -3,8 +3,6 @@ package whatsapp
 import (
 	"strings"
 	"testing"
-
-	"go.mau.fi/whatsmeow"
 )
 
 func TestRedactProxyURLMasksUserinfo(t *testing.T) {
@@ -30,7 +28,7 @@ func TestApplyProxyLogsNoToken(t *testing.T) {
 		"socks5://relay.internal:1080/?token=DUMMY_TOKEN#DUMMY_TOKEN",
 	} {
 		logger := &captureLogger{}
-		applyProxy(whatsmeow.NewClient(newTestSQLStore(t).NewDevice(), nil), "slot-a", proxyURL, logger)
+		applyProxy(newClient(newTestSQLStore(t).NewDevice(), nil), "slot-a", proxyURL, logger)
 		if len(logger.lines) != 1 || strings.Contains(logger.lines[0], "DUMMY_TOKEN") {
 			t.Fatalf("applyProxy(%q) logged %q", proxyURL, logger.lines)
 		}

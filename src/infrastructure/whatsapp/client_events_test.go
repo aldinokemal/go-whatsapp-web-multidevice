@@ -2,7 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"go.mau.fi/whatsmeow"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -99,8 +98,8 @@ func TestClientEventsSelectExactOwnerAndRejectObsoleteOrAmbiguousClient(t *testi
 	container := newTestSQLStore(t)
 	manager := NewDeviceManager(container, nil, nil)
 	ad := types.NewADJID("6281777000098", types.WhatsAppDomain, 28)
-	first := whatsmeow.NewClient(newTestStoreDevice(container, ad, ""), nil)
-	second := whatsmeow.NewClient(newTestStoreDevice(container, types.NewADJID(ad.User, types.WhatsAppDomain, 32), ""), nil)
+	first := newClient(newTestStoreDevice(container, ad, ""), nil)
+	second := newClient(newTestStoreDevice(container, types.NewADJID(ad.User, types.WhatsAppDomain, 32), ""), nil)
 	a, b := NewDeviceInstance("a", first, nil), NewDeviceInstance("b", second, nil)
 	manager.AddDevice(a)
 	manager.AddDevice(b)
@@ -112,7 +111,7 @@ func TestClientEventsSelectExactOwnerAndRejectObsoleteOrAmbiguousClient(t *testi
 	require.Empty(t, code)
 	require.Len(t, websocket.Broadcast, 1)
 	a.ClearPasskeyState()
-	replacement := whatsmeow.NewClient(newTestStoreDevice(container, ad, ""), nil)
+	replacement := newClient(newTestStoreDevice(container, ad, ""), nil)
 	manager.mu.Lock()
 	manager.attachClientLocked(a, replacement)
 	manager.mu.Unlock()
@@ -130,7 +129,7 @@ func TestClientEventsEnsureDefaultTransferAndSameID(t *testing.T) {
 	container := newTestSQLStore(t)
 	manager := NewDeviceManager(container, nil, nil)
 	ad := types.NewADJID("6281777000097", types.WhatsAppDomain, 28)
-	client := whatsmeow.NewClient(newTestStoreDevice(container, ad, ""), nil)
+	client := newClient(newTestStoreDevice(container, ad, ""), nil)
 	destination := NewDeviceInstance("named", nil, nil)
 	manager.applyStoreJID(destination, ad)
 	manager.AddDevice(destination)
@@ -140,7 +139,7 @@ func TestClientEventsEnsureDefaultTransferAndSameID(t *testing.T) {
 	require.Nil(t, source.GetClient())
 	manager.eventHandler(client)(&events.PairPasskeyConfirmation{Code: "transferred"})
 	require.Equal(t, "named", (<-websocket.Broadcast).Result.(map[string]any)["device_id"])
-	discarded := whatsmeow.NewClient(newTestStoreDevice(container, ad, ""), nil)
+	discarded := newClient(newTestStoreDevice(container, ad, ""), nil)
 	manager.EnsureDefault(NewDeviceInstance("named", discarded, nil))
 	require.Nil(t, manager.eventOwner(discarded))
 	require.Same(t, destination, manager.eventOwner(client))
@@ -208,7 +207,7 @@ func TestClientEventsRegistryPublicationHasNoOwnershipGap(t *testing.T) {
 	container := newTestSQLStore(t)
 	manager := NewDeviceManager(container, nil, nil)
 	ad := types.NewADJID("6281777000095", types.WhatsAppDomain, 28)
-	client := whatsmeow.NewClient(newTestStoreDevice(container, ad, ""), nil)
+	client := newClient(newTestStoreDevice(container, ad, ""), nil)
 	manager.EnsureDefault(NewDeviceInstance(ad.String(), client, nil))
 	done := make(chan struct{})
 	missing := make(chan bool, 1)
@@ -238,7 +237,7 @@ func TestClientEventsTransientRegistryAdoptionAndLogout(t *testing.T) {
 	eventTestBroadcast(t)
 	container := newTestSQLStore(t)
 	manager := NewDeviceManager(container, nil, nil)
-	client := whatsmeow.NewClient(container.NewDevice(), nil)
+	client := newClient(container.NewDevice(), nil)
 	transient := NewDeviceInstance("", client, nil)
 	manager.EnsureDefault(transient)
 	ad := types.NewADJID("6281777000094", types.WhatsAppDomain, 28)
@@ -251,7 +250,7 @@ func TestClientEventsTransientRegistryAdoptionAndLogout(t *testing.T) {
 	manager.eventOwner(client).TriggerLoggedOut()
 	require.Nil(t, manager.eventOwner(client))
 
-	fresh := whatsmeow.NewClient(container.NewDevice(), nil)
+	fresh := newClient(container.NewDevice(), nil)
 	manager.EnsureDefault(NewDeviceInstance("", fresh, nil))
 	manager.eventHandler(fresh)(&events.LoggedOut{})
 	require.Nil(t, manager.transient)

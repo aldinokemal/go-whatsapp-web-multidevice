@@ -1020,7 +1020,8 @@ paths:
         Route a specific device through its own outbound proxy instead of WHATSAPP_PROXY. The proxy carries
         the device's websocket and its media uploads and downloads. A logged-in device reconnects at once
         through the new proxy. If a stored proxy cannot be applied, the device's connections fail rather than
-        falling back to WHATSAPP_PROXY or a direct connection.
+        falling back to WHATSAPP_PROXY or a direct connection; sending the same proxy again retries it. While
+        the device is pairing (QR or phone code), a change is refused with 409.
 
         Set to empty string to clear and use WHATSAPP_PROXY.
       parameters:
@@ -1083,6 +1084,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: The device is pairing; change its proxy once pairing has finished or timed out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: integer
+                    example: 409
+                  code:
+                    type: string
+                    example: CONFLICT
+                  message:
+                    type: string
+                    example: device is pairing; change its proxy once pairing has finished or timed out
+                  results:
+                    type: object
+                    example: null
         '500':
           description: Internal Server Error
           content:
