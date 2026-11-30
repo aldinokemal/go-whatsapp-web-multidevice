@@ -212,3 +212,24 @@ func TestReplaceLabelsSkipsChatsOfDeletedLabels(t *testing.T) {
 	require.Len(t, chats, 1)
 	assert.Equal(t, "1", chats[0].LabelID)
 }
+
+func TestReplaceLabelsKeepsRemovalOrdering(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	device := "device-a@s.whatsapp.net"
+	chat := "628111@s.whatsapp.net"
+	added := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	removedAt := added.Add(time.Second)
+
+	// Remove, then resync with a snapshot that carries the removal.
+	require.NoError(t, repo.SetLabelChat(device, "1", chat, false, removedAt))
+	require.NoError(t, repo.ReplaceLabels(device,
+		[]*domainChatStorage.Label{{ID: "1", Name: "Leads", Active: true, UpdatedAt: added}},
+		[]*domainChatStorage.LabelChat{{LabelID: "1", ChatJID: chat, UpdatedAt: removedAt, Removed: true}},
+	))
+
+	// The delayed echo of the older add arrives after the resync.
+	require.NoError(t, repo.SetLabelChat(device, "1", chat, true, added))
+	chats, err := repo.GetLabelChats(device)
+	require.NoError(t, err)
+	assert.Empty(t, chats)
+}

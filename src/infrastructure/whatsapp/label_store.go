@@ -115,7 +115,8 @@ func StoreLabelChat(repo domainChatStorage.IChatStorageRepository, deviceID, lab
 }
 
 // labelStateFromEvents collects the labels and label links of a full app
-// state sync. Later mutations of the same index win.
+// state sync. Later mutations of the same index win. Removed links are kept,
+// marked Removed, so the stored copy still orders a delayed older add.
 func labelStateFromEvents(ctx context.Context, client *whatsmeow.Client, deviceID string, evts []any) ([]*domainChatStorage.Label, []*domainChatStorage.LabelChat) {
 	labels := map[string]*domainChatStorage.Label{}
 	var labelOrder []string
@@ -146,14 +147,16 @@ func labelStateFromEvents(ctx context.Context, client *whatsmeow.Client, deviceI
 				continue
 			}
 			key := link{labelID: evt.Index[1], chatJID: stored}
-			if !evt.LabelAssociationAction.GetLabeled() {
-				delete(links, key)
-				continue
-			}
 			if _, seen := links[key]; !seen {
 				linkOrder = append(linkOrder, key)
 			}
-			links[key] = &domainChatStorage.LabelChat{DeviceID: deviceID, LabelID: key.labelID, ChatJID: key.chatJID, UpdatedAt: appStateTime(evt)}
+			links[key] = &domainChatStorage.LabelChat{
+				DeviceID:  deviceID,
+				LabelID:   key.labelID,
+				ChatJID:   key.chatJID,
+				UpdatedAt: appStateTime(evt),
+				Removed:   !evt.LabelAssociationAction.GetLabeled(),
+			}
 		}
 	}
 
@@ -163,10 +166,7 @@ func labelStateFromEvents(ctx context.Context, client *whatsmeow.Client, deviceI
 	}
 	outLinks := make([]*domainChatStorage.LabelChat, 0, len(links))
 	for _, key := range linkOrder {
-		if chat, ok := links[key]; ok {
-			outLinks = append(outLinks, chat)
-			delete(links, key) // a link removed and added again is listed once
-		}
+		outLinks = append(outLinks, links[key])
 	}
 	return outLabels, outLinks
 }

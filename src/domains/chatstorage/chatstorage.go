@@ -88,6 +88,9 @@ type LabelChat struct {
 	LabelID   string    `db:"label_id"`
 	ChatJID   string    `db:"chat_jid"`
 	UpdatedAt time.Time `db:"updated_at"`
+	// Removed marks a chat taken out of the label. A full sync carries
+	// removals too, so they keep ordering later writes after a resync.
+	Removed bool `db:"-"`
 }
 
 // PollDefinition stores the option catalogue required to resolve encrypted

@@ -145,12 +145,17 @@ func TestLabelStateFromEvents(t *testing.T) {
 	assert.Equal(t, "Lead", labels[0].Name, "a later mutation of the same label wins")
 	assert.Equal(t, "2", labels[1].ID)
 
-	var got []string
+	var added, removed []string
 	for _, chat := range chats {
 		assert.Equal(t, deviceID, chat.DeviceID)
-		got = append(got, chat.LabelID+"/"+chat.ChatJID)
+		if chat.Removed {
+			removed = append(removed, chat.LabelID+"/"+chat.ChatJID)
+		} else {
+			added = append(added, chat.LabelID+"/"+chat.ChatJID)
+		}
 	}
-	assert.Equal(t, []string{"1/628111111111@s.whatsapp.net", "1/628333333333@s.whatsapp.net"}, got)
+	assert.Equal(t, []string{"1/628111111111@s.whatsapp.net", "1/628333333333@s.whatsapp.net"}, added)
+	assert.Equal(t, []string{"2/628222222222@s.whatsapp.net"}, removed, "a removal is kept to order later writes")
 }
 
 func TestStoreLabelChatDropsTheLIDRow(t *testing.T) {
