@@ -71,6 +71,7 @@
       {{if .Superadmin}}
       <p class="nav-section">Admin</p>
       {{template "nav_link" (dict "Href" "/admin/users" "Label" "Users" "Icon" "users" "Current" (eq .Path "/admin/users"))}}
+      {{template "nav_link" (dict "Href" "/admin/companies" "Label" "Companies" "Icon" "layers" "Current" (eq .Path "/admin/companies"))}}
       {{template "nav_link" (dict "Href" "/admin/waitlist" "Label" "Waitlist" "Icon" "hourglass" "Current" (eq .Path "/admin/waitlist") "Count" .Waiting "ID" "nav-waitlist")}}
       {{template "nav_link" (dict "Href" "/admin/activity" "Label" "Activity" "Icon" "activity" "Current" (eq .Path "/admin/activity"))}}
       {{template "nav_link" (dict "Href" "/admin/settings" "Label" "Settings" "Icon" "settings" "Current" (eq .Path "/admin/settings"))}}

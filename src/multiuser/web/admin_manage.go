@@ -70,6 +70,26 @@ func mountAdminManage(app *fiber.App, d Deps) {
 		}
 		return c.Redirect().Status(fiber.StatusSeeOther).To(userRowURL(target))
 	})
+
+	// Removes a user from whichever company they belong to (clearing both
+	// CompanyID and CompanyAdmin - see Deps.AdminRemoveFromCompany,
+	// companies.go). Superadmin-only, like every route in this file; never
+	// delegated to a company admin, even for their own company's own user.
+	app.Post("/admin/users/:id/remove-from-company", page, admin, csrf, func(c fiber.Ctx) error {
+		caller, _ := userOf(c)
+		target, err := targetUser(c, d)
+		if err != nil {
+			return err
+		}
+		if _, err := d.AdminRemoveFromCompany(c.Context(), caller, target.ID, c.IP()); err != nil {
+			var r *Refusal
+			if errors.As(err, &r) {
+				return renderUsers(c, d, r.Msg)
+			}
+			return err
+		}
+		return c.Redirect().Status(fiber.StatusSeeOther).To(userRowURL(target))
+	})
 }
 
 // mountAdminDelete registers POST /admin/users/:id/delete: a superadmin

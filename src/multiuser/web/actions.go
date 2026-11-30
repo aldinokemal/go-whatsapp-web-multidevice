@@ -51,6 +51,49 @@ func (d Deps) CheckSuperadmin(u *store.User) error {
 	return nil
 }
 
+// ErrNotCompanyAdmin: the caller is not an active company admin of the
+// target's own company.
+var ErrNotCompanyAdmin = errors.New("not available")
+
+// CheckCompanyAdmin is the gate a company admin's own actions (against one of
+// their own company's users) check, mirroring CheckSuperadmin's exact shape:
+// a caller passed by value, the same plain-error pattern, "every admin action
+// checks this itself" discipline. caller must be an active, promoted company
+// admin, and target must belong to that SAME company - a personal account
+// (CompanyID == nil) or anyone in a different company is refused, whichever
+// side of the comparison they are on.
+//
+// Unlike CheckSuperadmin, this function knows nothing about Superadmin at
+// all - it is not a lower tier CheckSuperadmin bypasses from inside, it is a
+// different, unrelated check. This codebase's own existing convention is to
+// compose a Superadmin bypass at each CALL SITE instead of baking it into the
+// check being bypassed: admin_api.go's MountAdminAPI reads
+// "scope != store.ScopeProvisioning && d.CheckSuperadmin(caller) != nil", and
+// mcpauth's ToolFilter reads "if d.CheckSuperadmin(u) == nil { ... }" - in
+// both, the lower-level check (a provisioning scope, the tool list) stays
+// ignorant of the higher tier, and the OR/bypass logic lives where the two
+// are actually combined. CheckCompanyAdmin follows that same precedent: a
+// route a Superadmin must also reach (none in this task - see below) would
+// call CheckSuperadmin first and fall back to CheckCompanyAdmin only when
+// that refuses, rather than this function special-casing Superadmin itself.
+//
+// Task 2's own routes (create a company, assign a user, remove a user) are
+// Superadmin-only end to end and never call CheckCompanyAdmin at all; a
+// company admin's own pages (a later task) are where that composition would
+// actually happen.
+func (d Deps) CheckCompanyAdmin(caller, target *store.User) error {
+	if caller == nil || caller.Status != store.StatusActive || caller.CompanyID == nil || !caller.CompanyAdmin {
+		return ErrNotCompanyAdmin
+	}
+	if target == nil || target.CompanyID == nil {
+		return ErrNotCompanyAdmin
+	}
+	if *caller.CompanyID != *target.CompanyID {
+		return ErrNotCompanyAdmin
+	}
+	return nil
+}
+
 // DeviceLimitMessage is what a person sees at their linked-number limit.
 const DeviceLimitMessage = deviceLimitMessage
 

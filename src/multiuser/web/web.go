@@ -236,6 +236,7 @@ func Mount(app *fiber.App, d Deps) {
 	mountAccountDelete(app, d)
 	mountAdmin(app, d) // Task 11
 	mountAdminManage(app, d)
+	mountCompanies(app, d)
 	mountAdminDelete(app, d)
 	mountActivity(app, d)
 	mountWaitlist(app, d)

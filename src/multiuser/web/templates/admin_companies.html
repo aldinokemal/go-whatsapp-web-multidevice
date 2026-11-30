@@ -1,0 +1,97 @@
+{{define "admin_companies.html"}}{{template "head" .}}{{template "app_start" .}}
+  <div class="page-head">
+    <h1 class="page-title">Companies</h1>
+    <div class="page-actions">
+      <button type="button" class="btn btn-primary" data-open-dialog="add-company">{{icon "plus"}}<span>Add company</span></button>
+    </div>
+    <p class="page-sub list-count">{{len .Data.Companies}} compan{{if ne (len .Data.Companies) 1}}ies{{else}}y{{end}}</p>
+  </div>
+
+  {{if .Data.Error}}<p class="form-error" role="alert">{{.Data.Error}}</p>{{end}}
+
+  {{if .Data.Companies}}
+  <div class="table card card-flush companies-table" role="table" aria-label="Companies">
+    <div class="trow thead" role="row">
+      <span role="columnheader">Name</span>
+      <span role="columnheader">Added</span>
+      <span role="columnheader" class="end"><span class="visually-hidden">Actions</span></span>
+    </div>
+    {{range .Data.Companies}}
+    <div class="trow" role="row" id="company-{{.ID}}">
+      <span role="cell" class="cell-user">
+        <span class="row-icon" aria-hidden="true">{{icon "layers"}}</span>
+        <span>{{.Name}}</span>
+      </span>
+      <span role="cell" class="cell-added">{{since .CreatedAt}}</span>
+      <span role="cell" class="cell-actions end">
+        <button type="button" class="btn btn-secondary btn-sm" data-open-dialog="assign-dialog"
+                data-dialog-action="/admin/companies/{{.ID}}/assign"
+                data-dialog-subject="Add an existing user to {{.Name}} by their number or user id.">{{icon "user-plus"}}<span>Assign user</span></button>
+      </span>
+    </div>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="empty">
+    <span class="empty-art" aria-hidden="true">{{icon "layers"}}</span>
+    <p class="empty-text">No companies yet.</p>
+  </div>
+  {{end}}
+
+  {{template "form_dialog" (dict "ID" "assign-dialog" "CSRF" .CSRF "Title" "Assign user" "Label" "Their number or user id"
+       "Name" "identifier" "Type" "text" "Hint" "They must not already belong to another company." "Button" "Assign")}}
+
+  <dialog id="add-company" class="dialog dialog-sheet" aria-labelledby="add-company-title">
+    <div class="dialog-panel">
+      <div class="dialog-head">
+        <h2 class="dialog-title" id="add-company-title">Add company</h2>
+        <button type="button" class="icon-btn icon-btn-bare" data-close-dialog aria-label="Close">{{icon "x"}}</button>
+      </div>
+      <div id="add-company-body" class="link-body">{{template "add_company_form" (dict "CSRF" .CSRF)}}</div>
+    </div>
+  </dialog>
+{{template "app_end" .}}{{template "foot" .}}{{end}}
+
+{{/* add_company.html is the htmx fragment POST /admin/companies returns into
+     #add-company-body: the form again with its error and what was typed, or
+     a success summary - the new company's first admin, plus their one-time
+     sign-in link when a brand-new account was created for them. Closing the
+     dialog after a success refreshes the list (data-reload-on-close, house
+     rule D4), same as add_user.html. */}}
+{{define "add_company.html"}}
+{{if .Data.Company}}
+<div data-reload-on-close="/admin/companies">
+  <p class="added-line">{{icon "circle-check-big"}}<span>{{.Data.Company.Name}} was created.</span></p>
+  {{if .Data.Link}}
+  <p class="dialog-text">Send its first admin this link. {{oneTimeLinkNote}}</p>
+  {{template "copy_link" (dict "ID" "new-company-link" "Link" .Data.Link)}}
+  {{else}}
+  <p class="dialog-text">That account can sign in as before; it is now this company's first admin.</p>
+  {{end}}
+  <div class="dialog-foot"><button type="button" class="btn btn-secondary" data-close-dialog>Done</button></div>
+</div>
+{{else}}
+{{template "add_company_form" (dict "CSRF" .CSRF "Name" .Data.Name "Phone" .Data.Phone "Error" .Data.Error)}}
+{{end}}
+{{end}}
+
+{{define "add_company_form"}}
+<form class="add-user-form" hx-post="/admin/companies" hx-target="#add-company-body" hx-swap="innerHTML"
+      hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}' hx-disabled-elt="find button[type=submit]">
+  <div class="field">
+    <label class="label" for="add-company-name">Company name</label>
+    <input class="input" id="add-company-name" type="text" name="name" autocomplete="off" value="{{.Name}}" required>
+  </div>
+  <div class="field">
+    <label class="label" for="add-company-phone">First admin's WhatsApp number</label>
+    <input class="input" id="add-company-phone" type="tel" name="admin_phone" inputmode="tel" autocomplete="off"
+           placeholder="+27 82 555 0100" value="{{.Phone}}" required{{if .Error}} aria-invalid="true" aria-describedby="add-company-error"{{end}}>
+  </div>
+  <p class="field-hint">An existing account with this number becomes the company's first admin; a number with no account gets a brand-new one, created directly into the company.</p>
+  {{if .Error}}<p class="form-error" id="add-company-error" role="alert">{{.Error}}</p>{{end}}
+  <div class="dialog-foot">
+    <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
+    <button type="submit" class="btn btn-primary">Add company</button>
+  </div>
+</form>
+{{end}}
