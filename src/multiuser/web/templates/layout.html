@@ -76,6 +76,10 @@
       {{template "nav_link" (dict "Href" "/admin/activity" "Label" "Activity" "Icon" "activity" "Current" (eq .Path "/admin/activity"))}}
       {{template "nav_link" (dict "Href" "/admin/settings" "Label" "Settings" "Icon" "settings" "Current" (eq .Path "/admin/settings"))}}
       {{end}}
+      {{if .CompanyAdmin}}
+      <p class="nav-section">Company</p>
+      {{template "nav_link" (dict "Href" "/company/users" "Label" "Users" "Icon" "users" "Current" (eq .Path "/company/users"))}}
+      {{end}}
     </nav>
     <div class="sidebar-foot">
       <div class="who">

@@ -317,6 +317,28 @@ func (m *Manager) RequireSuperadmin() fiber.Handler {
 	}
 }
 
+// RequireCompanyAdmin answers 404 to everyone who is not an active,
+// promoted company admin of SOME company, exactly the way RequireSuperadmin
+// hides admin pages from everyone else - a plain member, a personal
+// account, or a disabled account all get the same 404. It is a page gate
+// only: it knows nothing about WHICH company, and nothing about any
+// particular target user. Whether a specific target shares the caller's own
+// company is a per-action decision the route body itself makes (web
+// package's CheckCompanyAdmin, which takes both caller and target), the
+// same split RequireSuperadmin and CheckSuperadmin already have between
+// them. There is deliberately no Superadmin bypass composed in here: a
+// company admin's own pages are a separate, company-admin-only surface -
+// see the design decision recorded on mountCompanyUsers (web/companies.go).
+func (m *Manager) RequireCompanyAdmin() fiber.Handler {
+	return func(c fiber.Ctx) error {
+		u, _ := UserFrom(c.Context())
+		if u == nil || u.Status != store.StatusActive || u.CompanyID == nil || !u.CompanyAdmin {
+			return fiber.ErrNotFound
+		}
+		return c.Next()
+	}
+}
+
 // StartSession signs u in. Any session the request's cookie names is revoked
 // first (by the raw cookie, even if the middleware could not load it), so a
 // sign-in always yields a fresh session id. If the store failed while loading

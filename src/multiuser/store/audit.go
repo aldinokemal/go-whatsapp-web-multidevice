@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -74,4 +76,29 @@ func (s *Store) ListAudit(ctx context.Context, q AuditQuery) ([]AuditRow, int, e
 		out = append(out, r)
 	}
 	return out, total, rows.Err()
+}
+
+// LastStatusAction returns the most recent status-changing action logged
+// ABOUT userID ("user_disabled"/"user_enabled" from a Superadmin's
+// /admin/users, or "company_user_disabled"/"company_user_enabled" from a
+// company admin's own /company/users) - never one where userID was merely
+// the actor. found is false when none was ever logged.
+//
+// A dedicated query, not ListAudit: ListAudit's own WHERE is
+// "user_id = ? OR actor_id = ?" (it answers "everything about or done by
+// this person", for the Activity page), which would also match rows where
+// userID acted on someone ELSE's status - exactly the ambiguity a caller
+// deciding "who most recently changed THIS account's own status" cannot
+// afford to resolve by accident.
+func (s *Store) LastStatusAction(ctx context.Context, userID string) (action string, found bool, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT action FROM audit_log WHERE user_id = ? AND action IN ('user_disabled', 'user_enabled', 'company_user_disabled', 'company_user_enabled') ORDER BY id DESC LIMIT 1`,
+		userID).Scan(&action)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return action, true, nil
 }

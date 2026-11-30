@@ -1,0 +1,125 @@
+{{/* A company admin's own Users page (Task 3): their own company's users
+     only. Deliberately simpler than admin_users.html (no search/sort/page -
+     a single company's own membership is expected to be small), but mirrors
+     its htmx-modal / CSRF / confirm-dialog shape. */}}
+{{define "company_users.html"}}{{template "head" .}}{{template "app_start" .}}
+  <div class="page-head">
+    <h1 class="page-title">Users</h1>
+    <div class="page-actions">
+      <button type="button" class="btn btn-primary" data-open-dialog="add-company-user">{{icon "user-plus"}}<span>Add user</span></button>
+    </div>
+    <p class="page-sub list-count">{{.Data.Total}} user{{if ne .Data.Total 1}}s{{end}}</p>
+  </div>
+
+  {{if .Data.Error}}<p class="form-error" role="alert">{{.Data.Error}}</p>{{end}}
+
+  {{if .Data.Rows}}
+  <div class="table card card-flush users-table" role="table" aria-label="Users">
+    <div class="trow thead" role="row">
+      <span role="columnheader">Number</span>
+      <span role="columnheader">Status</span>
+      <span role="columnheader">Role</span>
+      <span role="columnheader" class="end"><span class="visually-hidden">Actions</span></span>
+    </div>
+    {{range .Data.Rows}}
+    <div class="trow" role="row" id="company-user-{{.ID}}">
+      <span role="cell" class="cell-user">
+        <span class="row-icon{{if .Active}} row-icon-ok{{else}} row-icon-muted{{end}}" aria-hidden="true">{{icon "user-round"}}</span>
+        <span class="cell-phone">{{phone .Phone}}</span>
+        {{if .Self}}<span class="pill pill-brand">You</span>{{end}}
+      </span>
+      <span role="cell" class="cell-status">
+        {{if .Active}}<span class="pill pill-ok">Active</span>{{else}}<span class="pill pill-muted">Disabled</span>{{end}}
+      </span>
+      <span role="cell" class="cell-role">
+        {{if .CompanyAdmin}}<span class="pill pill-brand">Company admin</span>{{else}}<span class="pill">Member</span>{{end}}
+      </span>
+      <span role="cell" class="cell-actions end">
+        {{template "menu_start" "More actions"}}
+          {{if .CompanyAdmin}}
+          {{if not .Self}}
+          <form method="post" action="/company/users/{{.ID}}/admin" class="inline-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="admin" value="false">
+            <button type="submit" class="menu-item" role="menuitem">{{icon "ban"}}<span>Remove as company admin</span></button>
+          </form>
+          {{end}}
+          {{else}}
+          <form method="post" action="/company/users/{{.ID}}/admin" class="inline-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="admin" value="true">
+            <button type="submit" class="menu-item" role="menuitem">{{icon "shield-check"}}<span>Make company admin</span></button>
+          </form>
+          {{end}}
+          {{if not .Self}}
+          {{if .Active}}
+          <button type="button" class="menu-item menu-item-danger" role="menuitem" data-open-dialog="company-disable-{{.ID}}">{{icon "user-x"}}<span>Disable</span></button>
+          {{else}}
+          <form method="post" action="/company/users/{{.ID}}/status" class="inline-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="status" value="active">
+            <button type="submit" class="menu-item" role="menuitem">{{icon "user-check"}}<span>Enable</span></button>
+          </form>
+          {{end}}
+          {{end}}
+        {{template "menu_end"}}
+      </span>
+    </div>
+    {{end}}
+  </div>
+  {{range .Data.Rows}}{{if and .Active (not .Self)}}
+  {{template "confirm" (dict "ID" (printf "company-disable-%s" .ID) "Action" (printf "/company/users/%s/status" .ID) "CSRF" $.CSRF "Status" "disabled" "Icon" "user-x"
+       "Title" (printf "Disable %s?" (phone .Phone)) "Body" "They'll be signed out everywhere right away, and their API keys and connected apps stop working for good." "Button" "Disable"
+       "Check" "Also unlink their numbers" "CheckName" "unlink")}}
+  {{end}}{{end}}
+  {{else}}
+  <div class="empty">
+    <span class="empty-art" aria-hidden="true">{{icon "users"}}</span>
+    <p class="empty-text">No users yet.</p>
+  </div>
+  {{end}}
+
+  <dialog id="add-company-user" class="dialog dialog-sheet" aria-labelledby="add-company-user-title">
+    <div class="dialog-panel">
+      <div class="dialog-head">
+        <h2 class="dialog-title" id="add-company-user-title">Add user</h2>
+        <button type="button" class="icon-btn icon-btn-bare" data-close-dialog aria-label="Close">{{icon "x"}}</button>
+      </div>
+      <div id="add-company-user-body" class="link-body">{{template "company_add_user_form" (dict "CSRF" .CSRF)}}</div>
+    </div>
+  </dialog>
+{{template "app_end" .}}{{template "foot" .}}{{end}}
+
+{{/* company_add_user.html is the htmx fragment POST /company/users returns
+     into #add-company-user-body: the form again with its error and what was
+     typed, or the new user's one-time sign-in link. Closing the dialog
+     after a success reloads the list (data-reload-on-close, house rule
+     D4). */}}
+{{define "company_add_user.html"}}
+{{if .Data.Link}}
+<div data-reload-on-close="/company/users">
+  <p class="added-line">{{icon "circle-check-big"}}<span>{{phone .Data.Phone}} can now sign in.</span></p>
+  <p class="dialog-text">Send them this link. {{oneTimeLinkNote}}</p>
+  {{template "copy_link" (dict "ID" "new-company-user-link" "Link" .Data.Link)}}
+  <div class="dialog-foot"><button type="button" class="btn btn-secondary" data-close-dialog>Done</button></div>
+</div>
+{{else}}
+{{template "company_add_user_form" (dict "CSRF" .CSRF "Phone" .Data.Phone "Error" .Data.Error)}}
+{{end}}
+{{end}}
+
+{{define "company_add_user_form"}}
+<form class="add-user-form" hx-post="/company/users" hx-target="#add-company-user-body" hx-swap="innerHTML"
+      hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}' hx-disabled-elt="find button[type=submit]">
+  <div class="field">
+    <label class="label" for="add-company-user-phone">WhatsApp number</label>
+    <input class="input" id="add-company-user-phone" type="tel" name="phone" inputmode="tel" autocomplete="off"
+           placeholder="+27 82 555 0100" value="{{.Phone}}" required{{if .Error}} aria-invalid="true" aria-describedby="add-company-user-error"{{end}}>
+  </div>
+  {{if .Error}}<p class="form-error" id="add-company-user-error" role="alert">{{.Error}}</p>{{end}}
+  <div class="dialog-foot">
+    <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
+    <button type="submit" class="btn btn-primary">Add user</button>
+  </div>
+</form>
+{{end}}

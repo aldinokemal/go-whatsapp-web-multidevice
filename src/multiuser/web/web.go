@@ -176,15 +176,23 @@ type GrantStore interface {
 
 // page is the data every template gets.
 type page struct {
-	Product    string
-	Title      string
-	User       *store.User
-	Superadmin bool
-	CSRF       string
-	Path       string // the request path, for marking the current menu entry
-	Waiting    int    // people on the waitlist, for the menu's count (superadmins)
-	PublicURL  string // absolute base for links that leave the site (og:image)
-	Data       any
+	Product string
+	Title   string
+	User    *store.User
+	// Superadmin shows the Admin nav section (every company's companies
+	// and users, via /admin/*). CompanyAdmin shows the separate Company nav
+	// section (/company/users, that one company's own users) - a
+	// Superadmin account is not expected to carry a company, so the two are
+	// not mutually exclusive by construction but are in practice always
+	// disjoint; see mountCompanyUsers' own doc comment for why neither
+	// bypasses the other.
+	Superadmin   bool
+	CompanyAdmin bool
+	CSRF         string
+	Path         string // the request path, for marking the current menu entry
+	Waiting      int    // people on the waitlist, for the menu's count (superadmins)
+	PublicURL    string // absolute base for links that leave the site (og:image)
+	Data         any
 }
 
 func (d Deps) render(c fiber.Ctx, status int, name, title string, data any) error {
@@ -193,7 +201,9 @@ func (d Deps) render(c fiber.Ctx, status int, name, title string, data any) erro
 
 func (d Deps) renderCSP(c fiber.Ctx, status int, name, title string, data any, policy string) error {
 	u, _ := auth.UserFrom(c.Context())
-	p := page{Product: d.ProductName, Title: title, User: u, Superadmin: d.Auth.IsSuperadmin(u), CSRF: d.Auth.CSRFToken(c), Path: c.Path(), PublicURL: strings.TrimRight(d.PublicURL, "/"), Data: data}
+	p := page{Product: d.ProductName, Title: title, User: u, Superadmin: d.Auth.IsSuperadmin(u),
+		CompanyAdmin: u != nil && u.Status == store.StatusActive && u.CompanyID != nil && u.CompanyAdmin,
+		CSRF:         d.Auth.CSRFToken(c), Path: c.Path(), PublicURL: strings.TrimRight(d.PublicURL, "/"), Data: data}
 	if p.Superadmin {
 		// Derived at render time (house rule T2); a failed count just hides it.
 		p.Waiting, _ = d.Store.WaitlistCount(c.Context(), store.WaitlistWaiting)
@@ -237,6 +247,7 @@ func Mount(app *fiber.App, d Deps) {
 	mountAdmin(app, d) // Task 11
 	mountAdminManage(app, d)
 	mountCompanies(app, d)
+	mountCompanyUsers(app, d)
 	mountAdminDelete(app, d)
 	mountActivity(app, d)
 	mountWaitlist(app, d)

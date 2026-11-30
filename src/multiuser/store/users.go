@@ -201,6 +201,29 @@ func (s *Store) SetUserStatus(ctx context.Context, id, status string) error {
 	return nil
 }
 
+// ListUsersInCompany lists every user who belongs to companyID, newest
+// first - never a personal account (CompanyID IS NULL) and never a member
+// of any other company. A plain, ungated store primitive - no caller check
+// inside it, same layering SetUserStatus already uses; the route layer
+// above it (a company admin's own CheckCompanyAdmin-gated page) decides
+// whose company this may be called with.
+func (s *Store) ListUsersInCompany(ctx context.Context, companyID string) ([]User, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+userCols+` FROM users WHERE company_id = ? ORDER BY created_at DESC, id`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	return out, rows.Err()
+}
+
 // UsersWithStatus lists every user in the given status, oldest first.
 func (s *Store) UsersWithStatus(ctx context.Context, status string) ([]User, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+userCols+` FROM users WHERE status = ? ORDER BY created_at, id`, status)

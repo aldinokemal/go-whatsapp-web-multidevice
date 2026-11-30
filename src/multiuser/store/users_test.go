@@ -173,6 +173,45 @@ func TestSetUserCompany(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
+// TestListUsersInCompany backs Task 3's "a company admin's own Users page":
+// only members of the given company, and a personal account (CompanyID ==
+// nil) or a member of a DIFFERENT company must never appear in it.
+func TestListUsersInCompany(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+
+	coA, err := st.CreateCompany(ctx, "Acme Corp")
+	require.NoError(t, err)
+	coB, err := st.CreateCompany(ctx, "Globex")
+	require.NoError(t, err)
+
+	a1, err := st.CreateUserInCompany(ctx, "+27825550100", coA.ID, 2)
+	require.NoError(t, err)
+	a2, err := st.CreateUserInCompany(ctx, "+27825550101", coA.ID, 2)
+	require.NoError(t, err)
+	_, err = st.CreateUserInCompany(ctx, "+27825550102", coB.ID, 2) // a different company
+	require.NoError(t, err)
+	_, err = st.CreateUser(ctx, "+27825550103") // a personal account, no company at all
+	require.NoError(t, err)
+
+	list, err := st.ListUsersInCompany(ctx, coA.ID)
+	require.NoError(t, err)
+	ids := map[string]bool{}
+	for _, u := range list {
+		ids[u.ID] = true
+		require.NotNil(t, u.CompanyID)
+		require.Equal(t, coA.ID, *u.CompanyID)
+	}
+	require.Len(t, list, 2)
+	require.True(t, ids[a1.ID])
+	require.True(t, ids[a2.ID])
+
+	// An unknown/empty company id lists nobody, never everybody.
+	empty, err := st.ListUsersInCompany(ctx, "co_doesnotexist")
+	require.NoError(t, err)
+	require.Empty(t, empty)
+}
+
 func seedUsers(t *testing.T, st *Store, n int) {
 	t.Helper()
 	tick := clockAt(st, t0)
