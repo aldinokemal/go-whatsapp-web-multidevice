@@ -25,9 +25,14 @@ var drainHub sync.Once
 // Security (phases 3 and 4): every admin PAGE and action, the waitlist's
 // included, is a 404 to a member with a session and never answers a
 // member's API key (page routes take sessions only: off to sign-in).
-// POST /admin/api/users is deliberately excluded: it is a machine JSON
-// endpoint, not a page, and TestAdminAPIUsersRefusesAMemberEitherWay pins
-// its own (403, not 404-hiding) convention instead.
+// Every /admin/api/users* route is deliberately excluded (a prefix match,
+// not an exact one): POST /admin/api/users and the two ownership-challenge
+// routes (POST /admin/api/users/challenge, POST /admin/api/users/challenge/
+// verify) are all machine JSON endpoints, not pages, sharing the same
+// honest-403 convention rather than the rest of this walk's 404-hiding one.
+// TestAdminAPIUsersRefusesAMemberEitherWay and
+// TestOwnershipChallengeRoutesRefuseAMemberBothWays pin that convention for
+// each of them instead.
 func TestEveryAdminRouteRefusesMembers(t *testing.T) {
 	app, rt, _ := newMultiUserApp(t, uimcp.Deps{})
 	ctx := context.Background()
@@ -46,8 +51,8 @@ func TestEveryAdminRouteRefusesMembers(t *testing.T) {
 		if !strings.HasPrefix(r.Path, "/admin") || (r.Method != fiber.MethodGet && r.Method != fiber.MethodPost) {
 			continue
 		}
-		if r.Path == "/admin/api/users" {
-			continue // a JSON machine endpoint, not a page; see the doc comment above
+		if strings.HasPrefix(r.Path, "/admin/api/users") {
+			continue // JSON machine endpoints, not pages; see the doc comment above
 		}
 		path := strings.ReplaceAll(fill(r.Path, "d_bob"), "/x/", "/27825550111/")
 		if strings.HasSuffix(path, "/x") {
@@ -102,6 +107,61 @@ func TestAdminAPIUsersRefusesAMemberEitherWay(t *testing.T) {
 	resp, err = app.Test(req)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, "no credential at all")
+}
+
+// Security: the two ownership-challenge routes share POST /admin/api/users'
+// own JSON-403 convention (an honest refusal, not the rest of /admin's
+// 404-hiding one), proven the same three ways
+// TestAdminAPIUsersRefusesAMemberEitherWay proves it for the original route -
+// a member's own (full-scope) API key, no credential at all, AND (the gap
+// that let these two routes briefly fall out of TestEveryAdminRouteRefusesMembers's
+// walk without being proven on their own) a member's own ordinary COOKIE
+// SESSION, CSRF token and all. Pinning all three here means a future change
+// to the route-prefix exclusion above cannot silently stop covering these
+// two routes without a test actually failing.
+func TestOwnershipChallengeRoutesRefuseAMemberBothWays(t *testing.T) {
+	app, rt, _ := newMultiUserApp(t, uimcp.Deps{})
+	ctx := context.Background()
+	alice, _ := rt.Store.CreateUser(ctx, "+27825550101")
+	key, _, err := rt.Store.CreateAPIKey(ctx, alice.ID, "script")
+	require.NoError(t, err)
+	raw, err := rt.Store.CreateSession(ctx, alice.ID, "", time.Hour)
+	require.NoError(t, err)
+	cookie := &http.Cookie{Name: rt.Auth.CookieName(), Value: raw}
+	csrf := csrfForRaw(rt, raw)
+
+	for _, path := range []string{"/admin/api/users/challenge", "/admin/api/users/challenge/verify"} {
+		body := `{"phone":"+27825550101"}`
+		if strings.HasSuffix(path, "/verify") {
+			body = `{"challenge_id":"oc_whatever","code":"123456"}`
+		}
+
+		// A member's own full-scope API key: 403, not 404.
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, "member key -> %s", path)
+
+		// No credential at all: 401.
+		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err = app.Test(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode, "no credential -> %s", path)
+
+		// A member's own ordinary cookie session, with a real CSRF token: 403,
+		// never a 404 and never let through for lack of the key-only gate
+		// check being the sole defence.
+		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrf)
+		req.AddCookie(cookie)
+		resp, err = app.Test(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, "member cookie session -> %s", path)
+	}
 }
 
 // Security (phase 3): Alice deleting her account never touches Bob's
