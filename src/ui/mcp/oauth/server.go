@@ -132,11 +132,7 @@ func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 	if issuer.Scheme != resource.Scheme || !strings.EqualFold(issuer.Host, resource.Host) {
 		return nil, errors.New("MCP OAuth issuer and resource must use the same public origin")
 	}
-	storageURI := strings.TrimSpace(cfg.StorageURI)
-	if storageURI == "" {
-		storageURI = defaultStorageURI
-	}
-	store, err := openStore(storageURI)
+	store, err := openStore(storageURIOrDefault(cfg.StorageURI))
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +143,11 @@ func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 		validateCredential: validateCredential,
 		now:                func() time.Time { return time.Now().UTC() },
 	}, nil
+}
+
+// RevokeRemovedAccounts discards grants for every subject outside the supplied roster.
+func (s *Server) RevokeRemovedAccounts(usernames []string) error {
+	return revokeRemovedAccounts(context.Background(), s.store.db, usernames)
 }
 
 func (s *Server) Close() error {

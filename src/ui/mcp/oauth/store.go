@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -76,6 +77,27 @@ CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires_at ON oauth_tokens(expires_a
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_client_id ON oauth_tokens(client_id);
 `
 
+func storageURIOrDefault(uri string) string {
+	if uri = strings.TrimSpace(uri); uri != "" {
+		return uri
+	}
+	return defaultStorageURI
+}
+
+// RevokeStoredGrants reconciles a dormant OAuth store without creating a database or schema.
+func RevokeStoredGrants(uri string, usernames []string) error {
+	existingURI, err := whatsapp.ExistingSQLiteFileURI(storageURIOrDefault(uri))
+	if err != nil || existingURI == "" {
+		return err
+	}
+	db, err := sql.Open(sqlite.DriverName, existingURI)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	return revokeRemovedAccounts(context.Background(), db, usernames)
+}
+
 func openStore(uri string) (*store, error) {
 	if err := whatsapp.SecureSQLiteFile(uri); err != nil {
 		return nil, fmt.Errorf("prepare oauth storage: %w", err)
@@ -104,6 +126,45 @@ func openStore(uri string) (*store, error) {
 		registrationWindow:        defaultRegistrationWindow,
 		unusedClientTTL:           defaultUnusedClientTTL,
 	}, nil
+}
+
+// Reconcile persisted grants before serving requests with the new account list.
+// A shared client can own grants for several accounts, so match by subject.
+func revokeRemovedAccounts(ctx context.Context, db *sql.DB, usernames []string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var hasGrantTables bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+    SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name IN ('oauth_authorization_codes', 'oauth_tokens')
+)`).Scan(&hasGrantTables); err != nil || !hasGrantTables {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE active_oauth_accounts (username TEXT PRIMARY KEY)`); err != nil {
+		return err
+	}
+	for _, username := range usernames {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO temp.active_oauth_accounts VALUES (?)`, username); err != nil {
+			return err
+		}
+	}
+	// An unchanged roster can start even when the dormant database is read-only.
+	var needsRevocation bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+    SELECT 1 FROM (SELECT subject FROM oauth_tokens UNION ALL SELECT subject FROM oauth_authorization_codes)
+    WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts)
+)`).Scan(&needsRevocation); err != nil || !needsRevocation {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM oauth_authorization_codes WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts);
+DELETE FROM oauth_tokens WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts);
+DROP TABLE temp.active_oauth_accounts;`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *store) Close() error {

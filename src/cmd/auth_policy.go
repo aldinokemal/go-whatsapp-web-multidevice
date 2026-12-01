@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"crypto/subtle"
+	"errors"
 	"net"
 	"strings"
 
@@ -66,6 +68,25 @@ func enforceAuthenticationPolicy() {
 		return
 	}
 	logrus.Fatalf("APP_BASIC_AUTH is empty or has an entry with an empty username or password, and APP_HOST %q is not a loopback address. Refusing to expose device administration, send, logout, and webhook routes. Set APP_BASIC_AUTH, bind 127.0.0.1, or set APP_ALLOW_UNAUTHENTICATED=true when a reverse proxy performs authentication.", config.AppHost)
+}
+
+type basicAuthAccounts map[string]string
+
+func parseBasicAuthAccounts(credentials []string) (basicAuthAccounts, error) {
+	accounts := make(basicAuthAccounts, len(credentials))
+	for _, credential := range credentials {
+		parts := strings.Split(credential, ":")
+		if len(parts) != 2 {
+			return nil, errors.New("basic auth is not valid, use <user>:<secret>")
+		}
+		accounts[parts[0]] = parts[1]
+	}
+	return accounts, nil
+}
+
+func (accounts basicAuthAccounts) validate(username, password string) bool {
+	expected, ok := accounts[username]
+	return ok && subtle.ConstantTimeCompare([]byte(password), []byte(expected)) == 1
 }
 
 // basicAuthComplete reports whether APP_BASIC_AUTH protects the API: it has

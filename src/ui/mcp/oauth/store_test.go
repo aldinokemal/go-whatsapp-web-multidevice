@@ -146,6 +146,52 @@ INSERT INTO oauth_tokens (
 	assert.Zero(t, tokens)
 }
 
+func TestRevokeRemovedAccountsRollsBackAndRetries(t *testing.T) {
+	ctx := t.Context()
+	s, err := openStore("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db")))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	now := time.Now().UTC()
+	client := Client{ID: "shared-fixture", RedirectURIs: []string{testRedirect}, CreatedAt: now}
+	require.NoError(t, s.createClient(ctx, client))
+	const removed, retained = "fixture-a", "fixture-b"
+	for _, subject := range []string{removed, retained} {
+		_, err := s.issueAuthorizationCode(ctx, AuthorizationGrant{
+			ClientID: client.ID, Subject: subject, RedirectURI: testRedirect, Resource: testResource,
+		}, now, codeTTL)
+		require.NoError(t, err)
+	}
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, subject, resource, scope, expires_at, created_at)
+SELECT 'fixture-' || subject, 'access', subject, client_id, subject, resource, scope, expires_at, created_at
+FROM oauth_authorization_codes;
+CREATE TEMP TRIGGER fail_token_delete BEFORE DELETE ON oauth_tokens
+BEGIN SELECT RAISE(ABORT, 'fixture token delete failure'); END;`)
+	require.NoError(t, err)
+
+	checkGrants := func(subject string, want int) {
+		t.Helper()
+		var codes, tokens int
+		require.NoError(t, s.db.QueryRowContext(ctx, `
+SELECT (SELECT COUNT(*) FROM oauth_authorization_codes WHERE subject = ?),
+       (SELECT COUNT(*) FROM oauth_tokens WHERE subject = ?)`, subject, subject).Scan(&codes, &tokens))
+		require.Equal(t, want, codes, "codes for %s", subject)
+		require.Equal(t, want, tokens, "tokens for %s", subject)
+	}
+	require.ErrorContains(t, revokeRemovedAccounts(ctx, s.db, []string{retained}), "fixture token delete failure")
+	checkGrants(removed, 1)
+	checkGrants(retained, 1)
+
+	_, err = s.db.ExecContext(ctx, `DROP TRIGGER fail_token_delete`)
+	require.NoError(t, err)
+	require.NoError(t, revokeRemovedAccounts(ctx, s.db, []string{retained}))
+	checkGrants(removed, 0)
+	checkGrants(retained, 1)
+	_, err = s.getClient(ctx, client.ID)
+	require.NoError(t, err)
+}
+
 func TestStoreRegistrationPrunesStaleUnusedClients(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "oauth.db")

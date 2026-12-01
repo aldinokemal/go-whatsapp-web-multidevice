@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"database/sql"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/lib/pq"
+	"github.com/stretchr/testify/require"
 )
 
 func TestApplyPostgresTLSDefault(t *testing.T) {
@@ -410,6 +412,68 @@ func mustPostgresConfig(t *testing.T, dsn string) pq.Config {
 		t.Fatalf("pq.NewConfig(%q): %v", dsn, err)
 	}
 	return cfg
+}
+
+func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, uri string
+	}{
+		{"escaped path and options", "file:oauth%20%23%25.db?cache=private&mode=rwc#old-backup"},
+		{"bare filename", "oauth fixture.db"},
+		{"final mode is persistent", "file:oauth.db?cache=private&mode=memory&mode=rwc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(tc.uri, true, true))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			_, err = db.Exec(`CREATE TABLE fixture (id INTEGER PRIMARY KEY)`)
+			require.NoError(t, err)
+			var seq int
+			var schema, filename string
+			require.NoError(t, db.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &filename))
+			require.NoError(t, db.Close())
+
+			existing, err := ExistingSQLiteFileURI(tc.uri)
+			require.NoError(t, err)
+			require.NotEmpty(t, existing)
+			u, err := url.Parse(existing)
+			require.NoError(t, err)
+			modes := u.Query()["mode"]
+			require.NotEmpty(t, modes)
+			require.Equal(t, "rw", modes[len(modes)-1])
+			require.Empty(t, u.Fragment)
+			if strings.HasPrefix(tc.uri, "file:") {
+				require.Equal(t, "private", u.Query().Get("cache"))
+			}
+			reopened, err := sql.Open(sqlite.DriverName, existing)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+			_, err = reopened.Exec(`INSERT INTO fixture VALUES (1)`)
+			require.NoError(t, err)
+			require.NoError(t, reopened.Close())
+
+			require.NoError(t, os.Remove(filename))
+			gone, err := sql.Open(sqlite.DriverName, existing)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, gone.Close()) })
+			require.Error(t, gone.Ping(), "a file removed after the lookup must stay absent")
+			require.NoFileExists(t, filename)
+			missing, err := ExistingSQLiteFileURI(tc.uri)
+			require.NoError(t, err)
+			require.Empty(t, missing)
+		})
+	}
+}
+
+func TestExistingSQLiteFileURISkipsMemory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("fixture.db", nil, 0o600))
+	for _, uri := range []string{":memory:", "file::memory:", "file:fixture.db?mode=memory&cache=shared", "file:fixture.db?mode=rwc&mode=memory"} {
+		existing, err := ExistingSQLiteFileURI(uri)
+		require.NoError(t, err)
+		require.Empty(t, existing, "memory DSN %s", uri)
+	}
 }
 
 func TestSQLiteDatabasePathSurvivesPragmas(t *testing.T) {

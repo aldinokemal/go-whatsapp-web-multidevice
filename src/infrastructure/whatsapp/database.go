@@ -106,8 +106,51 @@ func SecureSQLiteFile(uri string) error {
 	return nil
 }
 
+// ExistingSQLiteFileURI returns a non-creating URI for a persisted database.
+// Missing files and in-memory databases have no state to reconcile on restart.
+func ExistingSQLiteFileURI(uri string) (string, error) {
+	if !strings.HasPrefix(uri, "file:") {
+		// Both drivers strip options from a bare filename before opening it.
+		dsn := sqlite.FormatChatStorageURI(uri, true, true)
+		name, rawQuery, _ := strings.Cut(dsn, "?")
+		if name == "" || name == ":memory:" {
+			return "", nil
+		}
+		params, err := url.ParseQuery(rawQuery)
+		if err != nil {
+			return "", err
+		}
+		uri = "file:" + (&url.URL{Path: filepath.ToSlash(name)}).EscapedPath()
+		if vfs := params.Get("vfs"); vfs != "" {
+			uri += "?vfs=" + url.QueryEscape(vfs)
+		}
+	}
+	uri, _, _ = strings.Cut(uri, "#")
+	target, err := sqliteSessionTarget(uri)
+	if err != nil || target.skip {
+		return "", err
+	}
+	if _, err := os.Stat(target.path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	if target.mode != "" && target.mode != "rwc" {
+		return uri, nil
+	}
+	// SQLite applies mode options in order. Keep the configured constraints
+	// and make the final open non-creating if the file disappears after Stat.
+	separator := "?"
+	if strings.Contains(uri, "?") {
+		separator = "&"
+	}
+	return uri + separator + "mode=rw", nil
+}
+
 type sqliteTarget struct {
 	path   string
+	mode   string
 	create bool
 	skip   bool
 }
@@ -121,23 +164,26 @@ func sqliteSessionTarget(uri string) (sqliteTarget, error) {
 	raw, _, _ = strings.Cut(raw, "#")
 	base, query, _ := strings.Cut(raw, "?")
 	create := true
+	var mode string
 	if query != "" {
 		q, err := url.ParseQuery(query)
 		if err != nil {
 			return sqliteTarget{}, fmt.Errorf("parse sqlite uri: %w", err)
 		}
-		if strings.EqualFold(q.Get("mode"), "memory") {
+		if modes := q["mode"]; len(modes) != 0 {
+			mode = strings.ToLower(modes[len(modes)-1])
+		}
+		if mode == "memory" {
 			return sqliteTarget{skip: true}, nil
 		}
 		// SQLite creates a missing file only for mode=rwc, its default, and
 		// never for an immutable database.
-		mode := strings.ToLower(q.Get("mode"))
 		immutable := strings.ToLower(q.Get("immutable"))
 		if (mode != "" && mode != "rwc") || slices.Contains([]string{"1", "true", "yes", "on"}, immutable) {
 			create = false
 		}
 	}
-	if base == "" || base == ":memory:" || strings.HasPrefix(base, ":memory:") {
+	if base == "" || base == ":memory:" {
 		return sqliteTarget{skip: true}, nil
 	}
 
@@ -148,7 +194,7 @@ func sqliteSessionTarget(uri string) (sqliteTarget, error) {
 	if path == "" || path == "." || path == string(filepath.Separator) {
 		return sqliteTarget{skip: true}, nil
 	}
-	return sqliteTarget{path: path, create: create}, nil
+	return sqliteTarget{path: path, mode: mode, create: create}, nil
 }
 
 func sqliteURIPath(base string) (string, error) {
