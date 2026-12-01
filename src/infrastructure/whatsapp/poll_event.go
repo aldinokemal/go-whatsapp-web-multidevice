@@ -260,12 +260,7 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 	}
 
 	if add := msg.GetPollAddOptionMessage(); add != nil {
-		addChatIDs := pollChatIDs(ctx, client, evt, add.GetPollCreationMessageKey().GetRemoteJID())
-		addChatID := chatJID
-		if definition := loadPollDefinition(store, deviceID, add.GetPollCreationMessageKey().GetID(), addChatIDs...); definition != nil {
-			addChatID = definition.ChatJID
-		}
-		return preparePollAddOptionPayload(store, deviceID, addChatID, add)
+		return preparePollAddOptionPayload(ctx, client, store, deviceID, evt.Info.MessageSource, add, "")
 	}
 
 	secret := msg.GetSecretEncryptedMessage()
@@ -295,11 +290,7 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 	decrypted = utils.UnwrapMessage(decrypted)
 	if kind == "add_option" {
 		if add := decrypted.GetPollAddOptionMessage(); add != nil {
-			addChatID := chatJID
-			if definition := loadPollDefinition(store, deviceID, pollID, updateChatIDs...); definition != nil {
-				addChatID = definition.ChatJID
-			}
-			return preparePollAddOptionPayload(store, deviceID, addChatID, add, pollID)
+			return preparePollAddOptionPayload(ctx, client, store, deviceID, evt.Info.MessageSource, add, pollID)
 		}
 		return degraded()
 	}
@@ -319,22 +310,48 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 	return webhookPollFromDefinition("edit", definition)
 }
 
-func preparePollAddOptionPayload(store pollDefinitionStore, deviceID, chatJID string, add *waE2E.PollAddOptionMessage, fallbackPollID ...string) *webhookPollPayload {
-	if add == nil {
-		return nil
-	}
+// Try the LID before the phone so an add racing a one-way reconciliation can
+// still find the moved poll. A referenced chat or a message ID alone cannot
+// authorize a mutation in a different conversation.
+func preparePollAddOptionPayload(ctx context.Context, client *whatsmeow.Client, store pollDefinitionStore, deviceID string, source types.MessageSource, add *waE2E.PollAddOptionMessage, fallbackPollID string) *webhookPollPayload {
 	pollID := add.GetPollCreationMessageKey().GetID()
-	if pollID == "" && len(fallbackPollID) > 0 {
-		pollID = fallbackPollID[0]
+	if pollID == "" {
+		pollID = fallbackPollID
 	}
 	option := domainChatStorage.PollOption{Name: add.GetAddOption().GetOptionName()}
 	option.Hash = pollOptionHash(option.Name)
-	if store != nil && option.Name != "" {
-		if err := store.AppendPollOption(deviceID, chatJID, pollID, option); err != nil {
-			logrus.Warnf("Failed to append option to poll %s: %v", pollID, err)
+
+	var definition *domainChatStorage.PollDefinition
+	var err error
+	if store != nil && deviceID != "" && pollID != "" && (client == nil || client.Store.GetJID().ToNonAD().String() == deviceID) {
+		chat, _, lid := EventAddresses(ctx, client, source, source.Chat, source.Sender)
+		if lid.IsEmpty() && chat.Server == types.DefaultUserServer && client != nil && client.Store.LIDs != nil {
+			lid, _ = client.Store.LIDs.GetLIDForPN(ctx, chat)
+		}
+		candidates := []types.JID{chat}
+		if lid.Server == types.HiddenUserServer && lid.User != "" && lid != chat {
+			candidates = []types.JID{lid.ToNonAD(), chat}
+		}
+		for _, candidate := range candidates {
+			if candidate.IsEmpty() {
+				continue
+			}
+			if option.Name != "" {
+				err = store.AppendPollOption(deviceID, candidate.String(), pollID, option)
+				if err != nil {
+					continue
+				}
+			}
+			definition, err = store.GetPollDefinition(deviceID, candidate.String(), pollID)
+			if definition != nil {
+				break
+			}
+		}
+		if err != nil {
+			logrus.Warnf("Failed to update poll option for %s: %v", pollID, err)
 		}
 	}
-	payload := webhookPollFromDefinition("add_option", loadPollDefinition(store, deviceID, pollID, chatJID))
+	payload := webhookPollFromDefinition("add_option", definition)
 	payload.PollID = pollID
 	payload.AddedOption = &webhookPollOptionPayload{Name: option.Name, Hash: option.Hash}
 	if payload.Question == "" {

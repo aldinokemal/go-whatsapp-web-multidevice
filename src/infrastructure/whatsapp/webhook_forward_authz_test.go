@@ -245,7 +245,7 @@ func TestChatwootExclusionRunsBeforeReceiptAndDelete(t *testing.T) {
 
 	hit = false
 	repo.link.WhatsAppChatJID = "628555@s.whatsapp.net"
-	if deleteLinkedChatwootMessage(cw, "dev", repo, 3, "message.revoked", map[string]any{
+	if deleteLinkedChatwootMessage(context.Background(), cw, "dev", repo, 3, "message.revoked", map[string]any{
 		"revoked_message_id": "m1",
 		"chat_id":            "628555@s.whatsapp.net",
 		"from":               "628555@s.whatsapp.net",
@@ -298,7 +298,7 @@ func TestChatwootRevokeRequiresAuthor(t *testing.T) {
 		"from":               "628999@s.whatsapp.net",
 		"is_from_me":         false,
 	}
-	if deleteLinkedChatwootMessage(cw, "dev", repo, 3, "message.revoked", data) {
+	if deleteLinkedChatwootMessage(context.Background(), cw, "dev", repo, 3, "message.revoked", data) {
 		t.Fatal("unauthorized revoke deleted the Chatwoot message")
 	}
 	if hit {
@@ -308,7 +308,7 @@ func TestChatwootRevokeRequiresAuthor(t *testing.T) {
 	NoteMessageRevokeAuthorization("dev", chatJID, "m1", true)
 	t.Cleanup(func() { revokeAuthNotes.Delete(revokeAuthKey("dev", chatJID, "m1")) })
 	data["from"] = "628123@s.whatsapp.net"
-	if !deleteLinkedChatwootMessage(cw, "dev", repo, 3, "message.revoked", data) {
+	if !deleteLinkedChatwootMessage(context.Background(), cw, "dev", repo, 3, "message.revoked", data) {
 		t.Fatal("authorized revoke was not forwarded")
 	}
 	if !hit {
@@ -650,6 +650,31 @@ func TestQueuedRevokeKeepsItsAuthorization(t *testing.T) {
 		t.Fatalf("authorized queued revoke did not hard-delete: %v", requests)
 	}
 
+	// The local link moves after the retry is queued. The recorded decision
+	// and the delivered Chatwoot conversation still use the original LID.
+	account := types.NewJID("15550102000", types.DefaultUserServer)
+	lid := types.NewJID("990002", types.HiddenUserServer)
+	phone := types.NewJID("15550102001", types.DefaultUserServer)
+	client := newPollCryptoClient(t, "retry-lid", account)
+	if err := client.Store.LIDs.PutLIDMapping(t.Context(), lid, phone); err != nil {
+		t.Fatal(err)
+	}
+	deviceManager.AddDevice(NewDeviceInstance(account.String(), client, nil))
+	repo.link.DeviceID, repo.link.WhatsAppChatJID = account.String(), phone.String()
+	requests = nil
+	event := &chatstorage.ChatwootForwardEvent{
+		DeviceID: account.String(), EventName: "message.revoked",
+		PayloadJSON: `{"payload":{"id":"REV-LID","revoked_message_id":"m1","chat_id":"990002@lid","from":"990002@lid"},"chatwoot_authorized":true}`,
+	}
+	t.Cleanup(func() { ForgetMessageAuthorizationsForTest(account.String()) })
+	if err := processChatwootForwardRetryEvent(repo, event); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 1 || requests[0] != http.MethodDelete {
+		t.Fatalf("queued revoke did not reach the linked conversation after reconciliation: %v", requests)
+	}
+	repo.link.DeviceID, repo.link.WhatsAppChatJID = "dev-retry", chatJID
+
 	// A queued revoke without a decision is denied: no delete and no tombstone.
 	requests = nil
 	ForgetMessageAuthorizationsForTest("dev-retry")
@@ -726,11 +751,15 @@ func TestChatwootSkipsChatExcludedOnlyByItsStoredLink(t *testing.T) {
 		if chatwootPayloadExcluded(tc.data) {
 			t.Fatalf("%s payload must not be excluded by itself", tc.event)
 		}
-		if err := syncPayloadToChatwoot(context.Background(), map[string]any{"payload": tc.data}, tc.event, "dev", repo); err != nil {
-			t.Fatalf("%s: %v", tc.event, err)
-		}
-		if hit {
-			t.Fatalf("%s reached Chatwoot for a chat excluded by its stored link", tc.event)
+		for _, address := range []string{"111@lid", phone} {
+			repo.link.WhatsAppChatJID = address
+			repo.link.ChatwootContactInboxSourceID = "111@lid"
+			if err := syncPayloadToChatwoot(context.Background(), map[string]any{"payload": tc.data}, tc.event, "dev", repo); err != nil {
+				t.Fatalf("%s: %v", tc.event, err)
+			}
+			if hit {
+				t.Fatalf("%s reached Chatwoot for a chat excluded by its stored link", tc.event)
+			}
 		}
 	}
 }

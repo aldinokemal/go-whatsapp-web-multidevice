@@ -17,14 +17,22 @@ type deviceChatStorage struct {
 	base     domainChatStorage.IChatStorageRepository
 }
 
+// Reconciliation always supplies the authenticated account JID explicitly.
+// Only expose it when the wrapped storage supports it.
+type reconcilingDeviceChatStorage struct {
+	*deviceChatStorage
+	domainChatStorage.LIDChatReconciler
+}
+
 func newDeviceChatStorage(deviceID string, base domainChatStorage.IChatStorageRepository) domainChatStorage.IChatStorageRepository {
 	if base == nil {
 		return nil
 	}
-	return &deviceChatStorage{
-		deviceID: deviceID,
-		base:     base,
+	scoped := &deviceChatStorage{deviceID: deviceID, base: base}
+	if reconciler, ok := base.(domainChatStorage.LIDChatReconciler); ok {
+		return &reconcilingDeviceChatStorage{scoped, reconciler}
 	}
+	return scoped
 }
 
 func (r *deviceChatStorage) withDeviceChat(chat *domainChatStorage.Chat) *domainChatStorage.Chat {

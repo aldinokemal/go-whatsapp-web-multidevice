@@ -11,32 +11,42 @@ import (
 // NormalizeJIDFromLID converts @lid JIDs to their corresponding @s.whatsapp.net JIDs
 // Returns the original JID if it's not an @lid or if LID lookup fails
 func NormalizeJIDFromLID(ctx context.Context, jid types.JID, client *whatsmeow.Client) types.JID {
-	// Only process @lid JIDs
-	if jid.Server != "lid" {
-		return jid
-	}
+	return utils.ResolveLIDToPhone(ctx, jid, client)
+}
 
-	// Safety check
-	if client == nil || client.Store == nil || client.Store.LIDs == nil {
-		log.Warnf("Cannot resolve LID %s: client not available", jid.String())
-		return jid
+// EventAddresses resolves the peer of a direct chat from its WhatsApp message
+// source. Incoming DMs carry the sender alternate, outgoing DMs the recipient
+// alternate. A group participant or a quoted key cannot identify the chat.
+func EventAddresses(ctx context.Context, client *whatsmeow.Client, source types.MessageSource, chat, sender types.JID) (canonicalChat, canonicalSender, lid types.JID) {
+	canonicalChat = chat
+	if chat.User != "" && (chat.Server == types.HiddenUserServer || chat.Server == types.DefaultUserServer) {
+		peer := chat.ToNonAD()
+		var alt types.JID
+		if !source.IsGroup && source.Chat.ToNonAD() == peer {
+			if source.IsFromMe {
+				alt = source.RecipientAlt.ToNonAD()
+			} else if source.Sender.ToNonAD() == peer {
+				alt = source.SenderAlt.ToNonAD()
+			}
+		}
+		canonicalChat = peer
+		if peer.Server == types.HiddenUserServer {
+			lid = peer
+			if alt.Server == types.DefaultUserServer && alt.User != "" {
+				canonicalChat = alt
+			} else {
+				canonicalChat = NormalizeJIDFromLID(ctx, peer, client)
+			}
+		} else if alt.Server == types.HiddenUserServer && alt.User != "" {
+			lid = alt
+		}
 	}
-
-	// Attempt to get the phone number for this LID
-	pn, err := client.Store.LIDs.GetPNForLID(ctx, jid)
-	if err != nil {
-		log.Debugf("Failed to resolve LID %s to phone number: %v", jid.String(), err)
-		return jid
+	if sender.ToNonAD() == chat.ToNonAD() {
+		canonicalSender = canonicalChat
+	} else {
+		canonicalSender = NormalizeJIDFromLID(ctx, sender, client).ToNonAD()
 	}
-
-	// If we got a valid phone number, use it
-	if !pn.IsEmpty() {
-		log.Debugf("Resolved LID %s to phone number %s", jid.String(), pn.String())
-		return pn
-	}
-
-	// Fallback to original JID
-	return jid
+	return
 }
 
 type chatwootQuoteChatKey struct{}

@@ -500,7 +500,7 @@ func TestRevokeOnDeleteAloneNeverDeletesInChatwoot(t *testing.T) {
 	config.ChatwootURL, config.ChatwootAPIToken, config.ChatwootAccountID = server.URL, "tok", 3
 	config.ChatwootMessageDelete, config.ChatwootRevokeOnDelete, config.ChatwootForwardDeletes = false, true, false
 
-	if deleteLinkedChatwootMessage(chatwoot.NewClient(), "dev", revokeOnDeleteLinkRepo{}, 0, "message.revoked", map[string]any{"revoked_message_id": "WA-IN"}) {
+	if deleteLinkedChatwootMessage(context.Background(), chatwoot.NewClient(), "dev", revokeOnDeleteLinkRepo{}, 0, "message.revoked", map[string]any{"revoked_message_id": "WA-IN"}) {
 		t.Fatal("deleteLinkedChatwootMessage = true, want false")
 	}
 	if n := deletes.Load(); n != 0 {

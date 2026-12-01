@@ -599,10 +599,46 @@ func TestPreparePollAddOptionPayloadUsesEncryptedEnvelopePollID(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertPollDefinition: %v", err)
 	}
-	payload := preparePollAddOptionPayload(store, deviceID, chatJID, &waE2E.PollAddOptionMessage{
+	chat, err := types.ParseJID(chatJID)
+	require.NoError(t, err)
+	payload := preparePollAddOptionPayload(t.Context(), nil, store, deviceID, types.MessageSource{Chat: chat}, &waE2E.PollAddOptionMessage{
 		AddOption: &waE2E.PollCreationMessage_Option{OptionName: proto.String("New")},
 	}, "POLL-FALLBACK-1")
 	if payload == nil || payload.PollID != "POLL-FALLBACK-1" || payload.Question != "Q" {
 		t.Fatalf("unexpected payload: %+v", payload)
 	}
+}
+
+func TestPollAddOptionOnlyUpdatesMappedPeer(t *testing.T) {
+	quietLog(t)
+	ctx := t.Context()
+	owner := types.NewJID("15550000002", types.DefaultUserServer)
+	phone := types.NewJID("15550000003", types.DefaultUserServer)
+	lid := types.NewJID("410000000004", types.HiddenUserServer)
+	other := types.NewJID("15550000004", types.DefaultUserServer)
+	client := newPollCryptoClient(t, "poll-add-lid-scope", owner)
+	require.NoError(t, client.Store.LIDs.PutLIDMapping(ctx, lid, phone))
+	store := newMemoryPollStore()
+	const pollID = "same-poll-id"
+	for _, chat := range []types.JID{lid, other} {
+		require.NoError(t, store.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+			DeviceID: owner.String(), ChatJID: chat.String(), PollMessageID: pollID, Question: chat.String(),
+		}))
+	}
+	evt := &events.Message{
+		Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: phone}, ID: "new-option"},
+		Message: &waE2E.Message{PollAddOptionMessage: &waE2E.PollAddOptionMessage{
+			PollCreationMessageKey: &waCommon.MessageKey{ID: proto.String(pollID), RemoteJID: proto.String(other.String())},
+			AddOption:              &waE2E.PollCreationMessage_Option{OptionName: proto.String("Evening")},
+		}},
+	}
+	payload := preparePollWebhookPayload(ctx, client, store, evt)
+	require.NotNil(t, payload)
+	require.Equal(t, lid.String(), payload.Question)
+	related, err := store.GetPollDefinition(owner.String(), lid.String(), pollID)
+	require.NoError(t, err)
+	require.Len(t, related.Options, 1)
+	unrelated, err := store.GetPollDefinition(owner.String(), other.String(), pollID)
+	require.NoError(t, err)
+	require.Empty(t, unrelated.Options)
 }

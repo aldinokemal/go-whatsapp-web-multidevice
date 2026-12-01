@@ -16,6 +16,13 @@ type DeliveredReplyLookup interface {
 	GetLatestOutgoingChatwootMessageLinkByChat(deviceID, waChatJID string, configID int64, accountID, inboxID int) (*ChatwootMessageLink, error)
 }
 
+// LIDChatReconciler joins history imported before the device learned a peer's
+// phone number. Repositories without local chat history need not implement it.
+type LIDChatReconciler interface {
+	ListLIDChats(ctx context.Context, deviceID, after string, limit int) ([]string, error)
+	ReconcileLIDChat(ctx context.Context, deviceID, lid, phone string) error
+}
+
 type IChatStorageRepository interface {
 	// Chat operations
 	CreateMessage(ctx context.Context, evt *events.Message) error

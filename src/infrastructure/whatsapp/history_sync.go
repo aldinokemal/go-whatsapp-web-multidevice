@@ -68,7 +68,7 @@ func processHistorySync(ctx context.Context, data *waHistorySync.HistorySync, ch
 	log.Infof("Processing history sync type: %s", syncType.String())
 
 	switch syncType {
-	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_ON_DEMAND:
+	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_FULL, waHistorySync.HistorySync_ON_DEMAND:
 		// Process conversation messages. ON_DEMAND is the phone's reply to a
 		// history sync request built with Client.BuildHistorySyncRequest (older
 		// messages fetched on demand, e.g. "load older messages"); it carries
@@ -84,23 +84,29 @@ func processHistorySync(ctx context.Context, data *waHistorySync.HistorySync, ch
 	}
 }
 
+// Use the same account for storage, contact names and LID mapping even if the
+// caller still holds a client from a different slot.
+func historySyncScope(ctx context.Context, client *whatsmeow.Client) (string, *whatsmeow.Client) {
+	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
+		inst.mu.RLock()
+		defer inst.mu.RUnlock()
+		if inst.jid != "" {
+			return inst.jid, inst.client
+		}
+		return inst.id, inst.client
+	}
+	if client != nil {
+		return client.Store.GetJID().ToNonAD().String(), client
+	}
+	return "", nil
+}
+
 // processConversationMessages processes and stores conversation messages from history sync
 func processConversationMessages(ctx context.Context, data *waHistorySync.HistorySync, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) error {
 	conversations := data.GetConversations()
 	log.Infof("Processing %d conversations from history sync", len(conversations))
 
-	// Prioritize device JID from context (set by event handler with correct device instance)
-	// over client.Store.ID which may point to a different device in multi-device scenarios
-	deviceID := ""
-	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
-		deviceID = inst.JID()
-		if deviceID == "" {
-			deviceID = inst.ID()
-		}
-	}
-	if deviceID == "" && client != nil && client.Store != nil && client.Store.ID != nil {
-		deviceID = client.Store.ID.ToNonAD().String()
-	}
+	deviceID, client := historySyncScope(ctx, client)
 
 	// The contact store is authoritative for chat names; the conversation's own
 	// DisplayName is not. The resolver caches contacts, so build it once.
@@ -120,7 +126,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		}
 
 		// Normalize JID (convert @lid to @s.whatsapp.net if possible)
-		jid = NormalizeJIDFromLID(ctx, jid, client)
+		jid = NormalizeJIDFromLID(ctx, jid.ToNonAD(), client)
 		chatJID := jid.String()
 
 		displayName := conversationChatName(ctx, chatNameResolver, chatJID, jid, conv.GetDisplayName())
@@ -169,8 +175,8 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			isFromMe := msgKey.GetFromMe()
 			if isFromMe {
 				// For self-messages, use the full JID format to match regular message processing
-				if client != nil && client.Store.ID != nil {
-					senderJID = client.Store.ID.ToNonAD()
+				if client != nil && !client.Store.GetJID().IsEmpty() {
+					senderJID = client.Store.GetJID().ToNonAD()
 					sender = senderJID.String() // Use full JID instead of just User part
 				} else {
 					// Skip messages where we can't determine the sender to avoid NOT NULL violations
@@ -308,15 +314,19 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 
 			storeChat := true
-			if data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
-				// ON_DEMAND delivers messages older than the local anchor, so its
-				// batch timestamp must never move the chat's activity time backward
-				// or clobber flags (e.g. archived) that live history didn't touch.
-				// If the current state cannot be read, leave the chat row alone.
+			full := data.GetSyncType() == waHistorySync.HistorySync_FULL
+			if full {
+				chat.Archived = conv.GetArchived()
+			}
+			if full || data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
+				// Backfill can arrive after live messages or changes to chat settings.
 				if existing, err := chatStorageRepo.GetChatByDevice(deviceID, chatJID); err != nil {
-					log.Warnf("Failed to load existing chat %s for on-demand merge, keeping stored metadata: %v", chatJID, err)
+					log.Warnf("Failed to load existing chat %s for history backfill, keeping stored metadata: %v", chatJID, err)
 					storeChat = false
 				} else if existing != nil {
+					if full && !chat.LastMessageTime.After(existing.LastMessageTime) {
+						storeChat = false // An older FULL page adds messages only.
+					}
 					if existing.LastMessageTime.After(chat.LastMessageTime) {
 						chat.LastMessageTime = existing.LastMessageTime
 					}
@@ -324,7 +334,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 					// An on-demand chunk carries no ephemeral setting, so a zero
 					// here means "not reported", not "disappearing messages off".
 					// Same rule the live message path uses.
-					if chat.EphemeralExpiration == 0 {
+					if full || chat.EphemeralExpiration == 0 {
 						chat.EphemeralExpiration = existing.EphemeralExpiration
 					}
 				}
@@ -355,17 +365,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 	pushnames := data.GetPushnames()
 	log.Infof("Processing %d push names from history sync", len(pushnames))
 
-	// Extract device ID from context (same pattern as processConversationMessages)
-	deviceID := ""
-	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
-		deviceID = inst.JID()
-		if deviceID == "" {
-			deviceID = inst.ID()
-		}
-	}
-	if deviceID == "" && client != nil && client.Store != nil && client.Store.ID != nil {
-		deviceID = client.Store.ID.ToNonAD().String()
-	}
+	deviceID, client := historySyncScope(ctx, client)
 
 	for _, pushname := range pushnames {
 		rawJIDStr := pushname.GetID()
@@ -381,7 +381,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 			log.Warnf("Failed to parse JID %s in push names: %v", rawJIDStr, err)
 			continue
 		}
-		jid = NormalizeJIDFromLID(ctx, jid, client)
+		jid = NormalizeJIDFromLID(ctx, jid.ToNonAD(), client)
 		jidStr := jid.String()
 
 		// Check if chat exists (device-scoped to avoid cross-device data leak)

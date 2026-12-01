@@ -401,18 +401,32 @@ func (r *SQLiteRepository) StoreMessage(message *domainChatStorage.Message) erro
 	return err
 }
 
-// StoreMessagesBatch creates or updates multiple messages in a single transaction
-// storeSentMessagePreservingEdits writes a sent message without ever moving its
-// content backwards.
-//
-// The edit check lives INSIDE the UPDATE rather than in a preceding SELECT: a
-// separate check leaves a window where an edit can commit between the check and
-// the write, and the write then clobbers it. SQLite evaluates the EXISTS as part
-// of the same statement, so the check and the write are one operation.
-//
-// Everything except content is written as normal — only content is pinned once
-// an edit exists for this row.
-func (r *SQLiteRepository) storeSentMessagePreservingEdits(message *domainChatStorage.Message) error {
+// Partial replays may supply a new download URL or fill missing fields. Only
+// an actual edit may replace content once the row has edit history.
+const updateMessagePreservingEdits = `
+		UPDATE messages SET sender = COALESCE(NULLIF(?, ''), sender, ''),
+			content = CASE WHEN EXISTS (
+				SELECT 1 FROM message_edits
+				WHERE original_message_id = messages.id
+				  AND chat_jid = messages.chat_jid
+				  AND device_id = messages.device_id
+			) THEN content ELSE COALESCE(NULLIF(?, ''), content, '') END,
+			timestamp = ?, is_from_me = ?,
+			media_type = COALESCE(NULLIF(?, ''), media_type, ''),
+			call_metadata = COALESCE(NULLIF(?, ''), call_metadata, ''),
+			filename = COALESCE(NULLIF(?, ''), filename, ''),
+			url = COALESCE(NULLIF(?, ''), url, ''),
+			direct_path = COALESCE(NULLIF(?, ''), direct_path, ''),
+			media_key = COALESCE(NULLIF(?, X''), media_key),
+			file_sha256 = COALESCE(NULLIF(?, X''), file_sha256),
+			file_enc_sha256 = COALESCE(NULLIF(?, X''), file_enc_sha256),
+			file_length = COALESCE(NULLIF(?, 0), file_length, 0),
+			referral_metadata = COALESCE(NULLIF(?, ''), referral_metadata, ''),
+			context_metadata = COALESCE(NULLIF(?, ''), context_metadata, ''), updated_at = ?
+		WHERE id = ? AND chat_jid = ? AND device_id = ?
+	`
+
+func (r *SQLiteRepository) storeOriginalMessage(message *domainChatStorage.Message, updateQuery string) error {
 	now := time.Now()
 	message.CreatedAt = now
 	message.UpdatedAt = now
@@ -421,20 +435,6 @@ func (r *SQLiteRepository) storeSentMessagePreservingEdits(message *domainChatSt
 		return nil
 	}
 
-	const guardedUpdate = `
-		UPDATE messages SET sender = ?,
-			content = CASE WHEN EXISTS (
-				SELECT 1 FROM message_edits
-				WHERE original_message_id = messages.id
-				  AND chat_jid = messages.chat_jid
-				  AND device_id = messages.device_id
-			) THEN content ELSE ? END,
-			timestamp = ?, is_from_me = ?,
-			media_type = ?, call_metadata = ?, filename = ?, url = ?, direct_path = ?, media_key = ?, file_sha256 = ?,
-			file_enc_sha256 = ?, file_length = ?, referral_metadata = ?,
-			context_metadata = COALESCE(NULLIF(?, ''), context_metadata, ''), updated_at = ?
-		WHERE id = ? AND chat_jid = ? AND device_id = ?
-	`
 	messageTime := formatMessageTime(message.Timestamp)
 	updateArgs := []any{
 		message.Sender, message.Content, messageTime, message.IsFromMe,
@@ -444,7 +444,7 @@ func (r *SQLiteRepository) storeSentMessagePreservingEdits(message *domainChatSt
 		message.ID, message.ChatJID, message.DeviceID,
 	}
 
-	result, err := r.db.Exec(guardedUpdate, updateArgs...)
+	result, err := r.db.Exec(updateQuery, updateArgs...)
 	if err != nil {
 		return err
 	}
@@ -470,7 +470,7 @@ func (r *SQLiteRepository) storeSentMessagePreservingEdits(message *domainChatSt
 	// this insert. Re-run the guarded update so the sent metadata still lands and
 	// the edited content is preserved. Only if that finds nothing is the insert
 	// error real.
-	retry, retryErr := r.db.Exec(guardedUpdate, updateArgs...)
+	retry, retryErr := r.db.Exec(updateQuery, updateArgs...)
 	if retryErr != nil {
 		return insertErr
 	}
@@ -513,13 +513,7 @@ func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Mess
 	defer tx.Rollback()
 
 	// Prepare statements for update and insert
-	updateStmt, err := tx.Prepare(`
-		UPDATE messages SET sender = ?, content = ?, timestamp = ?, is_from_me = ?,
-			media_type = ?, call_metadata = ?, filename = ?, url = ?, direct_path = ?, media_key = ?, file_sha256 = ?,
-			file_enc_sha256 = ?, file_length = ?, referral_metadata = ?,
-			context_metadata = COALESCE(NULLIF(?, ''), context_metadata, ''), updated_at = ?
-		WHERE id = ? AND chat_jid = ? AND device_id = ?
-	`)
+	updateStmt, err := tx.Prepare(updateMessagePreservingEdits)
 	if err != nil {
 		return fmt.Errorf("failed to prepare update statement: %w", err)
 	}
@@ -2328,47 +2322,39 @@ func (r *SQLiteRepository) GetChatNameWithPushName(jid types.JID, chatJID string
 
 // GetChatNameWithPushNameByDevice determines the appropriate name for a chat with pushname support (device-scoped)
 func (r *SQLiteRepository) GetChatNameWithPushNameByDevice(deviceID string, jid types.JID, chatJID string, senderUser string, pushName string) string {
-	// Special handling for status@broadcast - always return "Status"
 	if chatJID == "status@broadcast" || jid.String() == "status@broadcast" {
 		return "Status"
 	}
-	if jid.Server == types.GroupServer {
-		if existing, err := r.GetChatByDevice(deviceID, chatJID); err == nil && existing != nil && existing.Name != "" {
-			return existing.Name
-		}
-		return fmt.Sprintf("Group %s", jid.User)
+	existing, err := r.GetChatByDevice(deviceID, chatJID)
+	if err != nil {
+		existing = nil
 	}
+	return chatNameWithPushName(existing, jid, senderUser, pushName)
+}
 
-	// First, check if chat already exists with a name (device-scoped!)
-	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
-	if err == nil && existingChat != nil && existingChat.Name != "" {
-		// If we have a pushname and the existing name is just a phone number/JID user, update it
-		if pushName != "" && (existingChat.Name == jid.ToNonAD().User || existingChat.Name == senderUser) {
+func chatNameWithPushName(existing *domainChatStorage.Chat, jid types.JID, senderUser, pushName string) string {
+	if jid.String() == "status@broadcast" {
+		return "Status"
+	}
+	if existing != nil && existing.Name != "" {
+		if jid.Server != types.GroupServer && pushName != "" && (existing.Name == jid.User || existing.Name == senderUser) {
 			return pushName
 		}
-		return existingChat.Name
+		return existing.Name
 	}
-
-	// Determine chat type and name
-	var name string
-
 	switch jid.Server {
-	case "newsletter":
-		// This is a newsletter/channel
-		name = fmt.Sprintf("Newsletter %s", jid.User)
-	default:
-		// This is an individual contact
-		// Priority: pushName > senderUser > JID user
-		if pushName != "" && pushName != senderUser && pushName != jid.ToNonAD().User {
-			name = pushName
-		} else if senderUser != "" {
-			name = senderUser
-		} else {
-			name = jid.ToNonAD().User
-		}
+	case types.GroupServer:
+		return "Group " + jid.User
+	case types.NewsletterServer:
+		return "Newsletter " + jid.User
 	}
-
-	return name
+	if pushName != "" && pushName != senderUser && pushName != jid.User {
+		return pushName
+	}
+	if senderUser != "" {
+		return senderUser
+	}
+	return jid.User
 }
 
 func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Message) error {
@@ -2390,14 +2376,26 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	}
 
 	// Normalize chat and sender JIDs (convert @lid to @s.whatsapp.net)
-	normalizedChatJID := whatsapp.NormalizeJIDFromLID(ctx, evt.Info.Chat, client)
-	normalizedSender := whatsapp.NormalizeJIDFromLID(ctx, evt.Info.Sender, client)
+	normalizedChatJID, normalizedSender, lid := whatsapp.EventAddresses(ctx, client, evt.Info.MessageSource, evt.Info.Chat, evt.Info.Sender)
 
 	chatJID := normalizedChatJID.String()
 	// Store the full sender JID (user@server) to ensure consistency between received and sent messages
 	sender := normalizedSender.ToNonAD().String()
 
-	if revokedMessageID := extractRevokedMessageID(evt.Message); revokedMessageID != "" {
+	revokedMessageID := extractRevokedMessageID(evt.Message)
+	editMessage := extractEditedMessage(evt.Message)
+	targetID := revokedMessageID
+	if editMessage != nil {
+		targetID = utils.UnwrapMessage(evt.Message).GetProtocolMessage().GetKey().GetID()
+	}
+	if err := r.reconcileEventLID(ctx, client, deviceID, normalizedChatJID, lid, targetID); err != nil {
+		if targetID != "" {
+			return fmt.Errorf("reconcile stored message before applying mutation: %w", err)
+		}
+		// A failed repair will be retried by the worker. Still store new traffic.
+		logrus.WithError(err).Warn("Deferring chat address reconciliation")
+	}
+	if revokedMessageID != "" {
 		return r.revokeMessageByAuthor(ctx, deviceID, chatJID, sender, evt, revokedMessageID)
 	}
 
@@ -2410,16 +2408,13 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 		chatNamePushName = ""
 	}
 
-	// Get appropriate chat name using pushname if available (device-scoped)
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChatJID, chatJID, chatNameSenderUser, chatNamePushName)
-
-	// Get existing chat to preserve ephemeral_expiration and archived status if needed (device-scoped)
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
 	if err != nil {
 		return fmt.Errorf("failed to get existing chat: %w", err)
 	}
+	chatName := chatNameWithPushName(existingChat, normalizedChatJID, chatNameSenderUser, chatNamePushName)
 
-	if editMessage := extractEditedMessage(evt.Message); editMessage != nil {
+	if editMessage != nil {
 		if existingChat == nil {
 			chat := &domainChatStorage.Chat{
 				DeviceID:        deviceID,
@@ -2460,6 +2455,12 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	// Preserve existing archived state
 	if existingChat != nil {
 		chat.Archived = existingChat.Archived
+		// A live event delivered after history sync may still predate the
+		// latest message and settings in the reconciled conversation.
+		if normalizedChatJID.Server == types.DefaultUserServer && existingChat.LastMessageTime.After(chat.LastMessageTime) {
+			chat.LastMessageTime = existingChat.LastMessageTime
+			chat.EphemeralExpiration = existingChat.EphemeralExpiration
+		}
 	}
 
 	// Store or update the chat
@@ -2504,7 +2505,9 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 		ContextMetadata:  utils.ExtractContextMetadata(evt.Message),
 	}
 
-	// Store the message
+	if normalizedChatJID.Server == types.DefaultUserServer || normalizedChatJID.Server == types.HiddenUserServer {
+		return r.storeOriginalMessage(message, updateCompatibleLiveMessage)
+	}
 	return r.StoreMessage(message)
 }
 
@@ -2848,7 +2851,6 @@ func (r *SQLiteRepository) reactionFromEvent(ctx context.Context, evt *events.Me
 	if chatJID.IsEmpty() {
 		return nil, fmt.Errorf("reaction chat jid is required")
 	}
-	normalizedChatJID := whatsapp.NormalizeJIDFromLID(ctx, chatJID, client)
 
 	reactorJID := evt.Info.Sender
 	if reactorJID.IsEmpty() && evt.Info.IsFromMe && client != nil && client.Store != nil && client.Store.ID != nil {
@@ -2857,7 +2859,14 @@ func (r *SQLiteRepository) reactionFromEvent(ctx context.Context, evt *events.Me
 	if reactorJID.IsEmpty() {
 		return nil, fmt.Errorf("reaction sender jid is required")
 	}
-	normalizedReactorJID := whatsapp.NormalizeJIDFromLID(ctx, reactorJID, client)
+	normalizedChatJID, normalizedReactorJID, lid := whatsapp.EventAddresses(ctx, client, evt.Info.MessageSource, chatJID, reactorJID)
+
+	// Both the removal webhook and the delete must see the same stored reaction.
+	if reactionMessage.GetText() == "" {
+		if err := r.reconcileEventLID(ctx, client, deviceID, normalizedChatJID, lid, key.GetID()); err != nil {
+			return nil, fmt.Errorf("reconcile stored reaction before removal: %w", err)
+		}
+	}
 
 	return &domainChatStorage.Reaction{
 		MessageID:  key.GetID(),
@@ -3142,7 +3151,7 @@ func (r *SQLiteRepository) StoreSentMessageWithContext(ctx context.Context, mess
 	// content unconditionally, so writing the original text now would roll that
 	// edit back — and mergeReplyContext quotes from that row, which is the stale
 	// quote the edit sync exists to prevent.
-	if err := r.storeSentMessagePreservingEdits(message); err != nil {
+	if err := r.storeOriginalMessage(message, updateMessagePreservingEdits); err != nil {
 		return fmt.Errorf("failed to store message: %w", err)
 	}
 
@@ -3558,5 +3567,9 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 56: Normalize writes from older instances sharing this database.
 		legacyMessageTimestampTriggers,
+
+		// Migration 57: page through outstanding LIDs without scanning resolved
+		// history. Child records can arrive independently of the chat row.
+		lidChatIndexes,
 	}
 }

@@ -1261,6 +1261,13 @@ func chatwootPayloadExcluded(data map[string]any) bool {
 	return false
 }
 
+func chatwootLinkChatExcluded(link *domainChatStorage.ChatwootMessageLink) bool {
+	// A delivered conversation may retain the original LID as its remote source.
+	return chatwootJIDExcluded(link.WhatsAppChatJID) ||
+		(strings.HasSuffix(link.ChatwootContactInboxSourceID, "@lid") &&
+			utils.MatchesIgnoredAliasJID(link.ChatwootContactInboxSourceID, config.ChatwootIgnoreJids))
+}
+
 func chatwootJIDExcluded(jid string) bool {
 	return utils.MatchesIgnoredJID(jid, config.ChatwootIgnoreJids)
 }
@@ -1461,11 +1468,27 @@ func chatwootEventChatMatches(data map[string]any, chatJID string) bool {
 	return false
 }
 
-func chatwootRevokeAuthorized(deviceID string, linkRepo domainChatStorage.IChatStorageRepository, data map[string]any, link *domainChatStorage.ChatwootMessageLink, targetID string) bool {
-	if link == nil || !chatwootEventChatMatches(data, link.WhatsAppChatJID) {
+func chatwootRevokeAuthorized(ctx context.Context, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, data map[string]any, link *domainChatStorage.ChatwootMessageLink, targetID string) bool {
+	if link == nil {
 		return false
 	}
-	if authorized, ok := MessageRevokeAuthorized(deviceID, link.WhatsAppChatJID, targetID); ok {
+	decisionChat := link.WhatsAppChatJID
+	if !chatwootEventChatMatches(data, decisionChat) {
+		// A revoke queued before reconciliation keeps its original route and decision.
+		original, _ := data["chat_id"].(string)
+		lid, err := types.ParseJID(original)
+		instance, ok := DeviceFromContext(ctx)
+		if !ok || instance == nil || err != nil || lid.Server != types.HiddenUserServer || lid.String() != original {
+			return false
+		}
+		client := instance.GetClient()
+		if client == nil || client.Store.GetJID().ToNonAD().String() != deviceID ||
+			NormalizeJIDFromLID(ctx, lid, client).ToNonAD().String() != decisionChat {
+			return false
+		}
+		decisionChat = original
+	}
+	if authorized, ok := MessageRevokeAuthorized(deviceID, decisionChat, targetID); ok {
 		return authorized
 	}
 	if linkRepo == nil {
@@ -1510,7 +1533,7 @@ func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo d
 			// means nothing on the current destination.
 			continue
 		}
-		if chatwootJIDExcluded(link.WhatsAppChatJID) {
+		if chatwootLinkChatExcluded(link) {
 			logrus.Debugf("Chatwoot: skipping read receipt for excluded chat %s", link.WhatsAppChatJID)
 			continue
 		}
@@ -1534,7 +1557,7 @@ func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo d
 	}
 }
 
-func deleteLinkedChatwootMessage(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, eventName string, data map[string]any) bool {
+func deleteLinkedChatwootMessage(ctx context.Context, cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, eventName string, data map[string]any) bool {
 	if !config.ChatwootMessageDelete || deviceID == "" || linkRepo == nil {
 		return false
 	}
@@ -1561,11 +1584,11 @@ func deleteLinkedChatwootMessage(cw *chatwoot.Client, deviceID string, linkRepo 
 		// message) ids would address an unrelated message on the current destination.
 		return false
 	}
-	if chatwootJIDExcluded(link.WhatsAppChatJID) {
+	if chatwootLinkChatExcluded(link) {
 		logrus.Debugf("Chatwoot: skipping linked delete for excluded chat %s", link.WhatsAppChatJID)
 		return false
 	}
-	if eventName == "message.revoked" && !chatwootRevokeAuthorized(deviceID, linkRepo, data, link, targetID) {
+	if eventName == "message.revoked" && !chatwootRevokeAuthorized(ctx, deviceID, linkRepo, data, link, targetID) {
 		logrus.Warnf("Chatwoot: not deleting linked message %s; revoke is not authorized", targetID)
 		return false
 	}
@@ -1752,12 +1775,12 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 		// The stored chat may be excluded under an address this payload does not
 		// carry (LID vs phone). Then skip both the hard delete and the tombstone.
 		if targetID := deleteTargetMessageID(eventName, data); targetID != "" && linkRepo != nil {
-			if link, err := linkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, targetID); err == nil && link != nil && chatwootJIDExcluded(link.WhatsAppChatJID) {
+			if link, err := linkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, targetID); err == nil && link != nil && chatwootLinkChatExcluded(link) {
 				logrus.Debugf("Chatwoot: skipping %s for excluded chat %s", eventName, link.WhatsAppChatJID)
 				return nil
 			}
 		}
-		if deleteLinkedChatwootMessage(cw, deviceID, linkRepo, resolved.ConfigID, eventName, data) {
+		if deleteLinkedChatwootMessage(ctx, cw, deviceID, linkRepo, resolved.ConfigID, eventName, data) {
 			return nil
 		}
 		// The hard delete was attempted (or there was no link to delete). The

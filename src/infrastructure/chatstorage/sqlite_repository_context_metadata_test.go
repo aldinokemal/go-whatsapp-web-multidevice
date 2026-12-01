@@ -81,7 +81,7 @@ func TestContextMetadataWritesPreserveOmittedContextAndIsolation(t *testing.T) {
 				case "batch":
 					return repo.StoreMessagesBatch([]*domainChatStorage.Message{message})
 				case "sent":
-					return repo.storeSentMessagePreservingEdits(message)
+					return repo.storeOriginalMessage(message, updateMessagePreservingEdits)
 				default:
 					return repo.StoreMessage(message)
 				}

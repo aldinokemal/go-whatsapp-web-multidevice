@@ -276,20 +276,15 @@ func populatedMessageFields(msg *waE2E.Message) []string {
 }
 
 func buildFromFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {
-	chatJID := evt.Info.Chat.ToNonAD()
-	if chatJID.Server == "lid" {
-		payload["chat_lid"] = chatJID.String()
-		chatJID = NormalizeJIDFromLID(ctx, chatJID, client).ToNonAD()
+	chat, sender, _ := EventAddresses(ctx, client, evt.Info.MessageSource, evt.Info.Chat, evt.Info.Sender)
+	payload["chat_id"] = chat.ToNonAD().String()
+	payload["from"] = sender.ToNonAD().String()
+	if evt.Info.Chat.Server == types.HiddenUserServer {
+		payload["chat_lid"] = evt.Info.Chat.ToNonAD().String()
 	}
-	payload["chat_id"] = chatJID.String()
-
-	senderJID := evt.Info.Sender
-	if senderJID.Server == "lid" {
-		payload["from_lid"] = senderJID.ToNonAD().String()
+	if evt.Info.Sender.Server == types.HiddenUserServer {
+		payload["from_lid"] = evt.Info.Sender.ToNonAD().String()
 	}
-
-	normalizedSenderJID := NormalizeJIDFromLID(ctx, senderJID, client)
-	payload["from"] = normalizedSenderJID.ToNonAD().String()
 }
 
 // buildBusinessFields exposes optional upstream verified-name certificate fields

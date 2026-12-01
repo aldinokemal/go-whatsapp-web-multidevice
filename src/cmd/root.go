@@ -855,12 +855,20 @@ func initApp() {
 	deviceUsecase = usecase.NewDeviceService(dm, appUsecase)
 	scheduleCtx, scheduleCancel := context.WithCancel(context.Background())
 	scheduleService.Start(scheduleCtx)
+	backgroundDone := make(chan struct{})
+	go func() {
+		if dm != nil {
+			dm.RunLIDChatReconciliation(scheduleCtx)
+		}
+		<-scheduleService.Done()
+		close(backgroundDone)
+	}()
 	// Stop gives an in-flight scheduled send up to 10s to finish before storage
 	// closes; a send cut off later is recovered as interrupted on next boot.
 	scheduleStop = func() {
 		scheduleCancel()
 		select {
-		case <-scheduleService.Done():
+		case <-backgroundDone:
 		case <-time.After(10 * time.Second):
 		}
 	}
