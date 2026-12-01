@@ -866,6 +866,11 @@ type scheduledSendService struct {
 	scheduler *ScheduleService
 }
 
+// SendInteractiveReply bypasses scheduling: a reply to a bot's menu only makes sense right away.
+func (s *scheduledSendService) SendInteractiveReply(ctx context.Context, req domainSend.InteractiveReplyRequest) (domainSend.GenericResponse, error) {
+	return s.base.SendInteractiveReply(ctx, req)
+}
+
 // SendInteractive bypasses scheduling because interactive requests are immediate-only.
 func (s *scheduledSendService) SendInteractive(ctx context.Context, req domainSend.InteractiveRequest) (domainSend.GenericResponse, error) {
 	return s.base.SendInteractive(ctx, req)

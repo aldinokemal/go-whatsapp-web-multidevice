@@ -15,6 +15,7 @@ func InitRestSend(app fiber.Router, service domainSend.ISendUsecase) Send {
 	rest := Send{Service: service}
 	app.Post("/send/message", rest.SendText)
 	app.Post("/send/interactive", rest.SendInteractive)
+	app.Post("/send/interactive-reply", rest.SendInteractiveReply)
 	app.Post("/send/image", rest.SendImage)
 	app.Post("/send/file", rest.SendFile)
 	app.Post("/send/video", rest.SendVideo)
@@ -35,6 +36,16 @@ func (controller *Send) SendInteractive(c fiber.Ctx) error {
 	utils.PanicIfNeeded(c.Bind().Body(&request))
 	utils.SanitizePhone(&request.Phone)
 	response, err := controller.Service.SendInteractive(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	utils.PanicIfNeeded(err)
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: response.Status, Results: response})
+}
+
+// SendInteractiveReply answers a received list/buttons/template/native-flow message by option.
+func (controller *Send) SendInteractiveReply(c fiber.Ctx) error {
+	var request domainSend.InteractiveReplyRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	utils.SanitizePhone(&request.Phone)
+	response, err := controller.Service.SendInteractiveReply(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: response.Status, Results: response})
 }

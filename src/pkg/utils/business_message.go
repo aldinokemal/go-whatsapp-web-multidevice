@@ -25,6 +25,9 @@ type BusinessButton struct {
 	Phone string              `json:"phone_number,omitempty"`
 	Code  string              `json:"code,omitempty"`
 	Rows  []BusinessButtonRow `json:"rows,omitempty"` // single_select options
+	// Params is the raw buttonParamsJSON of native-flow buttons whose data does not reduce to the
+	// fields above (e.g. payment_info carries the Pix merchant name, key type and key).
+	Params json.RawMessage `json:"params,omitempty"`
 }
 
 type BusinessButtonRow struct {
@@ -252,6 +255,9 @@ func interactiveHeaderType(h *waE2E.InteractiveMessage_Header) string {
 	return ""
 }
 
+// maxNativeFlowParams caps the raw params forwarded to webhooks.
+const maxNativeFlowParams = 8192
+
 func nativeFlowAsButton(name, paramsJSON, fallbackID string) BusinessButton {
 	var params nativeFlowButtonParams
 	_ = json.Unmarshal([]byte(paramsJSON), &params)
@@ -265,6 +271,9 @@ func nativeFlowAsButton(name, paramsJSON, fallbackID string) BusinessButton {
 		return BusinessButton{Type: "copy", Text: text, Code: params.Copy}
 	}
 	button := BusinessButton{Type: name, Text: text, ID: cmp.Or(params.ID, fallbackID)}
+	if name != "quick_reply" && name != "single_select" && len(paramsJSON) <= maxNativeFlowParams && json.Valid([]byte(paramsJSON)) && paramsJSON != "{}" {
+		button.Params = json.RawMessage(paramsJSON)
+	}
 	for _, section := range params.Sections {
 		for _, row := range section.Rows {
 			button.Rows = append(button.Rows, BusinessButtonRow{ID: row.ID, Title: row.Title, Description: row.Description})
