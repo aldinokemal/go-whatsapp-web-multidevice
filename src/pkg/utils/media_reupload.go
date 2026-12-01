@@ -87,7 +87,10 @@ func downloadReuploadedMedia(ctx context.Context, downloader mediaDownloader, di
 	if inlineType := inlineMediaType(ctx); inlineType != "" && len(data) > InlineMediaMaxBytes {
 		return ReuploadedMedia{}, InlineMediaSizeError(inlineType, uint64(len(data)), false)
 	}
-	extracted, err := storeExtractedMedia(storageLocation, mediaFile, data)
+	if int64(len(data)) > config.WhatsappSettingMaxDownloadSize {
+		return ReuploadedMedia{}, errFileTooLarge
+	}
+	extracted, err := StoreMediaBytes(storageLocation, mediaFile, data)
 	if err != nil {
 		return ReuploadedMedia{}, err
 	}
