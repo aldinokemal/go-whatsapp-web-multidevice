@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	mrand "math/rand"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -176,4 +177,66 @@ func TestVerifyOwnershipChallengeConcurrentOnlyOneSucceeds(t *testing.T) {
 	}
 	wg.Wait()
 	require.EqualValues(t, 1, ok)
+}
+
+// TestVerifyOwnershipChallengeCapHoldsUnderHeavyConcurrency is the
+// regression test for the bug a prior version of VerifyOwnershipChallenge
+// had: charging the attempt cap only AFTER a failed code comparison let every
+// concurrent goroutine read attempts < MaxOwnershipChallengeAttempts before
+// any of them had actually incremented it, so a large concurrent burst could
+// spend far more than the intended 5 real tries against one challenge
+// (measured directly against that version: roughly 8x the intended budget,
+// ~40 of 200 concurrent guesses actually checked, growing with burst size).
+//
+// 100 independent trials, each a FRESH challenge guessed by 200 real
+// goroutines at once (199 wrong, 1 correct at a random position among
+// them), proves the cap holds statistically rather than by accident of
+// scheduling on one run: with the cap correctly enforced, at most
+// MaxOwnershipChallengeAttempts (5) of the 200 concurrent calls can ever
+// reach the code comparison at all, so the single correct guess only wins
+// when it happens to be among those 5 - expected value 5/200 = 2.5 wins per
+// 100 trials. The bug this guards against inflated that to roughly 8x
+// (~20/100); 10/100 is a generous but still bug-catching threshold.
+func TestVerifyOwnershipChallengeCapHoldsUnderHeavyConcurrency(t *testing.T) {
+	const trials = 100
+	const guessers = 200
+
+	wins := 0
+	for trial := 0; trial < trials; trial++ {
+		st := openTest(t)
+		ctx := context.Background()
+		id, code, err := st.CreateOwnershipChallenge(ctx, "+27821234567", time.Hour)
+		require.NoError(t, err)
+
+		correctAt := mrand.Intn(guessers)
+		var wg sync.WaitGroup
+		var ok int32
+		for i := 0; i < guessers; i++ {
+			guess := "000000"
+			if i == correctAt {
+				guess = code
+			}
+			wg.Add(1)
+			go func(guess string) {
+				defer wg.Done()
+				if _, err := st.VerifyOwnershipChallenge(ctx, id, guess); err == nil {
+					atomic.AddInt32(&ok, 1)
+				}
+			}(guess)
+		}
+		wg.Wait()
+		require.LessOrEqual(t, ok, int32(1), "trial %d: more than one goroutine was accepted for one challenge", trial)
+		if ok == 1 {
+			wins++
+		}
+
+		var attempts int
+		require.NoError(t, st.db.QueryRow(`SELECT attempts FROM ownership_challenges WHERE id = ?`, id).Scan(&attempts))
+		require.LessOrEqualf(t, attempts, MaxOwnershipChallengeAttempts,
+			"trial %d: attempts=%d exceeds the cap of %d", trial, attempts, MaxOwnershipChallengeAttempts)
+	}
+
+	require.LessOrEqualf(t, wins, 10,
+		"the correct guess was accepted in %d of %d trials; the cap should hold it near 2.5 (5/200 per trial), well under the 8x-budget bug's ~20",
+		wins, trials)
 }

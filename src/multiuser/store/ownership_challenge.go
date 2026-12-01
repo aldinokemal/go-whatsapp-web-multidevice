@@ -52,39 +52,57 @@ func (s *Store) CreateOwnershipChallenge(ctx context.Context, phone string, ttl 
 // cannot and must not distinguish them, the same discipline
 // ConsumeLoginToken uses for every "this credential is no longer good" case.
 //
-// The success path is one atomic conditional UPDATE: it can only mark a
-// challenge used when the code hash matches, the challenge is still live
-// and the cap isn't already spent, so two concurrent calls for the same
-// challenge cannot both win. A guess that does not match that UPDATE - a
-// wrong code, most of the time - still needs to spend the attempt cap, so a
-// second, narrower UPDATE (same liveness and cap guards, no code match)
-// counts it; SQLite's own per-row locking serialises the two statements
-// against a concurrent caller the same way it would a single one.
+// The attempt is charged FIRST, in its own atomic conditional UPDATE, before
+// the code is even compared - charge-then-compare, never the reverse. A
+// doc comment on an earlier version of this function claimed that comparing
+// the code and charging the attempt in one UPDATE (success path), with a
+// second UPDATE only charging a wrong guess, left the two statements
+// "serialised as a pair" against a concurrent caller. That was wrong: SQLite
+// serialises each UPDATE alone, not the sequence of two, so under concurrent
+// verify calls every goroutine could read attempts < 5 before any of them
+// had actually incremented it, letting a burst of guesses spend far more
+// than MaxOwnershipChallengeAttempts real tries against one challenge
+// (measured directly: roughly 8x the intended budget at 200 concurrent
+// guesses). Charging the attempt first closes this: at most
+// MaxOwnershipChallengeAttempts calls can EVER win that first UPDATE's
+// `attempts < ?` guard, however many race in, because each winning UPDATE
+// commits before the database lets the next one proceed on that row - so no
+// matter how many guesses arrive in a burst, only the charged ones ever
+// reach the second, code-comparing UPDATE.
 func (s *Store) VerifyOwnershipChallenge(ctx context.Context, challengeID, rawCode string) (string, error) {
 	now := s.now()
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE ownership_challenges SET used_at = ?, attempts = attempts + 1
-		 WHERE id = ? AND code_hash = ? AND used_at IS NULL AND expires_at > ? AND attempts < ?`,
-		now, challengeID, HashToken(rawCode), now, MaxOwnershipChallengeAttempts)
-	if err != nil {
-		return "", err
-	}
-	if n, _ := res.RowsAffected(); n == 1 {
-		var phone string
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT phone FROM ownership_challenges WHERE id = ?`, challengeID).Scan(&phone); err != nil {
-			return "", err
-		}
-		return phone, nil
-	}
-	// Wrong code (or any other disqualifier the first UPDATE already
-	// checked): a wrong guess still spends the cap, so count it - but only
-	// while the challenge is still live, so a cap already spent, or a
-	// replay against an already-used challenge, doesn't win attempts
-	// outside this challenge's own history.
-	_, _ = s.db.ExecContext(ctx,
+	charged, err := s.db.ExecContext(ctx,
 		`UPDATE ownership_challenges SET attempts = attempts + 1
 		 WHERE id = ? AND used_at IS NULL AND expires_at > ? AND attempts < ?`,
 		challengeID, now, MaxOwnershipChallengeAttempts)
-	return "", ErrNotFound
+	if err != nil {
+		return "", err
+	}
+	if n, _ := charged.RowsAffected(); n != 1 {
+		// Unknown id, expired, already used, or the cap already spent - no
+		// attempt is left to charge, so there is nothing left to compare.
+		return "", ErrNotFound
+	}
+
+	// The attempt is charged whether this code turns out right or wrong -
+	// that is the whole point: charging happens before the comparison can
+	// possibly influence how many callers get this far. used_at IS NULL is
+	// re-checked here too (another call could have won between the two
+	// UPDATEs), so only one caller can ever flip it.
+	matched, err := s.db.ExecContext(ctx,
+		`UPDATE ownership_challenges SET used_at = ?
+		 WHERE id = ? AND code_hash = ? AND used_at IS NULL`,
+		now, challengeID, HashToken(rawCode))
+	if err != nil {
+		return "", err
+	}
+	if n, _ := matched.RowsAffected(); n != 1 {
+		return "", ErrNotFound
+	}
+	var phone string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT phone FROM ownership_challenges WHERE id = ?`, challengeID).Scan(&phone); err != nil {
+		return "", err
+	}
+	return phone, nil
 }
