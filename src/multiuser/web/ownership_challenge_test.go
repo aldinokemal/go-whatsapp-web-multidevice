@@ -157,6 +157,27 @@ func TestRequestingAChallengeForACollidingPhoneSendsACode(t *testing.T) {
 	require.NotEmpty(t, parsed.Results.ChallengeID)
 }
 
+// Behaviour: a nil Deps.SendWhatsApp is a send FAILURE here, never a silent
+// 201 - there is no human reading this response the way AdminAdmit's own
+// waitlist caller can fall back to a copyable link; a provisioning API
+// caller told "Code sent" when nothing was ever sent has no recourse at all.
+func TestRequestingAChallengeFailsCleanlyWhenSendWhatsAppIsNil(t *testing.T) {
+	e := withOwnershipChallengeRoutes(t, &devStub{}, nil) // nil sender: Deps.SendWhatsApp stays nil
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+	_, _ = signedIn(t, e, "+27825550101")
+
+	resp, body := postChallenge(t, e, provKey, "+27825550101")
+	require.Equal(t, http.StatusBadGateway, resp.StatusCode, body)
+
+	var parsed struct {
+		Code string `json:"code"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &parsed))
+	require.Equal(t, "SEND_FAILED", parsed.Code)
+}
+
 // Behaviour: verifying with the right code returns the EXISTING account's
 // real user_id/api_key - never a new account - in the same shape
 // MountAdminAPI's own success response uses.

@@ -146,14 +146,25 @@ func MountOwnershipChallenge(app *fiber.App, d Deps) {
 		}
 		text := "A " + d.ProductName + " sign-in attempt needs to confirm you control this number. Your code is " +
 			code + ". It works once, for 5 minutes. If you didn't ask for this, ignore this message."
-		if d.SendWhatsApp != nil {
-			if err := d.SendWhatsApp(c.Context(), phone, text); err != nil {
-				logrus.WithError(err).Warn("[WTF] ownership challenge: could not send the code")
-				return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-					"status": fiber.StatusBadGateway, "code": "SEND_FAILED",
-					"message": "Could not send the code. Try again.",
-				})
-			}
+		// A nil SendWhatsApp is a send failure here, not a silent success:
+		// the waitlist's own AdminAdmit flow treats a nil SendWhatsApp the
+		// same way (falls back to "sent-failed" rather than claiming it
+		// sent), and there is no human reading this response the way
+		// AdminAdmit's own caller can fall back to a link - a provisioning
+		// API caller told "Code sent" when nothing was ever sent has no
+		// recourse at all.
+		if d.SendWhatsApp == nil {
+			return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
+				"status": fiber.StatusBadGateway, "code": "SEND_FAILED",
+				"message": "Could not send the code. Try again.",
+			})
+		}
+		if err := d.SendWhatsApp(c.Context(), phone, text); err != nil {
+			logrus.WithError(err).Warn("[WTF] ownership challenge: could not send the code")
+			return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
+				"status": fiber.StatusBadGateway, "code": "SEND_FAILED",
+				"message": "Could not send the code. Try again.",
+			})
 		}
 		_ = d.Store.Audit(c.Context(), store.AuditEvent{UserID: u.ID, ActorID: callerID(caller), Action: "ownership_challenge_sent", IP: c.IP()})
 
