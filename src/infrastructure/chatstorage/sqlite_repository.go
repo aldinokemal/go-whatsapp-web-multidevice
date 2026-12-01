@@ -1360,7 +1360,8 @@ func (r *SQLiteRepository) ClaimNextChatwootForwardEvent(now, leaseUntil time.Ti
 	if !leaseUntil.After(now) {
 		return nil, errors.New("chatwoot forward lease must end after the claim time")
 	}
-	row := r.db.QueryRow(`UPDATE chatwoot_forward_queue SET lease_until = ?
+	row := r.db.QueryRow(`UPDATE chatwoot_forward_queue
+		SET attempts = attempts + CASE WHEN lease_until IS NULL THEN 0 ELSE 1 END, lease_until = ?
 		WHERE id = (SELECT id FROM chatwoot_forward_queue WHERE next_attempt_at <= ?
 			AND (lease_until IS NULL OR lease_until <= ?) ORDER BY attempts > 0, next_attempt_at, id LIMIT 1)
 		RETURNING id, device_id, event_name, wa_message_id, payload_json, attempts, last_error, next_attempt_at, created_at, updated_at`,

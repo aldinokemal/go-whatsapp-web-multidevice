@@ -55,12 +55,15 @@ func TestChatwootRESTSendSurvivesRequestAndRetry(t *testing.T) {
 
 func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 	enabled, events, media, auto := config.ChatwootEnabled, config.ChatwootEvents, config.PathMedia, config.WhatsappAutoDownloadMedia
+	storages := config.PathStorages
 	resolve := getChatwootClientFn
 	t.Cleanup(func() {
 		config.ChatwootEnabled, config.ChatwootEvents, config.PathMedia, config.WhatsappAutoDownloadMedia = enabled, events, media, auto
+		config.PathStorages = storages
 		getChatwootClientFn = resolve
 	})
 	config.ChatwootEnabled, config.ChatwootEvents, config.PathMedia, config.WhatsappAutoDownloadMedia = true, []string{"message"}, t.TempDir(), autoDownload
+	config.PathStorages = t.TempDir()
 
 	from := types.NewADJID("441111111111", 0, 2)
 	to := types.NewJID("442222222222", types.DefaultUserServer)
@@ -85,7 +88,7 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 		}
 	}
 	getChatwootClientFn = func(deviceID string) (*chatwoot.ResolvedConfig, error) {
-		if deviceID != from.ToNonAD().String() {
+		if deviceID != device.ID() {
 			t.Errorf("unexpected Chatwoot device %q", deviceID)
 		}
 		return nil, errors.New("temporary lookup failure")
@@ -120,6 +123,7 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 	require.NoError(t, err)
 	require.Equal(t, content, stored)
 
+	var creates, lookups int
 	transport := chatwootRoutingTestTransport(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		switch r.URL.Path {
@@ -129,6 +133,24 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 		case "/api/v1/accounts/1/contacts/7/conversations":
 			io.WriteString(w, `{"payload":[{"id":42,"inbox_id":2,"status":"open"}]}`)
 		case "/api/v1/accounts/1/conversations/42/messages":
+			if r.Method == http.MethodGet {
+				lookups++
+				switch lookups {
+				case 1:
+					w.WriteHeader(http.StatusUnauthorized)
+				case 2:
+					require.Empty(t, r.URL.Query().Get("before"))
+					// Same source ID, but an incoming message or a different inbox.
+					io.WriteString(w, `{"payload":[{"id":969,"source_id":"WAID:rest-file","conversation_id":42,"inbox_id":2,"message_type":0},{"id":970,"source_id":"WAID:rest-file","conversation_id":42,"inbox_id":3,"message_type":1}]}`)
+				case 3:
+					require.Equal(t, "969", r.URL.Query().Get("before"))
+					io.WriteString(w, `{"payload":[{"id":967,"source_id":"WAID:rest-file","conversation_id":42,"inbox_id":2,"message_type":1}]}`)
+				default:
+					t.Fatalf("unexpected message lookup %s", r.URL)
+				}
+				break
+			}
+			creates++
 			file, header, err := r.FormFile("attachments[]")
 			require.NoError(t, err)
 			defer file.Close()
@@ -139,14 +161,14 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 			require.Equal(t, "Your receipt", r.FormValue("content"))
 			require.Equal(t, "outgoing", r.FormValue("message_type"))
 			require.Equal(t, "WAID:rest-file", r.FormValue("source_id"))
-			io.WriteString(w, `{"id":967}`)
+			return nil, io.ErrUnexpectedEOF // Chatwoot saved 967; its POST response was lost.
 		default:
 			t.Fatalf("unexpected request %s", r.URL)
 		}
 		return w.Result(), nil
 	})
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) {
-		return &chatwoot.ResolvedConfig{ConfigID: 3, Client: &chatwoot.Client{
+		return &chatwoot.ResolvedConfig{ConfigID: 3, DeviceID: device.ID(), Client: &chatwoot.Client{
 			BaseURL: "https://chatwoot.example", APIToken: "test", AccountID: 1, InboxID: 2,
 			HTTPClient: &http.Client{Transport: transport},
 		}}, nil
@@ -157,7 +179,15 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 	deviceManager.AddDevice(NewDeviceInstance("support", nil, repo))
 	require.Error(t, processChatwootForwardRetryEvent(repo, queued), "a logged-out slot keeps the message for its account")
 	deviceManager.AddDevice(NewDeviceInstance("support", client, repo))
+	queued.CreatedAt = time.Now()
+	require.Error(t, processChatwootForwardRetryEvent(repo, queued))
+	queued.Attempts++
+	require.Error(t, processChatwootForwardRetryEvent(repo, queued), "a failed lookup cannot justify posting or discarding the attachment")
+	require.FileExists(t, path)
+	queued.Attempts++
 	require.NoError(t, processChatwootForwardRetryEvent(repo, queued))
+	require.Equal(t, 1, creates)
+	require.Equal(t, 3, lookups)
 	require.NotNil(t, repo.storedLink)
 	require.Equal(t, "outgoing", repo.storedLink.Direction)
 	require.Equal(t, int64(3), repo.storedLink.ChatwootConfigID)
@@ -191,12 +221,12 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 		return w.Result(), nil
 	}
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) {
-		return &chatwoot.ResolvedConfig{ConfigID: 3, Client: &chatwoot.Client{
+		return &chatwoot.ResolvedConfig{ConfigID: 3, DeviceID: device.ID(), Client: &chatwoot.Client{
 			BaseURL: "https://chatwoot.example", APIToken: "test", AccountID: 1, InboxID: 2,
 			HTTPClient: &http.Client{Transport: transport},
 		}}, nil
 	}
-	queued.PayloadJSON, queued.WhatsAppMessageID = string(rejected), "rest-large"
+	queued.PayloadJSON, queued.WhatsAppMessageID, queued.Attempts = string(rejected), "rest-large", 0
 	require.NoError(t, processChatwootForwardRetryEvent(repo, queued))
 	require.True(t, chatwoot.IsMessageSentByUs(1, 968))
 	require.NoFileExists(t, path)

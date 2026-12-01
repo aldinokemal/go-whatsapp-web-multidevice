@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // authHeaderCases lists every function in this package that builds an HTTP
@@ -49,6 +50,9 @@ var authHeaderCases = map[string]func(t *testing.T, c *Client){
 	},
 	"CreateMessage": func(t *testing.T, c *Client) {
 		_, _ = c.CreateMessage(5, "hello", "incoming", nil, MessageOptions{})
+	},
+	"findOutgoingMirror": func(t *testing.T, c *Client) {
+		_, _ = c.CreateMessage(5, "hello", "outgoing", nil, MessageOptions{SourceID: "WAID:example", ReconcileSince: time.Now()})
 	},
 	"DeleteMessage": func(t *testing.T, c *Client) {
 		_ = c.DeleteMessage(5, 9)

@@ -961,6 +961,9 @@ func (c *Client) CreateInbox(name, webhookURL string) (*Inbox, error) {
 // private note, used for agent-visible send failures. All fields are optional;
 // the zero value reproduces the previous behavior exactly.
 type MessageOptions struct {
+	// ReconcileSince is the enqueue time of an outgoing REST mirror being
+	// retried. Chatwoot accepts repeated creates with the same source_id.
+	ReconcileSince    time.Time
 	SourceID          string
 	ContentAttributes map[string]any
 	Private           bool
@@ -977,6 +980,12 @@ type MessageAttachment struct {
 func (c *Client) CreateMessage(conversationID int, content string, messageType string, attachments []MessageAttachment, opt MessageOptions) (int, error) {
 	endpoint := fmt.Sprintf("%s/api/v1/accounts/%d/conversations/%d/messages", c.BaseURL, c.AccountID, conversationID)
 
+	if !opt.ReconcileSince.IsZero() && messageType == "outgoing" && opt.SourceID != "" {
+		id, err := c.findOutgoingMirror(endpoint, conversationID, opt.SourceID, opt.ReconcileSince)
+		if err != nil || id != 0 {
+			return id, err
+		}
+	}
 	if len(attachments) > 0 {
 		return c.createMessageWithAttachments(endpoint, content, messageType, attachments, opt)
 	}

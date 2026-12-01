@@ -409,7 +409,8 @@ func TestSQLiteRepositoryChatwootForwardQueueLifecycle(t *testing.T) {
 	secondLease := firstLease.Add(time.Minute)
 	other, err = repo.ClaimNextChatwootForwardEvent(firstLease, secondLease)
 	require.NoError(t, err)
-	require.Equal(t, claimed, other)
+	require.Equal(t, claimed.ID, other.ID)
+	require.Equal(t, 1, other.Attempts, "the interrupted delivery may already exist in Chatwoot")
 	require.Error(t, repo.MarkChatwootForwardEventDone(claimed.ID, firstLease))
 	require.Error(t, repo.MarkChatwootForwardEventFailed(claimed.ID, firstLease, "stale failure", now))
 
@@ -437,7 +438,7 @@ func TestSQLiteRepositoryChatwootForwardQueueLifecycle(t *testing.T) {
 	claimed, err = repo.ClaimNextChatwootForwardEvent(nextAttempt.Add(time.Second), finalLease)
 	require.NoError(t, err)
 	require.Equal(t, "wa-queue-1", claimed.WhatsAppMessageID)
-	require.Equal(t, 1, claimed.Attempts)
+	require.Equal(t, 2, claimed.Attempts)
 	require.Equal(t, "still down", claimed.LastError)
 	if err := repo.MarkChatwootForwardEventDone(claimed.ID, finalLease); err != nil {
 		t.Fatalf("mark retry done: %v", err)

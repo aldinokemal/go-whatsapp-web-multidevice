@@ -1655,6 +1655,8 @@ func isRetryableChatwootForwardEvent(eventName string) bool {
 // queuedAuthorizationKey carries an edit or revoke decision in a queued payload.
 const queuedAuthorizationKey = "chatwoot_authorized"
 
+type restMirrorRetrySinceKey struct{}
+
 func enqueueChatwootForwardRetry(linkRepo domainChatStorage.IChatStorageRepository, deviceID, eventName string, payload map[string]any, syncErr error) bool {
 	if !isRetryableChatwootForwardEvent(eventName) || linkRepo == nil || strings.TrimSpace(deviceID) == "" || !chatwoot.Retryable(syncErr) {
 		return false
@@ -1704,6 +1706,21 @@ func storeChatwootForwardEvent(repo domainChatStorage.IChatStorageRepository, de
 	return true
 }
 
+// A REST acknowledgement identifies the sending slot. Companion slots can
+// share a WhatsApp account but send to separate Chatwoot inboxes. Phone
+// events and older jobs without a slot still resolve by their storage JID.
+func resolveChatwootForwardRoute(deviceID, slot string) (*chatwoot.ResolvedConfig, error) {
+	if slot == "" {
+		return getChatwootClientFn(deviceID)
+	}
+	route, err := getChatwootClientFn(slot)
+	if err == nil && route != nil && route.ConfigID != 0 && route.DeviceID != slot {
+		// The slot string matched another config's JID alias.
+		return nil, nil
+	}
+	return route, err
+}
+
 func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventName, deviceID string, linkRepo domainChatStorage.IChatStorageRepository) error {
 	// In WhatsApp a vote only updates the tally on the poll, so one Chatwoot
 	// message per vote floods the conversation. Webhooks still get every vote.
@@ -1714,7 +1731,8 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 		return nil
 	}
 
-	resolved, err := getChatwootClientFn(deviceID)
+	slot, _ := payload[restSendSlotKey].(string)
+	resolved, err := resolveChatwootForwardRoute(deviceID, slot)
 	if err != nil {
 		// Transient resolution failure (e.g. storage error): let the caller retry.
 		logrus.Warnf("Chatwoot: failed to resolve client for device %s: %v", deviceID, err)
@@ -1864,14 +1882,21 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 		}
 		files = append(files, chatwoot.MessageAttachment{Path: path, FileName: name})
 	}
+	msgOpts.ReconcileSince, _ = ctx.Value(restMirrorRetrySinceKey{}).(time.Time)
 	result, err := syncMessageToChatwoot(resolved, info, content, files, msgOpts, reply, deviceID, deliveredLinkRepo)
 	if err != nil {
 		return err
+	}
+	if slot != "" && result.MessageID == 0 {
+		return errors.New("Chatwoot returned no message ID for the REST mirror")
 	}
 	if eventName == "message" && linkRepo != nil {
 		if link := buildChatwootForwardMessageLink(deviceID, resolved.ConfigID, cw.AccountID, data, msgOpts, result); link != nil {
 			if err := linkRepo.UpsertChatwootMessageLink(link); err != nil {
 				logrus.Errorf("Chatwoot: Failed to store message link for %s: %v", link.WhatsAppMessageID, err)
+				if slot != "" {
+					return err
+				}
 			}
 		}
 	}
@@ -1941,6 +1966,9 @@ func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageReposit
 		}
 	}
 	ctx = ContextWithDevice(ctx, instance)
+	if slot != "" && event.Attempts > 0 {
+		ctx = context.WithValue(ctx, restMirrorRetrySinceKey{}, event.CreatedAt)
+	}
 	if event.EventName == "message.edited" || event.EventName == "message.revoked" {
 		// The in-memory decision may be gone after a restart or its TTL. Restore
 		// the one queued with the event; a queued edit or revoke without one is denied.

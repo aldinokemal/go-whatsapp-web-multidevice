@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -54,12 +55,19 @@ func canExtractWebhookMedia(ctx context.Context, file whatsmeow.DownloadableMess
 }
 
 func extractWebhookMedia(ctx context.Context, client *whatsmeow.Client, file whatsmeow.DownloadableMessage) (utils.ExtractedMedia, error) {
+	dir := config.PathMedia
 	if uploads, ok := ctx.Value(restSendKey{}).(uploadedMedia); ok {
+		// The retry queue owns this copy until delivery, even if an operator
+		// cleans up old webhook downloads in the public media directory.
+		dir = filepath.Join(config.PathStorages, "chatwoot")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return utils.ExtractedMedia{}, err
+		}
 		if data, found := uploads[string(file.GetFileSHA256())]; found {
-			return utils.StoreMediaBytes(config.PathMedia, file, data)
+			return utils.StoreMediaBytes(dir, file, data)
 		}
 	}
-	return utils.ExtractMedia(ctx, client, config.PathMedia, file)
+	return utils.ExtractMedia(ctx, client, dir, file)
 }
 
 func shouldMirrorRESTSend(ctx context.Context, recipient types.JID, msg *waE2E.Message, messageID types.MessageID) bool {
@@ -122,7 +130,7 @@ func queueRESTSendMirror(ctx context.Context, client *whatsmeow.Client, device *
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	deviceID := sender.String()
-	route, err := getChatwootClientFn(deviceID)
+	route, err := resolveChatwootForwardRoute(deviceID, device.ID())
 	if errors.Is(err, chatwoot.ErrClientRegistryUnavailable) {
 		logrus.Errorf("Chatwoot: cannot queue sent message %s: %v", sent.ID, err)
 		return

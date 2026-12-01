@@ -19,6 +19,7 @@ project root into `/app/storages` and `/app/statics`.
 | `storages/chatstorage.db` | Chat/message history and other application records. Deleting media files does not prune this database. |
 | `storages/oauth.db` | MCP OAuth data by default. |
 | `storages/scheduled/` | Attachments retained for scheduled sends. Let the scheduler manage these files. |
+| `storages/chatwoot/` | Attachments from REST sends awaiting Chatwoot delivery. The retry worker removes them after delivery or when it drops a message. |
 | `storages/ui/` | Cached web dashboard. |
 | `storages/history-*.json` | History-sync dumps, separate from downloaded media. The commands below leave them intact. |
 
