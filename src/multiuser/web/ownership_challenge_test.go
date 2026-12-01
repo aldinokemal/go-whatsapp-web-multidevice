@@ -420,3 +420,47 @@ func TestASuperadminsOwnKeyCanReclaimAnEvenPrivilegedAccount(t *testing.T) {
 	require.Equal(t, companyAdminID, parsed.Results.UserID)
 	require.NotEmpty(t, parsed.Results.APIKey)
 }
+
+// Security: request-challenge's refusal for "no account at all" and its
+// refusal for "exists but is privileged" must be the SAME message, word for
+// word - this check runs BEFORE the rate limiter and sends no code either
+// way, so if the two cases read differently a provisioning-scoped caller
+// could silently probe arbitrary phone numbers and learn which ones are
+// superadmin or company-admin accounts purely from the message text, with
+// no code ever sent and no limit ever touched.
+func TestRequestChallengeRefusalMessageIsIdenticalForMissingAndPrivilegedAccounts(t *testing.T) {
+	sender := &fakeSender{}
+	e := withOwnershipChallengeRoutes(t, &devStub{}, sender)
+	_, adminID := signedIn(t, e, "+27825550100") // the one superadmin number
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+	_, companyAdminID := signedIn(t, e, "+27825550101")
+	makeCompanyAdmin(t, e, companyAdminID)
+
+	type refusal struct {
+		Message string `json:"message"`
+	}
+
+	// Case 1: no account at all for this number.
+	resp, body := postChallenge(t, e, provKey, "+15555550999")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+	var noAccount refusal
+	require.NoError(t, json.Unmarshal([]byte(body), &noAccount))
+
+	// Case 2: the number belongs to a superadmin.
+	resp, body = postChallenge(t, e, provKey, "+27825550100")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+	var superadmin refusal
+	require.NoError(t, json.Unmarshal([]byte(body), &superadmin))
+
+	// Case 3: the number belongs to a company admin.
+	resp, body = postChallenge(t, e, provKey, "+27825550101")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+	var companyAdmin refusal
+	require.NoError(t, json.Unmarshal([]byte(body), &companyAdmin))
+
+	require.NotEmpty(t, noAccount.Message)
+	require.Equal(t, noAccount.Message, superadmin.Message, "missing vs superadmin must read identically")
+	require.Equal(t, noAccount.Message, companyAdmin.Message, "missing vs company admin must read identically")
+	require.Empty(t, sender.calls, "none of these three cases ever sends a code")
+}

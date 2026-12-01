@@ -34,6 +34,23 @@ const (
 
 const challengeGlobalKey = "*"
 
+// challengeNotRequestableMessage is the ONE message request-challenge ever
+// gives for "nothing will be sent for that number", whatever the real reason
+// is (no account at all, or an account a provisioning-scoped caller may not
+// touch) - see the discipline note at its two call sites in
+// refuseChallengeNotRequestable.
+const challengeNotRequestableMessage = "This number can't be used to request a challenge."
+
+// refuseChallengeNotRequestable is the one place both of request-challenge's
+// "nothing to send here" refusals come from, so they can never drift apart
+// into two different strings.
+func refuseChallengeNotRequestable(c fiber.Ctx) error {
+	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+		"status": fiber.StatusBadRequest, "code": "VALIDATION_ERROR",
+		"message": challengeNotRequestableMessage,
+	})
+}
+
 // MountOwnershipChallenge registers the two routes that let a caller who
 // already holds a provisioning-scoped key or a superadmin's own key prove -
 // by WhatsApp code sent from the service number - that whoever is asking
@@ -93,26 +110,26 @@ func MountOwnershipChallenge(app *fiber.App, d Deps) {
 		// Review Focus 3: refuse outright for a number with no existing
 		// account - this is the ordinary create_user case, and there is
 		// nothing here to reclaim. Never silently create, never text it.
+		//
+		// Security: this refusal and the privileged-account refusal just
+		// below it MUST carry the identical message (challengeNotRequestable),
+		// never two different strings for "doesn't exist" versus "exists but
+		// is privileged" - this check runs BEFORE the rate limiter and sends
+		// no code either way, so a provisioning-scoped caller could otherwise
+		// silently probe arbitrary phone numbers, learning which ones are
+		// superadmin or company-admin accounts purely from the message text,
+		// with no code ever sent and no rate limit ever touched. Task 1's own
+		// VerifyOwnershipChallenge doc comment states the same discipline for
+		// the same reason: "the caller cannot and must not distinguish"
+		// between different reasons a request is refused.
 		u, err := d.Store.UserByPhone(c.Context(), phone)
 		if errors.Is(err, store.ErrNotFound) {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-				"status": fiber.StatusBadRequest, "code": "VALIDATION_ERROR",
-				"message": "No account exists for that number yet. Use POST /admin/api/users to create one.",
-			})
+			return refuseChallengeNotRequestable(c)
 		} else if err != nil {
 			return err
 		}
-
-		// Security: a provisioning-scoped caller (ChattER's key) may only ever
-		// reclaim an ordinary account - never a superadmin's own number or a
-		// company admin's. A superadmin's OWN ordinary key is unaffected: it
-		// already bypasses every other restriction this endpoint has, the
-		// same way MountAdminAPI's own gate treats it.
 		if provisioningMayNotReclaim(d, scope, u) {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-				"status": fiber.StatusBadRequest, "code": "VALIDATION_ERROR",
-				"message": "This account can't be reclaimed this way.",
-			})
+			return refuseChallengeNotRequestable(c)
 		}
 
 		now := timeNow()
