@@ -164,6 +164,13 @@ type Deps struct {
 	// one address could fill it and start refusing everybody's passkey
 	// sign-in. Nil means a conservative default (mountSignin).
 	PasskeyLoginLimiter *signin.Limiter
+	// OwnershipChallengeLimiter caps POST /admin/api/users/challenge per
+	// destination phone (mainly for tests, which shrink it to run fast - the
+	// same technique PasskeyLoginLimiter uses). A provisioning-scoped or
+	// superadmin key can name an arbitrary destination phone, so without this
+	// a misbehaving caller could spam one number with codes. Nil means a
+	// conservative default (MountOwnershipChallenge).
+	OwnershipChallengeLimiter *signin.Limiter
 }
 
 // GrantStore is the part of the MCP OAuth server the Account page uses.

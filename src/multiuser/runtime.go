@@ -539,6 +539,12 @@ func (r *Runtime) Install(app *fiber.App, dm *whatsapp.DeviceManager, mcpDeps ui
 	// RefuseProvisioningScope, so a provisioning-scoped caller still
 	// reaches it.
 	web.MountAdminAPI(app, r.Web)
+	// POST /admin/api/users/challenge(/verify): the number-ownership
+	// challenge, reachable by the same two kinds of caller as
+	// POST /admin/api/users and registered at the same place for the same
+	// reason - before RefuseProvisioningScope, so a provisioning-scoped
+	// caller still reaches it.
+	web.MountOwnershipChallenge(app, r.Web)
 	// Everything registered from here on refuses a provisioning-scoped key
 	// outright: registration order is the enforcement, not a scope check
 	// each later route has to remember to add.
