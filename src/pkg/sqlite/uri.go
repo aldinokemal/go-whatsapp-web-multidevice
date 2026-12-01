@@ -16,9 +16,11 @@ func FileURI(uri string) string {
 	name, _, _ := strings.Cut(FormatChatStorageURI(uri, true, true), "?")
 	_, query, _ := strings.Cut(uri, "?")
 	query, _, _ = strings.Cut(query, "#")
-	fileURI := "file:" + (&url.URL{Path: filepath.ToSlash(name)}).EscapedPath()
-	if query != "" {
-		fileURI += "?" + query
+	fileURL := url.URL{Scheme: "file", Path: filepath.ToSlash(name), RawQuery: query}
+	if !strings.HasPrefix(fileURL.Path, "/") {
+		// file:relative stays relative. Let net/url add an empty authority
+		// for absolute paths, including filenames that start with "//".
+		fileURL.Opaque = fileURL.EscapedPath()
 	}
-	return fileURI
+	return fileURL.String()
 }

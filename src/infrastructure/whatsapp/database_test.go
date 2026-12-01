@@ -415,16 +415,18 @@ func mustPostgresConfig(t *testing.T, dsn string) pq.Config {
 }
 
 func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
-	for _, tc := range []struct {
-		name, uri string
-	}{
-		{"escaped path and options", "file:oauth%20%23%25.db?cache=private&mode=rwc#old-backup"},
-		{"bare filename", "oauth fixture.db"},
-		{"final mode is persistent", "file:oauth.db?cache=private&mode=memory&mode=rwc"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	cases := map[string]string{
+		"escaped path and options": "file:oauth%20%23%25.db?cache=private&mode=rwc#old-backup",
+		"bare filename":            "oauth fixture.db",
+		"final mode is persistent": "file:oauth.db?cache=private&mode=memory&mode=rwc",
+	}
+	if runtime.GOOS != "windows" {
+		cases["bare path with leading slashes"] = "/" + filepath.Join(t.TempDir(), "oauth.db")
+	}
+	for name, uri := range cases {
+		t.Run(name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(tc.uri, true, true))
+			db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(uri, true, true))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			_, err = db.Exec(`CREATE TABLE fixture (id INTEGER PRIMARY KEY)`)
@@ -434,7 +436,7 @@ func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
 			require.NoError(t, db.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &filename))
 			require.NoError(t, db.Close())
 
-			existing, err := ExistingSQLiteFileURI(tc.uri)
+			existing, err := ExistingSQLiteFileURI(uri)
 			require.NoError(t, err)
 			require.NotEmpty(t, existing)
 			u, err := url.Parse(existing)
@@ -443,7 +445,7 @@ func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
 			require.NotEmpty(t, modes)
 			require.Equal(t, "rw", modes[len(modes)-1])
 			require.Empty(t, u.Fragment)
-			if strings.HasPrefix(tc.uri, "file:") {
+			if strings.HasPrefix(uri, "file:") {
 				require.Equal(t, "private", u.Query().Get("cache"))
 			}
 			reopened, err := sql.Open(sqlite.DriverName, existing)
@@ -459,7 +461,7 @@ func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, gone.Close()) })
 			require.Error(t, gone.Ping(), "a file removed after the lookup must stay absent")
 			require.NoFileExists(t, filename)
-			missing, err := ExistingSQLiteFileURI(tc.uri)
+			missing, err := ExistingSQLiteFileURI(uri)
 			require.NoError(t, err)
 			require.Empty(t, missing)
 		})
