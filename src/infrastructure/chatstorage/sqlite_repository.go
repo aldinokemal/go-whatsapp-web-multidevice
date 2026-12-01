@@ -849,6 +849,13 @@ func (r *SQLiteRepository) DeleteMessageByDevice(deviceID, id, chatJID string) e
 	}
 	defer tx.Rollback()
 
+	if err := deleteMessageRows(tx, deviceID, id, chatJID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteMessageRows(tx *sql.Tx, deviceID, id, chatJID string) error {
 	if _, err := tx.Exec("DELETE FROM message_reactions WHERE message_id = ? AND chat_jid = ? AND device_id = ?", id, chatJID, deviceID); err != nil {
 		return err
 	}
@@ -861,8 +868,35 @@ func (r *SQLiteRepository) DeleteMessageByDevice(deviceID, id, chatJID string) e
 	if _, err := tx.Exec("DELETE FROM messages WHERE id = ? AND chat_jid = ? AND device_id = ?", id, chatJID, deviceID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
+
+// DeleteMessageForMe returns only a row actually removed by this account's event.
+func (r *SQLiteRepository) DeleteMessageForMe(ctx context.Context, deviceID, chatJID, id string) (*domainChatStorage.Message, error) {
+	if deviceID == "" || chatJID == "" || id == "" {
+		return nil, errors.New("delete for me requires a device, chat, and message ID")
+	}
+	tx, chatJID, err := r.beginMessageChange(ctx, deviceID, chatJID, id, types.EmptyJID)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	message, err := r.messageInChat(ctx, tx, deviceID, chatJID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := deleteMessageRows(tx, deviceID, id, chatJID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return message, nil
+}
+
+// No WhatsApp poll version uses this private marker. Option events may arrive
+// before the definition or its LID mapping; keep them hidden from poll reads.
+const pendingPollOptionsVersion = "pending_options"
 
 // UpsertPollDefinition stores the ordered poll option catalogue used to map
 // decrypted vote hashes back to human-readable names.
@@ -892,37 +926,53 @@ func (r *SQLiteRepository) UpsertPollDefinition(definition *domainChatStorage.Po
 	}
 	defer tx.Rollback()
 
-	var existingUpdatedAt time.Time
-	err = tx.QueryRow(`
-		SELECT updated_at FROM poll_definitions
-		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
-	`, definition.DeviceID, definition.ChatJID, definition.PollMessageID).Scan(&existingUpdatedAt)
-	switch {
-	case err == nil:
-		if !definition.UpdatedAt.After(existingUpdatedAt) {
-			return tx.Commit()
-		}
-		_, err = tx.Exec(`
-			UPDATE poll_definitions
-			SET question = ?, options_json = ?, selectable_option_count = ?, version = ?, updated_at = ?
-			WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
-		`, definition.Question, string(optionsJSON), definition.SelectableOptionCount, definition.Version, definition.UpdatedAt,
-			definition.DeviceID, definition.ChatJID, definition.PollMessageID)
-		if err != nil {
-			return err
-		}
-		return tx.Commit()
-	case err != sql.ErrNoRows:
-		return err
-	}
-
-	_, err = tx.Exec(`
+	// Lock the row before reading a pending option catalogue. A concurrent
+	// append or alias move then completes entirely before or after this edit.
+	result, err := tx.Exec(`
 		INSERT INTO poll_definitions (
 			device_id, chat_jid, poll_message_id, question, options_json,
 			selectable_option_count, version, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(device_id, chat_jid, poll_message_id) DO NOTHING
 	`, definition.DeviceID, definition.ChatJID, definition.PollMessageID, definition.Question, string(optionsJSON),
 		definition.SelectableOptionCount, definition.Version, definition.CreatedAt, definition.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if inserted != 0 {
+		return tx.Commit()
+	}
+
+	var existingUpdatedAt time.Time
+	var pendingOptions sql.NullString
+	err = tx.QueryRow(`
+		SELECT CAST(updated_at AS TEXT), CASE WHEN version=? THEN options_json END
+		FROM poll_definitions WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
+	`, pendingPollOptionsVersion, definition.DeviceID, definition.ChatJID, definition.PollMessageID).Scan(
+		lidTimestamp{&existingUpdatedAt}, &pendingOptions)
+	if err != nil {
+		return err
+	}
+	if pendingOptions.Valid {
+		merged, err := mergeLIDPollOptions(string(optionsJSON), pendingOptions.String)
+		if err != nil {
+			return err
+		}
+		optionsJSON = []byte(merged)
+	} else if !definition.UpdatedAt.After(existingUpdatedAt) {
+		return tx.Commit()
+	}
+	_, err = tx.Exec(`
+		UPDATE poll_definitions
+		SET created_at = CASE WHEN version = ? THEN ? ELSE created_at END,
+			question = ?, options_json = ?, selectable_option_count = ?, version = ?, updated_at = ?
+		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
+	`, pendingPollOptionsVersion, definition.CreatedAt, definition.Question, string(optionsJSON), definition.SelectableOptionCount,
+		definition.Version, definition.UpdatedAt, definition.DeviceID, definition.ChatJID, definition.PollMessageID)
 	if err != nil {
 		return err
 	}
@@ -935,12 +985,12 @@ func (r *SQLiteRepository) GetPollDefinition(deviceID, chatJID, pollMessageID st
 	var optionsJSON string
 	err := r.db.QueryRow(`
 		SELECT device_id, chat_jid, poll_message_id, question, options_json,
-			selectable_option_count, version, created_at, updated_at
+			selectable_option_count, version, CAST(created_at AS TEXT), CAST(updated_at AS TEXT)
 		FROM poll_definitions
-		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
-	`, deviceID, chatJID, pollMessageID).Scan(
+		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ? AND version != ?
+	`, deviceID, chatJID, pollMessageID, pendingPollOptionsVersion).Scan(
 		&definition.DeviceID, &definition.ChatJID, &definition.PollMessageID, &definition.Question, &optionsJSON,
-		&definition.SelectableOptionCount, &definition.Version, &definition.CreatedAt, &definition.UpdatedAt,
+		&definition.SelectableOptionCount, &definition.Version, lidTimestamp{&definition.CreatedAt}, lidTimestamp{&definition.UpdatedAt},
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -960,12 +1010,12 @@ func (r *SQLiteRepository) GetPollDefinition(deviceID, chatJID, pollMessageID st
 func (r *SQLiteRepository) GetPollDefinitionByIDAndDevice(deviceID, pollMessageID string) (*domainChatStorage.PollDefinition, error) {
 	rows, err := r.db.Query(`
 		SELECT device_id, chat_jid, poll_message_id, question, options_json,
-			selectable_option_count, version, created_at, updated_at
+			selectable_option_count, version, CAST(created_at AS TEXT), CAST(updated_at AS TEXT)
 		FROM poll_definitions
-		WHERE device_id = ? AND poll_message_id = ?
+		WHERE device_id = ? AND poll_message_id = ? AND version != ?
 		ORDER BY chat_jid
 		LIMIT 2
-	`, deviceID, pollMessageID)
+	`, deviceID, pollMessageID, pendingPollOptionsVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -980,7 +1030,7 @@ func (r *SQLiteRepository) GetPollDefinitionByIDAndDevice(deviceID, pollMessageI
 		var optionsJSON string
 		if err := rows.Scan(
 			&definition.DeviceID, &definition.ChatJID, &definition.PollMessageID, &definition.Question, &optionsJSON,
-			&definition.SelectableOptionCount, &definition.Version, &definition.CreatedAt, &definition.UpdatedAt,
+			&definition.SelectableOptionCount, &definition.Version, lidTimestamp{&definition.CreatedAt}, lidTimestamp{&definition.UpdatedAt},
 		); err != nil {
 			return nil, err
 		}
@@ -998,20 +1048,27 @@ func (r *SQLiteRepository) GetPollDefinitionByIDAndDevice(deviceID, pollMessageI
 // AppendPollOption atomically appends a new option while treating a repeated
 // hash as an idempotent delivery of the same add-option event.
 func (r *SQLiteRepository) AppendPollOption(deviceID, chatJID, pollMessageID string, option domainChatStorage.PollOption) error {
+	if deviceID == "" || chatJID == "" || pollMessageID == "" || option.Hash == "" {
+		return fmt.Errorf("poll option requires device_id, chat_jid, poll_message_id and option hash")
+	}
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
+	// Claim the row before reading; concurrent adds and reconciliation must
+	// see a single ordered catalogue. A partial row has no definition date.
+	if _, err := tx.Exec(`INSERT INTO poll_definitions (device_id, chat_jid, poll_message_id, version, updated_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(device_id, chat_jid, poll_message_id) DO NOTHING`,
+		deviceID, chatJID, pollMessageID, pendingPollOptionsVersion, formatMessageTime(time.Unix(0, 0))); err != nil {
+		return err
+	}
 	var optionsJSON string
 	err = tx.QueryRow(`
 		SELECT options_json FROM poll_definitions
 		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
 	`, deviceID, chatJID, pollMessageID).Scan(&optionsJSON)
-	if err == sql.ErrNoRows {
-		return fmt.Errorf("poll definition %s not found", pollMessageID)
-	}
 	if err != nil {
 		return err
 	}
@@ -1030,9 +1087,9 @@ func (r *SQLiteRepository) AppendPollOption(deviceID, chatJID, pollMessageID str
 		return fmt.Errorf("failed to marshal poll options: %w", err)
 	}
 	if _, err := tx.Exec(`
-		UPDATE poll_definitions SET options_json = ?, updated_at = ?
+		UPDATE poll_definitions SET options_json = ?
 		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
-	`, string(encoded), time.Now(), deviceID, chatJID, pollMessageID); err != nil {
+	`, string(encoded), deviceID, chatJID, pollMessageID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2376,7 +2433,7 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	}
 
 	// Normalize chat and sender JIDs (convert @lid to @s.whatsapp.net)
-	normalizedChatJID, normalizedSender, lid := whatsapp.EventAddresses(ctx, client, evt.Info.MessageSource, evt.Info.Chat, evt.Info.Sender)
+	normalizedChatJID, normalizedSender, lid := whatsapp.EventAddresses(ctx, client, evt.Info.Chat, evt.Info.Sender)
 
 	chatJID := normalizedChatJID.String()
 	// Store the full sender JID (user@server) to ensure consistency between received and sent messages
@@ -2384,19 +2441,14 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 
 	revokedMessageID := extractRevokedMessageID(evt.Message)
 	editMessage := extractEditedMessage(evt.Message)
-	targetID := revokedMessageID
-	if editMessage != nil {
-		targetID = utils.UnwrapMessage(evt.Message).GetProtocolMessage().GetKey().GetID()
-	}
-	if err := r.reconcileEventLID(ctx, client, deviceID, normalizedChatJID, lid, targetID); err != nil {
-		if targetID != "" {
-			return fmt.Errorf("reconcile stored message before applying mutation: %w", err)
-		}
-		// A failed repair will be retried by the worker. Still store new traffic.
-		logrus.WithError(err).Warn("Deferring chat address reconciliation")
-	}
 	if revokedMessageID != "" {
-		return r.revokeMessageByAuthor(ctx, deviceID, chatJID, sender, evt, revokedMessageID)
+		return r.revokeMessageByAuthor(ctx, deviceID, chatJID, sender, lid, evt, revokedMessageID)
+	}
+	if editMessage == nil {
+		if err := r.reconcileEventLID(ctx, client, deviceID, normalizedChatJID, lid, ""); err != nil {
+			// A failed repair will be retried by the worker. Still store new traffic.
+			logrus.WithError(err).Warn("Deferring chat address reconciliation")
+		}
 	}
 
 	// PushName belongs to the sender. For messages sent from this account, using
@@ -2415,22 +2467,18 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	chatName := chatNameWithPushName(existingChat, normalizedChatJID, chatNameSenderUser, chatNamePushName)
 
 	if editMessage != nil {
+		var directChatName string
 		if existingChat == nil {
-			chat := &domainChatStorage.Chat{
-				DeviceID:        deviceID,
-				JID:             chatJID,
-				Name:            chatName,
-				LastMessageTime: evt.Info.Timestamp,
-			}
-			if err := whatsapp.StoreChatWithGroupSubject(ctx, r, chat); err != nil {
-				return fmt.Errorf("failed to store chat for edited message: %w", err)
+			if normalizedChatJID.Server == types.DefaultUserServer || normalizedChatJID.Server == types.HiddenUserServer {
+				directChatName = chatName
+			} else {
+				chat := &domainChatStorage.Chat{DeviceID: deviceID, JID: chatJID, Name: chatName, LastMessageTime: evt.Info.Timestamp}
+				if err := whatsapp.StoreChatWithGroupSubject(ctx, r, chat); err != nil {
+					return fmt.Errorf("failed to store chat for edited message: %w", err)
+				}
 			}
 		}
-
-		if err := r.storeEditedMessage(ctx, evt, deviceID, chatJID, sender, editMessage); err != nil {
-			return err
-		}
-		return nil
+		return r.storeEditedMessage(ctx, evt, deviceID, chatJID, sender, lid, editMessage, directChatName)
 	}
 
 	// Extract ephemeral expiration from incoming message
@@ -2516,8 +2564,30 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 // names another message id must not remove that row. The decision is recorded
 // for Chatwoot forwarding, which runs after the row is gone and would otherwise
 // be unable to tell the two apart.
-func (r *SQLiteRepository) revokeMessageByAuthor(ctx context.Context, deviceID, chatJID, sender string, evt *events.Message, revokedMessageID string) error {
-	existing, err := r.getMessageByDeviceAndChatIDAndMessageID(deviceID, chatJID, revokedMessageID)
+func (r *SQLiteRepository) revokeMessageByAuthor(ctx context.Context, deviceID, chatJID, sender string, lid types.JID, evt *events.Message, revokedMessageID string) error {
+	// Looking up a group admin can contact WhatsApp. Check outside the SQLite
+	// write lock, then revalidate the stored author before deleting.
+	var adminAuthor string
+	if evt != nil && evt.Info.Chat.Server == types.GroupServer && evt.Info.Edit == types.EditAttributeAdminRevoke && !evt.Info.IsFromMe {
+		original, err := r.GetMessageByIDChatAndDevice(deviceID, chatJID, revokedMessageID)
+		if err != nil {
+			return err
+		}
+		if original != nil && !whatsapp.MessageAuthorMatches(original.Sender, original.IsFromMe, sender, evt.Info.Sender.ToNonAD().String(), evt.Info.IsFromMe) &&
+			groupAdminRevoke(ctx, evt, original.Sender) {
+			adminAuthor = original.Sender
+		}
+	}
+	tx, targetChat, err := r.beginMessageChange(ctx, deviceID, chatJID, revokedMessageID, lid)
+	if err != nil {
+		return fmt.Errorf("prepare stored message for revoke: %w", err)
+	}
+	defer tx.Rollback()
+	if sender == chatJID {
+		sender = targetChat
+	}
+	chatJID = targetChat
+	existing, err := r.messageInChat(ctx, tx, deviceID, chatJID, revokedMessageID)
 	if err != nil {
 		return fmt.Errorf("failed to load message %s for revoke: %w", revokedMessageID, err)
 	}
@@ -2535,7 +2605,7 @@ func (r *SQLiteRepository) revokeMessageByAuthor(ctx context.Context, deviceID, 
 	authorized := fromMe
 	if !authorized && existing != nil {
 		authorized = whatsapp.MessageAuthorMatches(existing.Sender, existing.IsFromMe, sender, rawSender, fromMe) ||
-			groupAdminRevoke(ctx, evt, existing.Sender)
+			(adminAuthor != "" && adminAuthor == existing.Sender)
 	}
 	if existing == nil && !authorized {
 		// The row may already have been deleted by an authorized revoke whose
@@ -2544,13 +2614,19 @@ func (r *SQLiteRepository) revokeMessageByAuthor(ctx context.Context, deviceID, 
 		whatsapp.NoteMessageEventAuthorization(deviceID, eventID, false)
 		return nil
 	}
+	if authorized {
+		if err := deleteMessageRows(tx, deviceID, revokedMessageID, chatJID); err != nil {
+			return err
+		}
+	} else {
+		logrus.Warnf("Ignoring revoke of message %s by %s: sender is not the author", revokedMessageID, sender)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	whatsapp.NoteMessageRevokeAuthorization(deviceID, chatJID, revokedMessageID, authorized)
 	whatsapp.NoteMessageEventAuthorization(deviceID, eventID, authorized)
-	if !authorized {
-		logrus.Warnf("Ignoring revoke of message %s by %s: sender is not the author", revokedMessageID, sender)
-		return nil
-	}
-	return r.DeleteMessageByDevice(deviceID, revokedMessageID, chatJID)
+	return nil
 }
 
 // isGroupAdmin asks WhatsApp whether a user currently administers a group.
@@ -2596,7 +2672,7 @@ func extractEditedMessage(msg *waE2E.Message) *waE2E.Message {
 	return protocolMessage.GetEditedMessage()
 }
 
-func (r *SQLiteRepository) storeEditedMessage(ctx context.Context, evt *events.Message, deviceID, chatJID, sender string, editedMessage *waE2E.Message) error {
+func (r *SQLiteRepository) storeEditedMessage(ctx context.Context, evt *events.Message, deviceID, chatJID, sender string, lid types.JID, editedMessage *waE2E.Message, directChatName string) error {
 	if evt == nil || editedMessage == nil {
 		return nil
 	}
@@ -2614,7 +2690,16 @@ func (r *SQLiteRepository) storeEditedMessage(ctx context.Context, evt *events.M
 	newContent := utils.ExtractMessageTextFromProto(editedMessage)
 	now := time.Now()
 
-	existingMessage, err := r.getMessageByDeviceAndChatIDAndMessageID(deviceID, chatJID, originalMessageID)
+	tx, targetChat, err := r.beginMessageChange(ctx, deviceID, chatJID, originalMessageID, lid)
+	if err != nil {
+		return fmt.Errorf("prepare stored message for edit: %w", err)
+	}
+	defer tx.Rollback()
+	if sender == chatJID {
+		sender = targetChat
+	}
+	chatJID = targetChat
+	existingMessage, err := r.messageInChat(ctx, tx, deviceID, chatJID, originalMessageID)
 	if err != nil {
 		return fmt.Errorf("failed to load original message %s: %w", originalMessageID, err)
 	}
@@ -2663,6 +2748,15 @@ func (r *SQLiteRepository) storeEditedMessage(ctx context.Context, evt *events.M
 		return nil
 	}
 
+	if directChatName != "" {
+		// Reconciliation may already have recovered the original name and settings.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO chats (device_id, jid, name, last_message_time, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(jid, device_id) DO NOTHING`,
+			deviceID, chatJID, directChatName, evt.Info.Timestamp, now, now); err != nil {
+			return fmt.Errorf("failed to create chat for edited message: %w", err)
+		}
+	}
+
 	edit := &domainChatStorage.MessageEdit{
 		OriginalMessageID: originalMessageID,
 		EditEventID:       evt.Info.ID,
@@ -2674,12 +2768,6 @@ func (r *SQLiteRepository) storeEditedMessage(ctx context.Context, evt *events.M
 		EditedAt:          evt.Info.Timestamp,
 		CreatedAt:         now,
 	}
-
-	tx, err := r.db.Begin()
-	if err != nil {
-		return fmt.Errorf("failed to begin edit transaction: %w", err)
-	}
-	defer tx.Rollback()
 
 	if messageExists {
 		if _, err := tx.Exec(`
@@ -2713,22 +2801,6 @@ func (r *SQLiteRepository) storeEditedMessage(ctx context.Context, evt *events.M
 	}
 	whatsapp.NoteMessageEventAuthorization(deviceID, evt.Info.ID, true)
 	return nil
-}
-
-func (r *SQLiteRepository) getMessageByDeviceAndChatIDAndMessageID(deviceID, chatJID, messageID string) (*domainChatStorage.Message, error) {
-	query := `
-		SELECT id, chat_jid, device_id, sender, content, timestamp, is_from_me,
-			media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
-			file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
-		FROM messages
-		WHERE id = ? AND chat_jid = ? AND device_id = ?
-		LIMIT 1
-	`
-	message, err := r.scanMessage(r.db.QueryRow(query, messageID, chatJID, deviceID))
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	return message, err
 }
 
 func (r *SQLiteRepository) StoreMessageEdit(edit *domainChatStorage.MessageEdit) error {
@@ -2859,7 +2931,7 @@ func (r *SQLiteRepository) reactionFromEvent(ctx context.Context, evt *events.Me
 	if reactorJID.IsEmpty() {
 		return nil, fmt.Errorf("reaction sender jid is required")
 	}
-	normalizedChatJID, normalizedReactorJID, lid := whatsapp.EventAddresses(ctx, client, evt.Info.MessageSource, chatJID, reactorJID)
+	normalizedChatJID, normalizedReactorJID, lid := whatsapp.EventAddresses(ctx, client, chatJID, reactorJID)
 
 	// Both the removal webhook and the delete must see the same stored reaction.
 	if reactionMessage.GetText() == "" {

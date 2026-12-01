@@ -46,7 +46,7 @@ func TestContextMetadataAllMessageProjections(t *testing.T) {
 					return repo.GetOldestMessageByDevice("device-a", "chat@s.whatsapp.net")
 				},
 				"internal edit lookup": func() (*domainChatStorage.Message, error) {
-					return repo.getMessageByDeviceAndChatIDAndMessageID("device-a", "chat@s.whatsapp.net", "reply")
+					return repo.GetMessageByIDChatAndDevice("device-a", "chat@s.whatsapp.net", "reply")
 				},
 				"device chat ID": func() (*domainChatStorage.Message, error) {
 					return repo.GetMessageByIDChatAndDevice("device-a", "chat@s.whatsapp.net", "reply")

@@ -276,7 +276,7 @@ func populatedMessageFields(msg *waE2E.Message) []string {
 }
 
 func buildFromFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {
-	chat, sender, _ := EventAddresses(ctx, client, evt.Info.MessageSource, evt.Info.Chat, evt.Info.Sender)
+	chat, sender, _ := EventAddresses(ctx, client, evt.Info.Chat, evt.Info.Sender)
 	payload["chat_id"] = chat.ToNonAD().String()
 	payload["from"] = sender.ToNonAD().String()
 	if evt.Info.Chat.Server == types.HiddenUserServer {

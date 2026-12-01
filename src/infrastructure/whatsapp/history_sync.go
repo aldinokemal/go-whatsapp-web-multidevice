@@ -68,7 +68,7 @@ func processHistorySync(ctx context.Context, data *waHistorySync.HistorySync, ch
 	log.Infof("Processing history sync type: %s", syncType.String())
 
 	switch syncType {
-	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_FULL, waHistorySync.HistorySync_ON_DEMAND:
+	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_ON_DEMAND:
 		// Process conversation messages. ON_DEMAND is the phone's reply to a
 		// history sync request built with Client.BuildHistorySyncRequest (older
 		// messages fetched on demand, e.g. "load older messages"); it carries
@@ -78,7 +78,8 @@ func processHistorySync(ctx context.Context, data *waHistorySync.HistorySync, ch
 		// Process push names to update chat names
 		return processPushNames(ctx, data, chatStorageRepo, client)
 	default:
-		// Other sync types are not needed for message storage
+		// FULL snapshots can predate a revoke. Chat storage has no deletion
+		// watermark with which to distinguish those rows from missing history.
 		log.Debugf("Skipping history sync type: %s", syncType.String())
 		return nil
 	}
@@ -314,19 +315,15 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 
 			storeChat := true
-			full := data.GetSyncType() == waHistorySync.HistorySync_FULL
-			if full {
-				chat.Archived = conv.GetArchived()
-			}
-			if full || data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
-				// Backfill can arrive after live messages or changes to chat settings.
+			if data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
+				// ON_DEMAND delivers messages older than the local anchor, so its
+				// batch timestamp must never move the chat's activity time backward
+				// or clobber flags (e.g. archived) that live history didn't touch.
+				// If the current state cannot be read, leave the chat row alone.
 				if existing, err := chatStorageRepo.GetChatByDevice(deviceID, chatJID); err != nil {
-					log.Warnf("Failed to load existing chat %s for history backfill, keeping stored metadata: %v", chatJID, err)
+					log.Warnf("Failed to load existing chat %s for on-demand merge, keeping stored metadata: %v", chatJID, err)
 					storeChat = false
 				} else if existing != nil {
-					if full && !chat.LastMessageTime.After(existing.LastMessageTime) {
-						storeChat = false // An older FULL page adds messages only.
-					}
 					if existing.LastMessageTime.After(chat.LastMessageTime) {
 						chat.LastMessageTime = existing.LastMessageTime
 					}
@@ -334,7 +331,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 					// An on-demand chunk carries no ephemeral setting, so a zero
 					// here means "not reported", not "disappearing messages off".
 					// Same rule the live message path uses.
-					if full || chat.EphemeralExpiration == 0 {
+					if chat.EphemeralExpiration == 0 {
 						chat.EphemeralExpiration = existing.EphemeralExpiration
 					}
 				}

@@ -260,6 +260,38 @@ func TestMessageActionsDeleteStoredMessageAfterWhatsAppSuccess(t *testing.T) {
 	}
 }
 
+func TestRevokeRemovesMessageMovedDuringSend(t *testing.T) {
+	service, repo, deviceCtx := newMessageActionTestService(t, nil)
+	deviceID := deviceIDFromContext(deviceCtx)
+	lid, phone := types.NewJID("111", types.HiddenUserServer), types.NewJID("628123", types.DefaultUserServer)
+	const id = "moved-before-cleanup"
+	require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
+		DeviceID: deviceID, ChatJID: lid.String(), ID: id, Sender: deviceID, IsFromMe: true,
+		Content: "original", Timestamp: time.Now(),
+	}))
+	service.validateJIDFn = func(_ *whatsmeow.Client, _ string) (types.JID, error) { return lid, nil }
+	ctx, cancel := context.WithCancel(deviceCtx)
+	defer cancel()
+	service.sendMessageFn = func(_ context.Context, client *whatsmeow.Client, _ types.JID, _ *waE2E.Message) (whatsmeow.SendResponse, error) {
+		client.Store.LIDs = callLogsLIDs{}
+		require.NoError(t, repo.(domainChatStorage.LIDChatReconciler).ReconcileLIDChat(deviceCtx, deviceID, lid.String(), phone.String()))
+		cancel()
+		return whatsmeow.SendResponse{ID: "sent"}, nil
+	}
+	response, err := service.RevokeMessage(ctx, domainMessage.RevokeRequest{MessageID: id, Phone: lid.String()})
+	require.NoError(t, err)
+	require.Equal(t, "sent", response.MessageID)
+	for _, chat := range []types.JID{lid, phone} {
+		message, err := repo.GetMessageByIDChatAndDevice(deviceID, chat.String(), id)
+		require.NoError(t, err)
+		require.Nil(t, message)
+	}
+
+	// Successful WhatsApp actions can also target messages never stored locally.
+	_, err = service.RevokeMessage(deviceCtx, domainMessage.RevokeRequest{MessageID: "unstored", Phone: lid.String()})
+	require.NoError(t, err)
+}
+
 func TestMessageActionsKeepStoredMessageWhenWhatsAppFails(t *testing.T) {
 	remoteErr := errors.New("whatsapp unavailable")
 	tests := []struct {

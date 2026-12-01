@@ -78,6 +78,13 @@ func (r *SQLiteRepository) ReconcileLIDChat(ctx context.Context, deviceID, lid, 
 	}
 	defer tx.Rollback()
 
+	if err := reconcileLIDChatTx(ctx, tx, deviceID, lid, phone); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func reconcileLIDChatTx(ctx context.Context, tx *sql.Tx, deviceID, lid, phone string) error {
 	// Take the SQLite write lock before reading either chat. A deferred
 	// transaction cannot upgrade a stale WAL snapshot after a concurrent write.
 	if _, err := tx.ExecContext(ctx, `UPDATE chatwoot_message_links SET
@@ -100,7 +107,7 @@ func (r *SQLiteRepository) ReconcileLIDChat(ctx context.Context, deviceID, lid, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM chats WHERE device_id=? AND jid=?`, deviceID, lid); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 func mergeChatMetadata(ctx context.Context, tx *sql.Tx, deviceID, lid, phone string) error {
@@ -149,7 +156,10 @@ func mergeChatMetadata(ctx context.Context, tx *sql.Tx, deviceID, lid, phone str
 		dest = source
 	}
 	newer, older := dest, source
-	if source.UpdatedAt.After(dest.UpdatedAt) {
+	// Imports stamp updated_at when received. Only prefer LID settings when
+	// the source conversation itself is newer than the canonical state.
+	if source.UpdatedAt.After(dest.UpdatedAt) && source.LastMessageTime.After(dest.UpdatedAt) &&
+		source.LastMessageTime.After(dest.LastMessageTime) && source.LastMessageTime.After(phoneActivity) {
 		newer, older = source, dest
 	}
 	merged := *newer

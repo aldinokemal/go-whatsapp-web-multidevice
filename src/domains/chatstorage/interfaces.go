@@ -68,6 +68,7 @@ type IChatStorageRepository interface {
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
 	DeleteMessage(id, chatJID string) error
 	DeleteMessageByDevice(deviceID, id, chatJID string) error
+	DeleteMessageForMe(ctx context.Context, deviceID, chatJID, id string) (*Message, error)
 	StoreSentMessageWithContext(ctx context.Context, messageID string, senderJID string, recipientJID string, content string, timestamp time.Time, msg *waE2E.Message) error
 
 	// Poll definition operations

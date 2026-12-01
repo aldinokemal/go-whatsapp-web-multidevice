@@ -88,7 +88,9 @@ func (service serviceMessage) deleteStoredMessage(ctx context.Context, client *w
 	if service.chatStorageRepo == nil {
 		return fmt.Errorf("WhatsApp action succeeded, but local message %s could not be deleted without chat storage", messageID)
 	}
-	if err := service.chatStorageRepo.DeleteMessageByDevice(deviceID, messageID, chatJID); err != nil {
+	// WhatsApp has committed the action. Finish local cleanup even if the
+	// request ends during the send, retaining the emitting device's LID map.
+	if _, err := service.chatStorageRepo.DeleteMessageForMe(context.WithoutCancel(ctx), deviceID, chatJID, messageID); err != nil {
 		return fmt.Errorf("WhatsApp action succeeded, but failed to delete local message %s: %w", messageID, err)
 	}
 	return nil

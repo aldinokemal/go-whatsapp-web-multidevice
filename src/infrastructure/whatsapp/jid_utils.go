@@ -14,39 +14,28 @@ func NormalizeJIDFromLID(ctx context.Context, jid types.JID, client *whatsmeow.C
 	return utils.ResolveLIDToPhone(ctx, jid, client)
 }
 
-// EventAddresses resolves the peer of a direct chat from its WhatsApp message
-// source. Incoming DMs carry the sender alternate, outgoing DMs the recipient
-// alternate. A group participant or a quoted key cannot identify the chat.
-func EventAddresses(ctx context.Context, client *whatsmeow.Client, source types.MessageSource, chat, sender types.JID) (canonicalChat, canonicalSender, lid types.JID) {
-	canonicalChat = chat
-	if chat.User != "" && (chat.Server == types.HiddenUserServer || chat.Server == types.DefaultUserServer) {
-		peer := chat.ToNonAD()
-		var alt types.JID
-		if !source.IsGroup && source.Chat.ToNonAD() == peer {
-			if source.IsFromMe {
-				alt = source.RecipientAlt.ToNonAD()
-			} else if source.Sender.ToNonAD() == peer {
-				alt = source.SenderAlt.ToNonAD()
-			}
-		}
-		canonicalChat = peer
-		if peer.Server == types.HiddenUserServer {
-			lid = peer
-			if alt.Server == types.DefaultUserServer && alt.User != "" {
-				canonicalChat = alt
-			} else {
-				canonicalChat = NormalizeJIDFromLID(ctx, peer, client)
-			}
-		} else if alt.Server == types.HiddenUserServer && alt.User != "" {
-			lid = alt
+// EventAddresses uses the owning session's stored mapping. Whatsmeow writes
+// alternate addresses before dispatch, but a failed write must not rekey history.
+func EventAddresses(ctx context.Context, client *whatsmeow.Client, chat, sender types.JID) (canonicalChat, canonicalSender, lid types.JID) {
+	if client != nil {
+		owner := client.Store.GetJID()
+		instance, scoped := DeviceFromContext(ctx)
+		if owner.IsEmpty() || (scoped && instance != nil && instance.JID() != owner.ToNonAD().String()) {
+			client = nil
 		}
 	}
-	if sender.ToNonAD() == chat.ToNonAD() {
-		canonicalSender = canonicalChat
-	} else {
-		canonicalSender = NormalizeJIDFromLID(ctx, sender, client).ToNonAD()
+	peer := chat.ToNonAD()
+	canonicalChat = peer
+	if peer.Server == types.HiddenUserServer {
+		lid = peer
+		if phone := NormalizeJIDFromLID(ctx, peer, client); phone.Server == types.DefaultUserServer && phone.User != "" {
+			canonicalChat = phone.ToNonAD()
+		}
 	}
-	return
+	if sender.ToNonAD() == peer {
+		return canonicalChat, canonicalChat, lid
+	}
+	return canonicalChat, NormalizeJIDFromLID(ctx, sender.ToNonAD(), client).ToNonAD(), lid
 }
 
 type chatwootQuoteChatKey struct{}

@@ -38,27 +38,6 @@ func (r *scopeRepo) GetMessageByIDAndDevice(deviceID, id string) (*domainChatSto
 	return nil, nil
 }
 
-func (r *scopeRepo) DeleteMessage(id, chatJID string) error {
-	return r.delete(func(row *domainChatStorage.Message) bool { return row.ID == id && row.ChatJID == chatJID })
-}
-
-func (r *scopeRepo) DeleteMessageByDevice(deviceID, id, chatJID string) error {
-	return r.delete(func(row *domainChatStorage.Message) bool {
-		return row.ID == id && row.ChatJID == chatJID && row.DeviceID == deviceID
-	})
-}
-
-func (r *scopeRepo) delete(match func(*domainChatStorage.Message) bool) error {
-	kept := r.rows[:0]
-	for _, row := range r.rows {
-		if !match(row) {
-			kept = append(kept, row)
-		}
-	}
-	r.rows = kept
-	return nil
-}
-
 func newScopeRepo(t *testing.T) *scopeRepo {
 	t.Helper()
 	originalLog := log
@@ -69,31 +48,6 @@ func newScopeRepo(t *testing.T) *scopeRepo {
 		{ID: "msg-1", ChatJID: group, DeviceID: "device-a@s.whatsapp.net", IsFromMe: true},
 		{ID: "msg-1", ChatJID: group, DeviceID: "device-b@s.whatsapp.net"},
 	}}
-}
-
-// "Delete for me" on one account must remove that account's stored copy only.
-func TestDeleteForMeRemovesOnlyTheReceivingDevicesCopy(t *testing.T) {
-	repo := newScopeRepo(t)
-
-	removed := deleteStoredMessageForMe(repo, "device-b@s.whatsapp.net", "msg-1")
-
-	if removed == nil || removed.DeviceID != "device-b@s.whatsapp.net" {
-		t.Fatalf("removed = %+v, want device B's copy", removed)
-	}
-	if len(repo.rows) != 1 || repo.rows[0].DeviceID != "device-a@s.whatsapp.net" {
-		t.Fatalf("remaining rows = %+v, want only device A's copy", repo.rows)
-	}
-}
-
-func TestDeleteForMeWithoutADeviceDeletesNothing(t *testing.T) {
-	repo := newScopeRepo(t)
-
-	if removed := deleteStoredMessageForMe(repo, "", "msg-1"); removed != nil {
-		t.Fatalf("removed = %+v, want nil", removed)
-	}
-	if len(repo.rows) != 2 {
-		t.Fatalf("remaining rows = %d, want 2", len(repo.rows))
-	}
 }
 
 // The per-device wrapper must not hand out another device's row.

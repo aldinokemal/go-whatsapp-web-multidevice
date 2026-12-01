@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	projectSQLite "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
@@ -641,4 +642,48 @@ func TestPollAddOptionOnlyUpdatesMappedPeer(t *testing.T) {
 	unrelated, err := store.GetPollDefinition(owner.String(), other.String(), pollID)
 	require.NoError(t, err)
 	require.Empty(t, unrelated.Options)
+}
+
+func TestPollCreationAndOptionsUseOwningDeviceMapping(t *testing.T) {
+	quietLog(t)
+	owner := types.NewJID("15550100010", types.DefaultUserServer)
+	phone := types.NewJID("15550100011", types.DefaultUserServer)
+	lid := types.NewJID("990011", types.HiddenUserServer)
+	client := newPollCryptoClient(t, "poll-create-lid", owner)
+	const id = "test-poll"
+	at := time.Unix(1700000000, 0)
+	store := newMemoryPollStore()
+
+	newPoll := &events.Message{
+		Info:    types.MessageInfo{ID: id, Timestamp: at, MessageSource: types.MessageSource{Chat: lid, Sender: lid, SenderAlt: phone}},
+		Message: &waE2E.Message{PollCreationMessage: &waE2E.PollCreationMessage{Name: proto.String("Before mapping")}},
+	}
+	payload := preparePollWebhookPayload(t.Context(), client, store, newPoll)
+	require.Equal(t, "Before mapping", payload.Question)
+	raw, err := store.GetPollDefinition(owner.String(), lid.String(), id)
+	require.NoError(t, err)
+	require.NotNil(t, raw, "an unconfirmed alternate address cannot move a poll")
+
+	require.NoError(t, client.Store.LIDs.PutLIDMapping(t.Context(), lid, phone))
+	newPoll.Info.Timestamp = at.Add(time.Hour)
+	newPoll.Message.PollCreationMessage.Name = proto.String("New definition")
+	preparePollWebhookPayload(t.Context(), client, store, newPoll)
+	canonical, err := store.GetPollDefinition(owner.String(), phone.String(), id)
+	require.NoError(t, err)
+	require.NotNil(t, canonical)
+	require.Equal(t, "New definition", canonical.Question)
+
+	add := &events.Message{
+		Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}},
+		Message: &waE2E.Message{PollAddOptionMessage: &waE2E.PollAddOptionMessage{
+			PollCreationMessageKey: &waCommon.MessageKey{ID: proto.String(id)},
+			AddOption:              &waE2E.PollCreationMessage_Option{OptionName: proto.String("Later")},
+		}},
+	}
+	for range 2 {
+		payload := preparePollWebhookPayload(t.Context(), client, store, add)
+		require.Equal(t, "New definition", payload.Question)
+		require.Len(t, payload.Options, 1)
+		require.Equal(t, "Later", payload.Options[0].Name)
+	}
 }

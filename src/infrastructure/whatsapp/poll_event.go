@@ -219,15 +219,14 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	deviceID := pollDeviceID(ctx, client)
-	chatIDs := pollChatIDs(ctx, client, evt)
-	chatJID := ""
-	if len(chatIDs) > 0 {
-		chatJID = chatIDs[0]
+	if client != nil && client.Store.GetJID().ToNonAD().String() != deviceID {
+		store = nil // This event must not change a different account's poll.
 	}
 	msg := utils.UnwrapMessage(evt.Message)
 
 	if poll, version := utils.ExtractPollCreationMessage(msg); poll != nil {
-		definition := pollDefinitionFromCreation(deviceID, chatJID, evt.Info.ID, version, poll, evt.Info.Timestamp)
+		chat, _, _ := EventAddresses(ctx, client, evt.Info.Chat, evt.Info.Sender)
+		definition := pollDefinitionFromCreation(deviceID, chat.String(), evt.Info.ID, version, poll, evt.Info.Timestamp)
 		if store != nil && definition.DeviceID != "" && definition.ChatJID != "" {
 			if err := store.UpsertPollDefinition(definition); err != nil {
 				logrus.Warnf("Failed to persist poll definition %s: %v", evt.Info.ID, err)
@@ -298,10 +297,10 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 	if poll == nil {
 		return degraded()
 	}
-	if existing := loadPollDefinition(store, deviceID, pollID, updateChatIDs...); existing != nil {
-		chatJID = existing.ChatJID
-	}
-	definition := pollDefinitionFromCreation(deviceID, chatJID, pollID, version, poll, evt.Info.Timestamp)
+	// A decrypted edit writes only to the event's device-scoped chat; a
+	// lookup by poll ID alone is useful for displaying votes, not mutations.
+	chat, _, _ := EventAddresses(ctx, client, evt.Info.Chat, evt.Info.Sender)
+	definition := pollDefinitionFromCreation(deviceID, chat.String(), pollID, version, poll, evt.Info.Timestamp)
 	if store != nil {
 		if err := store.UpsertPollDefinition(definition); err != nil {
 			logrus.Warnf("Failed to persist edited poll definition %s: %v", pollID, err)
@@ -310,9 +309,6 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 	return webhookPollFromDefinition("edit", definition)
 }
 
-// Try the LID before the phone so an add racing a one-way reconciliation can
-// still find the moved poll. A referenced chat or a message ID alone cannot
-// authorize a mutation in a different conversation.
 func preparePollAddOptionPayload(ctx context.Context, client *whatsmeow.Client, store pollDefinitionStore, deviceID string, source types.MessageSource, add *waE2E.PollAddOptionMessage, fallbackPollID string) *webhookPollPayload {
 	pollID := add.GetPollCreationMessageKey().GetID()
 	if pollID == "" {
@@ -322,33 +318,17 @@ func preparePollAddOptionPayload(ctx context.Context, client *whatsmeow.Client, 
 	option.Hash = pollOptionHash(option.Name)
 
 	var definition *domainChatStorage.PollDefinition
-	var err error
 	if store != nil && deviceID != "" && pollID != "" && (client == nil || client.Store.GetJID().ToNonAD().String() == deviceID) {
-		chat, _, lid := EventAddresses(ctx, client, source, source.Chat, source.Sender)
-		if lid.IsEmpty() && chat.Server == types.DefaultUserServer && client != nil && client.Store.LIDs != nil {
+		chat, _, lid := EventAddresses(ctx, client, source.Chat, source.Sender)
+		if lid.IsEmpty() && chat.Server == types.DefaultUserServer && client != nil && client.Store != nil && client.Store.LIDs != nil {
 			lid, _ = client.Store.LIDs.GetLIDForPN(ctx, chat)
 		}
-		candidates := []types.JID{chat}
-		if lid.Server == types.HiddenUserServer && lid.User != "" && lid != chat {
-			candidates = []types.JID{lid.ToNonAD(), chat}
-		}
-		for _, candidate := range candidates {
-			if candidate.IsEmpty() {
-				continue
+		if !chat.IsEmpty() {
+			var err error
+			definition, err = appendEventPollOption(store, deviceID, chat, lid, pollID, option)
+			if err != nil {
+				logrus.Warnf("Failed to update poll option for %s: %v", pollID, err)
 			}
-			if option.Name != "" {
-				err = store.AppendPollOption(deviceID, candidate.String(), pollID, option)
-				if err != nil {
-					continue
-				}
-			}
-			definition, err = store.GetPollDefinition(deviceID, candidate.String(), pollID)
-			if definition != nil {
-				break
-			}
-		}
-		if err != nil {
-			logrus.Warnf("Failed to update poll option for %s: %v", pollID, err)
 		}
 	}
 	payload := webhookPollFromDefinition("add_option", definition)
@@ -358,6 +338,43 @@ func preparePollAddOptionPayload(ctx context.Context, client *whatsmeow.Client, 
 		payload.ResolutionStatus = pollResolutionDefinitionMissing
 	}
 	return payload
+}
+
+// Use the newest definition of this poll across the two confirmed peer
+// addresses. Without a definition, retain the option under the event's chat.
+func appendEventPollOption(store pollDefinitionStore, deviceID string, chat, lid types.JID, id string, option domainChatStorage.PollOption) (*domainChatStorage.PollDefinition, error) {
+	target := chat
+	if lid.Server == types.HiddenUserServer && lid.User != "" && lid.ToNonAD() != chat {
+		lid = lid.ToNonAD()
+		old, err := store.GetPollDefinition(deviceID, lid.String(), id)
+		if err != nil {
+			return nil, err
+		}
+		if old != nil {
+			current, err := store.GetPollDefinition(deviceID, chat.String(), id)
+			if err != nil {
+				return nil, err
+			}
+			if current == nil || old.UpdatedAt.After(current.UpdatedAt) {
+				target = lid
+			}
+		}
+	}
+	appendAndLoad := func(jid types.JID) (*domainChatStorage.PollDefinition, error) {
+		if option.Name != "" {
+			if err := store.AppendPollOption(deviceID, jid.String(), id, option); err != nil {
+				return nil, err
+			}
+		}
+		return store.GetPollDefinition(deviceID, jid.String(), id)
+	}
+	def, err := appendAndLoad(target)
+	if err == nil && def == nil && target != chat {
+		// Reconciliation moved the definition after our lookup. Adding the
+		// same hash to its canonical row is safe on replay.
+		return appendAndLoad(chat)
+	}
+	return def, err
 }
 
 func pollWebhookBody(payload *webhookPollPayload) string {

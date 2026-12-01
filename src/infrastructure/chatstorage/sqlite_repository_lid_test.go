@@ -30,14 +30,14 @@ func TestReconcileLIDChatSplitHistory(t *testing.T) {
 
 	for _, device := range []string{deviceA, deviceB} {
 		for _, chat := range []domain.Chat{
-			{JID: lid, Name: "New name", LastMessageTime: old, Archived: true, EphemeralExpiration: 3600},
-			{JID: phone, Name: "Old name", LastMessageTime: later},
+			{JID: lid, Name: "New name", LastMessageTime: later, Archived: true, EphemeralExpiration: 3600},
+			{JID: phone, Name: "Old name", LastMessageTime: old},
 			{JID: unresolved, Name: "Unmapped"},
 		} {
 			chat.DeviceID = device
 			require.NoError(t, repo.StoreChat(&chat))
 		}
-		// Local metadata updates can arrive after a newer message in the other chat.
+		// This LID conversation observed activity after the phone row was last updated.
 		_, err := repo.db.Exec("UPDATE chats SET updated_at = ? WHERE device_id = ? AND jid = ?", later, device, lid)
 		require.NoError(t, err)
 		_, err = repo.db.Exec("UPDATE chats SET updated_at = ? WHERE device_id = ? AND jid = ?", old, device, phone)
@@ -348,4 +348,34 @@ func TestReconcileLIDChatCompletesSparseSender(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	require.Equal(t, phone, got.Sender)
+}
+
+func TestReconcileLIDChatPreservesCurrentSettingsAfterDelayedImport(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	const device, lid, phone = "15550100101@s.whatsapp.net", "990001@lid", "15550100001@s.whatsapp.net"
+	before := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	historical := before.Add(time.Hour)
+	archivedAt := historical.Add(time.Hour)
+	importedAt := archivedAt.Add(time.Hour)
+	require.NoError(t, repo.StoreChat(&domain.Chat{
+		DeviceID: device, JID: phone, Name: "Current contact", LastMessageTime: before, Archived: true, EphemeralExpiration: 900,
+	}))
+	require.NoError(t, repo.StoreChat(&domain.Chat{
+		DeviceID: device, JID: lid, Name: "Old contact", LastMessageTime: historical, EphemeralExpiration: 60,
+	}))
+	for jid, writtenAt := range map[string]time.Time{phone: archivedAt, lid: importedAt} {
+		_, err := repo.db.Exec("UPDATE chats SET updated_at=? WHERE device_id=? AND jid=?", writtenAt, device, jid)
+		require.NoError(t, err)
+	}
+	for range 2 {
+		require.NoError(t, repo.ReconcileLIDChat(t.Context(), device, lid, phone))
+		chat, err := repo.GetChatByDevice(device, phone)
+		require.NoError(t, err)
+		require.NotNil(t, chat)
+		require.Equal(t, "Current contact", chat.Name)
+		require.True(t, chat.Archived)
+		require.EqualValues(t, 900, chat.EphemeralExpiration)
+		require.True(t, chat.LastMessageTime.Equal(historical))
+		require.True(t, chat.UpdatedAt.Equal(archivedAt))
+	}
 }

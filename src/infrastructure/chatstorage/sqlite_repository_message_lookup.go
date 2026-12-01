@@ -1,6 +1,7 @@
 package chatstorage
 
 import (
+	"context"
 	"database/sql"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -11,6 +12,10 @@ import (
 // already know the chat must include it to avoid selecting a colliding ID from
 // another conversation on the same device.
 func (r *SQLiteRepository) GetMessageByIDChatAndDevice(deviceID, chatJID, id string) (*domainChatStorage.Message, error) {
+	return r.messageInChat(context.Background(), r.db, deviceID, chatJID, id)
+}
+
+func (r *SQLiteRepository) messageInChat(ctx context.Context, db messageQuerier, deviceID, chatJID, id string) (*domainChatStorage.Message, error) {
 	query := `
 		SELECT id, chat_jid, device_id, sender, content, timestamp, is_from_me,
 			media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
@@ -20,7 +25,7 @@ func (r *SQLiteRepository) GetMessageByIDChatAndDevice(deviceID, chatJID, id str
 		LIMIT 1
 	`
 
-	message, err := r.scanMessage(r.db.QueryRow(query, id, chatJID, deviceID))
+	message, err := r.scanMessage(db.QueryRowContext(ctx, query, id, chatJID, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

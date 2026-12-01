@@ -2,6 +2,9 @@ package chatstorage
 
 import (
 	"context"
+	"database/sql"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -19,22 +22,50 @@ const updateCompatibleLiveMessage = updateMessagePreservingEdits + `
 
 // Look for stored work before opening a write transaction on the live path.
 func (r *SQLiteRepository) reconcileEventLID(ctx context.Context, client *whatsmeow.Client, deviceID string, phone, lid types.JID, targetID string) error {
-	if phone.Server != types.DefaultUserServer || phone.User == "" ||
-		client == nil || client.Store == nil || client.Store.LIDs == nil || client.Store.ID == nil ||
-		client.Store.ID.ToNonAD().String() != deviceID {
-		return nil
+	phone, lid, err := storedChatAddresses(ctx, client, deviceID, phone, lid)
+	if err != nil || lid.IsEmpty() || phone.Server != types.DefaultUserServer {
+		return err
 	}
-	if lid.IsEmpty() {
-		mapped, err := client.Store.LIDs.GetLIDForPN(ctx, phone)
-		if err != nil || mapped.Server != types.HiddenUserServer || mapped.User == "" {
-			return nil
-		}
-		lid = mapped.ToNonAD()
+	found, err := hasLIDEventData(ctx, r.db, deviceID, lid.String(), phone.String(), targetID)
+	if err != nil || !found {
+		return err
 	}
+	return r.ReconcileLIDChat(ctx, deviceID, lid.String(), phone.String())
+}
 
+// Return the caller's original chat when there is no mapping. A store error
+// is different: callers must not acknowledge a targeted mutation as a no-op.
+func storedChatAddresses(ctx context.Context, client *whatsmeow.Client, deviceID string, chat, lid types.JID) (types.JID, types.JID, error) {
+	if chat.User == "" || (chat.Server != types.DefaultUserServer && chat.Server != types.HiddenUserServer) ||
+		client == nil || client.Store == nil || client.Store.LIDs == nil || client.Store.GetJID().ToNonAD().String() != deviceID {
+		return chat, types.EmptyJID, nil
+	}
+	if chat.Server == types.DefaultUserServer && lid.Server == types.HiddenUserServer && lid.User != "" {
+		return chat, lid, nil
+	}
+	alt, err := client.Store.GetAltJID(ctx, chat)
+	if err != nil {
+		return chat, types.EmptyJID, err
+	}
+	if alt.User != "" {
+		switch {
+		case chat.Server == types.HiddenUserServer && alt.Server == types.DefaultUserServer:
+			return alt.ToNonAD(), chat, nil
+		case chat.Server == types.DefaultUserServer && alt.Server == types.HiddenUserServer:
+			return chat, alt.ToNonAD(), nil
+		}
+	}
+	return chat, types.EmptyJID, nil
+}
+
+type messageQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func hasLIDEventData(ctx context.Context, db messageQuerier, deviceID, lid, phone, targetID string) (bool, error) {
 	query := `SELECT 1 FROM chats WHERE device_id=?1 AND jid=?2
 		UNION ALL SELECT 1 FROM messages WHERE device_id=?1 AND chat_jid=?2`
-	args := []any{deviceID, lid.String()}
+	args := []any{deviceID, lid}
 	if targetID != "" {
 		// Polls, reactions and Chatwoot links can exist without a message.
 		// A row filed under the phone can also still identify the peer by LID.
@@ -46,11 +77,54 @@ func (r *SQLiteRepository) reconcileEventLID(ctx context.Context, client *whatsm
 				AND (chat_jid=?2 OR (chat_jid=?3 AND reactor_jid=?2))
 			UNION ALL SELECT 1 FROM poll_definitions WHERE device_id=?1 AND chat_jid=?2 AND poll_message_id=?4
 			UNION ALL SELECT 1 FROM chatwoot_message_links WHERE device_id=?1 AND wa_chat_jid=?2 AND wa_message_id=?4`
-		args = append(args, phone.String(), targetID)
+		args = append(args, phone, targetID)
 	}
 	var found bool
-	if err := r.db.QueryRowContext(ctx, "SELECT EXISTS("+query+")", args...).Scan(&found); err != nil || !found {
-		return err
+	err := db.QueryRowContext(ctx, "SELECT EXISTS("+query+")", args...).Scan(&found)
+	return found, err
+}
+
+// Serialize the target lookup, including a newly learned mapping, with the
+// worker's rekey. Rechecking the address outside this transaction can lose a delete.
+func (r *SQLiteRepository) beginMessageChange(ctx context.Context, deviceID, chatJID, targetID string, knownLID types.JID) (*sql.Tx, string, error) {
+	chat, _ := types.ParseJID(chatJID)
+	client := whatsapp.ClientFromContext(ctx)
+	for attempt := 0; ; attempt++ {
+		// The WhatsApp store can be a separate database. Read it before taking
+		// the chat storage lock, including on a retry after a concurrent move.
+		phone, lid, err := storedChatAddresses(ctx, client, deviceID, chat, knownLID)
+		if err != nil {
+			return nil, "", err
+		}
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM messages WHERE 0"); err == nil {
+			switch {
+			case !lid.IsEmpty():
+				var found bool
+				found, err = hasLIDEventData(ctx, tx, deviceID, lid.String(), phone.String(), targetID)
+				if err == nil && found {
+					err = reconcileLIDChatTx(ctx, tx, deviceID, lid.String(), phone.String())
+				}
+				chatJID = phone.String()
+			case attempt == 0 && chat.Server == types.HiddenUserServer && client != nil:
+				var exists bool
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE device_id=? AND chat_jid=? AND id=?)`,
+					deviceID, chatJID, targetID).Scan(&exists)
+				if err == nil && !exists {
+					// A one-way rekey may have committed between the map lookup
+					// and the lock. Its mapping is now visible on the second read.
+					tx.Rollback()
+					continue
+				}
+			}
+		}
+		if err != nil {
+			tx.Rollback()
+			return nil, "", err
+		}
+		return tx, chatJID, nil
 	}
-	return r.ReconcileLIDChat(ctx, deviceID, lid.String(), phone.String())
 }

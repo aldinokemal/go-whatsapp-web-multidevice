@@ -37,7 +37,7 @@ func TestHistorySyncUsesOwningDevicesLIDMap(t *testing.T) {
 		require.Equal(t, mentionAccount.String(), repo.lastStoredChat.DeviceID)
 	})
 
-	for _, syncType := range []waHistorySync.HistorySync_HistorySyncType{waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_FULL} {
+	for _, syncType := range []waHistorySync.HistorySync_HistorySyncType{waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT} {
 		t.Run(syncType.String(), func(t *testing.T) {
 			repo := &historyMessageBatchRepoSpy{existingChat: &domain.Chat{
 				DeviceID: mentionAccount.String(), JID: mentionPhone.String(), Archived: true,
@@ -52,9 +52,18 @@ func TestHistorySyncUsesOwningDevicesLIDMap(t *testing.T) {
 			require.Equal(t, mentionPhone.String(), msg.ChatJID)
 			require.Equal(t, mentionAccount.String(), msg.DeviceID)
 			require.Equal(t, mentionAccount.String(), msg.Sender)
-			if syncType == waHistorySync.HistorySync_FULL {
-				require.Nil(t, repo.lastStoredChat, "an older FULL page must leave current chat metadata intact")
-			}
 		})
 	}
+}
+
+func TestHistorySyncIgnoresFullPageAfterRevoke(t *testing.T) {
+	quietLog(t)
+	client := mentionClient()
+	repo := &historyMessageBatchRepoSpy{}
+	// The row has already been removed locally. The old snapshot still
+	// contains it; this sync type must not reinsert the original message.
+	page := historySyncWithContextMessage(waHistorySync.HistorySync_FULL, mentionPhone.String(), &waE2E.Message{Conversation: proto.String("before revoke")})
+	require.NoError(t, processHistorySync(t.Context(), page, repo, client))
+	require.Zero(t, repo.storeMessagesBatchCalls)
+	require.Nil(t, repo.lastStoredChat)
 }

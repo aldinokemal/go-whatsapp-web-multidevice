@@ -192,6 +192,10 @@ func (r *deviceChatStorage) DeleteMessageByDevice(deviceID, id, chatJID string) 
 	return r.base.DeleteMessageByDevice(deviceID, id, chatJID)
 }
 
+func (r *deviceChatStorage) DeleteMessageForMe(ctx context.Context, deviceID, chatJID, id string) (*domainChatStorage.Message, error) {
+	return r.base.DeleteMessageForMe(ctx, deviceID, chatJID, id)
+}
+
 func (r *deviceChatStorage) UpsertChatwootMessageLink(link *domainChatStorage.ChatwootMessageLink) error {
 	if link != nil && link.DeviceID == "" {
 		link.DeviceID = r.deviceID

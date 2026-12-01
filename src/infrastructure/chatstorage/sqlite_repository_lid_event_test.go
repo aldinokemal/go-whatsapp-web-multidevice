@@ -138,19 +138,19 @@ func TestMutationBeforeLIDReconciliation(t *testing.T) {
 	}
 }
 
-func TestDirectChatMutationsUsePeerAddressFromEvent(t *testing.T) {
+func TestDirectChatMutationsUseStoredPeerAddress(t *testing.T) {
 	account := types.NewJID("15550100101", types.DefaultUserServer)
 	lid := types.NewJID("990001", types.HiddenUserServer)
 	phone := types.NewJID("15550100001", types.DefaultUserServer)
 	ownLID := types.NewJID("990099", types.HiddenUserServer)
 	peerAD := types.NewADJID(lid.User, types.LIDDomain, 7)
 	phoneAD := types.NewADJID(phone.User, types.WhatsAppDomain, 7)
-	sessions, err := sqlstore.New(t.Context(), sqlite.DriverName, sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "empty-map.db"), false, true), nil)
+	sessions, err := sqlstore.New(t.Context(), sqlite.DriverName, sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "peer-map.db"), false, true), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { sessions.Close() })
 	device := sessions.NewDevice()
 	device.ID, device.LIDs = &account, sessions.LIDMap
-	// No cached mapping: the two addresses come from the outer WhatsApp event.
+	require.NoError(t, device.LIDs.PutLIDMapping(t.Context(), lid, phone))
 	for _, tc := range []struct {
 		name   string
 		source types.MessageSource
@@ -191,4 +191,34 @@ func TestDirectChatMutationsUsePeerAddressFromEvent(t *testing.T) {
 			require.Equal(t, "before", unrelated.Content)
 		})
 	}
+}
+
+func TestDirectChatWaitsForStoredMapping(t *testing.T) {
+	ctx := t.Context()
+	account := types.NewJID("15550100101", types.DefaultUserServer)
+	phone := types.NewJID("15550100001", types.DefaultUserServer)
+	lid := types.NewJID("990001", types.HiddenUserServer)
+	sessions, err := sqlstore.New(ctx, sqlite.DriverName, sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "account.db"), false, true), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { sessions.Close() })
+	accountStore := sessions.NewDevice()
+	accountStore.ID, accountStore.LIDs = &account, sessions.LIDMap
+	repo := newTestSQLiteRepository(t)
+	ctx = whatsapp.ContextWithDevice(ctx, whatsapp.NewDeviceInstance("slot", &whatsmeow.Client{Store: accountStore}, repo))
+	when := time.Unix(1770000000, 0)
+	require.NoError(t, repo.StoreMessage(&domain.Message{DeviceID: account.String(), ChatJID: lid.String(), Sender: lid.String(), ID: "history", Content: "history", Timestamp: when}))
+
+	evt := &events.Message{
+		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone, SenderAlt: lid}, ID: "live", Timestamp: when.Add(time.Minute)},
+		Message: &waE2E.Message{Conversation: proto.String("live")},
+	}
+	require.NoError(t, repo.CreateMessage(ctx, evt))
+	stored, err := repo.GetMessageByIDChatAndDevice(account.String(), lid.String(), "history")
+	require.NoError(t, err)
+	require.NotNil(t, stored, "the history keeps its original address until the account map is available")
+	require.NoError(t, accountStore.LIDs.PutLIDMapping(ctx, lid, phone))
+	require.NoError(t, repo.CreateMessage(ctx, evt))
+	messages, err := repo.GetMessages(&domain.MessageFilter{DeviceID: account.String(), ChatJID: phone.String()})
+	require.NoError(t, err)
+	require.Len(t, messages, 2)
 }

@@ -171,3 +171,68 @@ func TestPollDefinitionsFollowCleanupPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestPollOptionBeforeDefinitionOrLIDMapping(t *testing.T) {
+	const device, lid, phone, id = "device-a", "89000@lid", "15550001000@s.whatsapp.net", "poll"
+	lunch := domainChatStorage.PollOption{Name: "Lunch", Hash: "lunch"}
+	dinner := domainChatStorage.PollOption{Name: "Dinner", Hash: "dinner"}
+	added := domainChatStorage.PollOption{Name: "Later", Hash: "later"}
+	at := time.Unix(1700000000, 0).UTC()
+	for _, original := range []string{lid, phone} {
+		t.Run(original, func(t *testing.T) {
+			repo := newTestSQLiteRepository(t)
+			if original == lid {
+				require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+					DeviceID: device, ChatJID: lid, PollMessageID: id, Question: "Original question", Options: []domainChatStorage.PollOption{lunch},
+					Version: "v1", UpdatedAt: at,
+				}))
+			}
+			for range 2 {
+				require.NoError(t, repo.AppendPollOption(device, phone, id, added))
+			}
+			missing, err := repo.GetPollDefinition(device, phone, id)
+			require.NoError(t, err)
+			require.Nil(t, missing)
+			unambiguous, err := repo.GetPollDefinitionByIDAndDevice(device, id)
+			require.NoError(t, err)
+			if original == lid {
+				require.NotNil(t, unambiguous)
+				require.Equal(t, lid, unambiguous.ChatJID)
+				require.NoError(t, repo.ReconcileLIDChat(t.Context(), device, lid, phone))
+			} else {
+				require.Nil(t, unambiguous)
+				require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+					DeviceID: device, ChatJID: phone, PollMessageID: id, Question: "Original question", Options: []domainChatStorage.PollOption{lunch},
+					Version: "v1", UpdatedAt: at,
+				}))
+			}
+			got, err := repo.GetPollDefinition(device, phone, id)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.Equal(t, "Original question", got.Question)
+			require.Equal(t, []domainChatStorage.PollOption{lunch, added}, got.Options)
+			require.True(t, got.UpdatedAt.Equal(at))
+		})
+	}
+
+	t.Run("adding to older alias keeps newer edit", func(t *testing.T) {
+		repo := newTestSQLiteRepository(t)
+		for _, def := range []domainChatStorage.PollDefinition{
+			{ChatJID: lid, Question: "Old", Options: []domainChatStorage.PollOption{lunch}, UpdatedAt: at},
+			{ChatJID: phone, Question: "Edited", Version: "v3", SelectableOptionCount: 2, Options: []domainChatStorage.PollOption{dinner}, UpdatedAt: at.Add(time.Hour)},
+		} {
+			def.DeviceID, def.PollMessageID = device, id
+			require.NoError(t, repo.UpsertPollDefinition(&def))
+		}
+		require.NoError(t, repo.AppendPollOption(device, lid, id, added))
+		require.NoError(t, repo.ReconcileLIDChat(t.Context(), device, lid, phone))
+		got, err := repo.GetPollDefinition(device, phone, id)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.Equal(t, "Edited", got.Question)
+		require.Equal(t, "v3", got.Version)
+		require.EqualValues(t, 2, got.SelectableOptionCount)
+		require.True(t, got.UpdatedAt.Equal(at.Add(time.Hour)))
+		require.Equal(t, []domainChatStorage.PollOption{dinner, lunch, added}, got.Options)
+	})
+}

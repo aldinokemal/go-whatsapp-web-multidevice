@@ -16,18 +16,29 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-func TestBuildFromFieldsUsesDirectPeerAddress(t *testing.T) {
-	lid := types.NewADJID("990002", types.LIDDomain, 2)
-	phone := types.NewJID("15550102001", types.DefaultUserServer)
+func TestBuildFromFieldsUsesStoredDirectPeerAddress(t *testing.T) {
+	lid := types.NewADJID(mentionLID.User, types.LIDDomain, 2)
 	evt := &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{
-		Chat: lid.ToNonAD(), Sender: lid, SenderAlt: phone,
+		Chat: lid.ToNonAD(), Sender: lid, SenderAlt: mentionPhone,
 	}}}
-	payload := make(map[string]any)
-	buildFromFields(t.Context(), nil, evt, payload)
-	assert.Equal(t, phone.String(), payload["chat_id"])
-	assert.Equal(t, phone.String(), payload["from"])
-	assert.Equal(t, lid.ToNonAD().String(), payload["chat_lid"])
-	assert.Equal(t, lid.ToNonAD().String(), payload["from_lid"])
+	for _, tc := range []struct {
+		name   string
+		client *whatsmeow.Client
+		want   types.JID
+	}{
+		{"confirmed mapping", mentionClient(), mentionPhone},
+		{"no session store", &whatsmeow.Client{}, lid.ToNonAD()},
+		{"mapping unavailable", &whatsmeow.Client{Store: &store.Device{ID: &mentionAccount}}, lid.ToNonAD()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := make(map[string]any)
+			buildFromFields(t.Context(), tc.client, evt, payload)
+			assert.Equal(t, tc.want.String(), payload["chat_id"])
+			assert.Equal(t, tc.want.String(), payload["from"])
+			assert.Equal(t, lid.ToNonAD().String(), payload["chat_lid"])
+			assert.Equal(t, lid.ToNonAD().String(), payload["from_lid"])
+		})
+	}
 }
 
 func TestBuildEventPayloadIncludesIsFromMe(t *testing.T) {
