@@ -292,3 +292,131 @@ func TestRequestingAChallengeIsRateLimitedPerPhone(t *testing.T) {
 	require.NotEmpty(t, parsed.Code)
 	require.NotEmpty(t, parsed.Message)
 }
+
+// makeCompanyAdmin creates a company and promotes userID into a company
+// admin of it (CompanyID set, CompanyAdmin true), the same two-step shape
+// AdminAssignToCompany/SetCompanyAdmin perform in production.
+func makeCompanyAdmin(t *testing.T, e *env, userID string) {
+	t.Helper()
+	co, err := e.st.CreateCompany(context.Background(), "Acme")
+	require.NoError(t, err)
+	_, err = e.st.SetUserCompany(context.Background(), userID, &co.ID)
+	require.NoError(t, err)
+	_, err = e.st.SetCompanyAdmin(context.Background(), userID, true)
+	require.NoError(t, err)
+}
+
+// ---------------------------------------------------------- privileged targets
+//
+// Security: a provisioning-scoped caller (ChattER's own key) must never be
+// able to request or verify an ownership challenge for a superadmin's own
+// number or a company admin's - the plan's actual use case is only ever an
+// ordinary recruiter account that abandoned a prior linking attempt, and
+// there is no reason this mechanism should be able to touch either kind of
+// privileged account. A superadmin's own ORDINARY key is unaffected: it
+// already bypasses every other restriction this endpoint has.
+
+// Request-time: a provisioning-scoped caller requesting a challenge for a
+// superadmin's own number is refused outright, before anything is sent.
+func TestRequestingAChallengeForASuperadminsNumberWithProvisioningKeyRefuses(t *testing.T) {
+	sender := &fakeSender{}
+	e := withOwnershipChallengeRoutes(t, &devStub{}, sender)
+	// "+27825550100" is the one superadmin phone newEnv configures.
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+
+	resp, body := postChallenge(t, e, provKey, "+27825550100")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+	require.Empty(t, sender.calls, "a superadmin's number is never texted this way")
+}
+
+// Request-time: the same, for a company admin's number.
+func TestRequestingAChallengeForACompanyAdminsNumberWithProvisioningKeyRefuses(t *testing.T) {
+	sender := &fakeSender{}
+	e := withOwnershipChallengeRoutes(t, &devStub{}, sender)
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+	_, companyAdminID := signedIn(t, e, "+27825550101")
+	makeCompanyAdmin(t, e, companyAdminID)
+
+	resp, body := postChallenge(t, e, provKey, "+27825550101")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+	require.Empty(t, sender.calls, "a company admin's number is never texted this way")
+}
+
+// Verify-time: proves the check at verify is a genuinely INDEPENDENT
+// re-check, not a restatement of request's own check. The challenge here is
+// requested through the SUPERADMIN'S OWN ordinary key (unrestricted, so the
+// request succeeds for an ordinary account), the target account is THEN
+// promoted to company admin, and a DIFFERENT caller - this time holding the
+// provisioning-scoped key - tries to verify the still-valid code. Verify
+// must refuse even though request never had a reason to.
+func TestVerifyingForAnAccountPromotedToCompanyAdminAfterSendRefuses(t *testing.T) {
+	sender := &fakeSender{}
+	e := withOwnershipChallengeRoutes(t, &devStub{}, sender)
+	_, adminID := signedIn(t, e, "+27825550100")
+	ownKey, _, err := e.st.CreateAPIKey(context.Background(), adminID, "admin's own")
+	require.NoError(t, err)
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+	_, targetID := signedIn(t, e, "+27825550101")
+
+	// Request with the superadmin's OWN key: unrestricted, succeeds for an
+	// ordinary account.
+	resp, body := postChallenge(t, e, ownKey, "+27825550101")
+	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+	var reqParsed struct {
+		Results struct {
+			ChallengeID string `json:"challenge_id"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &reqParsed))
+	require.Len(t, sender.calls, 1)
+	code := sixDigitCode(t, sender.calls[0].text)
+
+	// The account is promoted to company admin AFTER the code was sent.
+	makeCompanyAdmin(t, e, targetID)
+
+	// A provisioning-scoped caller now tries to verify the still-valid code.
+	resp, body = postChallengeVerify(t, e, provKey, reqParsed.Results.ChallengeID, code)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body, "verify re-checks independently of request")
+}
+
+// Behaviour: a superadmin's OWN ordinary key is unaffected by any of this -
+// it can request and verify a challenge for a company admin's number too,
+// the same way it can already do everything else MountAdminAPI offers.
+func TestASuperadminsOwnKeyCanReclaimAnEvenPrivilegedAccount(t *testing.T) {
+	sender := &fakeSender{}
+	e := withOwnershipChallengeRoutes(t, &devStub{}, sender)
+	_, adminID := signedIn(t, e, "+27825550100")
+	ownKey, _, err := e.st.CreateAPIKey(context.Background(), adminID, "admin's own")
+	require.NoError(t, err)
+	_, companyAdminID := signedIn(t, e, "+27825550101")
+	makeCompanyAdmin(t, e, companyAdminID)
+
+	resp, body := postChallenge(t, e, ownKey, "+27825550101")
+	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+	var reqParsed struct {
+		Results struct {
+			ChallengeID string `json:"challenge_id"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &reqParsed))
+	require.Len(t, sender.calls, 1)
+	code := sixDigitCode(t, sender.calls[0].text)
+
+	resp, body = postChallengeVerify(t, e, ownKey, reqParsed.Results.ChallengeID, code)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+
+	var parsed struct {
+		Results struct {
+			UserID string `json:"user_id"`
+			APIKey string `json:"api_key"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &parsed))
+	require.Equal(t, companyAdminID, parsed.Results.UserID)
+	require.NotEmpty(t, parsed.Results.APIKey)
+}

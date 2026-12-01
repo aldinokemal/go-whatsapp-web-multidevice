@@ -103,6 +103,18 @@ func MountOwnershipChallenge(app *fiber.App, d Deps) {
 			return err
 		}
 
+		// Security: a provisioning-scoped caller (ChattER's key) may only ever
+		// reclaim an ordinary account - never a superadmin's own number or a
+		// company admin's. A superadmin's OWN ordinary key is unaffected: it
+		// already bypasses every other restriction this endpoint has, the
+		// same way MountAdminAPI's own gate treats it.
+		if provisioningMayNotReclaim(d, scope, u) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"status": fiber.StatusBadRequest, "code": "VALIDATION_ERROR",
+				"message": "This account can't be reclaimed this way.",
+			})
+		}
+
 		now := timeNow()
 		if !phoneLimiter.Allow(phone, now) || !globalLimiter.Allow(challengeGlobalKey, now) {
 			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
@@ -180,6 +192,18 @@ func MountOwnershipChallenge(app *fiber.App, d Deps) {
 				"message": "This account is no longer active.",
 			})
 		}
+		// Security: re-check independently of request-challenge's own check -
+		// the account's privilege level (company admin, in practice - a
+		// superadmin's number is a fixed env setting and can't change this
+		// way) may have changed between send and verify, and the code could
+		// have been requested by a DIFFERENT caller (a superadmin's own key,
+		// which is unrestricted) than whoever is now verifying it.
+		if provisioningMayNotReclaim(d, scope, u) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"status": fiber.StatusBadRequest, "code": "VALIDATION_ERROR",
+				"message": "This account can't be reclaimed this way.",
+			})
+		}
 
 		// A key's raw value is never stored and never retrievable once
 		// minted (store.APIKey keeps only a hash - see apikeys.go), so
@@ -196,6 +220,36 @@ func MountOwnershipChallenge(app *fiber.App, d Deps) {
 			"results": fiber.Map{"user_id": u.ID, "phone": u.Phone, "api_key": raw},
 		})
 	})
+}
+
+// provisioningMayNotReclaim reports whether target is an account a
+// provisioning-scoped caller (ChattER's own key) must never be able to
+// request or verify an ownership challenge for: a superadmin's own number
+// (checked by phone via IsSuperadminPhone, the same status-independent check
+// AdminChangePhone already uses for "an admin's number is set in the
+// server's settings" - a superadmin's membership is a fixed env setting, not
+// a database flag, so it does not matter whether the account is currently
+// active) or a company admin (CompanyID set and CompanyAdmin true, also
+// checked regardless of Status - the plan's actual use case is only ever an
+// ordinary recruiter account that abandoned a prior linking attempt, and
+// there is no reason this mechanism should be able to touch either kind of
+// privileged account at all).
+//
+// Never applies to a superadmin's own ordinary key: that key's scope is
+// store.ScopeFull, not store.ScopeProvisioning, and a superadmin can already
+// do everything this endpoint does anyway (MountAdminAPI's own gate treats
+// it the same way). The check is keyed purely on the SCOPE of the credential
+// actually used for this call, never on who the resolved caller happens to
+// be - a provisioning key's caller is typically the superadmin who minted
+// it, but using it is still using a bounded, provisioning-scoped credential.
+func provisioningMayNotReclaim(d Deps, scope string, target *store.User) bool {
+	if scope != store.ScopeProvisioning || target == nil {
+		return false
+	}
+	if d.Auth.IsSuperadminPhone(target.Phone) {
+		return true
+	}
+	return target.CompanyID != nil && target.CompanyAdmin
 }
 
 // callerID is the acting admin's own id for the audit row, or "" when the
