@@ -75,7 +75,7 @@ func TestStorePersistsOnlyHashesForCodesAndTokens(t *testing.T) {
 	assert.NotContains(t, hashes, pair.RefreshToken)
 }
 
-func TestStoreAccessTokenIsBoundToResource(t *testing.T) {
+func TestStoreGrantsRequireMatchingResourceAndAccount(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "oauth.db")
 	store, err := openStore("file:" + filepath.ToSlash(dbPath))
@@ -104,6 +104,22 @@ func TestStoreAccessTokenIsBoundToResource(t *testing.T) {
 
 	_, err = store.validateAccessToken(ctx, pair.AccessToken, "https://gowa.example.com/other", now.Add(time.Minute))
 	assert.ErrorIs(t, err, ErrInvalidToken)
+
+	// A valid stored token still requires a subject in this instance's roster.
+	store.activeSubjects = map[string]bool{"other-fixture": true}
+	_, err = store.validateAccessToken(ctx, pair.AccessToken, testResource, now.Add(time.Minute))
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = store.rotateRefreshToken(ctx, RefreshExchange{ClientID: client.ID, RefreshToken: pair.RefreshToken}, now, time.Hour, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
+	code, err = store.issueAuthorizationCode(ctx, AuthorizationGrant{
+		ClientID: client.ID, Subject: "user", RedirectURI: testRedirect,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: defaultScope,
+	}, now, codeTTL)
+	require.NoError(t, err)
+	_, err = store.exchangeAuthorizationCode(ctx, CodeExchange{
+		ClientID: client.ID, Code: code, RedirectURI: testRedirect, CodeVerifier: verifier,
+	}, now, time.Hour, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
 }
 
 func TestStorePrunesExpiredCodesAndTokensBeforeWrites(t *testing.T) {
@@ -148,7 +164,7 @@ INSERT INTO oauth_tokens (
 
 func TestRevokeRemovedAccountsRollsBackAndRetries(t *testing.T) {
 	ctx := t.Context()
-	s, err := openStore("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db")))
+	s, err := openStore(filepath.Join(t.TempDir(), "oauth.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
@@ -190,6 +206,34 @@ SELECT (SELECT COUNT(*) FROM oauth_authorization_codes WHERE subject = ?),
 	checkGrants(retained, 1)
 	_, err = s.getClient(ctx, client.ID)
 	require.NoError(t, err)
+}
+
+func TestRevokeStoredGrantsWaitsForWriter(t *testing.T) {
+	ctx := t.Context()
+	uri := filepath.Join(t.TempDir(), "oauth.db")
+	s, err := openStore(uri)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	now := time.Now().UTC()
+	client := Client{ID: "fixture-client", RedirectURIs: []string{testRedirect}, CreatedAt: now}
+	require.NoError(t, s.createClient(ctx, client))
+	_, err = s.issueAuthorizationCode(ctx, AuthorizationGrant{ClientID: client.ID, Subject: "fixture"}, now, codeTTL)
+	require.NoError(t, err)
+
+	writer, err := s.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = writer.Rollback() }()
+	_, err = writer.ExecContext(ctx, "UPDATE oauth_clients SET client_name = ?", "updated fixture")
+	require.NoError(t, err)
+	committed := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() { committed <- writer.Commit() })
+	err = RevokeStoredGrants(uri, nil)
+	require.NoError(t, <-committed)
+	require.NoError(t, err)
+	var remaining int
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM oauth_authorization_codes").Scan(&remaining))
+	require.Zero(t, remaining)
 }
 
 func TestStoreRegistrationPrunesStaleUnusedClients(t *testing.T) {

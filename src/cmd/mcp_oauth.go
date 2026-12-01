@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -80,8 +79,10 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basic
 	if len(accounts) == 0 {
 		return nil, false, errors.New("MCP OAuth requires APP_BASIC_AUTH credentials")
 	}
-	if _, emptyUsername := accounts[""]; emptyUsername {
-		return nil, false, errors.New("MCP OAuth requires a non-empty username")
+	for username, password := range accounts {
+		if username == "" || password == "" {
+			return nil, false, errors.New("MCP OAuth requires a non-empty username and password")
+		}
 	}
 
 	var err error
@@ -97,15 +98,12 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basic
 		IssuerURL:   config.McpOAuthIssuerURL,
 		ResourceURL: resourceURL,
 		StorageURI:  config.McpOAuthDBURI,
+		Usernames:   usernames,
 	}, accounts.validate)
 	if err != nil {
 		return nil, false, err
 	}
 
-	if err := oauthServer.RevokeRemovedAccounts(usernames); err != nil {
-		_ = oauthServer.Close()
-		return nil, false, fmt.Errorf("revoke grants for removed OAuth accounts: %w", err)
-	}
 	oauthServer.RegisterPublic(app)
 
 	var mcpRouter fiber.Router = app

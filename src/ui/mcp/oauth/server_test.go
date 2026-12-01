@@ -47,7 +47,7 @@ func newOAuthTestServer(t *testing.T, issuer, resource string) (*Server, *fiber.
 func TestNewWithCustomValidatorPreservesExistingGrant(t *testing.T) {
 	ctx := t.Context()
 	cfg := Config{IssuerURL: testIssuer, ResourceURL: testResource,
-		StorageURI: "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))}
+		StorageURI: filepath.Join(t.TempDir(), "oauth.db")}
 	validate := func(username, password string) bool { return username == "fixture-a" && password == "fixture" }
 
 	srv, err := New(cfg, validate)
@@ -56,8 +56,11 @@ func TestNewWithCustomValidatorPreservesExistingGrant(t *testing.T) {
 	now := srv.now()
 	client := Client{ID: "fixture-client", RedirectURIs: []string{testRedirect}, CreatedAt: now}
 	require.NoError(t, srv.store.createClient(ctx, client))
+	verifier := strings.Repeat("s", 43)
+	sum := sha256.Sum256([]byte(verifier))
 	code, err := srv.store.issueAuthorizationCode(ctx, AuthorizationGrant{
 		ClientID: client.ID, Subject: "fixture-a", RedirectURI: testRedirect, Resource: testResource,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Scope: defaultScope,
 	}, now, codeTTL)
 	require.NoError(t, err)
 	require.NoError(t, srv.Close())
@@ -65,10 +68,13 @@ func TestNewWithCustomValidatorPreservesExistingGrant(t *testing.T) {
 	reopened, err := New(cfg, validate)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-	var subject string
-	require.NoError(t, reopened.store.db.QueryRowContext(ctx,
-		`SELECT subject FROM oauth_authorization_codes WHERE code_hash = ?`, hashSecret(code)).Scan(&subject))
-	require.Equal(t, "fixture-a", subject)
+	pair, err := reopened.store.exchangeAuthorizationCode(ctx, CodeExchange{
+		ClientID: client.ID, Code: code, RedirectURI: testRedirect, CodeVerifier: verifier,
+	}, now, accessTokenTTL, refreshTokenTTL)
+	require.NoError(t, err)
+	principal, err := reopened.store.validateAccessToken(ctx, pair.AccessToken, testResource, now)
+	require.NoError(t, err)
+	require.Equal(t, "fixture-a", principal.Subject)
 }
 
 func TestRestartRevokesRemovedAccountGrants(t *testing.T) {
@@ -79,12 +85,12 @@ func TestRestartRevokesRemovedAccountGrants(t *testing.T) {
 	}
 	open := func(usernames ...string) *Server {
 		t.Helper()
+		cfg.Usernames = usernames
 		srv, err := New(cfg, func(username, password string) bool {
 			return slices.Contains(usernames, username) && password == "fixture"
 		})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, srv.Close()) })
-		require.NoError(t, srv.RevokeRemovedAccounts(usernames))
 		return srv
 	}
 
@@ -124,6 +130,8 @@ func TestRestartRevokesRemovedAccountGrants(t *testing.T) {
 		require.ErrorIs(t, err, ErrInvalidGrant)
 	}
 	srv = open(retained)
+	require.False(t, srv.store.allowsSubject(removed))
+	require.True(t, srv.store.allowsSubject(retained))
 	checkRevoked(srv, former)
 	principal, err := srv.store.validateAccessToken(ctx, current.AccessToken, testResource, now)
 	require.NoError(t, err)

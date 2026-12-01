@@ -136,6 +136,16 @@ func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Usernames != nil {
+		if err := revokeRemovedAccounts(context.Background(), store.db, cfg.Usernames); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("revoke grants for removed OAuth accounts: %w", err)
+		}
+		store.activeSubjects = make(map[string]bool, len(cfg.Usernames))
+		for _, username := range cfg.Usernames {
+			store.activeSubjects[username] = true
+		}
+	}
 	return &Server{
 		issuer:             issuer,
 		resource:           resource,
@@ -143,11 +153,6 @@ func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 		validateCredential: validateCredential,
 		now:                func() time.Time { return time.Now().UTC() },
 	}, nil
-}
-
-// RevokeRemovedAccounts discards grants for every subject outside the supplied roster.
-func (s *Server) RevokeRemovedAccounts(usernames []string) error {
-	return revokeRemovedAccounts(context.Background(), s.store.db, usernames)
 }
 
 func (s *Server) Close() error {

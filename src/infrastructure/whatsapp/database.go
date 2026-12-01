@@ -109,23 +109,7 @@ func SecureSQLiteFile(uri string) error {
 // ExistingSQLiteFileURI returns a non-creating URI for a persisted database.
 // Missing files and in-memory databases have no state to reconcile on restart.
 func ExistingSQLiteFileURI(uri string) (string, error) {
-	if !strings.HasPrefix(uri, "file:") {
-		// Both drivers strip options from a bare filename before opening it.
-		dsn := sqlite.FormatChatStorageURI(uri, true, true)
-		name, rawQuery, _ := strings.Cut(dsn, "?")
-		if name == "" || name == ":memory:" {
-			return "", nil
-		}
-		params, err := url.ParseQuery(rawQuery)
-		if err != nil {
-			return "", err
-		}
-		uri = "file:" + (&url.URL{Path: filepath.ToSlash(name)}).EscapedPath()
-		if vfs := params.Get("vfs"); vfs != "" {
-			uri += "?vfs=" + url.QueryEscape(vfs)
-		}
-	}
-	uri, _, _ = strings.Cut(uri, "#")
+	uri = sqlite.FileURI(uri)
 	target, err := sqliteSessionTarget(uri)
 	if err != nil || target.skip {
 		return "", err

@@ -469,11 +469,28 @@ func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
 func TestExistingSQLiteFileURISkipsMemory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile("fixture.db", nil, 0o600))
-	for _, uri := range []string{":memory:", "file::memory:", "file:fixture.db?mode=memory&cache=shared", "file:fixture.db?mode=rwc&mode=memory"} {
+	for _, uri := range []string{":memory:", "file::memory:", "fixture.db?mode=memory", "file:fixture.db?mode=memory&cache=shared", "file:fixture.db?mode=rwc&mode=memory"} {
 		existing, err := ExistingSQLiteFileURI(uri)
 		require.NoError(t, err)
 		require.Empty(t, existing, "memory DSN %s", uri)
 	}
+}
+
+func TestExistingSQLiteFileURIPreservesBareReadOnlyOptions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("fixture.db", nil, 0o600))
+	uri, err := ExistingSQLiteFileURI("fixture.db?mode=ro&cache=private&immutable=1")
+	require.NoError(t, err)
+	u, err := url.Parse(uri)
+	require.NoError(t, err)
+	require.Equal(t, "ro", u.Query().Get("mode"))
+	require.Equal(t, "private", u.Query().Get("cache"))
+	require.Equal(t, "1", u.Query().Get("immutable"))
+	db, err := sql.Open(sqlite.DriverName, uri)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.Exec("CREATE TABLE fixture (id INTEGER)")
+	require.Error(t, err)
 }
 
 func TestSQLiteDatabasePathSurvivesPragmas(t *testing.T) {

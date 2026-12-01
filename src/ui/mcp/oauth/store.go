@@ -20,6 +20,7 @@ import (
 
 type store struct {
 	db                        *sql.DB
+	activeSubjects            map[string]bool
 	maxClients                int
 	maxRegistrationsPerWindow int
 	registrationWindow        time.Duration
@@ -99,6 +100,7 @@ func RevokeStoredGrants(uri string, usernames []string) error {
 }
 
 func openStore(uri string) (*store, error) {
+	uri = sqlite.FileURI(uri)
 	if err := whatsapp.SecureSQLiteFile(uri); err != nil {
 		return nil, fmt.Errorf("prepare oauth storage: %w", err)
 	}
@@ -131,40 +133,51 @@ func openStore(uri string) (*store, error) {
 // Reconcile persisted grants before serving requests with the new account list.
 // A shared client can own grants for several accounts, so match by subject.
 func revokeRemovedAccounts(ctx context.Context, db *sql.DB, usernames []string) error {
-	tx, err := db.BeginTx(ctx, nil)
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = conn.Close() }()
+	// Apply the same timeout to dormant databases without changing journal mode.
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 30000"); err != nil {
+		return err
+	}
 	var hasGrantTables bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (
     SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name IN ('oauth_authorization_codes', 'oauth_tokens')
 )`).Scan(&hasGrantTables); err != nil || !hasGrantTables {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE active_oauth_accounts (username TEXT PRIMARY KEY)`); err != nil {
+	// Reserve the writer before reading any grants, so there is no stale
+	// snapshot to upgrade if another instance commits concurrently.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer func() { _, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK") }()
+	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE active_oauth_accounts (username TEXT PRIMARY KEY)`); err != nil {
 		return err
 	}
 	for _, username := range usernames {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO temp.active_oauth_accounts VALUES (?)`, username); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO temp.active_oauth_accounts VALUES (?)`, username); err != nil {
 			return err
 		}
 	}
 	// An unchanged roster can start even when the dormant database is read-only.
 	var needsRevocation bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (
     SELECT 1 FROM (SELECT subject FROM oauth_tokens UNION ALL SELECT subject FROM oauth_authorization_codes)
     WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts)
 )`).Scan(&needsRevocation); err != nil || !needsRevocation {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
+	if _, err := conn.ExecContext(ctx, `
 DELETE FROM oauth_authorization_codes WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts);
 DELETE FROM oauth_tokens WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts);
 DROP TABLE temp.active_oauth_accounts;`); err != nil {
 		return err
 	}
-	return tx.Commit()
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
 }
 
 func (s *store) Close() error {
@@ -354,7 +367,7 @@ WHERE code_hash = ?`, hashSecret(req.Code)).Scan(
 	if err != nil {
 		return TokenPair{}, err
 	}
-	if usedAt.Valid || now.Unix() >= expiresAt || clientID != req.ClientID || redirectURI != req.RedirectURI {
+	if !s.allowsSubject(subject) || usedAt.Valid || now.Unix() >= expiresAt || clientID != req.ClientID || redirectURI != req.RedirectURI {
 		return TokenPair{}, ErrInvalidGrant
 	}
 	if req.Resource != "" && resource != req.Resource {
@@ -447,7 +460,7 @@ WHERE token_hash = ? AND token_type = 'refresh'`, hashSecret(req.RefreshToken)).
 		}
 		return TokenPair{}, ErrRefreshReuse
 	}
-	if now.Unix() >= expiresAt || clientID != req.ClientID {
+	if !s.allowsSubject(subject) || now.Unix() >= expiresAt || clientID != req.ClientID {
 		return TokenPair{}, ErrInvalidGrant
 	}
 	if req.Resource != "" && resource != req.Resource {
@@ -540,6 +553,10 @@ WHERE created_at <= ?
 	return nil
 }
 
+func (s *store) allowsSubject(subject string) bool {
+	return s.activeSubjects == nil || s.activeSubjects[subject]
+}
+
 func (s *store) validateAccessToken(ctx context.Context, rawToken, resource string, now time.Time) (Principal, error) {
 	var (
 		principal    Principal
@@ -564,7 +581,7 @@ WHERE token_hash = ? AND token_type = 'access'`, hashSecret(rawToken)).Scan(
 	if err != nil {
 		return Principal{}, err
 	}
-	if revokedAt.Valid || now.Unix() >= expiresAt || storedTarget != resource {
+	if !s.allowsSubject(principal.Subject) || revokedAt.Valid || now.Unix() >= expiresAt || storedTarget != resource {
 		return Principal{}, ErrInvalidToken
 	}
 	return principal, nil

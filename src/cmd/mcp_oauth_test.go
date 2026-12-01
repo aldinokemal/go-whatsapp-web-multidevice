@@ -3,6 +3,7 @@ package cmd
 import (
 	"database/sql"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -92,9 +93,10 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 		{name: "inactive storage error", mcp: true, accounts: remaining, failRevoke: true, wantErr: true, former: 3, current: 3},
 		{name: "active with no accounts", mcp: true, oauth: true, wantErr: true, former: 3, current: 3},
 		{name: "active with an empty username", mcp: true, oauth: true, accounts: basicAuthAccounts{"": "fixture"}, wantErr: true, former: 3, current: 3},
+		{name: "active with an empty password", mcp: true, oauth: true, accounts: basicAuthAccounts{"current": ""}, wantErr: true, former: 3, current: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config.McpOAuthDBURI = "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))
+			config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))}).String()
 			startActive := func() {
 				t.Helper()
 				config.McpEnabled, config.McpOAuthEnabled = true, true
@@ -119,7 +121,7 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 				for _, kind := range []string{"access", "refresh"} {
 					_, err = db.Exec(`INSERT INTO oauth_tokens
 						(token_hash, token_type, family_id, client_id, subject, resource, scope, expires_at, created_at)
-						VALUES (?, ?, ?, 'shared', ?, '', 'mcp', 4102444800, 0)`, subject+kind, kind, subject, subject)
+						VALUES (?1 || ?2, ?2, ?1, 'shared', ?1, '', 'mcp', 4102444800, 0)`, subject, kind)
 					require.NoError(t, err)
 				}
 			}
@@ -163,7 +165,7 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 
 	t.Run("inactive leaves unrelated SQLite schema intact", func(t *testing.T) {
 		config.McpEnabled, config.McpOAuthEnabled = true, false
-		config.McpOAuthDBURI = "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "unrelated.db"))
+		config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "unrelated.db"))}).String()
 		db, err := sql.Open(sqlite.DriverName, config.McpOAuthDBURI)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
