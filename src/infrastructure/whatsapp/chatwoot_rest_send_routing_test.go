@@ -67,7 +67,7 @@ func TestChatwootRESTSendRoutesCompanionsToTheirOwnInbox(t *testing.T) {
 			routes[device.JID()] = routes[slot]
 		}
 		ctx := WithChatwootRESTSend(ContextWithDevice(t.Context(), device))
-		ForwardRESTSendToChatwoot(ctx, client, to, &waE2E.Message{Conversation: proto.String(slot)}, whatsmeow.SendResponse{ID: slot})
+		acknowledgeTestRESTSend(t, ctx, client, to, &waE2E.Message{Conversation: proto.String(slot)}, whatsmeow.SendResponse{ID: slot})
 		event := repo.nextEvent(t)
 		require.Equal(t, device.JID(), event.DeviceID)
 		require.NoError(t, processChatwootForwardRetryEvent(repo, event))

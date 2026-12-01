@@ -141,6 +141,8 @@ type ChatwootDeviceConfig struct {
 	WebhookSecret string `db:"webhook_secret"`
 }
 
+const ChatwootForwardLeaseDuration = 10 * time.Minute
+
 // ChatwootForwardEvent holds an acknowledged REST send awaiting Chatwoot delivery
 // or a live WhatsApp event queued for retry after a transient failure.
 type ChatwootForwardEvent struct {

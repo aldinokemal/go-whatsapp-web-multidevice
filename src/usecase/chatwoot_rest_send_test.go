@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -90,14 +91,11 @@ func TestChatwootMirrorFromRESTEndpoints(t *testing.T) {
 			hash := sha256.Sum256(data)
 			return whatsmeow.UploadResponse{FileSHA256: hash[:], FileLength: uint64(len(data))}, nil
 		},
-		sendMessageFn: func(_ *whatsmeow.Client, _ context.Context, to types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
-			id := "forward-ack"
-			if msg.GetDocumentMessage() != nil {
-				id = "file-ack"
-			} else if msg.GetExtendedTextMessage().GetText() == "Text from REST" {
-				id = "text-ack"
+		sendMessageFn: func(_ *whatsmeow.Client, _ context.Context, to types.JID, _ *waE2E.Message, opts ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+			if len(opts) != 1 || opts[0].ID == "" {
+				return whatsmeow.SendResponse{}, errors.New("REST wire ID missing before send")
 			}
-			return whatsmeow.SendResponse{ID: id, Chat: to, Timestamp: time.Now()}, nil
+			return whatsmeow.SendResponse{ID: opts[0].ID, Chat: to, Timestamp: time.Now()}, nil
 		},
 	}
 
@@ -108,7 +106,7 @@ func TestChatwootMirrorFromRESTEndpoints(t *testing.T) {
 	})
 	rest.InitRestSend(app, service)
 	rest.InitRestMessage(app, nil, service)
-	send := func(req *http.Request, wantID string) {
+	send := func(req *http.Request) string {
 		t.Helper()
 		resp, err := app.Test(req)
 		require.NoError(t, err)
@@ -118,7 +116,8 @@ func TestChatwootMirrorFromRESTEndpoints(t *testing.T) {
 			Results domainSend.GenericResponse `json:"results"`
 		}
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&ack))
-		require.Equal(t, wantID, ack.Results.MessageID)
+		require.NotEmpty(t, ack.Results.MessageID)
+		return ack.Results.MessageID
 	}
 
 	const content = "Attachment larger than the incoming download limit"
@@ -133,13 +132,13 @@ func TestChatwootMirrorFromRESTEndpoints(t *testing.T) {
 	require.NoError(t, form.Close())
 	req := httptest.NewRequest(http.MethodPost, "/send/file", &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	send(req, "file-ack")
+	fileID := send(req)
 	req = httptest.NewRequest(http.MethodPost, "/message/original/forward", strings.NewReader(`{"phone":"442222222222"}`))
 	req.Header.Set("Content-Type", "application/json")
-	send(req, "forward-ack")
+	forwardID := send(req)
 	req = httptest.NewRequest(http.MethodPost, "/send/message", strings.NewReader(`{"phone":"442222222222","message":"Text from REST"}`))
 	req.Header.Set("Content-Type", "application/json")
-	send(req, "text-ack")
+	textID := send(req)
 
 	// The HTTP sends have returned before the worker contacts Chatwoot.
 	require.Eventually(t, func() bool {
@@ -169,7 +168,7 @@ func TestChatwootMirrorFromRESTEndpoints(t *testing.T) {
 		require.Equal(t, true, message.Payload["is_from_me"])
 		return message.Payload
 	}
-	data := payload(due[0], "file-ack")
+	data := payload(due[0], fileID)
 	require.Equal(t, "Your receipt", data["body"])
 	document, ok := data["document"].(map[string]any)
 	require.True(t, ok)
@@ -183,6 +182,6 @@ func TestChatwootMirrorFromRESTEndpoints(t *testing.T) {
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, content, string(got))
-	require.Equal(t, "Forward this", payload(due[1], "forward-ack")["body"])
-	require.Equal(t, "Text from REST", payload(due[2], "text-ack")["body"])
+	require.Equal(t, "Forward this", payload(due[1], forwardID)["body"])
+	require.Equal(t, "Text from REST", payload(due[2], textID)["body"])
 }

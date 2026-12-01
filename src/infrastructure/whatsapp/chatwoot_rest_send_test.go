@@ -45,6 +45,14 @@ func (r *restSendRetryRepo) nextEvent(t *testing.T) *domainChatStorage.ChatwootF
 	}
 }
 
+func acknowledgeTestRESTSend(t *testing.T, ctx context.Context, client *whatsmeow.Client, to types.JID, msg *waE2E.Message, ack whatsmeow.SendResponse) {
+	t.Helper()
+	opts, finish := PrepareChatwootSend(ctx, client, to, msg, []whatsmeow.SendRequestExtra{{ID: ack.ID}})
+	require.Equal(t, ack.ID, opts[0].ID)
+	require.NotNil(t, finish)
+	finish(ack, nil)
+}
+
 func TestChatwootRESTSendSurvivesRequestAndRetry(t *testing.T) {
 	for _, autoDownload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("auto_download=%t", autoDownload), func(t *testing.T) {
@@ -94,7 +102,7 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 		return nil, errors.New("temporary lookup failure")
 	}
 	textCtx := WithChatwootRESTSend(ContextWithDevice(t.Context(), device))
-	ForwardRESTSendToChatwoot(textCtx, client, to, &waE2E.Message{
+	acknowledgeTestRESTSend(t, textCtx, client, to, &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("Hello")},
 	}, whatsmeow.SendResponse{ID: "rest-text"})
 	textEvent := repo.nextEvent(t)
@@ -106,7 +114,7 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 	require.Equal(t, "Hello", textPayload.Payload["body"])
 
 	sent := whatsmeow.SendResponse{ID: "rest-file", Timestamp: time.Unix(1100, 0), Chat: types.NewJID("1234", types.HiddenUserServer)}
-	ForwardRESTSendToChatwoot(ctx, client, to, msg, sent)
+	acknowledgeTestRESTSend(t, ctx, client, to, msg, sent)
 	cancel()
 	device.ResetClient()
 
@@ -192,28 +200,36 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 	require.Equal(t, "outgoing", repo.storedLink.Direction)
 	require.Equal(t, int64(3), repo.storedLink.ChatwootConfigID)
 	require.True(t, chatwoot.IsMessageSentByUs(1, 967))
-	require.NoFileExists(t, path, "delivered mirror media is removed")
+	require.FileExists(t, path, "the database owns the copy until the lease is completed")
 
 	// Chatwoot rejects the attachment: the caption still arrives, as text.
-	require.NoError(t, os.WriteFile(path, content, 0600))
 	data["id"] = "rest-large"
 	rejected, err := json.Marshal(payload)
 	require.NoError(t, err)
+	var contactStatus, contactLookups, multipartPosts, textPosts int
 	transport = func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		switch r.URL.Path {
 		case "/api/v1/accounts/1/contacts/search":
+			contactLookups++
+			if contactStatus != 0 {
+				w.WriteHeader(contactStatus)
+				break
+			}
 			io.WriteString(w, `{"payload":[{"id":7,"name":"442222222222","phone_number":"+442222222222"}]}`)
 		case "/api/v1/accounts/1/contacts/7/conversations":
 			io.WriteString(w, `{"payload":[{"id":42,"inbox_id":2,"status":"open"}]}`)
 		case "/api/v1/accounts/1/conversations/42/messages":
 			if r.Header.Get("Content-Type") != "application/json" {
+				multipartPosts++
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
 				break
 			}
+			textPosts++
 			var body map[string]any
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			require.Equal(t, "Your receipt", body["content"])
+			require.Equal(t, "WAID:rest-large", body["source_id"])
 			io.WriteString(w, `{"id":968}`)
 		default:
 			t.Fatalf("unexpected request %s", r.URL)
@@ -227,19 +243,25 @@ func testChatwootRESTSendRetry(t *testing.T, autoDownload bool) {
 		}}, nil
 	}
 	queued.PayloadJSON, queued.WhatsAppMessageID, queued.Attempts = string(rejected), "rest-large", 0
+	for _, denied := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		contactStatus = denied
+		require.Error(t, processChatwootForwardRetryEvent(repo, queued))
+		require.FileExists(t, path)
+	}
+	contactStatus = 0
 	require.NoError(t, processChatwootForwardRetryEvent(repo, queued))
+	require.Equal(t, 3, contactLookups, "retry the rejected attachment in the same conversation")
+	require.Equal(t, 1, multipartPosts)
+	require.Equal(t, 1, textPosts)
 	require.True(t, chatwoot.IsMessageSentByUs(1, 968))
-	require.NoFileExists(t, path)
 
 	// A slot re-paired to another account can never deliver this message.
-	require.NoError(t, os.WriteFile(path, content, 0600))
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) {
 		t.Error("a re-paired slot must not deliver another account's message")
 		return nil, nil
 	}
 	deviceManager.AddDevice(companionInstance("support", "449999999999", 1))
 	require.NoError(t, processChatwootForwardRetryEvent(repo, queued), "the job is dropped, not retried")
-	require.NoFileExists(t, path)
 }
 
 func TestChatwootQueuedLocationKeepsCoordinates(t *testing.T) {
@@ -271,7 +293,9 @@ func TestChatwootRESTSendOnlyOptsInToAllowedMessages(t *testing.T) {
 	require.False(t, shouldMirrorRESTSend(ctx, recipient, msg, "ack"), "callbacks and workers use their own context")
 	require.False(t, shouldMirrorRESTSend(restCtx, recipient, msg, ""))
 	RememberChatwootUpload(restCtx, []byte("hash"), []byte("upload"))
-	ForwardRESTSendToChatwoot(restCtx, nil, types.StatusBroadcastJID, msg, whatsmeow.SendResponse{ID: "ack"})
+	slot := companionInstance("support", "441111111113", 1)
+	_, finish := PrepareChatwootSend(ContextWithDevice(restCtx, slot), slot.GetClient(), types.StatusBroadcastJID, msg, nil)
+	require.Nil(t, finish)
 	require.Empty(t, restCtx.Value(restSendKey{}), "a skipped mirror still releases the request's upload bytes")
 	interactive := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{}}
 	require.True(t, shouldMirrorRESTSend(restCtx, recipient, &waE2E.Message{

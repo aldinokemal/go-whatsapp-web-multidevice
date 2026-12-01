@@ -593,7 +593,7 @@ func (h *ChatwootHandler) deliverChatwootReply(c fiber.Ctx, payload chatwoot.Web
 	// from the global default device instead of the routed one — a cross-account
 	// mis-delivery in multi-device deployments. It is also stored on the Fiber
 	// request context because the read/revoke paths read c.Context().
-	ctx := whatsapp.ContextWithDevice(c.Context(), instance)
+	ctx := whatsapp.WithChatwootReplySend(whatsapp.ContextWithDevice(c.Context(), instance))
 	c.SetContext(ctx)
 
 	destination := route.Destination

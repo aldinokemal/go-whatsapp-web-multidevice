@@ -2,9 +2,11 @@ package usecase
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
@@ -81,4 +83,30 @@ func TestForwardReuploadKeepsOriginalErrorWhenPhoneDoesNotAnswer(t *testing.T) {
 	require.ErrorIs(t, err, whatsapp.ErrMediaRetryTimeout)
 	require.Empty(t, f.uploaded)
 	require.Equal(t, f.cdn.expiredPath, storedExpiredImage(t, f.scopeFixture).DirectPath, "a failed recovery must not touch the stored media")
+}
+
+func TestForwardRetriesMediaOnlyAfterServerRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		sends int
+	}{
+		{"lost acknowledgement", whatsmeow.ErrMessageTimedOut, 1},
+		{"caller cancelled", context.Canceled, 1},
+		{"rejected by server", fmt.Errorf("%w 400", whatsmeow.ErrServerReturnedError), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newForwardRetryFixture(t)
+			f.send.validateJIDFn = func(_ *whatsmeow.Client, to string) (types.JID, error) { return utils.ParseJID(to) }
+			calls := 0
+			f.send.sendMessageFn = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+				calls++
+				return whatsmeow.SendResponse{}, tc.err
+			}
+			_, err := f.send.SendForward(scopeContext(scopeDeviceA), domainSend.ForwardRequest{MessageID: "image-expired", Phone: "5511777777777"})
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, tc.sends, calls)
+			require.Len(t, f.uploaded, tc.sends-1)
+		})
+	}
 }

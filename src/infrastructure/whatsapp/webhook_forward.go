@@ -601,6 +601,30 @@ func extractMediaPath(mediaData any) string {
 // chatwootMediaFields are the payload fields that can carry one attachment path.
 var chatwootMediaFields = []string{"image", "audio", "video", "document", "sticker", "video_note"}
 
+// chatwootMediaPaths reads both live and JSON-decoded attachment fields.
+func chatwootMediaPaths(data map[string]any) (paths []string) {
+	for _, field := range chatwootMediaFields {
+		if path := extractMediaPath(data[field]); path != "" {
+			paths = append(paths, path)
+		}
+	}
+	switch media := data["interactive_media"].(type) {
+	case []string:
+		for _, path := range media {
+			if path != "" {
+				paths = append(paths, path)
+			}
+		}
+	case []any:
+		for _, v := range media {
+			if path, ok := v.(string); ok && path != "" {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
+}
+
 // buildChatwootMessageContent extracts message body and attachments from the payload.
 // For group messages, prepends the sender name to the content.
 func buildChatwootMessageContent(data map[string]any, isGroup bool, fromName string) (content string, attachments []string) {
@@ -643,50 +667,9 @@ func buildChatwootMessageContent(data map[string]any, isGroup bool, fromName str
 		content = senderLabel + ": " + content
 	}
 
-	// Extract media attachments. The producer side (buildAutoDownloadPayload
-	// in event_message.go) emits a string path when the media has no caption
-	// and a {"path", "caption"} map when it does — the latter case applies
-	// to image, video, and document fields, where WhatsApp lets the user
-	// attach a body alongside the media. Without the map branch, captioned
-	// images/videos/documents land in Chatwoot as a text caption with NO
-	// attached file, since the string assertion silently fails. audio and
-	// sticker are always plain strings, so the original branch covers them.
-	for _, field := range chatwootMediaFields {
-		mediaData, ok := data[field]
-		if !ok || mediaData == nil {
-			continue
-		}
-		path := extractMediaPath(mediaData)
-		if path == "" {
-			continue
-		}
-		attachments = append(attachments, path)
-		// The path embeds the sender's filename or caption; keep it out of logs.
-		logrus.Infof("Chatwoot: Found %s attachment", field)
-	}
-
-	// interactive_media carries zero or more paths collected from an
-	// InteractiveMessage's header and, for carousels, every card's header
-	// (see collectInteractiveMedia in event_message.go) — a plain []string
-	// rather than one of the singular mediaFields above, since a carousel
-	// can have media on more than one card and reusing e.g. "image" would
-	// have each extraction overwrite the last. []any covers the shape after
-	// a JSON round-trip on the Chatwoot forward retry path.
-	switch paths := data["interactive_media"].(type) {
-	case []string:
-		for _, path := range paths {
-			if path != "" {
-				attachments = append(attachments, path)
-				logrus.Info("Chatwoot: Found interactive media attachment")
-			}
-		}
-	case []any:
-		for _, v := range paths {
-			if path, ok := v.(string); ok && path != "" {
-				attachments = append(attachments, path)
-				logrus.Info("Chatwoot: Found interactive media attachment")
-			}
-		}
+	attachments = chatwootMediaPaths(data)
+	if len(attachments) > 0 {
+		logrus.Infof("Chatwoot: found %d attachments", len(attachments))
 	}
 
 	// Handle empty content
@@ -1677,18 +1660,18 @@ func enqueueChatwootForwardRetry(linkRepo domainChatStorage.IChatStorageReposito
 		payload[queuedAuthorizationKey] = authorized
 	}
 
-	if storeChatwootForwardEvent(linkRepo, deviceID, eventName, messageID, payload, time.Now().Add(chatwootForwardRetryDelay(0)), syncErr) {
+	if storeChatwootForwardEvent(linkRepo, deviceID, eventName, messageID, payload, time.Now().Add(chatwootForwardRetryDelay(0)), syncErr) == nil {
 		logrus.Warnf("Chatwoot: Queued retry for WhatsApp message %s after transient failure", messageID)
 		return true
 	}
 	return false
 }
 
-func storeChatwootForwardEvent(repo domainChatStorage.IChatStorageRepository, deviceID, eventName, messageID string, payload map[string]any, due time.Time, lastError error) bool {
+func storeChatwootForwardEvent(repo domainChatStorage.IChatStorageRepository, deviceID, eventName, messageID string, payload map[string]any, due time.Time, lastError error) error {
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
 		logrus.Errorf("Chatwoot: Failed to serialize forward payload for %s: %v", messageID, err)
-		return false
+		return err
 	}
 
 	event := &domainChatStorage.ChatwootForwardEvent{
@@ -1701,9 +1684,9 @@ func storeChatwootForwardEvent(repo domainChatStorage.IChatStorageRepository, de
 	}
 	if err := repo.EnqueueChatwootForwardEvent(event); err != nil {
 		logrus.Errorf("Chatwoot: Failed to enqueue WhatsApp message %s: %v", messageID, err)
-		return false
+		return err
 	}
-	return true
+	return nil
 }
 
 // A REST acknowledgement identifies the sending slot. Companion slots can
@@ -1883,6 +1866,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 		files = append(files, chatwoot.MessageAttachment{Path: path, FileName: name})
 	}
 	msgOpts.ReconcileSince, _ = ctx.Value(restMirrorRetrySinceKey{}).(time.Time)
+	msgOpts.TextOnAttachmentRejection = slot != ""
 	result, err := syncMessageToChatwoot(resolved, info, content, files, msgOpts, reply, deviceID, deliveredLinkRepo)
 	if err != nil {
 		return err
@@ -1916,6 +1900,9 @@ func isAlbumHeaderPayload(eventName string, data map[string]any) bool {
 func forwardToChatwoot(ctx context.Context, payload map[string]any, eventName string) {
 	logrus.Infof("Chatwoot: Attempting to forward %s...", eventName)
 	deviceID, linkRepo := chatwootLinkStorageFromContext(ctx)
+	if deferChatwootCompanionCopy(deviceID, linkRepo, payload, eventName) {
+		return
+	}
 	if err := syncPayloadToChatwoot(ctx, payload, eventName, deviceID, linkRepo); err != nil {
 		logrus.Errorf("Chatwoot: Failed to forward WhatsApp message %s: %v", chatwootForwardMessageID(payload), utils.MediaErrorForLog(err))
 		enqueueChatwootForwardRetry(linkRepo, deviceID, eventName, payload, err)
@@ -1940,7 +1927,6 @@ func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageReposit
 		return fmt.Errorf("chatwoot retry: device manager unavailable, not replaying %s for device %s", event.EventName, event.DeviceID)
 	}
 	slot, _ := payload[restSendSlotKey].(string)
-	restData, _ := payload["payload"].(map[string]any)
 	var instance *DeviceInstance
 	if slot != "" {
 		// A slot can be re-paired, and two companion slots can share a bare
@@ -1952,7 +1938,6 @@ func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageReposit
 		}
 		if owner != "" && owner != event.DeviceID {
 			logrus.Warnf("Chatwoot: dropping sent message %s; slot %s now belongs to another account", event.WhatsAppMessageID, slot)
-			removeFiles(restSendMediaPaths(restData))
 			return nil
 		}
 		if owner == "" {
@@ -1982,33 +1967,14 @@ func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageReposit
 		}
 	}
 	err := syncPayloadToChatwoot(ctx, payload, event.EventName, event.DeviceID, repo)
-	if slot == "" {
-		return err
-	}
-	permanent := func(err error) bool {
-		var statusErr *chatwoot.HTTPStatusError
-		return errors.As(err, &statusErr) && !chatwoot.Retryable(err)
-	}
-	files := restSendMediaPaths(restData)
-	if permanent(err) && len(files) > 0 {
-		// Chatwoot can reject an attachment, e.g. over its size limit. The
-		// message and its caption still belong in the conversation.
-		logrus.Warnf("Chatwoot: sent message %s was rejected with its attachments, retrying as text: %v", event.WhatsAppMessageID, utils.MediaErrorForLog(err))
-		for _, field := range chatwootMediaFields {
-			delete(restData, field)
+	var statusErr *chatwoot.HTTPStatusError
+	if slot != "" && errors.As(err, &statusErr) && !chatwoot.Retryable(err) {
+		// Keep acknowledged sends until the operator restores access.
+		if statusErr.StatusCode == http.StatusUnauthorized || statusErr.StatusCode == http.StatusForbidden {
+			return err
 		}
-		delete(restData, "interactive_media")
-		if body, _ := restData["body"].(string); body == "" {
-			restData["body"] = "(attachment rejected by Chatwoot)"
-		}
-		err = syncPayloadToChatwoot(ctx, payload, event.EventName, event.DeviceID, repo)
-	}
-	if permanent(err) {
 		logrus.Errorf("Chatwoot: permanent failure forwarding sent message %s: %v", event.WhatsAppMessageID, utils.MediaErrorForLog(err))
-		err = nil
-	}
-	if err == nil {
-		removeFiles(files)
+		return nil
 	}
 	return err
 }
@@ -2021,7 +1987,7 @@ func processDueChatwootForwardRetries(repo domainChatStorage.IChatStorageReposit
 		now := time.Now()
 		// Claim only the job about to run. Chatwoot contact, conversation,
 		// and message calls can each take up to 30 seconds.
-		leaseUntil := now.Add(10 * time.Minute)
+		leaseUntil := now.Add(domainChatStorage.ChatwootForwardLeaseDuration)
 		event, err := repo.ClaimNextChatwootForwardEvent(now, leaseUntil)
 		if err != nil {
 			logrus.Errorf("Chatwoot: failed to claim forward job: %v", err)

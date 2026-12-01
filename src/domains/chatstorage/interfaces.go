@@ -104,7 +104,8 @@ type IChatStorageRepository interface {
 	// links whose account id is still 0, so they resolve under exact-account
 	// scoping instead of relying on the legacy-zero wildcard. Idempotent.
 	BackfillChatwootMessageLinkAccount(accountID int) (int64, error)
-	// EnqueueChatwootForwardEvent fails while a worker holds the same job's lease.
+	// EnqueueChatwootForwardEvent rejects a duplicate when a worker holds
+	// the lease or the stored job owns a REST mirror's slot and media.
 	EnqueueChatwootForwardEvent(event *ChatwootForwardEvent) error
 	// ClaimNextChatwootForwardEvent grants one worker the earliest available job,
 	// taking jobs that have not failed yet before backed-off retries.

@@ -282,12 +282,14 @@ func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeo
 	if send == nil {
 		send = (*whatsmeow.Client).SendMessage
 	}
-	ts, err := send(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
+	opts, finish := whatsapp.PrepareChatwootSend(ctx, client, recipient, msg, sendRequestExtras(ctx, extra...))
+	ts, err := send(client, ctx, recipient, msg, opts...)
+	if finish != nil {
+		finish(ts, err)
+	}
 	if err != nil {
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
-
-	whatsapp.ForwardRESTSendToChatwoot(ctx, client, recipient, msg, ts)
 
 	// Store the sent message using chatstorage
 	senderJID := whatsapp.OwnSenderJID(client)

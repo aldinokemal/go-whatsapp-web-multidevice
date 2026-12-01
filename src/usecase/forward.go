@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -58,7 +59,9 @@ func (service serviceSend) SendForward(ctx context.Context, request domainSend.F
 	}
 
 	ts, sendErr := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)
-	if sendErr != nil && utils.IsForwardMediaMessage(message) && !request.ForceReupload {
+	// A lost acknowledgement can follow a successful delivery. A second send
+	// with fresh media is safe only after WhatsApp explicitly rejects the first.
+	if errors.Is(sendErr, whatsmeow.ErrServerReturnedError) && utils.IsForwardMediaMessage(message) && !request.ForceReupload {
 		reuploadMsg, reuploadErr := service.reuploadForwardMessage(ctx, client, message, dataWaRecipient, opts)
 		if reuploadErr != nil {
 			return response, sendErr

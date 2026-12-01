@@ -634,8 +634,8 @@ func TestBuildChatwootMessageContent(t *testing.T) {
 		// "image"/"video"/"document" keys can't represent without one
 		// overwriting another.
 		content, atts := buildChatwootMessageContent(map[string]any{
-			"interactive":      "Check our products",
-			"interactive_media": []string{"/tmp/wa/card1.jpg", "/tmp/wa/card2.jpg"},
+			"interactive":       "Check our products",
+			"interactive_media": []string{"/tmp/wa/card1.jpg", "", "/tmp/wa/card2.jpg"},
 		}, false, "")
 		if content != "Check our products" {
 			t.Fatalf("expected interactive text passthrough, got %q", content)
@@ -650,7 +650,7 @@ func TestBuildChatwootMessageContent(t *testing.T) {
 		// queue (enqueueChatwootForwardRetry/replayChatwootForwardEvent),
 		// which turns []string into []any of strings — must still work.
 		_, atts := buildChatwootMessageContent(map[string]any{
-			"interactive_media": []any{"/tmp/wa/card1.jpg", "/tmp/wa/card2.jpg"},
+			"interactive_media": []any{"/tmp/wa/card1.jpg", "", nil, "/tmp/wa/card2.jpg"},
 		}, false, "")
 		if len(atts) != 2 || atts[0] != "/tmp/wa/card1.jpg" || atts[1] != "/tmp/wa/card2.jpg" {
 			t.Fatalf("expected 2 attachments, got %v", atts)

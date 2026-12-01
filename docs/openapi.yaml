@@ -2751,7 +2751,8 @@ paths:
       description: |
         Forward a message that exists in local chat storage to another chat by message ID.
         Text and standard media types (image, video, video note, audio, document, sticker) are supported.
-        Media references are reused when possible; stale refs trigger an automatic re-upload fallback.
+        GOWA reuses stored media references. An explicit WhatsApp server rejection can trigger a fresh upload and one more send.
+        If the acknowledgement times out, GOWA returns the error because the recipient may already have the message.
         If the source media has expired on WhatsApp's servers, the re-upload first asks the phone for the file,
         which needs the phone online and can take up to 30 seconds.
       parameters:

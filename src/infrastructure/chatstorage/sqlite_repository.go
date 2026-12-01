@@ -1331,6 +1331,9 @@ func (r *SQLiteRepository) EnqueueChatwootForwardEvent(event *domainChatStorage.
 	}
 	event.UpdatedAt = now
 
+	// An acknowledged REST send owns its slot and staged files. A companion's
+	// event for the same WA ID cannot replace it. If the event arrived first,
+	// reconcile the previous delivery before posting the richer REST copy.
 	result, err := r.db.Exec(`
 		INSERT INTO chatwoot_forward_queue (
 			device_id, event_name, wa_message_id, payload_json,
@@ -1339,21 +1342,26 @@ func (r *SQLiteRepository) EnqueueChatwootForwardEvent(event *domainChatStorage.
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id, event_name, wa_message_id) DO UPDATE SET
 			payload_json = excluded.payload_json,
+			attempts = CASE
+				WHEN lease_until IS NOT NULL THEN attempts + 1
+				WHEN json_extract(excluded.payload_json, '$.rest_send_slot') IS NOT NULL THEN MAX(attempts, 1)
+				ELSE attempts END,
 			last_error = excluded.last_error,
 			next_attempt_at = excluded.next_attempt_at,
 			updated_at = excluded.updated_at,
 			lease_until = NULL
-		WHERE chatwoot_forward_queue.lease_until IS NULL OR chatwoot_forward_queue.lease_until <= ?
+		WHERE (lease_until IS NULL OR lease_until <= ?)
+			AND json_extract(chatwoot_forward_queue.payload_json, '$.rest_send_slot') IS NULL
 	`, event.DeviceID, event.EventName, event.WhatsAppMessageID, event.PayloadJSON,
-		event.Attempts, event.LastError, event.NextAttemptAt, event.CreatedAt, event.UpdatedAt, now.UTC())
+		event.Attempts, event.LastError, formatMessageTime(event.NextAttemptAt), formatMessageTime(event.CreatedAt), formatMessageTime(event.UpdatedAt), formatMessageTime(now))
 	if err != nil {
 		return err
 	}
-	// The conflict update is skipped while a worker holds the lease.
-	if changed, err := result.RowsAffected(); err == nil && changed == 0 {
-		return errors.New("chatwoot forward event is being delivered by a worker")
+	changed, err := result.RowsAffected()
+	if err == nil && changed == 0 {
+		return domainChatStorage.ErrChatwootForwardEventExists
 	}
-	return nil
+	return err
 }
 
 func (r *SQLiteRepository) ClaimNextChatwootForwardEvent(now, leaseUntil time.Time) (*domainChatStorage.ChatwootForwardEvent, error) {
@@ -1365,7 +1373,7 @@ func (r *SQLiteRepository) ClaimNextChatwootForwardEvent(now, leaseUntil time.Ti
 		WHERE id = (SELECT id FROM chatwoot_forward_queue WHERE next_attempt_at <= ?
 			AND (lease_until IS NULL OR lease_until <= ?) ORDER BY attempts > 0, next_attempt_at, id LIMIT 1)
 		RETURNING id, device_id, event_name, wa_message_id, payload_json, attempts, last_error, next_attempt_at, created_at, updated_at`,
-		leaseUntil.UTC(), now, now.UTC())
+		formatMessageTime(leaseUntil), formatMessageTime(now), formatMessageTime(now))
 	var event domainChatStorage.ChatwootForwardEvent
 	err := row.Scan(&event.ID, &event.DeviceID, &event.EventName, &event.WhatsAppMessageID, &event.PayloadJSON,
 		&event.Attempts, &event.LastError, &event.NextAttemptAt, &event.CreatedAt, &event.UpdatedAt)
@@ -1381,12 +1389,23 @@ func (r *SQLiteRepository) ClaimNextChatwootForwardEvent(now, leaseUntil time.Ti
 func (r *SQLiteRepository) MarkChatwootForwardEventFailed(id int64, leaseUntil time.Time, lastError string, nextAttemptAt time.Time) error {
 	return checkChatwootForwardClaim(r.db.Exec(`UPDATE chatwoot_forward_queue
 		SET attempts = attempts + 1, last_error = ?, next_attempt_at = ?, updated_at = ?, lease_until = NULL
-		WHERE id = ? AND lease_until = ?`, lastError, nextAttemptAt, time.Now(), id, leaseUntil.UTC()))
+		WHERE id = ? AND lease_until = ?`, lastError, formatMessageTime(nextAttemptAt), formatMessageTime(time.Now()), id, formatMessageTime(leaseUntil)))
 }
 
 func (r *SQLiteRepository) MarkChatwootForwardEventDone(id int64, leaseUntil time.Time) error {
-	return checkChatwootForwardClaim(r.db.Exec(`DELETE FROM chatwoot_forward_queue WHERE id = ? AND lease_until = ?`, id, leaseUntil.UTC()))
+	var payload string
+	err := r.db.QueryRow(`DELETE FROM chatwoot_forward_queue WHERE id = ? AND lease_until = ? RETURNING payload_json`, id, formatMessageTime(leaseUntil)).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errChatwootForwardClaimLost
+	}
+	if err != nil {
+		return err
+	}
+	whatsapp.RemoveRESTMirrorMedia(whatsapp.QueuedRESTMediaPaths(payload))
+	return nil
 }
+
+var errChatwootForwardClaimLost = errors.New("chatwoot forward event is no longer claimed by this worker")
 
 func checkChatwootForwardClaim(result sql.Result, err error) error {
 	if err != nil {
@@ -1394,7 +1413,7 @@ func checkChatwootForwardClaim(result sql.Result, err error) error {
 	}
 	changed, err := result.RowsAffected()
 	if err == nil && changed == 0 {
-		return errors.New("chatwoot forward event is no longer claimed by this worker")
+		return errChatwootForwardClaimLost
 	}
 	return err
 }
@@ -1707,6 +1726,35 @@ func (r *SQLiteRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFi
 	return r.getCount(query, args...)
 }
 
+// purgeChatwootQueue streams payloads under the purge transaction's write lock.
+// Only the attachment paths survive until commit, when their files can be removed.
+func purgeChatwootQueue(tx *sql.Tx, deviceID string) ([]string, error) {
+	var scope string
+	var args []any
+	if deviceID != "" {
+		scope = " WHERE device_id = ?"
+		args = append(args, deviceID)
+	}
+	rows, err := tx.Query("SELECT payload_json FROM chatwoot_forward_queue"+scope, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var paths []string
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		paths = append(paths, whatsapp.QueuedRESTMediaPaths(payload)...)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec("DELETE FROM chatwoot_forward_queue"+scope, args...)
+	return paths, err
+}
+
 // TruncateAllChats deletes all chats from the database
 // Note: Due to foreign key constraints, dependent rows are cleaned up first
 func (r *SQLiteRepository) TruncateAllChats() error {
@@ -1731,7 +1779,7 @@ func (r *SQLiteRepository) TruncateAllChats() error {
 		return fmt.Errorf("failed to delete chatwoot message links: %w", err)
 	}
 
-	_, err = tx.Exec("DELETE FROM chatwoot_forward_queue")
+	media, err := purgeChatwootQueue(tx, "")
 	if err != nil {
 		return fmt.Errorf("failed to delete chatwoot forward queue: %w", err)
 	}
@@ -1758,7 +1806,11 @@ func (r *SQLiteRepository) TruncateAllChats() error {
 		return fmt.Errorf("failed to delete chats: %w", err)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	whatsapp.RemoveRESTMirrorMedia(media)
+	return nil
 }
 
 // DeleteDeviceData deletes all chats, messages, and edit history for a specific device_id.
@@ -1785,7 +1837,8 @@ func (r *SQLiteRepository) DeleteDeviceData(deviceID string) error {
 		return fmt.Errorf("failed to delete device chatwoot message links: %w", err)
 	}
 
-	if _, err := tx.Exec(`DELETE FROM chatwoot_forward_queue WHERE device_id = ?`, deviceID); err != nil {
+	media, err := purgeChatwootQueue(tx, deviceID)
+	if err != nil {
 		return fmt.Errorf("failed to delete device chatwoot forward queue: %w", err)
 	}
 
@@ -1806,7 +1859,11 @@ func (r *SQLiteRepository) DeleteDeviceData(deviceID string) error {
 		return fmt.Errorf("failed to delete device chats: %w", err)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	whatsapp.RemoveRESTMirrorMedia(media)
+	return nil
 }
 
 func (r *SQLiteRepository) CreateScheduledSend(job *domainChatStorage.ScheduledSend) error {
@@ -3266,9 +3323,12 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 		}
 	}
 
-	if migration == updateMessageTimestamp {
+	switch migration {
+	case updateMessageTimestamp:
 		err = normalizeMessageTimestamps(tx)
-	} else {
+	case updateChatwootQueueTimes:
+		err = normalizeChatwootQueueTimes(tx)
+	default:
 		_, err = tx.Exec(migration)
 	}
 	if err != nil {
@@ -3577,5 +3637,8 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 57: One worker owns a Chatwoot delivery until it finishes or its lease expires.
 		addChatwootForwardLease,
+
+		// Migration 58: Compare queue deadlines and leases by their UTC instant.
+		updateChatwootQueueTimes,
 	}
 }

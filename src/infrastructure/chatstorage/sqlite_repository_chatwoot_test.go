@@ -457,7 +457,57 @@ func TestSQLiteRepositoryChatwootForwardQueueLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "wa-queue-3", claimed.WhatsAppMessageID)
 	active.PayloadJSON = `{"payload":{"id":"wa-queue-3","body":"replacement"}}`
-	require.Error(t, repo.EnqueueChatwootForwardEvent(active), "an active delivery cannot be replaced silently")
+	require.ErrorIs(t, repo.EnqueueChatwootForwardEvent(active), domainChatStorage.ErrChatwootForwardEventExists)
+}
+
+func TestChatwootForwardQueueKeepsRESTMirrorOnCollision(t *testing.T) {
+	const live = `{"payload":{"id":"wa-1"}}`
+	const rest = `{"rest_send_slot":"support","payload":{"id":"wa-1","document":{"path":"first.pdf"}}}`
+	const duplicate = `{"rest_send_slot":"support","payload":{"id":"wa-1","document":{"path":"second.pdf"}}}`
+	for _, tc := range []struct {
+		name         string
+		first, later string
+		leased       bool
+		reject       bool
+		wantAttempts int
+	}{
+		{"REST then companion", rest, live, false, true, 0},
+		{"duplicate REST upload", rest, duplicate, false, true, 0},
+		{"companion retry then REST", live, rest, false, false, 1},
+		{"interrupted companion then REST", live, rest, true, false, 1},
+		{"interrupted REST then companion", rest, live, true, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestSQLiteRepository(t)
+			due := time.Now().UTC().Add(-2 * time.Hour)
+			oldLease := due.Add(time.Minute)
+			initial := domainChatStorage.ChatwootForwardEvent{DeviceID: "account", EventName: "message", WhatsAppMessageID: "wa-1", PayloadJSON: tc.first, NextAttemptAt: due}
+			require.NoError(t, repo.EnqueueChatwootForwardEvent(&initial))
+			if tc.leased {
+				claimed, err := repo.ClaimNextChatwootForwardEvent(due, oldLease)
+				require.NoError(t, err)
+				require.NotNil(t, claimed)
+			}
+
+			later := initial
+			later.PayloadJSON = tc.later
+			err := repo.EnqueueChatwootForwardEvent(&later)
+			if tc.reject {
+				require.ErrorIs(t, err, domainChatStorage.ErrChatwootForwardEventExists, "the caller must release its own unused REST upload")
+			} else {
+				require.NoError(t, err)
+			}
+			now := time.Now().UTC()
+			claimed, err := repo.ClaimNextChatwootForwardEvent(now, now.Add(time.Minute))
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			require.Equal(t, rest, claimed.PayloadJSON)
+			require.Equal(t, tc.wantAttempts, claimed.Attempts)
+			if tc.leased {
+				require.Error(t, repo.MarkChatwootForwardEventDone(claimed.ID, oldLease))
+			}
+		})
+	}
 }
 
 // replyLink is a link in the synthetic reply scope: Chatwoot message 41 of

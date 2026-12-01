@@ -963,10 +963,11 @@ func (c *Client) CreateInbox(name, webhookURL string) (*Inbox, error) {
 type MessageOptions struct {
 	// ReconcileSince is the enqueue time of an outgoing REST mirror being
 	// retried. Chatwoot accepts repeated creates with the same source_id.
-	ReconcileSince    time.Time
-	SourceID          string
-	ContentAttributes map[string]any
-	Private           bool
+	ReconcileSince            time.Time
+	TextOnAttachmentRejection bool
+	SourceID                  string
+	ContentAttributes         map[string]any
+	Private                   bool
 }
 
 // MessageAttachment pairs a local file to upload with the display filename
@@ -987,7 +988,20 @@ func (c *Client) CreateMessage(conversationID int, content string, messageType s
 		}
 	}
 	if len(attachments) > 0 {
-		return c.createMessageWithAttachments(endpoint, content, messageType, attachments, opt)
+		id, err := c.createMessageWithAttachments(endpoint, content, messageType, attachments, opt)
+		var rejection *HTTPStatusError
+		if !opt.TextOnAttachmentRejection || !errors.As(err, &rejection) {
+			return id, err
+		}
+		switch rejection.StatusCode {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+			logrus.Warnf("Chatwoot: attachment rejected (HTTP %d), sending text to conversation %d", rejection.StatusCode, conversationID)
+			if content == "" {
+				content = "(attachment rejected by Chatwoot)"
+			}
+		default:
+			return id, err
+		}
 	}
 
 	payload := CreateMessageRequest{
