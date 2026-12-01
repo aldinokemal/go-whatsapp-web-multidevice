@@ -68,6 +68,30 @@ func TestVerifyOwnershipChallengeWrongCodeIncrementsAttemptsAndRefuses(t *testin
 	require.Equal(t, "+27821234567", phone)
 }
 
+// TestVerifyOwnershipChallengeSucceedsOnTheLastAllowedAttempt proves the
+// boundary the cap guard (attempts < MaxOwnershipChallengeAttempts) must get
+// right: a challenge wrongly guessed MaxOwnershipChallengeAttempts-1 times
+// still has one guess left, and the correct code on that last, 5th call
+// must succeed - distinct from both "one wrong guess doesn't burn the
+// challenge" (above) and "the cap is already spent, even the real code
+// refuses" (below).
+func TestVerifyOwnershipChallengeSucceedsOnTheLastAllowedAttempt(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+
+	id, code, err := st.CreateOwnershipChallenge(ctx, "+27821234567", 5*time.Minute)
+	require.NoError(t, err)
+
+	for i := 0; i < MaxOwnershipChallengeAttempts-1; i++ {
+		_, err := st.VerifyOwnershipChallenge(ctx, id, "000000")
+		require.ErrorIs(t, err, ErrNotFound)
+	}
+
+	phone, err := st.VerifyOwnershipChallenge(ctx, id, code)
+	require.NoError(t, err)
+	require.Equal(t, "+27821234567", phone)
+}
+
 func TestVerifyOwnershipChallengeRefusesAfterFiveWrongAttempts(t *testing.T) {
 	st := openTest(t)
 	ctx := context.Background()
