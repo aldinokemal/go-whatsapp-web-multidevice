@@ -1729,13 +1729,13 @@ func (r *SQLiteRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFi
 // purgeChatwootQueue streams payloads under the purge transaction's write lock.
 // Only the attachment paths survive until commit, when their files can be removed.
 func purgeChatwootQueue(tx *sql.Tx, deviceID string) ([]string, error) {
-	var scope string
-	var args []any
-	if deviceID != "" {
-		scope = " WHERE device_id = ?"
-		args = append(args, deviceID)
+	var rows *sql.Rows
+	var err error
+	if deviceID == "" {
+		rows, err = tx.Query("SELECT payload_json FROM chatwoot_forward_queue")
+	} else {
+		rows, err = tx.Query("SELECT payload_json FROM chatwoot_forward_queue WHERE device_id = ?", deviceID)
 	}
-	rows, err := tx.Query("SELECT payload_json FROM chatwoot_forward_queue"+scope, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1751,7 +1751,11 @@ func purgeChatwootQueue(tx *sql.Tx, deviceID string) ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	_, err = tx.Exec("DELETE FROM chatwoot_forward_queue"+scope, args...)
+	if deviceID == "" {
+		_, err = tx.Exec("DELETE FROM chatwoot_forward_queue")
+	} else {
+		_, err = tx.Exec("DELETE FROM chatwoot_forward_queue WHERE device_id = ?", deviceID)
+	}
 	return paths, err
 }
 

@@ -1,8 +1,7 @@
 package chatwoot
 
 import (
-	"fmt"
-	"io"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -21,17 +20,24 @@ func TestRESTMirrorRetryCreatesMessageWhenSourceIDIsAbsent(t *testing.T) {
 		mu.Lock()
 		attempts = append(attempts, r.Method)
 		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		var reply any
 		switch r.Method {
 		case http.MethodGet:
 			w.Header().Set("Date", serverTime.UTC().Format(http.TimeFormat))
-			if r.URL.Query().Get("before") == "" {
-				// This message was created after the job on Chatwoot's clock.
-				fmt.Fprintf(w, `{"payload":[{"id":12,"created_at":%d}]}`, serverTime.Unix())
-			} else {
-				fmt.Fprintf(w, `{"payload":[{"id":8,"created_at":%d}]}`, serverTime.Add(-time.Hour).Unix())
+			id, created := int64(12), serverTime
+			if r.URL.Query().Get("before") != "" {
+				id, created = 8, serverTime.Add(-time.Hour)
 			}
+			reply = map[string]any{"payload": []map[string]int64{{"id": id, "created_at": created.Unix()}}}
 		case http.MethodPost:
-			io.WriteString(w, `{"id":30}`)
+			reply = map[string]int{"id": 30}
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(reply); err != nil {
+			t.Errorf("write response: %v", err)
 		}
 	}))
 	defer server.Close()
