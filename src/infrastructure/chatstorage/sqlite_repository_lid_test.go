@@ -178,19 +178,17 @@ func TestReconcileLIDChatSplitHistory(t *testing.T) {
 		require.NotNil(t, link)
 		require.Equal(t, 17, link.ChatwootMessageID)
 
-		for table, originalCount := range map[string]int{
-			"messages": 2, "message_reactions": 3, "message_edits": 2,
-			"poll_definitions": 1, "chatwoot_message_links": 1,
+		for query, originalCount := range map[string]int{
+			"SELECT count(*) FROM messages WHERE device_id = ? AND chat_jid = ?":                  2,
+			"SELECT count(*) FROM message_reactions WHERE device_id = ? AND chat_jid = ?":         3,
+			"SELECT count(*) FROM message_edits WHERE device_id = ? AND chat_jid = ?":             2,
+			"SELECT count(*) FROM poll_definitions WHERE device_id = ? AND chat_jid = ?":          1,
+			"SELECT count(*) FROM chatwoot_message_links WHERE device_id = ? AND wa_chat_jid = ?": 1,
 		} {
-			column := "chat_jid"
-			if table == "chatwoot_message_links" {
-				column = "wa_chat_jid"
-			}
 			for device, want := range map[string]int{deviceA: 0, deviceB: originalCount} {
 				var count int
-				err := repo.db.QueryRow("SELECT count(*) FROM "+table+" WHERE device_id = ? AND "+column+" = ?", device, lid).Scan(&count)
-				require.NoError(t, err)
-				require.Equal(t, want, count, "%s %s", device, table)
+				require.NoError(t, repo.db.QueryRow(query, device, lid).Scan(&count))
+				require.Equal(t, want, count, "%s %s", device, query)
 			}
 		}
 		other, err := repo.GetChatByDevice(deviceB, phone)
