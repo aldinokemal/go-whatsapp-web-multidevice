@@ -155,6 +155,17 @@ var migrations = []string{
 	`ALTER TABLE users ADD COLUMN company_id TEXT NULL REFERENCES companies(id)`,
 	`ALTER TABLE users ADD COLUMN company_admin BOOLEAN NOT NULL DEFAULT 0`,
 	`CREATE INDEX users_company ON users(company_id)`,
+	// Number-ownership challenge: proving control of a phone number already
+	// linked to someone else's account, via a 6-digit WhatsApp code.
+	// Modelled on login_tokens, plus an attempt counter a 32-byte token
+	// never needed - a 6-digit code is guessable in a way that isn't.
+	`CREATE TABLE ownership_challenges (
+		id TEXT PRIMARY KEY,
+		phone TEXT NOT NULL,
+		code_hash TEXT NOT NULL,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		expires_at TIMESTAMP NOT NULL,
+		used_at TIMESTAMP NULL)`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -213,6 +213,8 @@ func TestOldNonUTCRowsAreRewrittenToUTC(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.db.Exec(`DROP TABLE companies`)
 	require.NoError(t, err)
+	_, err = st.db.Exec(`DROP TABLE ownership_challenges`)
+	require.NoError(t, err)
 	_, err = st.db.Exec(`UPDATE wtf_schema SET version = ?`, idx)
 	require.NoError(t, err)
 	require.NoError(t, st.Close())
