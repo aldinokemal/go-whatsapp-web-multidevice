@@ -421,7 +421,8 @@ func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
 		"final mode is persistent": "file:oauth.db?cache=private&mode=memory&mode=rwc",
 	}
 	if runtime.GOOS != "windows" {
-		cases["bare path with leading slashes"] = "/" + filepath.Join(t.TempDir(), "oauth.db")
+		// Join the components without cleaning away the extra leading slash.
+		cases["bare path with leading slashes"] = strings.Join([]string{"", t.TempDir(), "oauth.db"}, "/")
 	}
 	for name, uri := range cases {
 		t.Run(name, func(t *testing.T) {
