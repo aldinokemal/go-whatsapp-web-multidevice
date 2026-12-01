@@ -85,6 +85,18 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 	}
 	replyID := request.GetString("reply_message_id", "")
 
+	mediaURL, upload, cleanup, err := mediaSource(request, msgType)
+	if err != nil {
+		return mcpg.NewToolResultError(err.Error()), nil
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	var explicitMIME string
+	if upload != nil && strings.TrimSpace(request.GetString("mime_type", "")) != "" {
+		explicitMIME = upload.Header.Get("Content-Type")
+	}
+
 	var res domainSend.GenericResponse
 	switch msgType {
 	case "text":
@@ -96,15 +108,10 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			AllowReshare:   request.GetBool("allow_reshare", false),
 		})
 	case "image":
-		imageURL, upload, cleanup, mediaErr := mediaSource(request, "image_url", "image", config.WhatsappSettingMaxImageSize)
-		if mediaErr != nil {
-			return mcpg.NewToolResultError(mediaErr.Error()), nil
-		}
-		defer cleanup()
 		res, err = s.sendService.SendImage(ctx, domainSend.ImageRequest{
 			BaseRequest:    base,
 			ReplyMessageID: &replyID,
-			ImageURL:       imageURL,
+			ImageURL:       mediaURL,
 			Image:          upload,
 			Caption:        request.GetString("caption", ""),
 			Mentions:       request.GetStringSlice("mentions", nil),
@@ -114,15 +121,10 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			AllowReshare:   request.GetBool("allow_reshare", false),
 		})
 	case "video":
-		videoURL, upload, cleanup, mediaErr := mediaSource(request, "video_url", "video", config.WhatsappSettingMaxVideoSize)
-		if mediaErr != nil {
-			return mcpg.NewToolResultError(mediaErr.Error()), nil
-		}
-		defer cleanup()
 		res, err = s.sendService.SendVideo(ctx, domainSend.VideoRequest{
 			BaseRequest:    base,
 			ReplyMessageID: &replyID,
-			VideoURL:       videoURL,
+			VideoURL:       mediaURL,
 			Video:          upload,
 			Caption:        request.GetString("caption", ""),
 			Mentions:       request.GetStringSlice("mentions", nil),
@@ -133,42 +135,29 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			AllowReshare:   request.GetBool("allow_reshare", false),
 		})
 	case "audio":
-		audioURL, upload, cleanup, mediaErr := mediaSource(request, "audio_url", "audio", config.WhatsappSettingMaxFileSize)
-		if mediaErr != nil {
-			return mcpg.NewToolResultError(mediaErr.Error()), nil
-		}
-		defer cleanup()
 		res, err = s.sendService.SendAudio(ctx, domainSend.AudioRequest{
 			BaseRequest:    base,
 			ReplyMessageID: &replyID,
-			AudioURL:       audioURL,
+			AudioURL:       mediaURL,
 			Audio:          upload,
+			MIMEType:       explicitMIME,
 			PTT:            request.GetBool("ptt", false),
 		})
 	case "document":
-		fileURL, upload, cleanup, mediaErr := mediaSource(request, "file_url", "file", config.WhatsappSettingMaxFileSize)
-		if mediaErr != nil {
-			return mcpg.NewToolResultError(mediaErr.Error()), nil
-		}
-		defer cleanup()
 		res, err = s.sendService.SendFile(ctx, domainSend.FileRequest{
 			BaseRequest:    base,
 			ReplyMessageID: &replyID,
-			FileURL:        fileURL,
+			FileURL:        mediaURL,
 			File:           upload,
+			MIMEType:       explicitMIME,
 			Caption:        request.GetString("caption", ""),
 			Mentions:       request.GetStringSlice("mentions", nil),
 		})
 	case "sticker":
-		stickerURL, upload, cleanup, mediaErr := mediaSource(request, "sticker_url", "sticker", config.WhatsappSettingMaxImageSize)
-		if mediaErr != nil {
-			return mcpg.NewToolResultError(mediaErr.Error()), nil
-		}
-		defer cleanup()
 		res, err = s.sendService.SendSticker(ctx, domainSend.StickerRequest{
 			BaseRequest:    base,
 			ReplyMessageID: &replyID,
-			StickerURL:     stickerURL,
+			StickerURL:     mediaURL,
 			Sticker:        upload,
 		})
 	case "location":
@@ -242,35 +231,58 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 	return mcpg.NewToolResultText(fmt.Sprintf("%s sent successfully with ID %s", msgType, res.MessageID)), nil
 }
 
-// mediaSource returns where a media send takes its file from: the URL under
-// urlKey, or the content_base64 argument as an uploaded file, the way REST
-// takes a multipart upload. Inline content lets a client send a file the server
-// cannot fetch, such as a local or private one. Call cleanup once the send
-// returns.
-func mediaSource(request mcpg.CallToolRequest, urlKey, field string, maxSize int64) (url *string, upload *multipart.FileHeader, cleanup func(), err error) {
-	cleanup = func() {}
+// mediaSource prepares an upload or URL before dispatch. The caller owns the
+// multipart storage until the send usecase returns, including scheduled sends.
+func mediaSource(request mcpg.CallToolRequest, field string) (*string, *multipart.FileHeader, func(), error) {
+	maxSize := config.WhatsappSettingMaxFileSize
+	switch field {
+	case "document":
+		field = "file"
+	case "audio":
+		// Audio uses the document size limit.
+	case "image", "sticker":
+		maxSize = config.WhatsappSettingMaxImageSize
+	case "video":
+		maxSize = config.WhatsappSettingMaxVideoSize
+	default:
+		return nil, nil, nil, nil
+	}
+	urlKey := field + "_url"
 	content := request.GetString("content_base64", "")
 	if content == "" {
 		value := request.GetString(urlKey, "")
-		return &value, nil, cleanup, nil
+		return &value, nil, nil, nil
 	}
 	if request.GetString(urlKey, "") != "" {
-		return nil, nil, cleanup, fmt.Errorf("use either %s or content_base64, not both", urlKey)
+		return nil, nil, nil, fmt.Errorf("use either %s or content_base64, not both", urlKey)
 	}
 
 	data, err := decodeInlineContent(content, maxSize)
 	if err != nil {
-		return nil, nil, cleanup, err
+		return nil, nil, nil, err
 	}
 	// The usecase joins the name to its media folder, so keep only the base name.
-	filename := filepath.Base(strings.TrimSpace(request.GetString("filename", "")))
-	if filename == "." || filename == "/" || filename == "" {
+	filename := filepath.Base(strings.ReplaceAll(strings.TrimSpace(request.GetString("filename", "")), "\\", "/"))
+	if filename == "." || filename == ".." || filename == "/" {
 		filename = field
 	}
-	contentType := inlineContentType(request.GetString("mime_type", ""), filename, field, data)
-	upload, cleanup, err = utils.NewMultipartFile(field, filename, contentType, bytes.NewReader(data))
+	contentType, err := inlineContentType(request.GetString("mime_type", ""), filename, field, data)
 	if err != nil {
-		return nil, nil, func() {}, fmt.Errorf("failed to read content_base64: %w", err)
+		return nil, nil, nil, err
+	}
+	// SendImage uses the filename extension to encode the thumbnail and compressed image.
+	ext := strings.ToLower(filepath.Ext(filename))
+	if field == "image" && ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
+		switch contentType {
+		case "image/jpeg", "image/jpg":
+			filename += ".jpg"
+		case "image/png":
+			filename += ".png"
+		}
+	}
+	upload, cleanup, err := utils.NewMultipartFile(field, filename, contentType, bytes.NewReader(data))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to read content_base64: %w", err)
 	}
 	return nil, upload, cleanup, nil
 }
@@ -279,18 +291,21 @@ func mediaSource(request mcpg.CallToolRequest, urlKey, field string, maxSize int
 // data-URL prefix, and rejects content over maxSize bytes.
 func decodeInlineContent(content string, maxSize int64) ([]byte, error) {
 	if strings.HasPrefix(content, "data:") {
-		if comma := strings.IndexByte(content, ','); comma >= 0 {
-			content = content[comma+1:]
+		metadata, payload, ok := strings.Cut(content, ",")
+		if !ok || !strings.HasSuffix(strings.ToLower(metadata), ";base64") {
+			return nil, fmt.Errorf("content_base64 data URL must specify base64")
 		}
+		content = payload
 	}
 	content = strings.Join(strings.Fields(content), "")
 	if int64(base64.RawStdEncoding.DecodedLen(len(strings.TrimRight(content, "=")))) > maxSize {
 		return nil, fmt.Errorf("content_base64 is larger than the %d byte limit", maxSize)
 	}
-	data, err := base64.StdEncoding.DecodeString(content)
-	if err != nil {
-		data, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(content, "="))
+	encoding := base64.RawStdEncoding
+	if strings.HasSuffix(content, "=") {
+		encoding = base64.StdEncoding
 	}
+	data, err := encoding.DecodeString(content)
 	if err != nil {
 		return nil, fmt.Errorf("content_base64 is not valid base64: %w", err)
 	}
@@ -302,7 +317,7 @@ func decodeInlineContent(content string, maxSize int64) ([]byte, error) {
 
 // inlineContentType picks the MIME type send validation checks: the explicit
 // mime_type, else the filename extension, else a sniff of the content.
-func inlineContentType(explicit, filename, field string, data []byte) string {
+func inlineContentType(explicit, filename, field string, data []byte) (string, error) {
 	contentType := strings.TrimSpace(explicit)
 	if contentType == "" {
 		contentType = mime.TypeByExtension(strings.ToLower(filepath.Ext(filename)))
@@ -310,14 +325,15 @@ func inlineContentType(explicit, filename, field string, data []byte) string {
 	if contentType == "" {
 		contentType = http.DetectContentType(data)
 	}
-	if mediaType, _, err := mime.ParseMediaType(contentType); err == nil {
-		contentType = mediaType
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.Contains(mediaType, "/") || strings.Contains(mediaType, "*") {
+		return "", fmt.Errorf("mime_type must be a concrete media type such as application/pdf")
 	}
 	// Ogg audio sniffs as application/ogg, which audio validation does not list.
-	if field == "audio" && contentType == "application/ogg" {
-		contentType = "audio/ogg"
+	if field == "audio" && mediaType == "application/ogg" {
+		mediaType = "audio/ogg"
 	}
-	return contentType
+	return mediaType, nil
 }
 
 func scheduleOptions(request mcpg.CallToolRequest) domainSend.ScheduleOptions {

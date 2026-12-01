@@ -467,6 +467,36 @@ metadata. The inline limit is 5 MiB before Base64 encoding. GOWA rejects larger 
 the message reports their size. Otherwise it bounds the transfer and checks the downloaded bytes. The error gives
 the media type and size, or a lower bound when the transfer stops early.
 
+#### Uploading a private document
+
+From a connected MCP client, call `whatsapp_send` with a local file's bytes in `content_base64`.
+Use the configured Basic Auth credentials or MCP OAuth token for the connection. These example
+tool arguments send a text attachment containing `Hello!` and a newline. Replace the example
+recipient and device ID with your own.
+
+```json
+{
+  "type": "document",
+  "phone": "12025550123",
+  "device_id": "office",
+  "filename": "note.txt",
+  "mime_type": "text/plain",
+  "content_base64": "SGVsbG8hCg=="
+}
+```
+
+Encode the file on the client with standard Base64. `filename` is an optional display name.
+For a document, supply a concrete MIME type such as `application/pdf`. If omitted, GOWA
+uses the filename extension and then the bytes. Documents accept general file types. Images, video, audio, and stickers use their
+respective format checks. To send a public document by URL, pass `file_url` as the sole media
+source. The existing URL policy blocks private and loopback addresses by default.
+
+The MCP HTTP endpoint accepts up to 4 MiB (4,194,304 bytes) for the entire JSON request.
+Base64 takes four characters per three file bytes, so an inline file must be smaller than
+3 MiB, with room left for the tool arguments and JSON envelope. A reverse proxy may impose
+a smaller limit. For larger private documents, use a multipart `file` upload to
+`POST /send/file`, which accepts documents up to 50,000,000 bytes.
+
 #### Device selection
 
 For multi-device deployments, the `X-Device-Id` header on the MCP client connection selects the device used by

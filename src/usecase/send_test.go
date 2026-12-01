@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"image"
 	"image/jpeg"
@@ -58,6 +59,26 @@ func TestOpenImageForSendAppliesEXIFOrientationForHD(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, got.Bounds().Dx())
 	assert.Equal(t, 2, got.Bounds().Dy())
+}
+
+func TestImageMessageForUpload(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 180, 90))
+	var pngFile bytes.Buffer
+	require.NoError(t, png.Encode(&pngFile, src))
+
+	msg, err := imageMessageForUpload(pngFile.Bytes(), src)
+	require.NoError(t, err)
+	require.Equal(t, "image/png", msg.GetMimetype())
+	require.EqualValues(t, pngFile.Len(), msg.GetFileLength())
+	require.EqualValues(t, 180, msg.GetWidth())
+	require.EqualValues(t, 90, msg.GetHeight())
+	thumb, err := jpeg.Decode(bytes.NewReader(msg.GetJPEGThumbnail()))
+	require.NoError(t, err)
+	require.Equal(t, image.Rect(0, 0, 100, 50), thumb.Bounds())
+
+	original, err := imageMessageForUpload(pngFile.Bytes(), nil)
+	require.NoError(t, err)
+	require.Nil(t, original.GetJPEGThumbnail())
 }
 
 func TestSaveProcessedImageUsesJPEGForHDPNG(t *testing.T) {
@@ -330,6 +351,37 @@ func TestPersistSentPollDefinitionStoresReadableOptions(t *testing.T) {
 	require.Len(t, repo.definition.Options, 2)
 	assert.Equal(t, "Sushi", repo.definition.Options[1].Name)
 	assert.NotEmpty(t, repo.definition.Options[1].Hash)
+}
+
+func TestBuildDocumentMessageMIME(t *testing.T) {
+	withSendItemsDir(t)
+	pdf := pdfWithMediaBox(100, 100)
+	req := domainSend.FileRequest{MIMEType: "application/pdf", Caption: "invoice"}
+	hash := sha256.Sum256(pdf)
+	upload := whatsmeow.UploadResponse{URL: "https://example.org/fixture", DirectPath: "/fixture", FileSHA256: hash[:], FileLength: uint64(len(pdf))}
+	msg := buildDocumentMessage(req, "report.txt", pdf, upload)
+	assert.Equal(t, "application/pdf", msg.GetMimetype())
+	assert.Equal(t, "report.txt", msg.GetTitle())
+	assert.Equal(t, "report.txt", msg.GetFileName())
+	assert.Equal(t, uint64(len(pdf)), msg.GetFileLength())
+	assert.Equal(t, hash[:], msg.GetFileSHA256())
+	assert.Equal(t, upload.URL, msg.GetURL())
+	assert.Equal(t, upload.DirectPath, msg.GetDirectPath())
+	assert.Equal(t, req.Caption, msg.GetCaption())
+
+	url := "https://example.com/report.txt"
+	req.FileURL = &url
+	msg = buildDocumentMessage(req, "report.txt", pdf, whatsmeow.UploadResponse{})
+	assert.Equal(t, "text/plain; charset=utf-8", msg.GetMimetype())
+
+	msg = buildDocumentMessage(domainSend.FileRequest{}, "report", pdf, whatsmeow.UploadResponse{})
+	assert.Equal(t, "application/pdf", msg.GetMimetype())
+
+	var pngFile bytes.Buffer
+	require.NoError(t, png.Encode(&pngFile, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	msg = buildDocumentMessage(domainSend.FileRequest{MIMEType: "image/png"}, "scan.pdf", pngFile.Bytes(), whatsmeow.UploadResponse{})
+	_, err := jpeg.Decode(bytes.NewReader(msg.GetJPEGThumbnail()))
+	require.NoError(t, err)
 }
 
 func TestResolveDocumentMIME(t *testing.T) {

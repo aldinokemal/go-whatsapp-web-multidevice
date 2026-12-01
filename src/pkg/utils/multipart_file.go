@@ -42,3 +42,20 @@ func NewMultipartFile(field, filename, contentType string, src io.Reader) (heade
 	}
 	return files[0], func() { _ = form.RemoveAll() }, nil
 }
+
+// ReadMultipartFile copies the complete part while its owning request is active.
+func ReadMultipartFile(header *multipart.FileHeader) ([]byte, error) {
+	file, err := header.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, header.Size))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != header.Size {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return data, nil
+}
