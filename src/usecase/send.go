@@ -1098,7 +1098,12 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 		videoPath = transcodedVideoPath
 	}
 
-	video, err := os.ReadFile(videoPath)
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	video, err := root.ReadFile(filepath.Base(videoPath))
 	if err != nil {
 		return nil, err
 	}

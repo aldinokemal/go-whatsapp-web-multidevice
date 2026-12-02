@@ -78,14 +78,10 @@ func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
 }
 
 func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg is required to generate and prepare the video")
 	}
-	fixture := filepath.Join(t.TempDir(), "source.avi")
-	output, err := exec.Command(ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "2", "-c:v", "rawvideo", fixture).CombinedOutput()
-	require.NoError(t, err, string(output))
-	original, err := os.ReadFile(fixture)
+	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "2", "-c:v", "rawvideo", "-f", "avi", "pipe:1").Output()
 	require.NoError(t, err)
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
