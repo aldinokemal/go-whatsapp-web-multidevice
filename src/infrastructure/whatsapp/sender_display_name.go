@@ -19,12 +19,11 @@ type contactInfoGetter interface {
 // sender labels. Candidates are returned verbatim; whitespace is only treated
 // as unavailable while choosing the next candidate.
 func PreferredContactDisplayName(contact types.ContactInfo, livePushName string) string {
-	for _, candidate := range []string{
-		contact.FullName,
-		livePushName,
-		contact.PushName,
-		contact.BusinessName,
-	} {
+	return firstDisplayName(contact.FullName, livePushName, contact.PushName, contact.BusinessName)
+}
+
+func firstDisplayName(candidates ...string) string {
+	for _, candidate := range candidates {
 		if hasDisplayName(candidate) {
 			return candidate
 		}

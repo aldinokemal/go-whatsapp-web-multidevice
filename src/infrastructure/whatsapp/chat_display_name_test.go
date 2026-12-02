@@ -126,7 +126,7 @@ func TestChatDisplayNameResolverResolvesLateLIDPlaceholderThroughPNContact(t *te
 	}
 }
 
-func TestChatDisplayNameResolverPreservesMeaningfulStoredName(t *testing.T) {
+func TestChatDisplayNameResolverPrefersSavedNameOverStoredPushName(t *testing.T) {
 	ctx := context.Background()
 	jid := types.NewJID("628123456789", types.DefaultUserServer)
 	contacts := &chatDisplayNameContactStore{contacts: map[types.JID]types.ContactInfo{
@@ -134,12 +134,10 @@ func TestChatDisplayNameResolverPreservesMeaningfulStoredName(t *testing.T) {
 	}}
 	resolver := newChatDisplayNameResolver(contacts, nil)
 
-	if got := resolver.Resolve(ctx, jid.String(), "Support Queue"); got != "Support Queue" {
-		t.Fatalf("Resolve() = %q, want meaningful stored chat name", got)
+	if got := resolver.Resolve(ctx, jid.String(), "alice_wa"); got != "Saved Alice" {
+		t.Fatalf("Resolve() = %q, want saved name", got)
 	}
-	if contacts.getReads != 0 || contacts.bulkReads != 0 {
-		t.Fatalf("contact store reads = point:%d bulk:%d, want none for meaningful stored name", contacts.getReads, contacts.bulkReads)
-	}
+
 }
 
 func TestChatDisplayNameResolverUsesContactFallbackOrder(t *testing.T) {
@@ -168,6 +166,9 @@ func TestChatDisplayNameResolverUsesContactFallbackOrder(t *testing.T) {
 				t.Fatalf("Resolve() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+	if got := resolver.Resolve(ctx, businessJID.String(), "Bob WA"); got != "Bob WA" {
+		t.Fatalf("stored push name with business fallback = %q", got)
 	}
 	if contacts.getReads != 1 || contacts.bulkReads != 1 {
 		t.Fatalf("contact store reads = point:%d bulk:%d, want one point then one bulk read", contacts.getReads, contacts.bulkReads)

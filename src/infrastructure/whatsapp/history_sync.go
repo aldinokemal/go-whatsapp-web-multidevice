@@ -123,12 +123,15 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		jid = NormalizeJIDFromLID(ctx, jid, client)
 		chatJID := jid.String()
 
-		displayName := conversationChatName(ctx, chatNameResolver, chatJID, jid, conv.GetDisplayName())
+		displayName := conv.GetDisplayName()
 
 		// Get or create chat
 		// Device-scoped: another device's stored name for this chat (for
 		// example a contact name only that account saved) is not this one's.
 		chatName := chatStorageRepo.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, "", displayName)
+		if name := chatNameResolver.PrivateChatName(ctx, jid, "", ""); name != "" {
+			chatName = name
+		}
 		if jid.Server == types.GroupServer && (chatName == "Group "+jid.User || chatName == chatJID || chatName == jid.User) {
 			if candidate := strings.TrimSpace(displayName); candidate != "" && candidate != chatJID && candidate != jid.User {
 				chatName = candidate
@@ -367,6 +370,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 		deviceID = client.Store.ID.ToNonAD().String()
 	}
 
+	resolver := NewChatDisplayNameResolver(ctx, client)
 	for _, pushname := range pushnames {
 		rawJIDStr := pushname.GetID()
 		name := pushname.GetPushname()
@@ -383,6 +387,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 		}
 		jid = NormalizeJIDFromLID(ctx, jid, client)
 		jidStr := jid.String()
+		name = resolver.PrivateChatName(ctx, jid, name, name)
 
 		// Check if chat exists (device-scoped to avoid cross-device data leak)
 		existingChat, err := chatStorageRepo.GetChatByDevice(deviceID, jidStr)
@@ -419,34 +424,4 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 	}
 
 	return nil
-}
-
-// conversationChatName picks the name to store for a synced conversation.
-//
-// A conversation's own DisplayName cannot be trusted for one-to-one chats: it
-// arrives empty for many of them, and for some it carries the account owner's
-// own push name, which then gets written as the name of somebody else's chat.
-// Neither is repairable later — the read path's resolver only replaces names
-// that look like a JID or a bare number, so an owner's name sticks forever, and
-// chat search filters on the stored name in SQL before any resolver runs, which
-// makes those contacts unsearchable.
-//
-// So ask the contact store first, passing no stored name so the resolver cannot
-// short-circuit on one. When it knows nobody it answers the bare user part,
-// which is no better than what we already have, so keep DisplayName then.
-func conversationChatName(ctx context.Context, resolver *ChatDisplayNameResolver, chatJID string, jid types.JID, displayName string) string {
-	if resolver == nil {
-		return displayName
-	}
-	// Only one-to-one chats are named from the contact store. Asking the resolver with
-	// no stored name makes it answer "Group <id>" / "Newsletter <id>" for those servers,
-	// which is strictly worse than the subject the conversation already carries.
-	if jid.Server == types.GroupServer || jid.Server == types.NewsletterServer {
-		return displayName
-	}
-	resolved := resolver.Resolve(ctx, chatJID, "")
-	if resolved == "" || resolved == chatJID || resolved == jid.ToNonAD().User {
-		return displayName
-	}
-	return resolved
 }
