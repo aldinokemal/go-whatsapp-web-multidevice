@@ -132,13 +132,19 @@ func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 	if issuer.Scheme != resource.Scheme || !strings.EqualFold(issuer.Host, resource.Host) {
 		return nil, errors.New("MCP OAuth issuer and resource must use the same public origin")
 	}
-	storageURI := strings.TrimSpace(cfg.StorageURI)
-	if storageURI == "" {
-		storageURI = defaultStorageURI
-	}
-	store, err := openStore(storageURI)
+	store, err := openStore(storageURIOrDefault(cfg.StorageURI))
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Usernames != nil {
+		if err := revokeRemovedAccounts(context.Background(), store.db, cfg.Usernames); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("revoke grants for removed OAuth accounts: %w", err)
+		}
+		store.activeSubjects = make(map[string]bool, len(cfg.Usernames))
+		for _, username := range cfg.Usernames {
+			store.activeSubjects[username] = true
+		}
 	}
 	return &Server{
 		issuer:             issuer,

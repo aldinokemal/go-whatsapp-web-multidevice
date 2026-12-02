@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -135,8 +134,12 @@ func restServer(_ *cobra.Command, _ []string) {
 
 	// OAuth discovery/login/token routes and the OAuth-protected MCP route must
 	// be registered before the global Basic Auth middleware. When OAuth is off,
-	// this is a no-op and MCP is mounted in its historical location below.
-	oauthServer, mcpOAuthRegistered, err := registerMcpOAuth(app, dm)
+	// existing grants are reconciled and MCP is mounted in its historical location below.
+	accounts, err := parseBasicAuthAccounts(config.AppBasicAuthCredential)
+	if err != nil {
+		logrus.Fatal(err)
+	}
+	oauthServer, mcpOAuthRegistered, err := registerMcpOAuth(app, dm, accounts)
 	if err != nil {
 		logrus.Fatalln("Failed to initialize MCP OAuth: ", err.Error())
 	}
@@ -148,18 +151,9 @@ func restServer(_ *cobra.Command, _ []string) {
 		}()
 	}
 
-	if len(config.AppBasicAuthCredential) > 0 {
-		account := make(map[string]string)
-		for _, basicAuth := range config.AppBasicAuthCredential {
-			ba := strings.Split(basicAuth, ":")
-			if len(ba) != 2 {
-				logrus.Fatalln("Basic auth is not valid, please this following format <user>:<secret>")
-			}
-			account[ba[0]] = ba[1]
-		}
-
+	if len(accounts) > 0 {
 		app.Use(middleware.WebsocketQueryAuth())
-		app.Use(newBasicAuthMiddleware(account))
+		app.Use(newBasicAuthMiddleware(accounts))
 	}
 
 	// State-changing browser requests must come from a trusted origin. Routes
@@ -356,15 +350,10 @@ func newCORSMiddleware() fiber.Handler {
 	})
 }
 
-func newBasicAuthMiddleware(accounts map[string]string) fiber.Handler {
+func newBasicAuthMiddleware(accounts basicAuthAccounts) fiber.Handler {
 	return basicauth.New(basicauth.Config{
 		Authorizer: func(username, password string, _ fiber.Ctx) bool {
-			expectedPassword, ok := accounts[username]
-			if !ok {
-				return false
-			}
-
-			return subtle.ConstantTimeCompare([]byte(password), []byte(expectedPassword)) == 1
+			return accounts.validate(username, password)
 		},
 	})
 }

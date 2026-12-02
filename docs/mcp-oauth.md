@@ -111,6 +111,10 @@ The implementation intentionally uses opaque tokens rather than JWTs:
 - the OAuth `resource` value is bound to the canonical MCP resource at authorization and checked when access tokens are used; token requests may omit `resource`, in which case the resource bound to the code or refresh-token family is used, while a supplied value must match;
 - successful authorization responses include RFC 9207 `iss` for authorization-server mix-up protection.
 
+At REST startup, GOWA revokes stored authorization codes, access tokens, and refresh tokens for usernames absent from `APP_BASIC_AUTH`. This also applies when MCP or OAuth is disabled and the configured OAuth database already exists. An empty account list on a permitted REST-only startup revokes every account's grants. OAuth-enabled startup still requires a valid account configuration.
+
+After GOWA observes a removal, adding the username again requires fresh authorization. During rolling updates, each instance checks grant subjects against its own account list. After the last instance using the old account list stops, start GOWA with the reduced list against each persistent OAuth database before restoring the username. This revokes any grants issued during the rollout. A removal and re-addition between startups leaves GOWA with no record of the change. If the stored grants cannot be reconciled, startup fails before the server accepts requests.
+
 Expired authorization codes and tokens are removed opportunistically during OAuth writes so their rows do not accumulate indefinitely. A rotated refresh token is kept for at most one more refresh-token lifetime (30 days) after it expires, and only while its family still has a live token, so replaying it still revokes that family. SQLite can reuse the freed pages; shrinking the file itself still requires normal SQLite maintenance such as `VACUUM` while GOWA is stopped.
 
 No OAuth token is accepted as authentication for the normal REST/UI routes. OAuth only extends the MCP authentication surface.
