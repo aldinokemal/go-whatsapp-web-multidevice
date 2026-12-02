@@ -275,7 +275,7 @@ func initEnvConfig() {
 	}
 	// Outbound proxy for whatsmeow WebSocket. Standard HTTP_PROXY env does not
 	// apply to the underlying ws dialer; this binding plumbs the address into
-	// (*whatsmeow.Client).SetProxyAddress before Connect. See issue #581.
+	// the route of each client before Connect. See issue #581.
 	if envProxy := viper.GetString("whatsapp_proxy"); envProxy != "" {
 		config.WhatsappProxy = envProxy
 	}

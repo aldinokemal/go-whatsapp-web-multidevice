@@ -187,6 +187,10 @@ type IChatStorageRepository interface {
 	SetDeviceWebhookConfig(deviceID string, config *DeviceWebhookConfig) error
 	// GetDeviceWebhookConfig retrieves the full webhook configuration for a device.
 	GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*DeviceWebhookConfig, error)
+	// SetDeviceProxyURL sets the outbound proxy of a device; nil clears it.
+	SetDeviceProxyURL(deviceID string, proxyURL *string) error
+	// GetDeviceProxyURL retrieves the outbound proxy of a device; nil when it has none.
+	GetDeviceProxyURL(deviceID string) (*string, error)
 
 	// Schema operations
 	InitializeSchema() error

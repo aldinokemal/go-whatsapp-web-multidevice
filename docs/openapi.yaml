@@ -957,6 +957,159 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /devices/{device_id}/proxy:
+    get:
+      operationId: getDeviceProxy
+      tags:
+        - device
+      summary: Get device proxy
+      description: Get the outbound proxy of a specific device, with its credentials masked. Returns an empty value when the device uses WHATSAPP_PROXY.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: integer
+                    example: 200
+                  code:
+                    type: string
+                    example: SUCCESS
+                  message:
+                    type: string
+                    example: Device proxy retrieved
+                  results:
+                    type: object
+                    properties:
+                      device_id:
+                        type: string
+                        description: The device ID
+                        example: 'my-device'
+                      proxy_url:
+                        type: string
+                        description: The device's own proxy as scheme, host and port, with its credentials masked. Empty when the device uses WHATSAPP_PROXY.
+                        example: 'socks5://***@relay.example.com:1080'
+        '404':
+          description: Device not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    patch:
+      operationId: updateDeviceProxy
+      tags:
+        - device
+      summary: Set device proxy
+      description: |
+        Route a specific device through its own outbound proxy instead of WHATSAPP_PROXY. The proxy carries
+        the device's websocket and its media uploads and downloads. A logged-in device reconnects at once
+        through the new proxy. If a stored proxy cannot be applied, the device's connections fail rather than
+        falling back to WHATSAPP_PROXY or a direct connection; sending the same proxy again retries it. While
+        the device is pairing (QR or phone code), a change is refused with 409.
+
+        Set to empty string to clear and use WHATSAPP_PROXY.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                proxy_url:
+                  type: string
+                  description: http, https or socks5 proxy URL for this device, with optional credentials, a host and a port; a path, query or fragment is rejected. Set to empty string to clear.
+                  example: 'socks5://user:pass@relay.example.com:1080'
+              required:
+                - proxy_url
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: integer
+                    example: 200
+                  code:
+                    type: string
+                    example: SUCCESS
+                  message:
+                    type: string
+                    example: Device proxy updated
+                  results:
+                    type: object
+                    properties:
+                      device_id:
+                        type: string
+                        description: The device ID
+                        example: 'my-device'
+                      proxy_url:
+                        type: string
+                        description: The device's own proxy as scheme, host and port, with its credentials masked. Empty when the device uses WHATSAPP_PROXY.
+                        example: 'socks5://***@relay.example.com:1080'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Device not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: The device is pairing; change its proxy once pairing has finished or timed out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: integer
+                    example: 409
+                  code:
+                    type: string
+                    example: CONFLICT
+                  message:
+                    type: string
+                    example: device is pairing; change its proxy once pairing has finished or timed out
+                  results:
+                    type: object
+                    example: null
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
   /user/presence/subscribe:
     post:
       operationId: userSubscribePresence

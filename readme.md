@@ -151,6 +151,15 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
   - `--webhook="http://yourwebhook.site/handler"`
   - Short form: `-w="http://yourwebhook.site/handler"`
   - See [Webhook Payload Documentation](./docs/webhook-payload.md) for details.
+- **Per-device proxies** — Each device can use its own outbound proxy instead of `WHATSAPP_PROXY`.
+  - Set via API: `PATCH /devices/:device_id/proxy` with `{"proxy_url": "socks5://user:pass@host:1080"}`.
+  - Get via API: `GET /devices/:device_id/proxy` (credentials are masked; only the scheme, host and port are shown).
+  - The URL takes a scheme (`http`, `https` or `socks5`), optional credentials, a host and a port. A path, query or fragment is rejected.
+  - The proxy carries the device's WebSocket and its media uploads and downloads. A logged-in device reconnects through it at once.
+  - If a device's proxy cannot be applied, that device's connections fail instead of falling back to `WHATSAPP_PROXY` or a direct connection. Sending the same proxy again retries it.
+  - While a device is pairing (QR or phone code), its proxy cannot be changed; `PATCH` returns 409.
+  - If the device registry cannot be read at startup, restored sessions do not connect and proxies cannot be changed until it can be read. It is read again every 30 seconds; then each session connects through its own proxy.
+  - Set `proxy_url` to an empty string with `PATCH` to clear it and use `WHATSAPP_PROXY`.
 - **Per-device webhooks** — Each device can have its own webhook URL and event filters.
   - Set via API: `PATCH /devices/:device_id/webhook` with `{"webhook_url": "https://device-webhook.site/handler"}`.
   - Get via API: `GET /devices/:device_id/webhook`.
@@ -727,6 +736,8 @@ You may also fork or modify the source code.
 | ✅       | Get Device Status                      | GET    | /devices/:device_id/status          |
 | ✅       | Get Device Webhook                     | GET    | /devices/:device_id/webhook         |
 | ✅       | Set Device Webhook                     | PATCH  | /devices/:device_id/webhook         |
+| ✅       | Get Device Proxy                       | GET    | /devices/:device_id/proxy           |
+| ✅       | Set Device Proxy                       | PATCH  | /devices/:device_id/proxy           |
 | ✅       | Log In with QR Code                    | GET    | /app/login                          |
 | ✅       | Log In with Pairing Code               | GET    | /app/login-with-code                |
 | ✅       | Passkey Pairing Status                 | GET    | /app/passkey                        |
