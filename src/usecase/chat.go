@@ -39,7 +39,8 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		return response, fmt.Errorf("device identification required")
 	}
 
-	chatDisplayNameResolver := whatsapp.NewChatDisplayNameResolver(ctx, whatsapp.ClientFromContext(ctx))
+	client := whatsapp.ClientFromContext(ctx)
+	chatDisplayNameResolver := whatsapp.NewChatDisplayNameResolver(ctx, client)
 
 	// Create filter from request
 	filter := &domainChatStorage.ChatFilter{
@@ -49,6 +50,14 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		SearchName: request.Search,
 		HasMedia:   request.HasMedia,
 		IsArchived: request.Archived,
+	}
+
+	if request.Search != "" && client != nil && client.Store != nil && client.Store.Contacts != nil {
+		names, err := service.chatStorageRepo.GetPrivateChatNames(deviceID)
+		if err != nil {
+			return response, err
+		}
+		filter.ContactNames = chatDisplayNameResolver.SearchNames(ctx, names)
 	}
 
 	// Get chats from storage

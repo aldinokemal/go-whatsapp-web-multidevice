@@ -79,6 +79,13 @@ func (r *deviceChatStorage) GetChatByDevice(deviceID, jid string) (*domainChatSt
 	return r.base.GetChatByDevice(deviceID, jid)
 }
 
+func (r *deviceChatStorage) GetPrivateChatNames(deviceID string) (map[string]string, error) {
+	if deviceID == "" {
+		deviceID = r.deviceID
+	}
+	return r.base.GetPrivateChatNames(deviceID)
+}
+
 func (r *deviceChatStorage) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
 	if filter != nil && filter.DeviceID == "" {
 		filter.DeviceID = r.deviceID

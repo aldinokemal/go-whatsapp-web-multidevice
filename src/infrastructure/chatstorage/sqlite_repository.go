@@ -13,6 +13,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -207,11 +208,40 @@ func (r *SQLiteRepository) GetMessageEdits(originalMessageID, deviceID string) (
 	return edits, rows.Err()
 }
 
-// buildChatFilterQuery constructs the shared WHERE clause and JOIN for chat filter queries.
-// Returns the query fragment (starting from JOIN/WHERE), conditions, and args.
-func (r *SQLiteRepository) buildChatFilterQuery(filter *domainChatStorage.ChatFilter) (joinClause string, conditions []string, args []any) {
+// GetPrivateChatNames returns just the labels a device's contact store can override.
+func (r *SQLiteRepository) GetPrivateChatNames(deviceID string) (map[string]string, error) {
+	rows, err := r.db.Query(`SELECT jid,name FROM chats WHERE device_id = ? AND (jid GLOB '*@s.whatsapp.net' OR jid GLOB '*@lid')`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := make(map[string]string)
+	for rows.Next() {
+		var jid, name string
+		if err := rows.Scan(&jid, &name); err != nil {
+			return nil, err
+		}
+		names[jid] = name
+	}
+	return names, rows.Err()
+}
+
+// filteredChatsQuery keeps the page and its total on the same name and device filters.
+func filteredChatsQuery(columns string, filter *domainChatStorage.ChatFilter) (string, []any) {
+	var prefix, join string
+	var conditions []string
+	var args []any
 	if filter.SearchName != "" {
-		conditions = append(conditions, "c.name LIKE ?")
+		name := "c.name"
+		if len(filter.ContactNames) > 0 && filter.DeviceID != "" {
+			// Materialize once so SQLite can index the address book by JID for the join.
+			names, _ := json.Marshal(filter.ContactNames) // map[string]string always encodes
+			prefix = `WITH contacts(jid,name) AS MATERIALIZED (SELECT key, value FROM json_each(?)) `
+			join = " LEFT JOIN contacts ON contacts.jid = c.jid"
+			name = "COALESCE(contacts.name, c.name)"
+			args = append(args, string(names))
+		}
+		conditions = append(conditions, name+" LIKE ?")
 		args = append(args, "%"+filter.SearchName+"%")
 	}
 
@@ -234,22 +264,16 @@ func (r *SQLiteRepository) buildChatFilterQuery(filter *domainChatStorage.ChatFi
 		}
 	}
 
-	return joinClause, conditions, args
+	query := prefix + "SELECT " + columns + " FROM chats c" + join
+	if len(conditions) > 0 {
+		query += " WHERE " + strings.Join(conditions, " AND ")
+	}
+	return query, args
 }
 
 // GetChats retrieves chats with filtering
 func (r *SQLiteRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
-	query := `
-		SELECT c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived
-		FROM chats c
-	`
-
-	joinClause, conditions, args := r.buildChatFilterQuery(filter)
-	query += joinClause
-
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
+	query, args := filteredChatsQuery("c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived", filter)
 
 	query += " ORDER BY c.last_message_time DESC"
 
@@ -1699,15 +1723,7 @@ func (r *SQLiteRepository) GetTotalChatCount() (int64, error) {
 
 // GetFilteredChatCount returns the count of chats matching the given filter
 func (r *SQLiteRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFilter) (int64, error) {
-	query := `SELECT COUNT(*) FROM chats c`
-
-	joinClause, conditions, args := r.buildChatFilterQuery(filter)
-	query += joinClause
-
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
-
+	query, args := filteredChatsQuery("COUNT(*)", filter)
 	return r.getCount(query, args...)
 }
 
@@ -2371,6 +2387,11 @@ func (r *SQLiteRepository) GetChatNameWithPushNameByDevice(deviceID string, jid 
 	return name
 }
 
+func (r *SQLiteRepository) eventChatName(ctx context.Context, client *whatsmeow.Client, deviceID string, jid types.JID, senderUser, pushName string) string {
+	fallback := r.GetChatNameWithPushNameByDevice(deviceID, jid, jid.String(), senderUser, pushName)
+	return whatsapp.NewChatDisplayNameResolver(ctx, client).PrivateChatName(ctx, jid, pushName, fallback)
+}
+
 func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Message) error {
 	if evt == nil || evt.Message == nil {
 		return nil
@@ -2411,7 +2432,7 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	}
 
 	// Get appropriate chat name using pushname if available (device-scoped)
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChatJID, chatJID, chatNameSenderUser, chatNamePushName)
+	chatName := r.eventChatName(ctx, client, deviceID, normalizedChatJID, chatNameSenderUser, chatNamePushName)
 
 	// Get existing chat to preserve ephemeral_expiration and archived status if needed (device-scoped)
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
@@ -2907,7 +2928,7 @@ func (r *SQLiteRepository) CreateIncomingCallRecord(ctx context.Context, evt *ev
 		sender = evt.CallCreator.ToNonAD().String()
 	}
 
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChat, chatJID, normalizedCreator.User, "")
+	chatName := r.eventChatName(ctx, client, deviceID, normalizedChat, normalizedCreator.User, "")
 
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
 	if err != nil {
@@ -3157,7 +3178,7 @@ func (r *SQLiteRepository) StoreSentMessageWithContext(ctx context.Context, mess
 	}
 
 	// Get chat name (no pushname available for sent messages) - device scoped
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedJID, chatJID, normalizedJID.User, "")
+	chatName := r.eventChatName(ctx, client, deviceID, normalizedJID, normalizedJID.User, "")
 
 	// Get existing chat to preserve ephemeral_expiration and archived status (device-scoped)
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
