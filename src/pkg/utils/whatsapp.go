@@ -1100,20 +1100,6 @@ type mediaFileDownloader interface {
 	DownloadMediaWithPathToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, mediaType whatsmeow.MediaType, mmsType string, allowNoHash bool, file whatsmeow.File) error
 }
 
-// alternateMediaKeyTypes lists the other file types, with images first.
-func alternateMediaKeyTypes(own whatsmeow.MediaType) []whatsmeow.MediaType {
-	if _, known := reuploadedMediaMMSType[own]; !known {
-		return nil
-	}
-	var out []whatsmeow.MediaType
-	for _, t := range []whatsmeow.MediaType{whatsmeow.MediaImage, whatsmeow.MediaVideo, whatsmeow.MediaAudio, whatsmeow.MediaDocument} {
-		if t != own {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
 // documentKeyTypes uses the MIME family when known. Otherwise try all three
 // alternate labels, image first, subject to the shared wire budget.
 func documentKeyTypes(msg *waE2E.DocumentMessage) []whatsmeow.MediaType {
@@ -1126,7 +1112,7 @@ func documentKeyTypes(msg *waE2E.DocumentMessage) []whatsmeow.MediaType {
 	case "audio":
 		return []whatsmeow.MediaType{whatsmeow.MediaAudio}
 	default:
-		return alternateMediaKeyTypes(whatsmeow.MediaDocument)
+		return []whatsmeow.MediaType{whatsmeow.MediaImage, whatsmeow.MediaVideo, whatsmeow.MediaAudio}
 	}
 }
 
@@ -1166,11 +1152,11 @@ func retryDownloadWithAlternateMediaKeys(ctx context.Context, client mediaFileDo
 			return err
 		}
 		altErr := downloadWithMediaKeyType(ctx, client, msg, keyType, file)
-		if errors.Is(altErr, errFileTooLarge) || errors.Is(altErr, errMediaDownloadBudget) {
-			return altErr
-		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if errors.Is(altErr, errFileTooLarge) || errors.Is(altErr, errMediaDownloadBudget) {
+			return altErr
 		}
 		if errors.Is(altErr, context.Canceled) || errors.Is(altErr, context.DeadlineExceeded) {
 			return altErr
@@ -1280,13 +1266,13 @@ func extractMedia(ctx context.Context, client mediaFileDownloader, storageLocati
 // sniffing: the longest ADTS or MP3 frame plus the header of the next one.
 const mediaSniffLength = 16 << 10
 
+var errMediaDownloadBudget = errors.New("media download exhausted its total transfer budget")
+
 // downloadFile is the file ExtractMedia hands to DownloadToFile. Not being an
 // *os.File, it skips whatsmeow's fallocate, which fails on filesystems that do
 // not support it. whatsmeow copies each download attempt into the file with
 // one io.Copy, which calls ReadFrom, but does not rewind the file when it falls
 // back to the next host; ReadFrom starts every attempt on an empty file.
-var errMediaDownloadBudget = errors.New("media download exhausted its total transfer budget")
-
 type downloadFile struct {
 	*os.File
 	maxWireBytes       int64

@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
-	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/util/cbcutil"
 	"go.mau.fi/whatsmeow/util/hkdfutil"
@@ -82,24 +81,6 @@ func downloadReuploadedMedia(ctx context.Context, downloader mediaDownloader, di
 	fileEncSHA256 := sha256.Sum256(encrypted)
 
 	data, err := decryptAuthenticatedMedia(encrypted, mediaFile.GetMediaKey(), mediaType)
-	if errors.Is(err, ErrInvalidReuploadedMediaHMAC) {
-		// A failed HMAC leaves the buffer untouched, so other media key types
-		// can be tried without fetching the file again.
-		for _, keyType := range alternateMediaKeyTypes(mediaType) {
-			altData, altErr := decryptAuthenticatedMedia(encrypted, mediaFile.GetMediaKey(), keyType)
-			if altErr == nil {
-				logrus.Debugf("Decrypted %s media using %s key type", reuploadedMediaMMSType[mediaType], reuploadedMediaMMSType[keyType])
-				data, err = altData, nil
-				break
-			}
-			if !errors.Is(altErr, ErrInvalidReuploadedMediaHMAC) {
-				// The HMAC matched, so report the actual decrypt error. Do not
-				// try another key on a buffer the decrypt may have modified.
-				err = altErr
-				break
-			}
-		}
-	}
 	if err != nil {
 		return ReuploadedMedia{}, err
 	}
