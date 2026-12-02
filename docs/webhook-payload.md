@@ -787,6 +787,10 @@ Archiving through GOWA's own `POST /chat/{chat_jid}/archive` also produces a `ch
 change, WhatsApp returns it in the next app-state fetch, which is dispatched like a change from any other device.
 Consumers that archive through the API receive their own change back.
 
+`chat.archive` deliveries of one device are sent one at a time, in the order the changes arrive from WhatsApp, so a
+later unarchive is never delivered before an earlier archive of the same device that is still retrying. Deliveries of
+different devices are independent.
+
 ## Group Events
 
 Group events are triggered when group metadata changes. Member join/leave events and admin promotions/demotions use the

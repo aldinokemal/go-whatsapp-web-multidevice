@@ -18,14 +18,22 @@ const eventTypeChatArchive = "chat.archive"
 func handleArchiveEvent(ctx context.Context, evt *events.Archive, deviceID string, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
 	handleArchive(ctx, evt, chatStorageRepo, client)
 
-	go func(e *events.Archive, c *whatsmeow.Client) {
+	// Deliveries of one device go out in event order, so an unarchive cannot
+	// overtake the archive before it. The timeout starts once it is this
+	// delivery's turn.
+	chatArchiveWebhookQueue.Go(deviceID, func() {
 		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if err := forwardChatArchiveToWebhook(webhookCtx, e, deviceID, c); err != nil {
+		if err := forwardChatArchiveToWebhook(webhookCtx, evt, deviceID, client); err != nil {
 			logrus.Errorf("Failed to forward chat archive event to webhook: %v", err)
 		}
-	}(evt, client)
+	})
 }
+
+// chatArchiveWebhookQueue orders chat.archive deliveries per device. The key is
+// the device rather than the chat, because the same chat can arrive as a phone
+// number JID in one event and as a LID in another.
+var chatArchiveWebhookQueue = newOrderedWebhookQueue()
 
 func forwardChatArchiveToWebhook(ctx context.Context, evt *events.Archive, deviceID string, client *whatsmeow.Client) error {
 	payload := buildChatArchivePayload(ctx, evt, client)
