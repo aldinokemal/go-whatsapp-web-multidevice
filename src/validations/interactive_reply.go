@@ -12,8 +12,25 @@ import (
 
 var interactiveReplyKinds = []interface{}{"list", "buttons", "template", "native_flow"}
 
+// interactiveReplyKindAliases maps the kinds the webhook reports in `interactive_reply.kind`
+// (button, template_button) to the kinds this endpoint takes, so a consumer can forward it.
+var interactiveReplyKindAliases = map[string]string{"button": "buttons", "template_button": "template"}
+
+// NormalizeInteractiveReplyKind returns the endpoint kind for a webhook kind (or the kind itself).
+func NormalizeInteractiveReplyKind(kind string) string {
+	if alias, ok := interactiveReplyKindAliases[kind]; ok {
+		return alias
+	}
+	return kind
+}
+
+// MaxInteractiveReplyParams matches the cap on native-flow params forwarded in webhooks, so any
+// params an integration receives can be sent back.
+const MaxInteractiveReplyParams = 8192
+
 // ValidateInteractiveReply checks a list/button/template/native-flow reply before sending.
 func ValidateInteractiveReply(ctx context.Context, req domainSend.InteractiveReplyRequest) error {
+	req.Kind = NormalizeInteractiveReplyKind(req.Kind)
 	if err := validation.ValidateStructWithContext(ctx, &req,
 		validation.Field(&req.Phone, validation.Required),
 		validation.Field(&req.ReplyMessageID, validation.Required, validation.Length(1, 128)),
@@ -22,7 +39,7 @@ func ValidateInteractiveReply(ctx context.Context, req domainSend.InteractiveRep
 		validation.Field(&req.Description, validation.Length(0, 1024)),
 		validation.Field(&req.SelectedID, validation.Length(0, 512)),
 		validation.Field(&req.Name, validation.Length(0, 128)),
-		validation.Field(&req.ParamsJSON, validation.Length(0, 4096)),
+		validation.Field(&req.ParamsJSON, validation.Length(0, MaxInteractiveReplyParams)),
 	); err != nil {
 		return pkgError.ValidationError(err.Error())
 	}
@@ -43,6 +60,9 @@ func ValidateInteractiveReply(ctx context.Context, req domainSend.InteractiveRep
 		}
 		if req.ParamsJSON != "" && !json.Valid([]byte(req.ParamsJSON)) {
 			return pkgError.ValidationError("params_json must be valid JSON")
+		}
+		if (req.Name == "quick_reply" || req.Name == "single_select") && req.ParamsJSON == "" && strings.TrimSpace(req.SelectedID) == "" {
+			return pkgError.ValidationError("quick_reply and single_select replies need selected_id or params_json with the option id")
 		}
 	}
 	if req.Index != nil && req.Kind != "template" {

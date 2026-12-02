@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
@@ -49,10 +50,7 @@ func buildInteractiveReply(req domainSend.InteractiveReplyRequest, contextInfo *
 		}
 		return &waE2E.Message{TemplateButtonReplyMessage: reply}
 	default: // native_flow
-		params := req.ParamsJSON
-		if params == "" {
-			params = "{}"
-		}
+		params := nativeFlowReplyParams(req)
 		return &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
 			Body: &waE2E.InteractiveResponseMessage_Body{
 				Text:   proto.String(req.Title),
@@ -74,6 +72,7 @@ func buildInteractiveReply(req domainSend.InteractiveReplyRequest, contextInfo *
 // the option had been tapped on the phone. The answered message must be in this device's chat
 // storage (it is quoted, like any reply).
 func (service serviceSend) SendInteractiveReply(ctx context.Context, req domainSend.InteractiveReplyRequest) (response domainSend.GenericResponse, err error) {
+	req.Kind = validations.NormalizeInteractiveReplyKind(req.Kind)
 	if err = validations.ValidateInteractiveReply(ctx, req); err != nil {
 		return response, err
 	}
@@ -88,10 +87,9 @@ func (service serviceSend) SendInteractiveReply(ctx context.Context, req domainS
 	if to.Server != types.DefaultUserServer && to.Server != types.HiddenUserServer && to.Server != types.GroupServer {
 		return response, pkgError.ValidationError("interactive replies require a user or group recipient")
 	}
-	replyID := req.ReplyMessageID
-	contextInfo := service.mergeReplyContext(ctx, nil, &replyID, to)
-	if contextInfo == nil || contextInfo.GetStanzaID() == "" {
-		return response, pkgError.ValidationError("reply_message_id not found for this device")
+	contextInfo, err := service.interactiveReplyContext(ctx, req.ReplyMessageID, to)
+	if err != nil {
+		return response, err
 	}
 	ts, err := service.wrapSendMessage(ctx, client, to, buildInteractiveReply(req, contextInfo), req.Title)
 	if err != nil {
@@ -100,4 +98,43 @@ func (service serviceSend) SendInteractiveReply(ctx context.Context, req domainS
 	response.MessageID = ts.ID
 	response.Status = fmt.Sprintf("Interactive %s reply sent to %s (server timestamp: %s)", req.Kind, req.Phone, ts.Timestamp.String())
 	return response, nil
+}
+
+// interactiveReplyContext quotes the answered message. Unlike mergeReplyContext (which drops
+// the quote on any problem), a reply to a menu is meaningless without it, so every problem is
+// an error: a storage failure stays a server error, an unknown ID (or one stored for another
+// device) is a validation error, and a message from another chat is refused so its content is
+// never quoted to a different recipient.
+func (service serviceSend) interactiveReplyContext(ctx context.Context, replyID string, to types.JID) (*waE2E.ContextInfo, error) {
+	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(deviceIDFromContext(ctx), replyID)
+	if err != nil {
+		return nil, fmt.Errorf("looking up reply_message_id %s: %w", replyID, err)
+	}
+	if message == nil {
+		return nil, pkgError.ValidationError("reply_message_id not found for this device")
+	}
+	// WithChatwootQuote(ctx, "") makes ReplyChatAllowed require the same chat (an @lid side is
+	// resolved to its phone JID), which is exactly the rule here.
+	if !whatsapp.ReplyChatAllowed(whatsapp.WithChatwootQuote(ctx, ""), to.String(), message.ChatJID) {
+		return nil, pkgError.ValidationError("reply_message_id belongs to another chat")
+	}
+	return &waE2E.ContextInfo{
+		StanzaID:      proto.String(replyID),
+		Participant:   proto.String(normalizeStoredSender(ctx, message.Sender)),
+		QuotedMessage: &waE2E.Message{Conversation: proto.String(message.Content)},
+	}, nil
+}
+
+// nativeFlowReplyParams is the response's paramsJSON. A quick_reply or single_select response
+// carries the chosen option as {"id": ...}; when the caller only sent selected_id, it is built
+// from it so the bot still gets the option it reads.
+func nativeFlowReplyParams(req domainSend.InteractiveReplyRequest) string {
+	if req.ParamsJSON != "" {
+		return req.ParamsJSON
+	}
+	if req.SelectedID != "" {
+		encoded, _ := json.Marshal(map[string]string{"id": req.SelectedID})
+		return string(encoded)
+	}
+	return "{}"
 }

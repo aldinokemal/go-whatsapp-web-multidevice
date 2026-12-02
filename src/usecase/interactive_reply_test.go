@@ -1,11 +1,17 @@
 package usecase
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -57,4 +63,57 @@ func TestBuildInteractiveReplyNativeFlow(t *testing.T) {
 	require.Equal(t, "{}", reply.GetNativeFlowResponseMessage().GetParamsJSON())
 	require.Equal(t, int32(3), reply.GetNativeFlowResponseMessage().GetVersion())
 	require.Equal(t, "3EB0ABC", reply.GetContextInfo().GetStanzaID())
+}
+
+func TestNativeFlowQuickReplyParamsComeFromSelectedID(t *testing.T) {
+	msg := buildInteractiveReply(domainSend.InteractiveReplyRequest{Kind: "native_flow", Name: "quick_reply", Title: "Sim", SelectedID: "yes"}, quoting())
+
+	require.JSONEq(t, `{"id":"yes"}`, msg.GetInteractiveResponseMessage().GetNativeFlowResponseMessage().GetParamsJSON())
+}
+
+func TestInteractiveReplyContextQuotesAMessageOfTheSameChat(t *testing.T) {
+	chat := types.NewJID("5531932902300", types.DefaultUserServer)
+	repo := &replyMessageRepo{message: &domainChatStorage.Message{ChatJID: chat.String(), Sender: chat.String(), Content: "Escolha o setor"}}
+	service := serviceSend{chatStorageRepo: repo}
+	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("5531953492354@s.whatsapp.net", nil, nil))
+
+	got, err := service.interactiveReplyContext(ctx, "LIST1", chat)
+
+	require.NoError(t, err)
+	require.Equal(t, "LIST1", got.GetStanzaID())
+	require.Equal(t, "Escolha o setor", got.GetQuotedMessage().GetConversation())
+	require.Equal(t, "5531953492354@s.whatsapp.net", repo.gotDeviceID)
+}
+
+func TestInteractiveReplyContextRefusesAMessageOfAnotherChat(t *testing.T) {
+	other := types.NewJID("5531900000000", types.DefaultUserServer)
+	to := types.NewJID("5531932902300", types.DefaultUserServer)
+	service := serviceSend{chatStorageRepo: &replyMessageRepo{message: &domainChatStorage.Message{ChatJID: other.String(), Content: "private"}}}
+
+	got, err := service.interactiveReplyContext(context.Background(), "LIST1", to)
+
+	require.Nil(t, got)
+	require.ErrorContains(t, err, "another chat")
+}
+
+func TestInteractiveReplyContextUnknownOrOtherDeviceIDIsAValidationError(t *testing.T) {
+	// The lookup is device-scoped: an ID stored only for another device comes back as nil.
+	service := serviceSend{chatStorageRepo: &replyMessageRepo{message: nil}}
+
+	_, err := service.interactiveReplyContext(context.Background(), "LIST1", types.NewJID("5531932902300", types.DefaultUserServer))
+
+	var validation pkgError.ValidationError
+	require.ErrorAs(t, err, &validation)
+	require.ErrorContains(t, err, "not found")
+}
+
+func TestInteractiveReplyContextStorageFailureIsNotAValidationError(t *testing.T) {
+	service := serviceSend{chatStorageRepo: &replyMessageRepo{err: errors.New("database is locked")}}
+
+	_, err := service.interactiveReplyContext(context.Background(), "LIST1", types.NewJID("5531932902300", types.DefaultUserServer))
+
+	var validation pkgError.ValidationError
+	require.Error(t, err)
+	require.False(t, errors.As(err, &validation))
+	require.ErrorContains(t, err, "database is locked")
 }
