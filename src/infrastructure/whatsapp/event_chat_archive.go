@@ -94,11 +94,16 @@ func buildChatArchivePayload(ctx context.Context, evt *events.Archive, client *w
 	return payload
 }
 
+// chatArchiveTimeLayout is RFC3339 with milliseconds, the precision WhatsApp
+// gives app state changes, so two changes of a chat in the same second still
+// compare in order.
+const chatArchiveTimeLayout = "2006-01-02T15:04:05.000Z07:00"
+
 // chatArchiveTimestamp is when the change was made on the device, in UTC.
 func chatArchiveTimestamp(evt *events.Archive) string {
 	if evt != nil && !evt.Timestamp.IsZero() {
-		return evt.Timestamp.UTC().Format(time.RFC3339)
+		return evt.Timestamp.UTC().Format(chatArchiveTimeLayout)
 	}
 
-	return time.Now().UTC().Format(time.RFC3339)
+	return time.Now().UTC().Format(chatArchiveTimeLayout)
 }
