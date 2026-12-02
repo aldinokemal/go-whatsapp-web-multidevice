@@ -416,9 +416,10 @@ func mustPostgresConfig(t *testing.T, dsn string) pq.Config {
 
 func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
 	cases := map[string]string{
-		"escaped path and options": "file:oauth%20%23%25.db?cache=private&mode=rwc#old-backup",
-		"bare filename":            "oauth fixture.db",
-		"final mode is persistent": "file:oauth.db?cache=private&mode=memory&mode=rwc",
+		"escaped path and options":  "file:oauth%20%23%25.db?cache=private&mode=rwc#old-backup",
+		"bare filename":             "oauth fixture.db",
+		"legacy bare memory option": "oauth.db?mode=memory",
+		"final mode is persistent":  "file:oauth.db?cache=private&mode=memory&mode=rwc",
 	}
 	if runtime.GOOS != "windows" {
 		// Join the components without cleaning away the extra leading slash.
@@ -472,7 +473,7 @@ func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
 func TestExistingSQLiteFileURISkipsMemory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile("fixture.db", nil, 0o600))
-	for _, uri := range []string{":memory:", "file::memory:", "fixture.db?mode=memory", "file:fixture.db?mode=memory&cache=shared", "file:fixture.db?mode=rwc&mode=memory"} {
+	for _, uri := range []string{":memory:", "file::memory:", "file:fixture.db?mode=memory&cache=shared", "file:fixture.db?mode=rwc&mode=memory"} {
 		existing, err := ExistingSQLiteFileURI(uri)
 		require.NoError(t, err)
 		require.Empty(t, existing, "memory DSN %s", uri)
