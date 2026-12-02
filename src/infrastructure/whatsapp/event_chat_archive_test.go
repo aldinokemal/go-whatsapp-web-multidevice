@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,6 +178,112 @@ func TestHandleArchiveEvent_ForwardsWhenChatNotStored(t *testing.T) {
 		t.Logf("chat.archive webhook body:\n%s", example)
 	case <-time.After(2 * time.Second):
 		t.Fatal("chat.archive was not forwarded for a chat missing from chat storage")
+	}
+}
+
+// An unarchive must not overtake an archive whose delivery is slow, or the
+// receiver ends up with the chat archived.
+func TestHandleArchiveEvent_DeliversInOrderWhenFirstIsDelayed(t *testing.T) {
+	if log == nil {
+		log = waLog.Noop
+	}
+
+	originalWebhooks := config.WhatsappWebhook
+	originalEvents := config.WhatsappWebhookEvents
+	config.WhatsappWebhook = []string{"https://archive-webhook.example.com"}
+	config.WhatsappWebhookEvents = []string{"chat.archive"}
+	defer func() {
+		config.WhatsappWebhook = originalWebhooks
+		config.WhatsappWebhookEvents = originalEvents
+	}()
+
+	originalStorageForTest := webhookStorageForTest
+	webhookStorageForTest = func(string) (*domainChatStorage.DeviceRecord, error) { return nil, nil }
+	defer func() { webhookStorageForTest = originalStorageForTest }()
+
+	var mu sync.Mutex
+	var delivered []bool
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	allDone := make(chan struct{})
+	originalSubmit := submitWebhookFn
+	submitWebhookFn = func(_ context.Context, payload map[string]any, _ string, _ *domainChatStorage.DeviceWebhookConfig) error {
+		archived := payload["payload"].(map[string]any)["archived"].(bool)
+		if archived {
+			close(firstStarted)
+			<-releaseFirst // stands in for an endpoint stuck in retry backoff
+		}
+		mu.Lock()
+		delivered = append(delivered, archived)
+		if len(delivered) == 2 {
+			close(allDone)
+		}
+		mu.Unlock()
+		return nil
+	}
+	defer func() { submitWebhookFn = originalSubmit }()
+
+	ownJID := types.NewADJID("5511999999999", 0, 3)
+	client := &whatsmeow.Client{Store: &store.Device{ID: &ownJID}}
+	chat := types.NewJID("5511988887777", types.DefaultUserServer)
+	deviceID := "5511999999999@s.whatsapp.net"
+
+	handleArchiveEvent(context.Background(), archiveEvent(chat, proto.Bool(true), false), deviceID, &archiveRepoSpy{}, client)
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("archive delivery did not start")
+	}
+	handleArchiveEvent(context.Background(), archiveEvent(chat, proto.Bool(false), false), deviceID, &archiveRepoSpy{}, client)
+
+	// Give the unarchive time to overtake if it were not queued behind.
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	early := len(delivered)
+	mu.Unlock()
+	if early != 0 {
+		t.Fatalf("unarchive was delivered while the archive was still pending: %v", delivered)
+	}
+	close(releaseFirst)
+
+	select {
+	case <-allDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("both deliveries did not complete")
+	}
+	if delivered[0] != true || delivered[1] != false {
+		t.Fatalf("expected archive then unarchive, got %v", delivered)
+	}
+}
+
+func TestOrderedWebhookQueue_KeysRunIndependently(t *testing.T) {
+	q := newOrderedWebhookQueue()
+	block := make(chan struct{})
+	otherDone := make(chan struct{})
+
+	q.Go("device-a", func() { <-block })
+	q.Go("device-b", func() { close(otherDone) })
+
+	select {
+	case <-otherDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a slow delivery for one device held back another device")
+	}
+	close(block)
+
+	// The queue forgets a key once its last delivery finishes.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		q.mu.Lock()
+		n := len(q.tails)
+		q.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected idle queue to drop its keys, still has %d", n)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
