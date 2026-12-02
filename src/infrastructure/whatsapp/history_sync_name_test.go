@@ -81,15 +81,14 @@ func TestPushNameSyncKeepsSavedContactName(t *testing.T) {
 	}
 }
 
-// historyChatNameRepoSpy models the repository's group fallback, including a
-// meaningful device-scoped name saved before the history chunk arrived.
+// historyChatNameRepoSpy models the repository's device-scoped name fallback.
 type historyChatNameRepoSpy struct {
 	*historyMessageBatchRepoSpy
 	storedName string
 	filled     chan string
 }
 
-func (r *historyChatNameRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _, _ string) string {
+func (r *historyChatNameRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _, pushName string) string {
 	if r.storedName != "" {
 		return r.storedName
 	}
@@ -99,12 +98,46 @@ func (r *historyChatNameRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid t
 	if jid.Server == types.NewsletterServer {
 		return "Newsletter " + jid.User
 	}
+	if pushName != "" {
+		return pushName
+	}
 	return jid.User
 }
 
 func (r *historyChatNameRepoSpy) FillGroupSubject(deviceID, jid, subject string) error {
 	r.filled <- deviceID + "|" + jid + "|" + subject
 	return nil
+}
+
+func TestHistorySyncPrivateChatNamePriority(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = originalLog })
+	client, ctx := groupNameTestDevice(t, "15551230000")
+	peer := types.NewJID("15551230001", types.DefaultUserServer)
+	data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, peer.String(), &waE2E.Message{Conversation: proto.String("hello")})
+	data.Conversations[0].DisplayName = proto.String("Account Owner")
+	for _, tc := range []struct {
+		name, stored string
+		contact      types.ContactInfo
+		want         string
+	}{
+		{"stored push name before business name", "Bob WA", types.ContactInfo{BusinessName: "Bob Shop"}, "Bob WA"},
+		{"saved contact before stored push name", "Bob WA", types.ContactInfo{FullName: "Bob Smith"}, "Bob Smith"},
+		{"business name before conversation label", "", types.ContactInfo{BusinessName: "Bob Shop"}, "Bob Shop"},
+		{"conversation label as last resort", "", types.ContactInfo{}, "Account Owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client.Store.Contacts = nameContactsSpy{contacts: map[types.JID]types.ContactInfo{peer: tc.contact}}
+			repo := &historyChatNameRepoSpy{historyMessageBatchRepoSpy: &historyMessageBatchRepoSpy{}, storedName: tc.stored}
+			if err := processConversationMessages(ctx, data, repo, client); err != nil {
+				t.Fatal(err)
+			}
+			if repo.lastStoredChat == nil || repo.lastStoredChat.Name != tc.want {
+				t.Fatalf("persisted chat = %+v, want name %q", repo.lastStoredChat, tc.want)
+			}
+		})
+	}
 }
 
 func TestHistorySyncPersistsGroupSubjectInChatName(t *testing.T) {

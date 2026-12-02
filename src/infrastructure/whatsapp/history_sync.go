@@ -123,20 +123,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		jid = NormalizeJIDFromLID(ctx, jid, client)
 		chatJID := jid.String()
 
-		displayName := conv.GetDisplayName()
-
-		// Get or create chat
-		// Device-scoped: another device's stored name for this chat (for
-		// example a contact name only that account saved) is not this one's.
-		chatName := chatStorageRepo.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, "", displayName)
-		if name := chatNameResolver.PrivateChatName(ctx, jid, "", ""); name != "" {
-			chatName = name
-		}
-		if jid.Server == types.GroupServer && (chatName == "Group "+jid.User || chatName == chatJID || chatName == jid.User) {
-			if candidate := strings.TrimSpace(displayName); candidate != "" && candidate != chatJID && candidate != jid.User {
-				chatName = candidate
-			}
-		}
+		chatName := historyChatName(ctx, chatStorageRepo, chatNameResolver, deviceID, jid, conv.GetDisplayName())
 
 		// Extract ephemeral expiration from conversation
 		ephemeralExpiration := conv.GetEphemeralExpiration()
@@ -351,6 +338,27 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 	}
 
 	return nil
+}
+
+func historyChatName(ctx context.Context, repo domainChatStorage.IChatStorageRepository, resolver *ChatDisplayNameResolver, deviceID string, jid types.JID, displayName string) string {
+	chatJID := jid.String()
+	if isPrivateChat(jid) {
+		// A conversation's display name can belong to the account owner. Use
+		// it only when neither this device's contacts nor its chat has a name.
+		storedName := repo.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, "", "")
+		name := resolver.PrivateChatName(ctx, jid, "", storedName)
+		if name == "" || name == jid.User || name == chatJID {
+			return firstDisplayName(displayName, name)
+		}
+		return name
+	}
+	name := repo.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, "", displayName)
+	if jid.Server == types.GroupServer && (name == "Group "+jid.User || name == chatJID || name == jid.User) {
+		if candidate := strings.TrimSpace(displayName); candidate != "" && candidate != chatJID && candidate != jid.User {
+			return candidate
+		}
+	}
+	return name
 }
 
 // processPushNames processes push names from history sync to update chat names

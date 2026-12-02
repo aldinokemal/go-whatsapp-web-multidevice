@@ -104,12 +104,13 @@ func (r *ChatDisplayNameResolver) SearchNames(ctx context.Context, stored map[st
 		return nil
 	}
 	contacts, err := r.contacts.GetAllContacts(ctx)
-	if err != nil {
-		return nil
+	r.bulkAttempted = true
+	r.allContacts, r.aliases = nil, nil
+	if err == nil {
+		r.allContacts = contacts
 	}
-	r.allContacts = contacts
-	r.aliases = make(map[types.JID]types.JID)
-	if r.client != nil && r.client.Store != nil && r.client.Store.LIDs != nil {
+	if err == nil && r.client != nil && r.client.Store != nil && r.client.Store.LIDs != nil {
+		r.aliases = make(map[types.JID]types.JID)
 		// A phone chat may have only a LID contact, or an old LID chat only a phone contact.
 		phones := make(map[types.JID]struct{})
 		for jid := range contacts {
@@ -126,7 +127,9 @@ func (r *ChatDisplayNameResolver) SearchNames(ctx context.Context, stored map[st
 		for batch := range slices.Chunk(slices.Collect(maps.Keys(phones)), 500) {
 			aliases, err := r.client.Store.LIDs.GetManyLIDsForPNs(ctx, batch)
 			if err != nil {
-				continue
+				// An incomplete snapshot would hide names saved under the other JID.
+				r.aliases = nil
+				break
 			}
 			for pn, lid := range aliases {
 				r.aliases[pn], r.aliases[lid] = lid, pn

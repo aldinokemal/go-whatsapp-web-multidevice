@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -211,6 +212,7 @@ type chatSearchLIDs struct {
 	callLogsLIDs
 	batches    int
 	pointReads int
+	batchErr   error
 }
 
 func (m *chatSearchLIDs) GetLIDForPN(ctx context.Context, pn types.JID) (types.JID, error) {
@@ -225,6 +227,9 @@ func (m *chatSearchLIDs) GetPNForLID(ctx context.Context, lid types.JID) (types.
 
 func (m *chatSearchLIDs) GetManyLIDsForPNs(ctx context.Context, pns []types.JID) (map[types.JID]types.JID, error) {
 	m.batches++
+	if m.batchErr != nil {
+		return nil, m.batchErr
+	}
 	pairs := make(map[types.JID]types.JID)
 	for _, pn := range pns {
 		if lid, _ := m.callLogsLIDs.GetLIDForPN(ctx, pn); !lid.IsEmpty() {
@@ -257,7 +262,7 @@ func TestChatSearchUsesSavedLIDContactForBothStoredJIDs(t *testing.T) {
 		for _, chat := range result.Data {
 			require.Equal(t, "Jane Doe", chat.Name)
 		}
-		if search != "" {
+		if search != "" && mapping.batchErr == nil {
 			require.Zero(t, mapping.pointReads)
 		}
 	}
@@ -266,4 +271,7 @@ func TestChatSearchUsesSavedLIDContactForBothStoredJIDs(t *testing.T) {
 	delete(contacts, phone)
 	check("Doe")
 	require.Equal(t, 2, mapping.batches)
+	mapping.batchErr = errors.New("batch mapping unavailable")
+	check("Doe")
+	require.Positive(t, mapping.pointReads)
 }

@@ -210,3 +210,23 @@ func TestChatDisplayNameResolverContactReadFailureDoesNotBreakChats(t *testing.T
 		t.Fatalf("Resolve() = %q, want deterministic phone fallback %q", got, jid.User)
 	}
 }
+
+func TestChatSearchUsesPointContactsWhenAddressBookSnapshotFails(t *testing.T) {
+	alice := types.NewJID("628111111111", types.DefaultUserServer)
+	bob := types.NewJID("628222222222", types.DefaultUserServer)
+	contacts := &chatDisplayNameContactStore{
+		allErr: errors.New("address book snapshot unavailable"),
+		contacts: map[types.JID]types.ContactInfo{
+			alice: {FullName: "Alice Smith"},
+			bob:   {FullName: "Bob Jones"},
+		},
+	}
+	resolver := newChatDisplayNameResolver(contacts, nil)
+	names := resolver.SearchNames(t.Context(), map[string]string{alice.String(): "alice-wa", bob.String(): "bob-wa"})
+	if names[alice.String()] != "Alice Smith" || names[bob.String()] != "Bob Jones" {
+		t.Fatalf("search names = %v, want both saved names", names)
+	}
+	if contacts.bulkReads != 1 || contacts.getReads != 2 {
+		t.Fatalf("contact store reads = point:%d bulk:%d, want two point lookups after one failed bulk read", contacts.getReads, contacts.bulkReads)
+	}
+}
