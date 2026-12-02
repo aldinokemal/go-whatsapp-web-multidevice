@@ -796,6 +796,10 @@ in the log.
 A delivery that times out on GOWA's side may still be processed by the receiver after a later one. Receivers that need
 strict state can keep the `timestamp` of the last change applied to a chat and ignore older ones.
 
+WhatsApp can also resend the current archive state of another chat in the same app-state patch, with the timestamp of
+when that chat was originally archived. Such an event is not necessarily a new action; compare `timestamp` with the last
+change applied to the chat.
+
 ## Group Events
 
 Group events are triggered when group metadata changes. Member join/leave events and admin promotions/demotions use the
