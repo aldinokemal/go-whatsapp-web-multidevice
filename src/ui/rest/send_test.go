@@ -45,7 +45,7 @@ func TestSendFileJSONBodyWithFileURLDoesNotPanic(t *testing.T) {
 	stub := &sendFileStubUsecase{}
 	app := newSendFileTestApp(stub)
 
-	body := `{"phone":"628123456789@s.whatsapp.net","file_url":"https://example.com/doc.pdf"}`
+	body := `{"phone":"628123456789@s.whatsapp.net","file_url":"https://example.com/doc.pdf","mime_type":"text/plain"}`
 	req := httptest.NewRequest(http.MethodPost, "/send/file", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
@@ -65,6 +65,9 @@ func TestSendFileJSONBodyWithFileURLDoesNotPanic(t *testing.T) {
 	}
 	if stub.receivedRequest.File != nil {
 		t.Fatalf("File = %+v, want nil since no multipart file part was sent", stub.receivedRequest.File)
+	}
+	if stub.receivedRequest.MIMEType != "" {
+		t.Fatalf("unexpected MIME override for REST URL: %q", stub.receivedRequest.MIMEType)
 	}
 }
 

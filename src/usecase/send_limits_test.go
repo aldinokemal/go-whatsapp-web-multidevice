@@ -65,16 +65,14 @@ func TestOpenImageForSendStillDecodesSmallImage(t *testing.T) {
 }
 
 func TestGenerateImageDocThumbnailRejectsOversizedImage(t *testing.T) {
-	withSendItemsDir(t)
-	got := generateImageDocThumbnail(pngWithIHDR(9000, 9000), "big.png", "oversize")
+	got := generateImageDocThumbnail(pngWithIHDR(9000, 9000))
 	require.Nil(t, got)
 }
 
 func TestGenerateImageDocThumbnailKeepsSmallImage(t *testing.T) {
-	withSendItemsDir(t)
 	var encoded bytes.Buffer
 	require.NoError(t, jpeg.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 32, 16)), &jpeg.Options{Quality: 80}))
-	got := generateImageDocThumbnail(encoded.Bytes(), "photo.jpg", "small")
+	got := generateImageDocThumbnail(encoded.Bytes())
 	require.NotEmpty(t, got)
 	require.Equal(t, "image/jpeg", httpContentType(got))
 }
