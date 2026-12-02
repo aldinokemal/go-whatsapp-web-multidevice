@@ -112,7 +112,9 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	deviceJID, _ := payload["device_jid"].(string)
 	// Capture the emitting identities once: logout or re-pairing may change them during backoff.
 	device := webhookDeviceIdentity{payloadID: deviceJID}
-	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
+	if pinned, ok := ctx.Value(pinnedWebhookDeviceKey{}).(webhookDeviceIdentity); ok {
+		device.slotID, device.ad, device.bare = pinned.slotID, pinned.ad, pinned.bare
+	} else if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
 		inst.mu.RLock()
 		device.slotID, device.ad, device.bare, device.repo = inst.id, inst.adJID, inst.jid, inst.chatStorageRepo
 		inst.mu.RUnlock()
@@ -281,6 +283,23 @@ func webhookDeviceRecordByJID(deviceJID string) (*domainChatStorage.DeviceRecord
 // than one companion slot and the originating slot could not be selected.
 var errAmbiguousWebhookDevice = errors.New("webhook device identity is ambiguous across companion slots")
 var errMissingWebhookDevice = errors.New("original webhook device could not be resolved")
+
+type pinnedWebhookDeviceKey struct{}
+
+// pinWebhookDevice captures the emitting slot's identities now, for a delivery
+// that runs later (for example queued behind a slow one). Logout or re-pairing
+// may change the instance meanwhile; forwardPayloadToConfiguredWebhooks then
+// still looks up the policy of the slot that received the event.
+func pinWebhookDevice(ctx context.Context) context.Context {
+	inst, ok := DeviceFromContext(ctx)
+	if !ok || inst == nil {
+		return ctx
+	}
+	inst.mu.RLock()
+	identity := webhookDeviceIdentity{slotID: inst.id, ad: inst.adJID, bare: inst.jid}
+	inst.mu.RUnlock()
+	return context.WithValue(ctx, pinnedWebhookDeviceKey{}, identity)
+}
 
 type webhookDeviceIdentity struct {
 	payloadID, slotID, ad, bare string

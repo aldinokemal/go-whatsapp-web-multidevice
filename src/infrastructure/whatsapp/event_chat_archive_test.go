@@ -256,35 +256,102 @@ func TestHandleArchiveEvent_DeliversInOrderWhenFirstIsDelayed(t *testing.T) {
 	}
 }
 
-func TestOrderedWebhookQueue_KeysRunIndependently(t *testing.T) {
-	q := newOrderedWebhookQueue()
-	block := make(chan struct{})
-	otherDone := make(chan struct{})
-
-	q.Go("device-a", func() { <-block })
-	q.Go("device-b", func() { close(otherDone) })
-
-	select {
-	case <-otherDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("a slow delivery for one device held back another device")
-	}
-	close(block)
-
-	// The queue forgets a key once its last delivery finishes.
+func waitQueueIdle(t *testing.T, q *orderedWebhookQueue) {
+	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		q.mu.Lock()
-		n := len(q.tails)
+		n := len(q.keys)
 		q.mu.Unlock()
 		if n == 0 {
-			break
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("expected idle queue to drop its keys, still has %d", n)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func TestOrderedWebhookQueue_KeysRunIndependently(t *testing.T) {
+	q := newOrderedWebhookQueue(10)
+	block := make(chan struct{})
+	otherDone := make(chan struct{})
+
+	q.Go("slot-a", "", func() { <-block })
+	q.Go("slot-b", "", func() { close(otherDone) })
+
+	select {
+	case <-otherDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a slow delivery for one slot held back another slot")
+	}
+	close(block)
+	waitQueueIdle(t, q)
+}
+
+// Only the latest waiting change of a chat is delivered; the one already
+// running is not dropped, and other chats keep their place.
+func TestOrderedWebhookQueue_CoalescesWaitingChangesOfAChat(t *testing.T) {
+	q := newOrderedWebhookQueue(10)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var ran []string
+	record := func(name string) func() {
+		return func() {
+			mu.Lock()
+			ran = append(ran, name)
+			mu.Unlock()
+		}
+	}
+
+	q.Go("slot", "chat-1", func() {
+		close(started)
+		<-release
+		record("chat-1 archive")()
+	})
+	<-started
+	q.Go("slot", "chat-1", record("chat-1 unarchive"))
+	q.Go("slot", "chat-2", record("chat-2 archive"))
+	q.Go("slot", "chat-1", record("chat-1 archive again"))
+	close(release)
+	waitQueueIdle(t, q)
+
+	want := []string{"chat-1 archive", "chat-2 archive", "chat-1 archive again"}
+	if len(ran) != len(want) {
+		t.Fatalf("expected %v, got %v", want, ran)
+	}
+	for i := range want {
+		if ran[i] != want[i] {
+			t.Fatalf("expected %v, got %v", want, ran)
+		}
+	}
+}
+
+func TestOrderedWebhookQueue_RefusesWhenFull(t *testing.T) {
+	q := newOrderedWebhookQueue(2)
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	if !q.Go("slot", "chat-0", func() { close(started); <-release }) {
+		t.Fatal("first delivery should be queued")
+	}
+	<-started
+	if !q.Go("slot", "chat-1", func() {}) || !q.Go("slot", "chat-2", func() {}) {
+		t.Fatal("deliveries under the limit should be queued")
+	}
+	if q.Go("slot", "chat-3", func() {}) {
+		t.Fatal("a delivery over the limit should be refused")
+	}
+	if !q.Go("slot", "chat-2", func() {}) {
+		t.Fatal("a newer change of a waiting chat replaces it and fits")
+	}
+	if !q.Go("other-slot", "chat-3", func() {}) {
+		t.Fatal("another slot has its own limit")
+	}
+	close(release)
+	waitQueueIdle(t, q)
 }
 
 func TestChatArchiveIsFilteredByEventListAndIgnoredJIDs(t *testing.T) {
@@ -309,5 +376,89 @@ func TestChatArchiveIsFilteredByEventListAndIgnoredJIDs(t *testing.T) {
 	}
 	if !isEventWhitelistedForDevice("chat.archive", &domainChatStorage.DeviceWebhookConfig{WebhookEvents: "message, chat.archive"}) {
 		t.Fatal("chat.archive should pass a device event list that includes it")
+	}
+}
+
+// A delivery waiting in the queue looks up the webhook policy of the slot that
+// received the event, even if the slot was re-paired meanwhile.
+func TestQueuedChatArchiveUsesSlotIdentityFromWhenItWasQueued(t *testing.T) {
+	if log == nil {
+		log = waLog.Noop
+	}
+
+	originalWebhooks := config.WhatsappWebhook
+	originalEvents := config.WhatsappWebhookEvents
+	config.WhatsappWebhook = []string{"https://archive-webhook.example.com"}
+	config.WhatsappWebhookEvents = []string{"chat.archive"}
+	defer func() {
+		config.WhatsappWebhook = originalWebhooks
+		config.WhatsappWebhookEvents = originalEvents
+	}()
+
+	var lookupMu sync.Mutex
+	var lookups []string
+	originalStorageForTest := webhookStorageForTest
+	webhookStorageForTest = func(jid string) (*domainChatStorage.DeviceRecord, error) {
+		lookupMu.Lock()
+		lookups = append(lookups, jid)
+		lookupMu.Unlock()
+		return nil, nil
+	}
+	defer func() { webhookStorageForTest = originalStorageForTest }()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	delivered := make(chan struct{}, 2)
+	originalSubmit := submitWebhookFn
+	submitWebhookFn = func(_ context.Context, payload map[string]any, _ string, _ *domainChatStorage.DeviceWebhookConfig) error {
+		if payload["payload"].(map[string]any)["archived"].(bool) {
+			close(started)
+			<-release
+		}
+		delivered <- struct{}{}
+		return nil
+	}
+	defer func() { submitWebhookFn = originalSubmit }()
+
+	bare := "5511999999999@s.whatsapp.net"
+	inst := &DeviceInstance{id: "slot-archive", jid: bare, adJID: "5511999999999:3@s.whatsapp.net", createdAt: time.Now()}
+	ctx := ContextWithDevice(context.Background(), inst)
+	ownJID := types.NewADJID("5511999999999", 0, 3)
+	client := &whatsmeow.Client{Store: &store.Device{ID: &ownJID}}
+	chat := types.NewJID("5511988887777", types.DefaultUserServer)
+
+	handleArchiveEvent(ctx, archiveEvent(chat, proto.Bool(true), false), bare, &archiveRepoSpy{}, client)
+	<-started
+	handleArchiveEvent(ctx, archiveEvent(chat, proto.Bool(false), false), bare, &archiveRepoSpy{}, client)
+
+	// Re-paired while the unarchive waits.
+	inst.mu.Lock()
+	inst.adJID = "5511999999999:9@s.whatsapp.net"
+	inst.mu.Unlock()
+	close(release)
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-delivered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("deliveries did not complete")
+		}
+	}
+
+	lookupMu.Lock()
+	defer lookupMu.Unlock()
+	for _, jid := range lookups {
+		if jid == "5511999999999:9@s.whatsapp.net" {
+			t.Fatalf("queued delivery looked up the re-paired identity: %v", lookups)
+		}
+	}
+	original := 0
+	for _, jid := range lookups {
+		if jid == "5511999999999:3@s.whatsapp.net" {
+			original++
+		}
+	}
+	if original != 2 {
+		t.Fatalf("expected both deliveries to look up the original companion, got %v", lookups)
 	}
 }
