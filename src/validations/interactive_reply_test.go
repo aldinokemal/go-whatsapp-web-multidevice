@@ -42,6 +42,16 @@ func TestValidateInteractiveReply(t *testing.T) {
 		{"quick_reply with selected_id only", func(r *domainSend.InteractiveReplyRequest) {
 			r.Kind, r.Name, r.ParamsJSON = "native_flow", "quick_reply", ""
 		}, true},
+		{"params that are not an object", func(r *domainSend.InteractiveReplyRequest) {
+			r.Kind, r.Name, r.ParamsJSON = "native_flow", "payment_info", `["a"]`
+		}, false},
+		{"null params", func(r *domainSend.InteractiveReplyRequest) {
+			r.Kind, r.Name, r.ParamsJSON = "native_flow", "payment_info", "null"
+		}, false},
+		{"params over 8192 bytes in multi-byte characters", func(r *domainSend.InteractiveReplyRequest) {
+			r.Kind, r.Name = "native_flow", "payment_info"
+			r.ParamsJSON = `{"x":"` + strings.Repeat("é", 4093) + `"}`
+		}, false},
 		{"params up to the webhook cap", func(r *domainSend.InteractiveReplyRequest) {
 			r.Kind, r.SelectedID, r.Name = "native_flow", "", "payment_info"
 			r.ParamsJSON = `{"x":"` + strings.Repeat("a", 6000) + `"}`

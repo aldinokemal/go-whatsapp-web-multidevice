@@ -5016,7 +5016,7 @@ paths:
                 description: {type: string, description: List row description (list only)}
                 index: {type: integer, description: Template button position (template only)}
                 name: {type: string, description: Native-flow button name (native_flow only)}
-                params_json: {type: string, maxLength: 8192, description: 'Native-flow response params as a JSON string (native_flow only). For quick_reply/single_select, defaults to {"id": selected_id}; one of the two is required.'}
+                params_json: {type: string, description: 'Native-flow response params as a JSON object string (native_flow only), at most 8192 UTF-8 bytes. For quick_reply/single_select, defaults to {"id": selected_id}; one of the two is required.'}
             example:
               phone: '6281234567890'
               reply_message_id: 3EB0B430B6F8F1D0E053AC120E0A9E5C

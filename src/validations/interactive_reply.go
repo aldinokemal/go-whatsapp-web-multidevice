@@ -39,7 +39,6 @@ func ValidateInteractiveReply(ctx context.Context, req domainSend.InteractiveRep
 		validation.Field(&req.Description, validation.Length(0, 1024)),
 		validation.Field(&req.SelectedID, validation.Length(0, 512)),
 		validation.Field(&req.Name, validation.Length(0, 128)),
-		validation.Field(&req.ParamsJSON, validation.Length(0, MaxInteractiveReplyParams)),
 	); err != nil {
 		return pkgError.ValidationError(err.Error())
 	}
@@ -58,8 +57,15 @@ func ValidateInteractiveReply(ctx context.Context, req domainSend.InteractiveRep
 		if strings.TrimSpace(req.Name) == "" {
 			return pkgError.ValidationError("name is required for native_flow replies")
 		}
-		if req.ParamsJSON != "" && !json.Valid([]byte(req.ParamsJSON)) {
-			return pkgError.ValidationError("params_json must be valid JSON")
+		if req.ParamsJSON != "" {
+			// Bytes, like the cap on params forwarded in webhooks (not characters).
+			if len(req.ParamsJSON) > MaxInteractiveReplyParams {
+				return pkgError.ValidationError("params_json must not exceed 8192 bytes")
+			}
+			var params map[string]any
+			if err := json.Unmarshal([]byte(req.ParamsJSON), &params); err != nil || params == nil {
+				return pkgError.ValidationError("params_json must be a JSON object")
+			}
 		}
 		if (req.Name == "quick_reply" || req.Name == "single_select") && req.ParamsJSON == "" && strings.TrimSpace(req.SelectedID) == "" {
 			return pkgError.ValidationError("quick_reply and single_select replies need selected_id or params_json with the option id")
