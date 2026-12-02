@@ -1013,6 +1013,98 @@ func generateDefaultWaveform() []byte {
 	return waveform
 }
 
+type preparedVideo struct {
+	data      []byte
+	thumbnail []byte
+	metadata  videoMetadata
+}
+
+// prepareVideoForSend owns the source, extracted frames and transcode output
+// until their bytes have been read, including partial files from failed commands.
+func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (*preparedVideo, error) {
+	directory, err := os.MkdirTemp("", "gowa-video-*")
+	if err != nil {
+		return nil, fmt.Errorf("create video working directory: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(directory); err != nil {
+			logrus.Warnf("Failed to clean up video working directory %s: %v", directory, err)
+		}
+	}()
+	var oriVideoPath string
+	// Determine source of video (URL or uploaded file)
+	if request.VideoURL != nil && *request.VideoURL != "" {
+		// Download video bytes
+		videoBytes, fileName, errDownload := utils.DownloadVideoFromURL(ctx, *request.VideoURL)
+		if errDownload != nil {
+			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to download video from URL %v", errDownload))
+		}
+		oriVideoPath = filepath.Join(directory, "source"+filepath.Ext(fileName))
+		if errWrite := os.WriteFile(oriVideoPath, videoBytes, 0600); errWrite != nil {
+			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to store downloaded video in server %v", errWrite))
+		}
+	} else if request.Video != nil {
+		// Save uploaded video to server
+		oriVideoPath = filepath.Join(directory, "source"+filepath.Ext(request.Video.Filename))
+		err = fasthttp.SaveMultipartFile(request.Video, oriVideoPath)
+		if err != nil {
+			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to store video in server %v", err))
+		}
+	} else {
+		// This should not happen due to validation, but guard anyway
+		return nil, pkgError.ValidationError("either Video or VideoURL must be provided")
+	}
+
+	// Check if ffmpeg is installed
+	_, err = exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, pkgError.InternalServerError("ffmpeg not installed")
+	}
+
+	// Generate thumbnail using ffmpeg. The scale filter fits the frame inside
+	// the thumbnail box without stretching a tiny edge into a tall raster.
+	thumbnailVideoPath := filepath.Join(directory, "frame.png")
+	cmdThumbnail := exec.Command("ffmpeg", videoThumbnailFFmpegArgs(oriVideoPath, thumbnailVideoPath)...)
+	err = cmdThumbnail.Run()
+	if err != nil {
+		return nil, pkgError.InternalServerError(fmt.Sprintf("failed to create thumbnail %v", err))
+	}
+
+	// Reject an extracted frame that still exceeds the shared pixel budget
+	// before imaging fully decodes it, then keep the preview inside 100x512.
+	srcImage, err := openVideoThumbnail(thumbnailVideoPath)
+	if err != nil {
+		return nil, pkgError.InternalServerError(fmt.Sprintf("Failed to open generated video thumbnail image '%s': %v. Possible causes: file not found, unsupported format, or permission denied.", thumbnailVideoPath, err))
+	}
+	var thumbnail bytes.Buffer
+	if err = imaging.Encode(&thumbnail, srcImage, imaging.PNG); err != nil {
+		return nil, pkgError.InternalServerError(fmt.Sprintf("failed to encode thumbnail %v", err))
+	}
+
+	transcodedVideoPath := filepath.Join(directory, "transcoded.mp4")
+	videoPath := oriVideoPath
+	transcodeArgs, shouldTranscode := buildVideoTranscodeArgs(oriVideoPath, transcodedVideoPath, request.Compress, request.HD)
+	if shouldTranscode {
+		cmdTranscode := exec.Command("ffmpeg", transcodeArgs...)
+		output, err := cmdTranscode.CombinedOutput()
+		if err != nil {
+			if request.HD {
+				logrus.Errorf("ffmpeg HD conversion failed: %v, output: %s", err, string(output))
+				return nil, pkgError.InternalServerError(fmt.Sprintf("failed to convert video to HD: %v", err))
+			}
+			logrus.Errorf("ffmpeg compression failed: %v, output: %s", err, string(output))
+			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to compress video: %v", err))
+		}
+		videoPath = transcodedVideoPath
+	}
+
+	video, err := os.ReadFile(videoPath)
+	if err != nil {
+		return nil, err
+	}
+	return &preparedVideo{data: video, thumbnail: thumbnail.Bytes(), metadata: getVideoMetadata(videoPath)}, nil
+}
+
 func (service serviceSend) SendVideo(ctx context.Context, request domainSend.VideoRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendVideo(ctx, request)
 	if err != nil {
@@ -1029,116 +1121,18 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 		return response, err
 	}
 
-	var (
-		videoPath      string
-		videoThumbnail string
-		deletedItems   []string
-	)
-
-	// Ensure temporary files are always removed, even on early returns
-	defer func() {
-		if len(deletedItems) > 0 {
-			// Run cleanup in background with slight delay to avoid race with open handles
-			go utils.RemoveFile(1, deletedItems...)
-		}
-	}()
-
-	generateUUID := fiberUtils.UUIDv4()
-
-	var oriVideoPath string
-
-	// Determine source of video (URL or uploaded file)
-	if request.VideoURL != nil && *request.VideoURL != "" {
-		// Download video bytes
-		videoBytes, fileName, errDownload := utils.DownloadVideoFromURL(ctx, *request.VideoURL)
-		if errDownload != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to download video from URL %v", errDownload))
-		}
-		// Build file path to save the downloaded video temporarily
-		oriVideoPath = fmt.Sprintf("%s/%s", config.PathSendItems, generateUUID+fileName)
-		if errWrite := os.WriteFile(oriVideoPath, videoBytes, 0644); errWrite != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to store downloaded video in server %v", errWrite))
-		}
-	} else if request.Video != nil {
-		// Save uploaded video to server
-		oriVideoPath = fmt.Sprintf("%s/%s", config.PathSendItems, generateUUID+request.Video.Filename)
-		err = fasthttp.SaveMultipartFile(request.Video, oriVideoPath)
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to store video in server %v", err))
-		}
-	} else {
-		// This should not happen due to validation, but guard anyway
-		return response, pkgError.ValidationError("either Video or VideoURL must be provided")
-	}
-
-	// Check if ffmpeg is installed
-	_, err = exec.LookPath("ffmpeg")
-	if err != nil {
-		return response, pkgError.InternalServerError("ffmpeg not installed")
-	}
-
-	// Generate thumbnail using ffmpeg. The scale filter fits the frame inside
-	// the thumbnail box without stretching a tiny edge into a tall raster.
-	thumbnailVideoPath := fmt.Sprintf("%s/%s", config.PathSendItems, generateUUID+".png")
-	cmdThumbnail := exec.Command("ffmpeg", videoThumbnailFFmpegArgs(oriVideoPath, thumbnailVideoPath)...)
-	err = cmdThumbnail.Run()
-	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to create thumbnail %v", err))
-	}
-
-	// Reject an extracted frame that still exceeds the shared pixel budget
-	// before imaging fully decodes it, then keep the preview inside 100x512.
-	srcImage, err := openVideoThumbnail(thumbnailVideoPath)
-	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("Failed to open generated video thumbnail image '%s': %v. Possible causes: file not found, unsupported format, or permission denied.", thumbnailVideoPath, err))
-	}
-	thumbnailResizeVideoPath := fmt.Sprintf("%s/thumbnails-%s", config.PathSendItems, generateUUID+".png")
-	if err = imaging.Save(srcImage, thumbnailResizeVideoPath); err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to save thumbnail %v", err))
-	}
-
-	deletedItems = append(deletedItems, thumbnailVideoPath)
-	deletedItems = append(deletedItems, thumbnailResizeVideoPath)
-	videoThumbnail = thumbnailResizeVideoPath
-
-	transcodedVideoPath := fmt.Sprintf("%s/%s.mp4", config.PathSendItems, generateUUID)
-	transcodeArgs, shouldTranscode := buildVideoTranscodeArgs(oriVideoPath, transcodedVideoPath, request.Compress, request.HD)
-	if shouldTranscode {
-		cmdTranscode := exec.Command("ffmpeg", transcodeArgs...)
-		output, err := cmdTranscode.CombinedOutput()
-		if err != nil {
-			if request.HD {
-				logrus.Errorf("ffmpeg HD conversion failed: %v, output: %s", err, string(output))
-				return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert video to HD: %v", err))
-			}
-			logrus.Errorf("ffmpeg compression failed: %v, output: %s", err, string(output))
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to compress video: %v", err))
-		}
-		videoPath = transcodedVideoPath
-		deletedItems = append(deletedItems, transcodedVideoPath)
-	} else {
-		videoPath = oriVideoPath
-	}
-	deletedItems = append(deletedItems, oriVideoPath)
-
-	//Send to WA server
-	dataWaVideo, err := os.ReadFile(videoPath)
+	video, err := prepareVideoForSend(ctx, request)
 	if err != nil {
 		return response, err
 	}
-	metadata := getVideoMetadata(videoPath)
-	uploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaVideo, dataWaVideo, dataWaRecipient)
+	uploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaVideo, video.data, dataWaRecipient)
 	if err != nil {
 		return response, pkgError.InternalServerError(fmt.Sprintf("Failed to upload file: %v", err))
-	}
-	dataWaThumbnail, err := os.ReadFile(videoThumbnail)
-	if err != nil {
-		return response, err
 	}
 
 	msg := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
 		URL:                 proto.String(uploaded.URL),
-		Mimetype:            proto.String(http.DetectContentType(dataWaVideo)),
+		Mimetype:            proto.String(http.DetectContentType(video.data)),
 		Caption:             proto.String(request.Caption),
 		FileLength:          proto.Uint64(uploaded.FileLength),
 		FileSHA256:          uploaded.FileSHA256,
@@ -1147,19 +1141,19 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 		DirectPath:          proto.String(uploaded.DirectPath),
 		ViewOnce:            proto.Bool(request.ViewOnce),
 		GifPlayback:         proto.Bool(request.GifPlayback),
-		JPEGThumbnail:       dataWaThumbnail,
-		ThumbnailEncSHA256:  dataWaThumbnail,
-		ThumbnailSHA256:     dataWaThumbnail,
+		JPEGThumbnail:       video.thumbnail,
+		ThumbnailEncSHA256:  video.thumbnail,
+		ThumbnailSHA256:     video.thumbnail,
 		ThumbnailDirectPath: proto.String(uploaded.DirectPath),
 	}}
-	if metadata.Width > 0 {
-		msg.VideoMessage.Width = proto.Uint32(metadata.Width)
+	if video.metadata.Width > 0 {
+		msg.VideoMessage.Width = proto.Uint32(video.metadata.Width)
 	}
-	if metadata.Height > 0 {
-		msg.VideoMessage.Height = proto.Uint32(metadata.Height)
+	if video.metadata.Height > 0 {
+		msg.VideoMessage.Height = proto.Uint32(video.metadata.Height)
 	}
-	if metadata.Seconds > 0 {
-		msg.VideoMessage.Seconds = proto.Uint32(metadata.Seconds)
+	if video.metadata.Seconds > 0 {
+		msg.VideoMessage.Seconds = proto.Uint32(video.metadata.Seconds)
 	}
 
 	if request.BaseRequest.IsForwarded {

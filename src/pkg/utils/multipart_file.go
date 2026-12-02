@@ -3,6 +3,7 @@ package utils
 import (
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/textproto"
 )
@@ -50,12 +51,15 @@ func ReadMultipartFile(header *multipart.FileHeader) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, header.Size))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) != header.Size {
+	if header.Size < 0 || header.Size > math.MaxInt {
 		return nil, io.ErrUnexpectedEOF
+	}
+	data := make([]byte, header.Size)
+	if _, err := io.ReadFull(file, data); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
 	}
 	return data, nil
 }

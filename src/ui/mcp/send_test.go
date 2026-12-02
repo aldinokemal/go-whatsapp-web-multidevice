@@ -604,6 +604,33 @@ func TestHandleSendInlineContent(t *testing.T) {
 	}
 }
 
+func TestInlineAudioMIME(t *testing.T) {
+	for _, tc := range []struct {
+		filename string
+		explicit string
+		want     string
+	}{
+		{"track.M4A", "", "audio/mp4"},
+		{"track.aac", "", "audio/aac"},
+		{"track.flac", "", "audio/flac"},
+		{"track.bin", "audio/mp4", "audio/mp4"},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			svc := &stubSendService{}
+			handler := InitMcpSend(svc, &stubResolver{})
+			res, err := handler.handleSend(deviceCtx(), callReq(map[string]any{
+				"type": "audio", "phone": "12025550123", "filename": tc.filename,
+				"mime_type": tc.explicit, "content_base64": "aGk=",
+			}))
+			require.NoError(t, err)
+			require.False(t, res.IsError, resultText(t, res))
+			require.NoError(t, validations.ValidateSendAudio(t.Context(), *svc.lastAudio))
+			require.Equal(t, tc.want, svc.lastAudio.MIMEType)
+			require.Equal(t, tc.want, svc.lastAudio.Audio.Header.Get("Content-Type"))
+		})
+	}
+}
+
 func TestDecodeInlineContentLimit(t *testing.T) {
 	content := base64.StdEncoding.EncodeToString(make([]byte, 11))
 	_, err := decodeInlineContent(content, 10)

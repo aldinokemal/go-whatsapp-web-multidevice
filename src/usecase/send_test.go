@@ -61,6 +61,53 @@ func TestOpenImageForSendAppliesEXIFOrientationForHD(t *testing.T) {
 	assert.Equal(t, 2, got.Bounds().Dy())
 }
 
+func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("TMPDIR", directory)
+	t.Setenv("TMP", directory)
+	t.Setenv("PATH", t.TempDir()) // Fail after the private source has been saved.
+
+	upload, cleanup, err := utils.NewMultipartFile("video", "private.mp4", "video/mp4", strings.NewReader("private bytes"))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	_, err = prepareVideoForSend(context.Background(), domainSend.VideoRequest{Video: upload})
+	require.ErrorContains(t, err, "ffmpeg not installed")
+	files, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	require.Empty(t, files)
+}
+
+func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is required to generate and prepare the video")
+	}
+	fixture := filepath.Join(t.TempDir(), "source.avi")
+	output, err := exec.Command(ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "2", "-c:v", "rawvideo", fixture).CombinedOutput()
+	require.NoError(t, err, string(output))
+	original, err := os.ReadFile(fixture)
+	require.NoError(t, err)
+	directory := t.TempDir()
+	t.Setenv("TMPDIR", directory)
+	t.Setenv("TMP", directory)
+	upload, cleanup, err := utils.NewMultipartFile("video", "private.avi", "video/avi", bytes.NewReader(original))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	video, err := prepareVideoForSend(context.Background(), domainSend.VideoRequest{Video: upload})
+	require.NoError(t, err)
+	require.Equal(t, original, video.data)
+	_, err = png.Decode(bytes.NewReader(video.thumbnail))
+	require.NoError(t, err)
+	if _, err := exec.LookPath("ffprobe"); err == nil {
+		require.EqualValues(t, 48, video.metadata.Width)
+		require.EqualValues(t, 32, video.metadata.Height)
+	}
+	files, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	require.Empty(t, files)
+}
+
 func TestImageMessageForUpload(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 180, 90))
 	var pngFile bytes.Buffer

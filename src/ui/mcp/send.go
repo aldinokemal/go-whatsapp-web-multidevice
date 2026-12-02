@@ -92,9 +92,9 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 	if cleanup != nil {
 		defer cleanup()
 	}
-	var explicitMIME string
-	if upload != nil && strings.TrimSpace(request.GetString("mime_type", "")) != "" {
-		explicitMIME = upload.Header.Get("Content-Type")
+	var uploadMIME string
+	if upload != nil && (msgType == "audio" || strings.TrimSpace(request.GetString("mime_type", "")) != "") {
+		uploadMIME = upload.Header.Get("Content-Type")
 	}
 
 	var res domainSend.GenericResponse
@@ -140,7 +140,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			ReplyMessageID: &replyID,
 			AudioURL:       mediaURL,
 			Audio:          upload,
-			MIMEType:       explicitMIME,
+			MIMEType:       uploadMIME,
 			PTT:            request.GetBool("ptt", false),
 		})
 	case "document":
@@ -149,7 +149,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			ReplyMessageID: &replyID,
 			FileURL:        mediaURL,
 			File:           upload,
-			MIMEType:       explicitMIME,
+			MIMEType:       uploadMIME,
 			Caption:        request.GetString("caption", ""),
 			Mentions:       request.GetStringSlice("mentions", nil),
 		})
@@ -320,7 +320,19 @@ func decodeInlineContent(content string, maxSize int64) ([]byte, error) {
 func inlineContentType(explicit, filename, field string, data []byte) (string, error) {
 	contentType := strings.TrimSpace(explicit)
 	if contentType == "" {
-		contentType = mime.TypeByExtension(strings.ToLower(filepath.Ext(filename)))
+		ext := strings.ToLower(filepath.Ext(filename))
+		// System MIME databases return different aliases for these audio formats.
+		if field == "audio" {
+			switch ext {
+			case ".m4a":
+				return "audio/mp4", nil
+			case ".aac":
+				return "audio/aac", nil
+			case ".flac":
+				return "audio/flac", nil
+			}
+		}
+		contentType = mime.TypeByExtension(ext)
 	}
 	if contentType == "" {
 		contentType = http.DetectContentType(data)

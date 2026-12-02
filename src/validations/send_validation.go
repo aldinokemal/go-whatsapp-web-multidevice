@@ -425,6 +425,7 @@ func ValidateSendAudio(ctx context.Context, request domainSend.AudioRequest) err
 			"audio/m4a":      true,
 			"audio/m4r":      true,
 			"audio/mp3":      true,
+			"audio/mp4":      true,
 			"audio/mpeg":     true,
 			"audio/ogg":      true,
 			"audio/wma":      true,
