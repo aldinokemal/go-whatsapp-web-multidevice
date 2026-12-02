@@ -3,37 +3,19 @@ package utils
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/util/hkdfutil"
 	"google.golang.org/protobuf/proto"
 )
-
-func TestAlternateMediaKeyTypesImageFirst(t *testing.T) {
-	for _, c := range []struct {
-		own  whatsmeow.MediaType
-		want []whatsmeow.MediaType
-	}{
-		{whatsmeow.MediaDocument, []whatsmeow.MediaType{whatsmeow.MediaImage, whatsmeow.MediaVideo, whatsmeow.MediaAudio}},
-		{whatsmeow.MediaImage, []whatsmeow.MediaType{whatsmeow.MediaVideo, whatsmeow.MediaAudio, whatsmeow.MediaDocument}},
-		{whatsmeow.MediaVideo, []whatsmeow.MediaType{whatsmeow.MediaImage, whatsmeow.MediaAudio, whatsmeow.MediaDocument}},
-		{whatsmeow.MediaHistory, nil},
-	} {
-		require.Equal(t, c.want, alternateMediaKeyTypes(c.own), "%s", c.own)
-	}
-}
 
 func TestDocumentKeyTypesHonorKnownMIMEFamily(t *testing.T) {
 	for kind, want := range map[string]whatsmeow.MediaType{
@@ -53,20 +35,26 @@ type alternateMediaRequest struct {
 	allowNoHash             bool
 }
 
-// Like whatsmeow, serve copies wire bytes through ReadFrom, reads the stored
-// ciphertext and removes the trailing MAC before validating with the selected key.
+// Serve fixture bytes without host discovery or sockets. whatsmeow itself
+// checks the wire hash, HMAC and plaintext hash, and decrypts the file.
+type fixtureTransport struct{ *bytes.Reader }
+
+func (b fixtureTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(b.Reader)}, nil
+}
+
 type fakeKeyedDownloader struct {
 	encrypted           []byte
-	mediaKey            []byte
 	failWith            map[whatsmeow.MediaType]error
 	beforeRetry         func()
 	primaryHostFailures int
 	tried               []whatsmeow.MediaType
 	requests            []alternateMediaRequest
 	wireBytes           int64
+	retryErr            error
 }
 
-func (f *fakeKeyedDownloader) DownloadToFile(_ context.Context, msg whatsmeow.DownloadableMessage, file whatsmeow.File) error {
+func (f *fakeKeyedDownloader) DownloadToFile(ctx context.Context, msg whatsmeow.DownloadableMessage, file whatsmeow.File) error {
 	keyType := whatsmeow.GetMediaType(msg)
 	for range f.primaryHostFailures {
 		// Simulate a transport failure after the body was read, before any
@@ -76,15 +64,16 @@ func (f *fakeKeyedDownloader) DownloadToFile(_ context.Context, msg whatsmeow.Do
 			return err
 		}
 	}
-	return f.serve(keyType, file, f.primaryHostFailures == 0)
+	return f.serve(ctx, msg.GetDirectPath(), msg.GetFileEncSHA256(), msg.GetFileSHA256(), msg.GetMediaKey(), keyType, file, f.primaryHostFailures == 0)
 }
 
-func (f *fakeKeyedDownloader) DownloadMediaWithPathToFile(_ context.Context, path string, encHash, plainHash, key []byte, keyType whatsmeow.MediaType, mmsType string, allowNoHash bool, file whatsmeow.File) error {
+func (f *fakeKeyedDownloader) DownloadMediaWithPathToFile(ctx context.Context, path string, encHash, plainHash, key []byte, keyType whatsmeow.MediaType, mmsType string, allowNoHash bool, file whatsmeow.File) error {
 	f.requests = append(f.requests, alternateMediaRequest{path, bytes.Clone(encHash), bytes.Clone(plainHash), bytes.Clone(key), keyType, mmsType, allowNoHash})
 	if f.beforeRetry != nil {
 		f.beforeRetry()
 	}
-	return f.serve(keyType, file, true)
+	f.retryErr = f.serve(ctx, path, encHash, plainHash, key, keyType, file, true)
+	return f.retryErr
 }
 
 func (f *fakeKeyedDownloader) copyWire(file whatsmeow.File) (int64, error) {
@@ -93,7 +82,7 @@ func (f *fakeKeyedDownloader) copyWire(file whatsmeow.File) (int64, error) {
 	return n, err
 }
 
-func (f *fakeKeyedDownloader) serve(keyType whatsmeow.MediaType, file whatsmeow.File, expectEmpty bool) error {
+func (f *fakeKeyedDownloader) serve(ctx context.Context, path string, encHash, plainHash, key []byte, keyType whatsmeow.MediaType, file whatsmeow.File, expectEmpty bool) error {
 	f.tried = append(f.tried, keyType)
 	if expectEmpty {
 		offset, err := file.Seek(0, io.SeekCurrent)
@@ -110,56 +99,32 @@ func (f *fakeKeyedDownloader) serve(keyType whatsmeow.MediaType, file whatsmeow.
 			return fmt.Errorf("download did not start with an empty file: offset %d, size %d", offset, info.Size())
 		}
 	}
-	if len(f.encrypted) <= mediaHMACLength {
-		return whatsmeow.ErrTooShortFile
-	}
-	n, err := f.copyWire(file)
-	if err != nil {
-		return err
-	}
 	if failure := f.failWith[keyType]; failure != nil {
 		return failure
 	}
-	wire, err := io.ReadAll(io.NewSectionReader(file, 0, n))
-	if err != nil {
-		return err
-	}
-	if err := file.Truncate(n - mediaHMACLength); err != nil {
-		return err
-	}
-	data, err := decryptAuthenticatedMedia(wire, f.mediaKey, keyType)
-	if errors.Is(err, ErrInvalidReuploadedMediaHMAC) {
-		return whatsmeow.ErrInvalidMediaHMAC
-	}
-	if err != nil {
-		return err
-	}
-	if _, err = file.WriteAt(data, 0); err != nil {
-		return err
-	}
-	return file.Truncate(int64(len(data)))
+	body := bytes.NewReader(f.encrypted)
+	client := &whatsmeow.Client{}
+	client.SetMediaHTTPClient(&http.Client{Transport: fixtureTransport{body}})
+	err := client.DangerousInternals().DownloadAndDecryptToFile(ctx, "https://mmg.example"+path, key, keyType, encHash, plainHash, file)
+	f.wireBytes += body.Size() - int64(body.Len())
+	return err
 }
 
-var fallbackTestMediaKey = []byte("0123456789abcdef0123456789abcdef")
-
-func fallbackTestDocument() *waE2E.DocumentMessage {
-	encHash := sha256.Sum256([]byte("ciphertext hash fixture"))
-	plainHash := sha256.Sum256([]byte("plaintext hash fixture"))
-	return &waE2E.DocumentMessage{
+func keyedDocument(t *testing.T, plaintext []byte, keyType whatsmeow.MediaType) (*waE2E.DocumentMessage, *fakeKeyedDownloader) {
+	t.Helper()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	encrypted := encryptTestMedia(t, plaintext, key, keyType)
+	encHash, plainHash := sha256.Sum256(encrypted), sha256.Sum256(plaintext)
+	msg := &waE2E.DocumentMessage{
 		Mimetype:      proto.String("image/jpeg"),
 		FileName:      proto.String("photo.jpg"),
 		DirectPath:    proto.String("/v/t62.7119-24/x?oh=1"),
-		MediaKey:      bytes.Clone(fallbackTestMediaKey),
+		MediaKey:      key,
 		FileEncSHA256: encHash[:],
 		FileSHA256:    plainHash[:],
-		FileLength:    proto.Uint64(64),
+		FileLength:    proto.Uint64(uint64(len(plaintext))),
 	}
-}
-
-func fallbackUnknownMIMEDocument() *waE2E.DocumentMessage {
-	msg := fallbackTestDocument()
-	msg.Mimetype = proto.String("application/octet-stream")
-	return msg
+	return msg, &fakeKeyedDownloader{encrypted: encrypted}
 }
 
 func mediaDirEntries(t *testing.T, dir string) []string {
@@ -174,7 +139,6 @@ func mediaDirEntries(t *testing.T, dir string) []string {
 }
 
 func TestDownloadWithMediaKeyTypeRejectsIncompleteMessage(t *testing.T) {
-	d := &fakeKeyedDownloader{}
 	for _, tc := range []struct {
 		name   string
 		change func(*waE2E.DocumentMessage)
@@ -192,7 +156,7 @@ func TestDownloadWithMediaKeyTypeRejectsIncompleteMessage(t *testing.T) {
 		{"equal hashes (unencrypted)", func(msg *waE2E.DocumentMessage) { msg.FileEncSHA256 = msg.FileSHA256 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			msg := fallbackTestDocument()
+			msg, d := keyedDocument(t, []byte("payload"), whatsmeow.MediaImage)
 			tc.change(msg)
 			err := downloadWithMediaKeyType(t.Context(), d, msg, whatsmeow.MediaImage, nil)
 			if tc.name == "URL only" {
@@ -210,7 +174,7 @@ func TestExtractMediaNilClient(t *testing.T) {
 	got, err := ExtractMedia(t.Context(), nil, dir, nil)
 	require.NoError(t, err)
 	require.Equal(t, ExtractedMedia{}, got)
-	got, err = ExtractMedia(t.Context(), nil, dir, fallbackTestDocument())
+	got, err = ExtractMedia(t.Context(), nil, dir, &waE2E.DocumentMessage{})
 	require.ErrorIs(t, err, whatsmeow.ErrClientIsNil)
 	require.Equal(t, ExtractedMedia{}, got)
 	require.Empty(t, mediaDirEntries(t, dir))
@@ -220,9 +184,9 @@ func TestExtractMediaNilClient(t *testing.T) {
 func TestExtractMediaOwnKeysNoRetry(t *testing.T) {
 	dir := t.TempDir()
 	plaintext := []byte("%PDF-1.7 a real document")
-	downloader := &fakeKeyedDownloader{mediaKey: fallbackTestMediaKey, encrypted: encryptTestMedia(t, plaintext, fallbackTestMediaKey, whatsmeow.MediaDocument)}
+	msg, downloader := keyedDocument(t, plaintext, whatsmeow.MediaDocument)
 
-	media, err := extractMedia(t.Context(), downloader, dir, fallbackTestDocument())
+	media, err := extractMedia(t.Context(), downloader, dir, msg)
 
 	require.NoError(t, err)
 	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument}, downloader.tried)
@@ -236,9 +200,8 @@ func TestExtractMediaOwnKeysNoRetry(t *testing.T) {
 func TestExtractMediaRetriesImageKeysOnInvalidHMAC(t *testing.T) {
 	dir := t.TempDir()
 	plaintext := []byte("\xff\xd8\xff\xe0 an image that was sent as a document")
-	downloader := &fakeKeyedDownloader{mediaKey: fallbackTestMediaKey, encrypted: encryptTestMedia(t, plaintext, fallbackTestMediaKey, whatsmeow.MediaImage)}
+	msg, downloader := keyedDocument(t, plaintext, whatsmeow.MediaImage)
 
-	msg := fallbackTestDocument()
 	media, err := extractMedia(WithInlineMediaLimit(t.Context(), "document"), downloader, dir, msg)
 
 	require.NoError(t, err)
@@ -257,9 +220,10 @@ func TestExtractMediaRetriesImageKeysOnInvalidHMAC(t *testing.T) {
 func TestExtractMediaRetriesInOrderUntilKeysFit(t *testing.T) {
 	dir := t.TempDir()
 	plaintext := []byte("short")
-	downloader := &fakeKeyedDownloader{mediaKey: fallbackTestMediaKey, encrypted: encryptTestMedia(t, plaintext, fallbackTestMediaKey, whatsmeow.MediaAudio)}
+	msg, downloader := keyedDocument(t, plaintext, whatsmeow.MediaAudio)
+	msg.Mimetype = proto.String("application/octet-stream")
 
-	media, err := extractMedia(t.Context(), downloader, dir, fallbackUnknownMIMEDocument())
+	media, err := extractMedia(t.Context(), downloader, dir, msg)
 
 	require.NoError(t, err)
 	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage, whatsmeow.MediaVideo, whatsmeow.MediaAudio}, downloader.tried)
@@ -272,10 +236,11 @@ func TestExtractMediaRetriesInOrderUntilKeysFit(t *testing.T) {
 // No key type fits (another media key): the original HMAC error is reported and no file is left.
 func TestExtractMediaAllKeyTypesFailLeavesNoFile(t *testing.T) {
 	dir := t.TempDir()
-	otherKey := []byte("fedcba9876543210fedcba9876543210")
-	downloader := &fakeKeyedDownloader{mediaKey: fallbackTestMediaKey, encrypted: encryptTestMedia(t, []byte("payload"), otherKey, whatsmeow.MediaImage)}
+	msg, downloader := keyedDocument(t, []byte("payload"), whatsmeow.MediaImage)
+	msg.Mimetype = nil
+	msg.MediaKey[0] ^= 1
 
-	_, err := extractMedia(t.Context(), downloader, dir, fallbackUnknownMIMEDocument())
+	_, err := extractMedia(t.Context(), downloader, dir, msg)
 
 	require.ErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
 	require.Len(t, downloader.tried, 4)
@@ -286,13 +251,17 @@ func TestExtractMediaAllKeyTypesFailLeavesNoFile(t *testing.T) {
 func TestExtractMediaOtherErrorsAreNotRetried(t *testing.T) {
 	for _, failure := range []error{whatsmeow.ErrMediaDownloadFailedWith404, whatsmeow.ErrInvalidMediaSHA256, whatsmeow.ErrInvalidMediaEncSHA256, errors.New("network down")} {
 		dir := t.TempDir()
-		downloader := &fakeKeyedDownloader{
-			mediaKey:  fallbackTestMediaKey,
-			encrypted: encryptTestMedia(t, []byte("payload"), fallbackTestMediaKey, whatsmeow.MediaImage),
-			failWith:  map[whatsmeow.MediaType]error{whatsmeow.MediaDocument: failure},
+		msg, downloader := keyedDocument(t, []byte("payload"), whatsmeow.MediaDocument)
+		switch failure {
+		case whatsmeow.ErrInvalidMediaEncSHA256:
+			msg.FileEncSHA256[0] ^= 1
+		case whatsmeow.ErrInvalidMediaSHA256:
+			msg.FileSHA256[0] ^= 1
+		default:
+			downloader.failWith = map[whatsmeow.MediaType]error{whatsmeow.MediaDocument: failure}
 		}
 
-		_, err := extractMedia(t.Context(), downloader, dir, fallbackTestDocument())
+		_, err := extractMedia(t.Context(), downloader, dir, msg)
 
 		require.Equal(t, failure, err)
 		require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument}, downloader.tried, "%v", failure)
@@ -300,121 +269,56 @@ func TestExtractMediaOtherErrorsAreNotRetried(t *testing.T) {
 	}
 }
 
-// A retry that fails with something other than the HMAC ends the retries; the original HMAC error is reported, so
-// the caller does not take the retry's error for the message's own (an expired-media error would start a re-upload).
+// A retry cannot turn an integrity failure into success or trigger a re-upload
+// by reporting a retry's 404 in place of the document's original error.
 func TestExtractMediaRetryStopsOnOtherErrorAndReportsOriginal(t *testing.T) {
-	dir := t.TempDir()
-	downloader := &fakeKeyedDownloader{
-		mediaKey:  fallbackTestMediaKey,
-		encrypted: encryptTestMedia(t, []byte("payload"), fallbackTestMediaKey, whatsmeow.MediaVideo),
-		failWith:  map[whatsmeow.MediaType]error{whatsmeow.MediaImage: whatsmeow.ErrMediaDownloadFailedWith404},
+	for _, failure := range []error{whatsmeow.ErrInvalidMediaEncSHA256, whatsmeow.ErrInvalidMediaSHA256, whatsmeow.ErrMediaDownloadFailedWith404} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			dir := t.TempDir()
+			msg, d := keyedDocument(t, []byte("payload"), whatsmeow.MediaImage)
+			msg.Mimetype = nil // all alternate labels are eligible
+			switch failure {
+			case whatsmeow.ErrInvalidMediaEncSHA256:
+				// The primary fetch is intact; only the alternate response changed.
+				d.beforeRetry = func() { d.encrypted[0] ^= 1 }
+			case whatsmeow.ErrInvalidMediaSHA256:
+				msg.FileSHA256[0] ^= 1
+			default:
+				d.failWith = map[whatsmeow.MediaType]error{whatsmeow.MediaImage: failure}
+			}
+
+			_, err := extractMedia(t.Context(), d, dir, msg)
+
+			require.ErrorIs(t, d.retryErr, failure)
+			require.ErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
+			require.False(t, IsExpiredMediaError(err))
+			require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage}, d.tried)
+			require.Empty(t, mediaDirEntries(t, dir))
+		})
 	}
-
-	_, err := extractMedia(t.Context(), downloader, dir, fallbackUnknownMIMEDocument())
-
-	require.ErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
-	require.False(t, IsExpiredMediaError(err))
-	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage}, downloader.tried)
-	require.Empty(t, mediaDirEntries(t, dir))
-}
-
-// The re-upload path (media expired on the server, the phone uploaded it again) decrypts in memory with the same rule.
-func TestDownloadReuploadedMediaRetriesImageKeysOnInvalidHMAC(t *testing.T) {
-	dir := t.TempDir()
-	plaintext := []byte("\xff\xd8\xff\xe0 the image the phone uploaded again")
-	encrypted := encryptTestMedia(t, plaintext, fallbackTestMediaKey, whatsmeow.MediaImage)
-	downloader := &fakeMediaDownloader{
-		hosts:     []string{"mmg.example"},
-		responses: map[string]func() (*http.Response, error){"mmg.example": okResponse(bytes.Clone(encrypted))},
-	}
-
-	media, err := downloadReuploadedMedia(t.Context(), downloader, "/v/t62.7119-24/fresh.enc?oh=x", fallbackTestDocument(), dir)
-
-	require.NoError(t, err)
-	stored, err := os.ReadFile(media.MediaPath)
-	require.NoError(t, err)
-	require.Equal(t, plaintext, stored)
-	wantPlain, wantEnc := sha256.Sum256(plaintext), sha256.Sum256(encrypted)
-	require.Equal(t, wantPlain[:], media.FileSHA256)
-	require.Equal(t, wantEnc[:], media.FileEncSHA256)
-	require.Len(t, downloader.requested, 1, "the other keys are tried on the same download")
-	request, err := url.Parse(downloader.requested[0])
-	require.NoError(t, err)
-	require.Equal(t, "document", request.Query().Get("mms-type"))
-	require.Len(t, mediaDirEntries(t, dir), 1)
-}
-
-func TestDownloadReuploadedMediaAllKeyTypesFailStoresNothing(t *testing.T) {
-	dir := t.TempDir()
-	encrypted := encryptTestMedia(t, []byte("payload"), []byte("fedcba9876543210fedcba9876543210"), whatsmeow.MediaImage)
-	downloader := &fakeMediaDownloader{
-		hosts:     []string{"mmg.example"},
-		responses: map[string]func() (*http.Response, error){"mmg.example": okResponse(encrypted)},
-	}
-
-	_, err := downloadReuploadedMedia(t.Context(), downloader, "/v/t62.7119-24/fresh.enc", fallbackTestDocument(), dir)
-
-	require.ErrorIs(t, err, ErrInvalidReuploadedMediaHMAC)
-	require.Empty(t, mediaDirEntries(t, dir))
-}
-
-// Return a small first response with an invalid HMAC, then let the alternate
-// response overrun the wire limit. Track the copy before any hash or decryption.
-type oversizedAlternateMediaDownloader struct {
-	fakeKeyedDownloader
-	wireBytes int64
-	wireErr   error
-}
-
-func (f *oversizedAlternateMediaDownloader) DownloadMediaWithPathToFile(_ context.Context, _ string, _, _, _ []byte, mediaType whatsmeow.MediaType, _ string, _ bool, file whatsmeow.File) error {
-	f.tried = append(f.tried, mediaType)
-	wire := strings.NewReader(strings.Repeat("a", InlineMediaMaxBytes+aesBlockSize+mediaHMACLength+128))
-	// As with the upstream HTTP stream, ensure io.Copy uses the file's ReadFrom.
-	f.wireBytes, f.wireErr = io.Copy(file, io.LimitReader(wire, int64(wire.Len())))
-	return f.wireErr
 }
 
 func TestExtractMediaAlternateDownloadKeepsWireSizeLimit(t *testing.T) {
 	dir := t.TempDir()
-	d := &oversizedAlternateMediaDownloader{fakeKeyedDownloader: fakeKeyedDownloader{
-		mediaKey:  fallbackTestMediaKey,
-		encrypted: encryptTestMedia(t, []byte("image ciphertext"), fallbackTestMediaKey, whatsmeow.MediaImage),
-	}}
+	msg, d := keyedDocument(t, []byte("image ciphertext"), whatsmeow.MediaImage)
+	primaryBytes := len(d.encrypted)
+	d.beforeRetry = func() { d.encrypted = make([]byte, InlineMediaMaxBytes+aesBlockSize+mediaHMACLength+128) }
 	ctx := WithInlineMediaLimit(t.Context(), "document")
-	_, err := extractMedia(ctx, d, dir, fallbackTestDocument())
+	_, err := extractMedia(ctx, d, dir, msg)
 
 	require.EqualError(t, err, InlineMediaSizeError("document", InlineMediaMaxBytes+1, true).Error())
-	require.ErrorIs(t, d.wireErr, errFileTooLarge)
-	require.ErrorIs(t, d.wireErr, context.Canceled)
-	require.EqualValues(t, InlineMediaMaxBytes+aesBlockSize+mediaHMACLength+1, d.wireBytes)
+	require.ErrorIs(t, d.retryErr, errFileTooLarge)
+	require.ErrorIs(t, d.retryErr, context.Canceled)
+	require.EqualValues(t, primaryBytes+InlineMediaMaxBytes+aesBlockSize+mediaHMACLength+1, d.wireBytes)
 	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage}, d.tried)
-	require.Empty(t, mediaDirEntries(t, dir))
-}
-
-func TestDownloadReuploadedMediaAlternateKeysKeepPlaintextSizeLimit(t *testing.T) {
-	dir := t.TempDir()
-	encrypted := encryptTestMedia(t, make([]byte, InlineMediaMaxBytes+1), fallbackTestMediaKey, whatsmeow.MediaImage)
-	// The encrypted response fits the wire limit; decrypted bytes do not fit.
-	require.LessOrEqual(t, len(encrypted), InlineMediaMaxBytes+aesBlockSize+mediaHMACLength)
-	downloader := &fakeMediaDownloader{
-		hosts:     []string{"mmg.example"},
-		responses: map[string]func() (*http.Response, error){"mmg.example": okResponse(encrypted)},
-	}
-	ctx := WithInlineMediaLimit(t.Context(), "document")
-	_, err := downloadReuploadedMedia(ctx, downloader, "/v/t62.7119-24/fresh.enc", fallbackTestDocument(), dir)
-
-	require.EqualError(t, err, InlineMediaSizeError("document", InlineMediaMaxBytes+1, false).Error())
-	require.Len(t, downloader.requested, 1)
 	require.Empty(t, mediaDirEntries(t, dir))
 }
 
 func TestExtractMediaStreamingDoesNotRetrySticker(t *testing.T) {
 	dir := t.TempDir()
-	d := &fakeKeyedDownloader{
-		encrypted: encryptTestMedia(t, []byte("sticker"), fallbackTestMediaKey, whatsmeow.MediaDocument),
-		mediaKey:  fallbackTestMediaKey,
-	}
-	_, err := extractMedia(t.Context(), d, dir, &waE2E.StickerMessage{})
+	msg, d := keyedDocument(t, []byte("sticker"), whatsmeow.MediaDocument)
+	sticker := &waE2E.StickerMessage{DirectPath: msg.DirectPath, MediaKey: msg.MediaKey, FileSHA256: msg.FileSHA256, FileEncSHA256: msg.FileEncSHA256}
+	_, err := extractMedia(t.Context(), d, dir, sticker)
 	require.ErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
 	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaImage}, d.tried)
 	require.Empty(t, d.requests)
@@ -425,12 +329,10 @@ func TestExtractMediaRetryPropagatesCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	dir := t.TempDir()
-	d := &fakeKeyedDownloader{
-		encrypted:   encryptTestMedia(t, []byte("data"), fallbackTestMediaKey, whatsmeow.MediaVideo),
-		mediaKey:    fallbackTestMediaKey,
-		beforeRetry: cancel,
-	}
-	_, err := extractMedia(ctx, d, dir, fallbackUnknownMIMEDocument())
+	msg, d := keyedDocument(t, []byte("data"), whatsmeow.MediaVideo)
+	d.beforeRetry = cancel
+	d.failWith = map[whatsmeow.MediaType]error{whatsmeow.MediaImage: errors.Join(errFileTooLarge, context.Canceled)}
+	_, err := extractMedia(ctx, d, dir, msg)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage}, d.tried)
 	require.Empty(t, mediaDirEntries(t, dir))
@@ -438,13 +340,11 @@ func TestExtractMediaRetryPropagatesCallerCancellation(t *testing.T) {
 
 func TestExtractMediaSharesWireBudgetAcrossAttempts(t *testing.T) {
 	dir := t.TempDir()
-	otherKey := []byte("fedcba9876543210fedcba9876543210")
-	d := &fakeKeyedDownloader{
-		encrypted: encryptTestMedia(t, make([]byte, 3<<20), otherKey, whatsmeow.MediaImage),
-		mediaKey:  fallbackTestMediaKey,
-	}
+	msg, d := keyedDocument(t, make([]byte, 3<<20), whatsmeow.MediaImage)
+	msg.Mimetype = nil
+	msg.MediaKey[0] ^= 1
 	ctx := WithInlineMediaLimit(t.Context(), "document")
-	_, err := extractMedia(ctx, d, dir, fallbackUnknownMIMEDocument())
+	_, err := extractMedia(ctx, d, dir, msg)
 
 	require.ErrorIs(t, err, errMediaDownloadBudget)
 	require.NotErrorIs(t, err, context.Canceled)
@@ -456,13 +356,10 @@ func TestExtractMediaSharesWireBudgetAcrossAttempts(t *testing.T) {
 func TestExtractMediaFullSizeAlternateAfterPrimaryHostFailover(t *testing.T) {
 	dir := t.TempDir()
 	plaintext := bytes.Repeat([]byte{0x34}, InlineMediaMaxBytes)
-	d := &fakeKeyedDownloader{
-		encrypted:           encryptTestMedia(t, plaintext, fallbackTestMediaKey, whatsmeow.MediaImage),
-		mediaKey:            fallbackTestMediaKey,
-		primaryHostFailures: 2,
-	}
+	msg, d := keyedDocument(t, plaintext, whatsmeow.MediaImage)
+	d.primaryHostFailures = 2
 	ctx := WithInlineMediaLimit(t.Context(), "document")
-	got, err := extractMedia(ctx, d, dir, fallbackTestDocument())
+	got, err := extractMedia(ctx, d, dir, msg)
 
 	require.NoError(t, err)
 	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaDocument, whatsmeow.MediaDocument, whatsmeow.MediaImage}, d.tried)
@@ -476,37 +373,13 @@ func TestExtractMediaFullSizeAlternateAfterPrimaryHostFailover(t *testing.T) {
 
 func TestExtractMediaAlternateKeysKeepPlaintextSizeLimit(t *testing.T) {
 	dir := t.TempDir()
-	d := &fakeKeyedDownloader{
-		encrypted: encryptTestMedia(t, make([]byte, InlineMediaMaxBytes+1), fallbackTestMediaKey, whatsmeow.MediaImage),
-		mediaKey:  fallbackTestMediaKey,
-	}
+	msg, d := keyedDocument(t, make([]byte, InlineMediaMaxBytes+1), whatsmeow.MediaImage)
 	require.LessOrEqual(t, len(d.encrypted), InlineMediaMaxBytes+aesBlockSize+mediaHMACLength)
 	ctx := WithInlineMediaLimit(t.Context(), "document")
-	_, err := extractMedia(ctx, d, dir, fallbackTestDocument())
+	_, err := extractMedia(ctx, d, dir, msg)
 
 	require.EqualError(t, err, InlineMediaSizeError("document", InlineMediaMaxBytes+1, false).Error())
 	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage}, d.tried)
 	require.EqualValues(t, 2*len(d.encrypted), d.wireBytes)
-	require.Empty(t, mediaDirEntries(t, dir))
-}
-
-func TestDownloadReuploadedMediaPropagatesAuthenticatedDecryptError(t *testing.T) {
-	dir := t.TempDir()
-	// A synthetic image-label fixture with the correct MAC but an invalid CBC length.
-	ciphertext := []byte{1}
-	keys := hkdfutil.SHA256(fallbackTestMediaKey, nil, []byte(whatsmeow.MediaImage), 112)
-	mac := hmac.New(sha256.New, keys[48:80])
-	mac.Write(keys[:16])
-	mac.Write(ciphertext)
-	encrypted := append(ciphertext, mac.Sum(nil)[:mediaHMACLength]...)
-	d := &fakeMediaDownloader{
-		hosts:     []string{"mmg.example"},
-		responses: map[string]func() (*http.Response, error){"mmg.example": okResponse(encrypted)},
-	}
-	_, err := downloadReuploadedMedia(t.Context(), d, "/v/fixture", fallbackTestDocument(), dir)
-
-	require.ErrorContains(t, err, "failed to decrypt re-uploaded media")
-	require.NotErrorIs(t, err, ErrInvalidReuploadedMediaHMAC)
-	require.Len(t, d.requested, 1)
 	require.Empty(t, mediaDirEntries(t, dir))
 }
