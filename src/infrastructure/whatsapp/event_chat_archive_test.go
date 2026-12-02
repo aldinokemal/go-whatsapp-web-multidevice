@@ -93,9 +93,9 @@ func TestBuildChatArchivePayload(t *testing.T) {
 
 func TestChatArchiveTimestamp(t *testing.T) {
 	t.Run("device timestamp in UTC", func(t *testing.T) {
-		at := time.Date(2026, 11, 30, 18, 40, 12, 0, time.FixedZone("BRT", -3*3600))
-		if got := chatArchiveTimestamp(&events.Archive{Timestamp: at}); got != "2026-11-30T21:40:12Z" {
-			t.Fatalf("expected 2026-11-30T21:40:12Z, got %q", got)
+		at := time.Date(2026, 11, 30, 18, 40, 12, 345*int(time.Millisecond), time.FixedZone("BRT", -3*3600))
+		if got := chatArchiveTimestamp(&events.Archive{Timestamp: at}); got != "2026-11-30T21:40:12.345Z" {
+			t.Fatalf("expected 2026-11-30T21:40:12.345Z, got %q", got)
 		}
 	})
 
@@ -166,7 +166,7 @@ func TestHandleArchiveEvent_ForwardsWhenChatNotStored(t *testing.T) {
 		if repo.storeChatCalls != 0 {
 			t.Fatalf("expected chat storage to stay untouched, got %d StoreChat calls", repo.storeChatCalls)
 		}
-		if body["event"] != "chat.archive" || body["timestamp"] != "2026-11-30T21:40:12Z" || body["device_id"] != "5511999999999@s.whatsapp.net" {
+		if body["event"] != "chat.archive" || body["timestamp"] != "2026-11-30T21:40:12.000Z" || body["device_id"] != "5511999999999@s.whatsapp.net" {
 			t.Fatalf("unexpected envelope: %#v", body)
 		}
 		assertPayloadEqual(t, body["payload"].(map[string]any), map[string]any{

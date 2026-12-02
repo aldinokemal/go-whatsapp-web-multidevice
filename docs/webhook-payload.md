@@ -766,7 +766,7 @@ from WhatsApp app-state sync and is forwarded as `chat.archive`, whether or not 
 {
   "event": "chat.archive",
   "device_id": "628123456789@s.whatsapp.net",
-  "timestamp": "2026-11-30T21:40:12Z",
+  "timestamp": "2026-11-30T21:40:12.345Z",
   "payload": {
     "chat_id": "628987654321@s.whatsapp.net",
     "archived": true,
@@ -777,7 +777,7 @@ from WhatsApp app-state sync and is forwarded as `chat.archive`, whether or not 
 
 | **Field**                | **Type** | **Description**                                                                                  |
 |--------------------------|----------|--------------------------------------------------------------------------------------------------|
-| `timestamp`              | string   | When the chat was archived or unarchived on the device (RFC3339, UTC), or processing time if WhatsApp sent none |
+| `timestamp`              | string   | When the chat was archived or unarchived on the device (RFC3339 with milliseconds, UTC), or processing time if WhatsApp sent none |
 | `payload.chat_id`        | string   | Chat JID without device suffix; `@g.us` for groups. A LID chat is resolved to its phone JID when known, otherwise it stays `@lid` |
 | `payload.chat_lid`       | string   | Original LID chat identifier, present only when WhatsApp supplied a LID                          |
 | `payload.archived`       | boolean  | `true` when the chat was archived, `false` when it was unarchived                                |
@@ -794,7 +794,10 @@ the latest state matters; at most 1000 chats can be waiting per device, and furt
 in the log.
 
 A delivery that times out on GOWA's side may still be processed by the receiver after a later one. Receivers that need
-strict state can keep the `timestamp` of the last change applied to a chat and ignore older ones.
+strict state can keep the `timestamp` of the last change applied to a chat and ignore older ones. Two changes with the
+same `timestamp` should be applied in the order they were received, since deliveries of a device are sequential. This
+is best effort: a change dropped because the queue was full never reaches the receiver, so it cannot be corrected from
+the webhook alone. After such a warning, reconcile from GOWA's state with `GET /chats?archived=true`.
 
 WhatsApp can also resend the current archive state of another chat in the same app-state patch, with the timestamp of
 when that chat was originally archived. Such an event is not necessarily a new action; compare `timestamp` with the last
