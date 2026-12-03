@@ -366,7 +366,7 @@ func extractBusinessMessageText(msg *waE2E.Message) string {
 		if (price > 0 || price == 0 && product.hasSalePrice) && product.CurrencyCode != "" {
 			line += fmt.Sprintf(" (%s %.2f)", product.CurrencyCode, float64(price)/1000)
 		}
-		return joinNonEmptyLines(line, product.Body, product.Footer)
+		return joinNonEmptyLines(line, product.Description, product.Body, product.Footer)
 	}
 	if order := msg.GetOrderMessage(); order != nil {
 		title := order.GetOrderTitle()

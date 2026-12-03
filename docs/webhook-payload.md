@@ -1560,7 +1560,7 @@ Same shape as a template, under `buttons`. `body` renders it the same way (`Butt
 
 ### Product Message
 
-Prices are in WhatsApp's unit (amount × 1000). `body` is `Product: <title> (<currency> <price>)` with the price in major units, e.g. `Product: Weekend package (IDR 3500.00)`, using the sale price when set, followed by the message body and footer:
+Prices are in WhatsApp's unit (amount × 1000). `body` is `Product: <title> (<currency> <price>)` with the price in major units, e.g. `Product: Weekend package (IDR 3500.00)`, using the sale price when set, followed by the product description, the message body and footer:
 
 ```json
 "product": {
