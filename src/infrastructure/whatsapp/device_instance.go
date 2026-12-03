@@ -31,25 +31,15 @@ type DeviceInstance struct {
 }
 
 func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceInstance {
-	jid := ""
-	adJID := ""
-	display := ""
-	if client != nil && client.Store != nil && client.Store.ID != nil {
-		jid = client.Store.ID.ToNonAD().String()
-		adJID = client.Store.ID.String()
-		display = client.Store.PushName
-	}
-
-	return &DeviceInstance{
+	instance := &DeviceInstance{
 		id:              deviceID,
 		client:          client,
 		chatStorageRepo: chatStorageRepo,
 		state:           domainDevice.DeviceStateDisconnected,
-		displayName:     display,
-		jid:             jid,
-		adJID:           adJID,
 		createdAt:       time.Now(),
 	}
+	instance.refreshIdentityLocked()
+	return instance
 }
 
 func (d *DeviceInstance) ID() string {
@@ -129,6 +119,7 @@ func (d *DeviceInstance) ResetClient() {
 	d.client = nil
 	d.jid = ""
 	d.adJID = ""
+	d.refreshChatStorageLocked()
 	d.phoneNumber = ""
 	d.state = domainDevice.DeviceStateDisconnected
 }
@@ -138,6 +129,17 @@ func (d *DeviceInstance) SetChatStorage(repo domainChatStorage.IChatStorageRepos
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.chatStorageRepo = repo
+	d.refreshChatStorageLocked()
+}
+
+// Swap the wrapper so in-flight operations keep the partition they started with.
+func (d *DeviceInstance) refreshChatStorageLocked() {
+	if scoped, ok := d.chatStorageRepo.(*deviceChatStorage); ok {
+		previous := scoped.device
+		if previous.client != d.client || previous.id != d.id || previous.jid != d.jid || previous.adJID != d.adJID {
+			d.chatStorageRepo = bindChatStorage(d.eventSnapshotLocked(), scoped.base)
+		}
+	}
 }
 
 // IsConnected returns the live connection flag if a client exists.
@@ -185,6 +187,29 @@ func (d *DeviceInstance) refreshIdentityLocked() {
 		d.jid = d.client.Store.ID.ToNonAD().String()
 		d.adJID = d.client.Store.ID.String()
 		d.displayName = d.client.Store.PushName
+	}
+	d.refreshChatStorageLocked()
+}
+
+// The owner can change after event admission. Snapshot the emitting client,
+// account and repository together before a handler starts any I/O.
+func (d *DeviceInstance) eventDevice(client *whatsmeow.Client) *DeviceInstance {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.client != client {
+		return nil
+	}
+	d.refreshIdentityLocked()
+	if scoped, ok := d.chatStorageRepo.(*deviceChatStorage); ok {
+		return scoped.device
+	}
+	return d.eventSnapshotLocked()
+}
+
+func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
+	return &DeviceInstance{
+		id: d.id, jid: d.jid, adJID: d.adJID,
+		client: d.client, chatStorageRepo: d.chatStorageRepo,
 	}
 }
 

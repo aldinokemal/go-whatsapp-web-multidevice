@@ -262,18 +262,26 @@ func sendRequestExtras(ctx context.Context, extra ...whatsmeow.SendRequestExtra)
 	return merged
 }
 
+// Snapshot the sender before network I/O. The slot can be re-paired while
+// SendMessage is running or before the background writer acquires SQLite.
+func sentMessageDevice(ctx context.Context, client *whatsmeow.Client) *whatsapp.DeviceInstance {
+	var slotID string
+	if slot, ok := whatsapp.DeviceFromContext(ctx); ok && slot != nil {
+		slotID = slot.ID()
+	}
+	return whatsapp.NewDeviceInstance(slotID, client, nil)
+}
+
 // wrapSendMessage sends the message and stores it asynchronously on success.
 // whatsmeow handles the trusted-contact (tctoken) lifecycle internally; a 463
 // "reach-out timelock" rejection is a WhatsApp server-side restriction that the
 // client cannot retry around, so it is surfaced as-is via normalizeSendError.
 func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	sender := sentMessageDevice(ctx, client)
 	ts, err := client.SendMessage(ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
 	if err != nil {
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
-
-	// Store the sent message using chatstorage
-	senderJID := whatsapp.OwnSenderJID(client)
 
 	// Store message asynchronously with timeout.
 	// Preserve device context (for device_id scoping) but detach from request cancellation.
@@ -281,10 +289,10 @@ func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeo
 	// hold the SQLite writer for a while; busy_timeout is 30s) — with a short
 	// deadline the sent message is silently missing from the chat viewer.
 	go func() {
-		storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
 		defer cancel()
 
-		if err := service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, senderJID, recipient.String(), content, ts.Timestamp, msg); err != nil {
+		if err := service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				logrus.Warnf("Timeout storing sent message %s to %s", ts.ID, recipient.String())
 			} else {
