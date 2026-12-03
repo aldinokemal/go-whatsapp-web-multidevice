@@ -679,8 +679,8 @@ func (m *DeviceManager) applyStoreJID(instance *DeviceInstance, storeJID types.J
 	instance.mu.Lock()
 	instance.jid = nonAD
 	instance.adJID = storeJID.String()
+	instance.chatStorageRepo = newDeviceChatStorage(nonAD, m.storage)
 	instance.mu.Unlock()
-	instance.SetChatStorage(newDeviceChatStorage(nonAD, m.storage))
 }
 
 // persistInstanceRecord upserts the slot's registry record from its in-memory state.
