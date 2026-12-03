@@ -114,6 +114,13 @@ func addLabelChatFields(ctx context.Context, client *whatsmeow.Client, payload m
 		return
 	}
 
+	addChatJIDFields(ctx, client, payload, jid)
+}
+
+// addChatJIDFields sets chat_id to the chat JID without device suffix, resolved
+// from LID to phone number when possible. A LID chat also keeps chat_lid; when
+// it cannot be resolved, chat_id stays the LID.
+func addChatJIDFields(ctx context.Context, client *whatsmeow.Client, payload map[string]any, jid types.JID) {
 	chatJID := jid.ToNonAD()
 	if chatJID.Server == "lid" {
 		payload["chat_lid"] = chatJID.String()
