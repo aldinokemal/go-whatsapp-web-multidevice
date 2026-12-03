@@ -9,35 +9,13 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
-	"github.com/stretchr/testify/assert"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
-	"google.golang.org/protobuf/proto"
 )
-
-func TestBuildPinMessage(t *testing.T) {
-	key := &waCommon.MessageKey{ID: proto.String("3EB0789ABC123456")}
-	now := time.UnixMilli(1700000000123)
-
-	t.Run("pin carries type, timestamp and duration", func(t *testing.T) {
-		msg := buildPinMessage(key, true, new(domainMessage.PinDuration24Hours), now)
-		require.NotNil(t, msg.GetPinInChatMessage())
-		assert.Equal(t, waE2E.PinInChatMessage_PIN_FOR_ALL, msg.GetPinInChatMessage().GetType())
-		assert.Equal(t, int64(1700000000123), msg.GetPinInChatMessage().GetSenderTimestampMS())
-		assert.Same(t, key, msg.GetPinInChatMessage().GetKey())
-		assert.Equal(t, uint32(86400), msg.GetMessageContextInfo().GetMessageAddOnDurationInSecs())
-	})
-
-	t.Run("unpin explicitly clears duration", func(t *testing.T) {
-		msg := buildPinMessage(key, false, new(domainMessage.PinDuration24Hours), now)
-		assert.Equal(t, waE2E.PinInChatMessage_UNPIN_FOR_ALL, msg.GetPinInChatMessage().GetType())
-		require.NotNil(t, msg.GetMessageContextInfo().MessageAddOnDurationInSecs)
-		assert.Zero(t, msg.GetMessageContextInfo().GetMessageAddOnDurationInSecs())
-	})
-}
 
 func TestPinMessageUsesStoredTarget(t *testing.T) {
 	group := types.NewJID("120363000000000002", types.GroupServer)
@@ -51,11 +29,13 @@ func TestPinMessageUsesStoredTarget(t *testing.T) {
 		outgoing    bool
 		participant string
 		pin         bool
+		duration    *uint32
+		wantSeconds uint32
 	}{
-		{"received group pin", group, "628123456789:3@s.whatsapp.net", false, private.String(), true},
-		{"received group unpin with LID", group, "123456789@lid", false, "123456789@lid", false},
-		{"own group pin", group, device, true, "", true},
-		{"received private unpin", private, private.String(), false, "", false},
+		{"received group pin", group, "628123456789:3@s.whatsapp.net", false, private.String(), true, new(domainMessage.PinDuration24Hours), 86400},
+		{"received group unpin with LID", group, "123456789@lid", false, "123456789@lid", false, new(domainMessage.PinDuration24Hours), 0},
+		{"own group pin", group, device, true, "", true, nil, 604800},
+		{"received private unpin", private, private.String(), false, "", false, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service, repo, ctx := newMessageActionTestService(t, nil)
@@ -74,32 +54,76 @@ func TestPinMessageUsesStoredTarget(t *testing.T) {
 				return types.ParseJID(phone)
 			}
 			calls := 0
+			start := time.Now().UnixMilli()
 			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, recipient types.JID, m *waE2E.Message) (whatsmeow.SendResponse, error) {
 				calls++
 				require.Equal(t, tc.chat, recipient)
 				pin := m.GetPinInChatMessage()
+				require.GreaterOrEqual(t, pin.GetSenderTimestampMS(), start)
+				require.LessOrEqual(t, pin.GetSenderTimestampMS(), time.Now().UnixMilli())
 				key := pin.GetKey()
 				require.Equal(t, target, key.GetID())
 				require.Equal(t, tc.chat.String(), key.GetRemoteJID())
 				require.Equal(t, tc.outgoing, key.GetFromMe())
 				require.Equal(t, tc.participant, key.GetParticipant())
 				require.NotNil(t, m.GetMessageContextInfo().MessageAddOnDurationInSecs)
+				require.Equal(t, tc.wantSeconds, m.GetMessageContextInfo().GetMessageAddOnDurationInSecs())
 				if tc.pin {
 					require.Equal(t, waE2E.PinInChatMessage_PIN_FOR_ALL, pin.GetType())
-					require.EqualValues(t, domainMessage.PinDuration7Days, m.GetMessageContextInfo().GetMessageAddOnDurationInSecs())
 				} else {
 					require.Equal(t, waE2E.PinInChatMessage_UNPIN_FOR_ALL, pin.GetType())
-					require.Zero(t, m.GetMessageContextInfo().GetMessageAddOnDurationInSecs())
 				}
 				return whatsmeow.SendResponse{ID: "pin-action", Timestamp: time.Now()}, nil
 			}
-			resp, err := service.PinMessage(ctx, domainMessage.PinRequest{Phone: tc.chat.String(), MessageID: target, IsPinned: tc.pin})
+			resp, err := service.PinMessage(ctx, domainMessage.PinRequest{Phone: tc.chat.String(), MessageID: target, IsPinned: tc.pin, Duration: tc.duration})
 			require.NoError(t, err)
 			require.Equal(t, 1, calls)
 			require.Equal(t, target, resp.MessageID)
 			require.Contains(t, resp.Status, "request sent")
 		})
 	}
+}
+
+func TestPinMessageAfterLIDResolvesToPhone(t *testing.T) {
+	const lid = "111@lid"
+	phone := types.NewJID("628123", types.DefaultUserServer)
+	service, repo, ctx := newMessageActionTestService(t, nil)
+	client := whatsapp.ClientFromContext(ctx)
+	client.Store.LIDs = callLogsLIDs{}
+	service.validateJIDFn = func(_ *whatsmeow.Client, requested string) (types.JID, error) {
+		return utils.ResolveLIDToPhone(ctx, utils.FormatJID(requested), client), nil
+	}
+	storeTarget := func(chat, id string, fromMe bool) {
+		t.Helper()
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
+			ID: id, ChatJID: chat, DeviceID: "device-a@s.whatsapp.net",
+			Sender: chat, Content: "stored message", IsFromMe: fromMe, Timestamp: time.Now(),
+		}))
+	}
+	var key *waCommon.MessageKey
+	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, to types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+		require.Equal(t, phone, to)
+		key = msg.GetPinInChatMessage().GetKey()
+		return whatsmeow.SendResponse{}, nil
+	}
+	checkTarget := func(requested, id, chat string, fromMe bool) {
+		t.Helper()
+		for _, pin := range []bool{true, false} {
+			key = nil
+			_, err := service.PinMessage(ctx, domainMessage.PinRequest{Phone: requested, MessageID: id, IsPinned: pin})
+			require.NoError(t, err)
+			require.Equal(t, chat, key.GetRemoteJID())
+			require.Equal(t, fromMe, key.GetFromMe())
+		}
+	}
+
+	storeTarget(lid, "target", false)
+	checkTarget(phone.User, "target", lid, false)
+	storeTarget(phone.String(), "later", true)
+	checkTarget(lid, "later", phone.String(), true)
+	storeTarget(phone.String(), "target", true)
+	checkTarget(lid, "target", lid, false)
+	checkTarget(phone.User, "target", phone.String(), true)
 }
 
 type failingPinLookup struct {

@@ -680,7 +680,22 @@ func (service serviceMessage) PinMessage(ctx context.Context, request domainMess
 	if service.chatStorageRepo == nil {
 		return response, fmt.Errorf("cannot resolve a pin target without chat storage")
 	}
-	target, err := service.storedMessageForAction(ctx, chatJID, request.MessageID)
+	// A chat may have stored messages under its LID before its phone mapping was known.
+	storedChat := chatJID
+	if requested := utils.FormatJID(request.Phone); requested.Server == types.HiddenUserServer {
+		storedChat = requested
+	}
+	target, err := service.storedMessageForAction(ctx, storedChat, request.MessageID)
+	if err == nil && target == nil {
+		if storedChat == chatJID {
+			storedChat = utils.ResolvePhoneToLID(ctx, chatJID, client).ToNonAD()
+		} else {
+			storedChat = chatJID
+		}
+		if !storedChat.IsEmpty() {
+			target, err = service.storedMessageForAction(ctx, storedChat, request.MessageID)
+		}
+	}
 	if err != nil {
 		return response, fmt.Errorf("failed to resolve pin target: %w", err)
 	}
@@ -696,44 +711,37 @@ func (service serviceMessage) PinMessage(ctx context.Context, request domainMess
 			return response, fmt.Errorf("invalid sender for incoming message %s", request.MessageID)
 		}
 	}
-	key := client.BuildMessageKey(chatJID, sender, request.MessageID)
+	key := client.BuildMessageKey(storedChat, sender, request.MessageID)
 	if key.GetFromMe() != target.IsFromMe {
 		return response, fmt.Errorf("sender conflicts with stored message direction for %s", request.MessageID)
 	}
 
-	msg := buildPinMessage(key, request.IsPinned, request.Duration, time.Now())
+	action := "Unpin"
+	pinType := waE2E.PinInChatMessage_UNPIN_FOR_ALL
+	duration := uint32(0)
+	if request.IsPinned {
+		action = "Pin"
+		pinType = waE2E.PinInChatMessage_PIN_FOR_ALL
+		duration = domainMessage.PinDuration7Days
+		if request.Duration != nil {
+			duration = *request.Duration
+		}
+	}
+	msg := &waE2E.Message{
+		PinInChatMessage: &waE2E.PinInChatMessage{
+			Key:               key,
+			Type:              pinType.Enum(),
+			SenderTimestampMS: proto.Int64(time.Now().UnixMilli()),
+		},
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAddOnDurationInSecs: proto.Uint32(duration)},
+	}
 	ack, err := service.sendMessage(ctx, client, chatJID, msg)
 	if err != nil {
 		return response, err
 	}
-
-	action := "Unpin"
-	if request.IsPinned {
-		action = "Pin"
-	}
 	response.MessageID = request.MessageID
 	response.Status = fmt.Sprintf("%s request sent for message %s (server timestamp: %s)", action, request.MessageID, ack.Timestamp)
 	return response, nil
-}
-
-func buildPinMessage(key *waCommon.MessageKey, pinned bool, requestedDuration *uint32, now time.Time) *waE2E.Message {
-	pinType := waE2E.PinInChatMessage_UNPIN_FOR_ALL
-	duration := uint32(0)
-	if pinned {
-		pinType = waE2E.PinInChatMessage_PIN_FOR_ALL
-		duration = domainMessage.PinDuration7Days
-		if requestedDuration != nil {
-			duration = *requestedDuration
-		}
-	}
-	return &waE2E.Message{
-		PinInChatMessage: &waE2E.PinInChatMessage{
-			Key:               key,
-			Type:              pinType.Enum(),
-			SenderTimestampMS: proto.Int64(now.UnixMilli()),
-		},
-		MessageContextInfo: &waE2E.MessageContextInfo{MessageAddOnDurationInSecs: proto.Uint32(duration)},
-	}
 }
 
 // DownloadMedia implements message.IMessageService.

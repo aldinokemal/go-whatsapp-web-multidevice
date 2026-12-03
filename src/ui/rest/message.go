@@ -31,8 +31,8 @@ func InitRestMessage(app fiber.Router, service domainMessage.IMessageUsecase, se
 	app.Post("/message/:message_id/played", rest.MarkAsPlayed)
 	app.Post("/message/:message_id/star", rest.StarMessage)
 	app.Post("/message/:message_id/unstar", rest.UnstarMessage)
-	app.Post("/message/:message_id/pin", rest.PinMessage)
-	app.Post("/message/:message_id/unpin", rest.UnpinMessage)
+	app.Post("/message/:message_id/pin", rest.pin(true))
+	app.Post("/message/:message_id/unpin", rest.pin(false))
 	app.Post("/message/:message_id/forward", rest.ForwardMessage)
 	app.Get("/message/:message_id/download", rest.DownloadMedia)
 	return rest
@@ -191,35 +191,27 @@ func (controller *Message) UnstarMessage(c fiber.Ctx) error {
 	})
 }
 
-// PinMessage requests a pin for everyone in the chat.
-func (controller *Message) PinMessage(c fiber.Ctx) error {
-	return controller.pin(c, true)
-}
+func (controller *Message) pin(pinned bool) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		var request domainMessage.PinRequest
+		if err := c.Bind().Body(&request); err != nil {
+			return utils.ResponseError(c, "Invalid pin request body")
+		}
 
-// UnpinMessage requests removal of the pin for everyone in the chat.
-func (controller *Message) UnpinMessage(c fiber.Ctx) error {
-	return controller.pin(c, false)
-}
+		request.MessageID = c.Params("message_id")
+		utils.SanitizePhone(&request.Phone)
+		request.IsPinned = pinned
 
-func (controller *Message) pin(c fiber.Ctx, pinned bool) error {
-	var request domainMessage.PinRequest
-	if err := c.Bind().Body(&request); err != nil {
-		return utils.ResponseError(c, "Invalid pin request body")
+		response, err := controller.Service.PinMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+		utils.PanicIfNeeded(err)
+
+		return c.JSON(utils.ResponseData{
+			Status:  200,
+			Code:    "SUCCESS",
+			Message: response.Status,
+			Results: response,
+		})
 	}
-
-	request.MessageID = c.Params("message_id")
-	utils.SanitizePhone(&request.Phone)
-	request.IsPinned = pinned
-
-	response, err := controller.Service.PinMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
 }
 
 func (controller *Message) ForwardMessage(c fiber.Ctx) error {
