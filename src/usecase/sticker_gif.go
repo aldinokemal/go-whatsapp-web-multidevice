@@ -33,15 +33,10 @@ func animatedStickerBytes(ctx context.Context, path string) ([]byte, error) {
 	if err != nil || len(delays) == 1 {
 		return nil, err
 	}
-	mux := "webpmux"
 	if len(delays) > 1 {
-		mux, err = stickerToolPath("webpmux")
-		if err != nil {
-			return nil, err
-		}
 		output := path + ".webp"
 		defer os.Remove(output)
-		if err := convertGIFSticker(ctx, mux, path, output, delays); err != nil {
+		if err := convertGIFSticker(ctx, path, output, delays); err != nil {
 			return nil, err
 		}
 		path = output
@@ -49,7 +44,7 @@ func animatedStickerBytes(ctx context.Context, path string) ([]byte, error) {
 
 	infoCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	animated, width, height, actualDelays := getWebPInfo(infoCtx, mux, path)
+	animated, width, height, actualDelays := getWebPInfo(infoCtx, path)
 	if err := infoCtx.Err(); err != nil {
 		return nil, err
 	}
@@ -221,49 +216,45 @@ func readGIFFrameDelays(ctx context.Context, r *bufio.Reader) ([]int, error) {
 	}
 }
 
-// Resolve host-installed tools once per conversion. Never execute from a
-// relative PATH entry or a tool location writable by other Unix users.
-func stickerToolPath(name string) (string, error) {
-	path, err := exec.LookPath(name)
-	if err != nil {
-		return "", err
+// exec.CommandContext resolves each fixed tool name using the server's PATH.
+// Check that exact executable before starting it.
+func runStickerTool(cmd *exec.Cmd) error {
+	if cmd.Err != nil {
+		return cmd.Err
 	}
-	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("%s must be installed in an absolute PATH directory", name)
+	if !filepath.IsAbs(cmd.Path) {
+		return fmt.Errorf("sticker tools require an absolute PATH directory")
 	}
-	path, err = filepath.EvalSymlinks(path)
+	path, err := filepath.EvalSymlinks(cmd.Path)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if runtime.GOOS != "windows" {
 		for _, target := range []string{path, filepath.Dir(path)} {
 			info, err := os.Stat(target)
 			if err != nil {
-				return "", err
+				return err
 			}
 			if info.Mode().Perm()&0022 != 0 {
-				return "", fmt.Errorf("%s installation must not be group- or world-writable", name)
+				return fmt.Errorf("sticker tool installation must not be group- or world-writable")
 			}
 		}
 	}
-	return path, nil
+	cmd.Path = path
+	_, err = cmd.Output()
+	return err
 }
 
-func convertGIFSticker(ctx context.Context, mux, input, output string, delays []int) error {
+func convertGIFSticker(ctx context.Context, input, output string, delays []int) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	ffmpeg, err := stickerToolPath("ffmpeg")
-	if err != nil {
-		return err
-	}
 	args := []string{"-v", "error", "-nostdin", "-y", "-xerror", "-f", "gif", "-ignore_loop", "1", "-i", input,
 		"-vf", "scale='clip(round(512*a),1,512)':'clip(round(512/a),1,512)',format=rgba,pad=512:512:-1:-1:color=black@0",
 		"-frames:v", strconv.Itoa(len(delays)), "-c:v", "libwebp", "-q:v", "40", "-loop", "0", "-enc_time_base", "1:100"}
 	run := func(syncFlag, syncMode string) error {
-		_, err := exec.CommandContext(ctx, ffmpeg, append(args, syncFlag, syncMode, output)...).Output()
-		return err
+		return runStickerTool(exec.CommandContext(ctx, "ffmpeg", append(args, syncFlag, syncMode, output)...))
 	}
-	err = run("-fps_mode", "passthrough")
+	err := run("-fps_mode", "passthrough")
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && strings.Contains(string(exitErr.Stderr), "Unrecognized option 'fps_mode'") {
 		// FFmpeg before 5.1 uses -vsync; FFmpeg 9 removed it.
@@ -293,7 +284,7 @@ func convertGIFSticker(ctx context.Context, mux, input, output string, delays []
 		args = append(args, "-duration", fmt.Sprintf("%d,%d", ms, i+1))
 	}
 	args = append(args, output, "-o", output)
-	if err := exec.CommandContext(ctx, mux, args...).Run(); err != nil {
+	if err := runStickerTool(exec.CommandContext(ctx, "webpmux", args...)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

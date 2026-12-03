@@ -2109,7 +2109,7 @@ func uploadMediaForRecipient(ctx context.Context, client *whatsmeow.Client, medi
 
 // getWebPInfo returns whether the file is animated WebP and its dimensions.
 // It validates the file exists and is a regular file before executing webpmux.
-func getWebPInfo(ctx context.Context, mux, filePath string) (isAnimated bool, width int, height int, delays []int) {
+func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width int, height int, delays []int) {
 	// Validate file exists and is a regular file (prevents command injection)
 	fileInfo, err := os.Stat(filePath)
 	if err != nil || !fileInfo.Mode().IsRegular() {
@@ -2119,7 +2119,7 @@ func getWebPInfo(ctx context.Context, mux, filePath string) (isAnimated bool, wi
 	// Clean path to prevent path traversal
 	cleanPath := filepath.Clean(filePath)
 
-	cmd := exec.CommandContext(ctx, mux, "-info", cleanPath)
+	cmd := exec.CommandContext(ctx, "webpmux", "-info", cleanPath)
 	output, err := cmd.Output()
 	if err != nil {
 		return false, 0, 0, nil
