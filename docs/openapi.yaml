@@ -1364,7 +1364,7 @@ paths:
               $ref: '#/components/schemas/BlockRequest'
       responses:
         '200':
-          description: OK, returns the updated block list
+          description: Blocklist entries returned by WhatsApp for this block request.
           content:
             application/json:
               schema:
@@ -1397,7 +1397,7 @@ paths:
               $ref: '#/components/schemas/BlockRequest'
       responses:
         '200':
-          description: OK, returns the updated block list
+          description: Blocklist entries returned by WhatsApp for this unblock request.
           content:
             application/json:
               schema:
@@ -6548,6 +6548,11 @@ components:
 
     BlockRequest:
       type: object
+      description: >-
+        Each block or unblock request is a new change. WhatsApp may apply overlapping
+        changes in a different order than you sent them. Send one change at a time
+        for the same device and contact. After a timeout, read the blocklist and
+        retry only if you still want the change.
       required:
         - phone
       properties:
