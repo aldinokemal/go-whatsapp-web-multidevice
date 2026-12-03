@@ -344,8 +344,17 @@ func ContainsMention(message string) []string {
 }
 
 func DownloadImageFromURL(ctx context.Context, url string) ([]byte, string, error) {
+	return downloadImageFromURL(ctx, url, false)
+}
+
+// DownloadStickerFromURL also accepts GIF sources for the sticker converter.
+func DownloadStickerFromURL(ctx context.Context, url string) ([]byte, string, error) {
+	return downloadImageFromURL(ctx, url, true)
+}
+
+func downloadImageFromURL(ctx context.Context, rawURL string, allowGIF bool) ([]byte, string, error) {
 	client := newUntrustedHTTPClient(30 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -368,17 +377,20 @@ func DownloadImageFromURL(ctx context.Context, url string) ([]byte, string, erro
 		return nil, "", fmt.Errorf("image size %d exceeds maximum allowed size %d", contentLength, config.WhatsappSettingMaxImageSize)
 	}
 	// Limit the size from config
-	reader := io.LimitReader(response.Body, int64(config.WhatsappSettingMaxImageSize))
+	limit := config.WhatsappSettingMaxImageSize
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	reader := io.LimitReader(response.Body, limit)
 	// Extract the file name from the URL and remove query parameters if present
-	segments := strings.Split(url, "/")
-	fileName := segments[len(segments)-1]
-	fileName = strings.Split(fileName, "?")[0]
+	fileName := url.PathEscape(filepath.Base(strings.ReplaceAll(req.URL.Path, "\\", "/")))
 	// Check if the file extension is supported
 	allowedExtensions := map[string]bool{
 		".jpg":  true,
 		".jpeg": true,
 		".png":  true,
 		".webp": true,
+		".gif":  allowGIF,
 	}
 	extension := strings.ToLower(filepath.Ext(fileName))
 	if !allowedExtensions[extension] {
@@ -387,6 +399,9 @@ func DownloadImageFromURL(ctx context.Context, url string) ([]byte, string, erro
 	imageData, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, "", err
+	}
+	if int64(len(imageData)) > config.WhatsappSettingMaxImageSize {
+		return nil, "", fmt.Errorf("image exceeds maximum allowed size %d", config.WhatsappSettingMaxImageSize)
 	}
 	return imageData, fileName, nil
 }

@@ -1779,7 +1779,11 @@ paths:
       tags:
         - send
       summary: Send Sticker
-      description: Send sticker with automatic conversion to WebP format
+      description: >-
+        Send an image as a WebP sticker. Animated GIF uploads and GIF URLs are converted using FFmpeg
+        and webpmux. Single-frame GIFs produce static stickers. GIF input is limited to the configured
+        image byte limit, 300 frames and 40 million cumulative canvas pixels. Animated WebP stickers
+        must be 512×512 pixels, under 500 KiB and at most 10 seconds long.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
