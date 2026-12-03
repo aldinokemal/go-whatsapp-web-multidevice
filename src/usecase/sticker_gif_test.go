@@ -42,10 +42,12 @@ func stickerGIF(t *testing.T, size int, delays ...int) []byte {
 }
 
 func TestStickerGIFConversion(t *testing.T) {
-	for _, tool := range []string{"ffmpeg", "webpmux"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is required for the conversion test", tool)
+	for name, env := range map[string]string{"ffmpeg": ffmpegPathEnv, "webpmux": webpmuxPathEnv} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Skipf("%s is required for the conversion test", name)
 		}
+		t.Setenv(env, path)
 	}
 	dir := t.TempDir()
 	input := filepath.Join(dir, "upload")
@@ -92,6 +94,28 @@ func TestStickerGIFConversion(t *testing.T) {
 	require.NoError(t, exec.Command("webpmux", "-duration", "10000,1", native, "-o", native).Run())
 	_, err = animatedStickerBytes(t.Context(), native)
 	require.ErrorContains(t, err, "10 seconds")
+}
+
+func TestStickerGIFToolsIgnorePATH(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("checks the Linux package defaults")
+	}
+	for _, binary := range []string{stickerFFmpeg, stickerWebPMux} {
+		if _, err := os.Stat(binary); os.IsNotExist(err) {
+			t.Skipf("package binary %s is not installed", binary)
+		}
+	}
+	t.Setenv(ffmpegPathEnv, "")
+	t.Setenv(webpmuxPathEnv, "")
+	t.Setenv("PATH", t.TempDir())
+	input := filepath.Join(t.TempDir(), "upload")
+	require.NoError(t, os.WriteFile(input, stickerGIF(t, 2, 10, 20), 0600))
+	data, err := animatedStickerBytes(t.Context(), input)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	t.Setenv(ffmpegPathEnv, "ffmpeg")
+	_, err = animatedStickerBytes(t.Context(), input)
+	require.ErrorContains(t, err, "absolute executable path")
 }
 
 func TestStickerGIFSources(t *testing.T) {
@@ -207,7 +231,7 @@ func TestStickerGIFConversionFailureCleansUp(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "upload")
 	require.NoError(t, os.WriteFile(path, stickerGIF(t, 2, 10, 20), 0600))
-	t.Setenv("PATH", dir)
+	t.Setenv(ffmpegPathEnv, filepath.Join(dir, "ffmpeg"))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nfor output do :; done\necho partial > \"$output\"\necho wrote-partial-output >&2\nexit 1\n"), 0700))
 	sticker, err := animatedStickerBytes(t.Context(), path)
 	require.ErrorContains(t, err, "wrote-partial-output")
@@ -227,12 +251,12 @@ func TestStickerToolPathRejectsWritableInstall(t *testing.T) {
 	dir := t.TempDir()
 	tool := filepath.Join(dir, "ffmpeg")
 	require.NoError(t, os.WriteFile(tool, []byte("fixture"), 0700))
-	t.Setenv("PATH", dir)
+	t.Setenv(ffmpegPathEnv, tool)
 	require.NoError(t, os.Chmod(tool, 0720))
-	err := runStickerTool(exec.CommandContext(t.Context(), "ffmpeg"))
+	_, err := stickerToolOutput(exec.CommandContext(t.Context(), stickerFFmpeg), ffmpegPathEnv)
 	require.ErrorContains(t, err, "writable")
 	require.NoError(t, os.Chmod(tool, 0700))
 	require.NoError(t, os.Chmod(dir, 0730))
-	err = runStickerTool(exec.CommandContext(t.Context(), "ffmpeg"))
+	_, err = stickerToolOutput(exec.CommandContext(t.Context(), stickerFFmpeg), ffmpegPathEnv)
 	require.ErrorContains(t, err, "writable")
 }

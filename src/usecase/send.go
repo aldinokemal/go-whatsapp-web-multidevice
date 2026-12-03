@@ -2125,6 +2125,10 @@ func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width i
 		return false, 0, 0, nil
 	}
 
+	return parseWebPInfo(output)
+}
+
+func parseWebPInfo(output []byte) (isAnimated bool, width int, height int, delays []int) {
 	outputStr := string(output)
 	isAnimated = strings.Contains(strings.ToLower(outputStr), "animation")
 

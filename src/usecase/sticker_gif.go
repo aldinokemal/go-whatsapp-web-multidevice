@@ -25,6 +25,11 @@ const (
 	maxAnimatedStickerBytes = 500 * 1024
 	maxStickerDurationMS    = 10_000
 	maxGIFFrames            = 300
+
+	stickerFFmpeg  = "/usr/bin/ffmpeg"
+	stickerWebPMux = "/usr/bin/webpmux"
+	ffmpegPathEnv  = "GOWA_STICKER_FFMPEG_PATH"
+	webpmuxPathEnv = "GOWA_STICKER_WEBPMUX_PATH"
 )
 
 // animatedStickerBytes returns nil when the regular still-image path should run.
@@ -44,7 +49,18 @@ func animatedStickerBytes(ctx context.Context, path string) ([]byte, error) {
 
 	infoCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	animated, width, height, actualDelays := getWebPInfo(infoCtx, path)
+	var animated bool
+	var width, height int
+	var actualDelays []int
+	if len(delays) > 1 {
+		output, err := stickerToolOutput(exec.CommandContext(infoCtx, stickerWebPMux, "-info", path), webpmuxPathEnv)
+		if err != nil {
+			return nil, fmt.Errorf("inspecting converted GIF with webpmux: %w", err)
+		}
+		animated, width, height, actualDelays = parseWebPInfo(output)
+	} else {
+		animated, width, height, actualDelays = getWebPInfo(infoCtx, path)
+	}
 	if err := infoCtx.Err(); err != nil {
 		return nil, err
 	}
@@ -216,33 +232,43 @@ func readGIFFrameDelays(ctx context.Context, r *bufio.Reader) ([]int, error) {
 	}
 }
 
-// exec.CommandContext resolves each fixed tool name using the server's PATH.
-// Check that exact executable before starting it.
-func runStickerTool(cmd *exec.Cmd) error {
-	if cmd.Err != nil {
-		return cmd.Err
+// Use the packaged binary by default, or an absolute path set by the operator.
+// Neither request data nor the process search path selects a GIF converter.
+func stickerToolOutput(cmd *exec.Cmd, overrideEnv string) ([]byte, error) {
+	path := os.Getenv(overrideEnv)
+	if path == "" {
+		path = cmd.Path
+		switch runtime.GOOS {
+		case "darwin":
+			prefix := "/usr/local/bin"
+			if runtime.GOARCH == "arm64" {
+				prefix = "/opt/homebrew/bin"
+			}
+			path = filepath.Join(prefix, filepath.Base(path))
+		case "windows":
+			return nil, fmt.Errorf("set %s to the absolute executable path", overrideEnv)
+		}
 	}
-	if !filepath.IsAbs(cmd.Path) {
-		return fmt.Errorf("sticker tools require an absolute PATH directory")
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("%s must be an absolute executable path", overrideEnv)
 	}
-	path, err := filepath.EvalSymlinks(cmd.Path)
+	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("locating sticker tool (configure %s for a custom installation): %w", overrideEnv, err)
 	}
 	if runtime.GOOS != "windows" {
 		for _, target := range []string{path, filepath.Dir(path)} {
 			info, err := os.Stat(target)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if info.Mode().Perm()&0022 != 0 {
-				return fmt.Errorf("sticker tool installation must not be group- or world-writable")
+				return nil, fmt.Errorf("sticker tool installation must not be group- or world-writable")
 			}
 		}
 	}
-	cmd.Path = path
-	_, err = cmd.Output()
-	return err
+	cmd.Path, cmd.Args[0] = path, path
+	return cmd.Output()
 }
 
 func convertGIFSticker(ctx context.Context, input, output string, delays []int) error {
@@ -252,7 +278,8 @@ func convertGIFSticker(ctx context.Context, input, output string, delays []int) 
 		"-vf", "scale='clip(round(512*a),1,512)':'clip(round(512/a),1,512)',format=rgba,pad=512:512:-1:-1:color=black@0",
 		"-frames:v", strconv.Itoa(len(delays)), "-c:v", "libwebp", "-q:v", "40", "-loop", "0", "-enc_time_base", "1:100"}
 	run := func(syncFlag, syncMode string) error {
-		return runStickerTool(exec.CommandContext(ctx, "ffmpeg", append(args, syncFlag, syncMode, output)...))
+		_, err := stickerToolOutput(exec.CommandContext(ctx, stickerFFmpeg, append(args, syncFlag, syncMode, output)...), ffmpegPathEnv)
+		return err
 	}
 	err := run("-fps_mode", "passthrough")
 	var exitErr *exec.ExitError
@@ -284,7 +311,7 @@ func convertGIFSticker(ctx context.Context, input, output string, delays []int) 
 		args = append(args, "-duration", fmt.Sprintf("%d,%d", ms, i+1))
 	}
 	args = append(args, output, "-o", output)
-	if err := runStickerTool(exec.CommandContext(ctx, "webpmux", args...)); err != nil {
+	if _, err := stickerToolOutput(exec.CommandContext(ctx, stickerWebPMux, args...), webpmuxPathEnv); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
