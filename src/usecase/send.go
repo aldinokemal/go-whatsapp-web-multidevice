@@ -1843,95 +1843,29 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 		return response, err
 	}
 
-	var (
-		stickerPath  string
-		deletedItems []string
-		stickerBytes []byte
-	)
-
-	// Resolve absolute base directory for send items
-	absBaseDir, err := filepath.Abs(config.PathSendItems)
+	base, err := filepath.Abs(config.PathSendItems)
 	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to resolve base directory: %v", err))
+		return response, err
 	}
-
+	dir, err := os.MkdirTemp(base, "sticker_")
+	if err != nil {
+		return response, err
+	}
 	defer func() {
-		// Delete temporary files
-		for _, path := range deletedItems {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				logrus.Warnf("Failed to cleanup temporary file %s: %v", path, err)
-			}
+		if err := os.RemoveAll(dir); err != nil {
+			logrus.Warnf("Failed to clean up sticker directory: %v", err)
 		}
 	}()
-
-	// Handle sticker from URL or file
-	if request.StickerURL != nil && *request.StickerURL != "" {
-		// Download sticker from URL
-		imageData, _, err := utils.DownloadImageFromURL(ctx, *request.StickerURL)
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to download sticker from URL: %v", err))
-		}
-
-		// Create safe temporary file within base dir
-		f, err := os.CreateTemp(absBaseDir, "sticker_*")
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to create temp file: %v", err))
-		}
-		stickerPath = f.Name()
-		if _, err := f.Write(imageData); err != nil {
-			f.Close()
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to write sticker: %v", err))
-		}
-		_ = f.Close()
-		deletedItems = append(deletedItems, stickerPath)
-	} else if request.Sticker != nil {
-		// Create safe temporary file within base dir
-		f, err := os.CreateTemp(absBaseDir, "sticker_*")
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to create temp file: %v", err))
-		}
-		stickerPath = f.Name()
-		_ = f.Close()
-
-		// Save uploaded file to safe path
-		err = fasthttp.SaveMultipartFile(request.Sticker, stickerPath)
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to save sticker: %v", err))
-		}
-		deletedItems = append(deletedItems, stickerPath)
+	stickerPath := filepath.Join(dir, "input")
+	if err := saveStickerInput(ctx, request, stickerPath); err != nil {
+		return response, err
 	}
 
-	// Check if input is animated WebP - if so, handle it specially
-	infoCtx, infoCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer infoCancel()
-	isAnimatedSticker, webpWidth, webpHeight := getWebPInfo(infoCtx, stickerPath)
-	if isAnimatedSticker {
-		logrus.Info("Detected animated WebP sticker")
-
-		// Validate dimensions - must be exactly 512x512 for animated stickers
-		if webpWidth != 512 || webpHeight != 512 {
-			return response, pkgError.ValidationError(
-				fmt.Sprintf("animated WebP stickers must be exactly 512x512 pixels (got %dx%d). Please resize your sticker before uploading.", webpWidth, webpHeight))
-		}
-
-		// Validate file size - must be under 500KB
-		fileInfo, statErr := os.Stat(stickerPath)
-		if statErr != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to stat sticker file: %v", statErr))
-		}
-		if fileInfo.Size() > 500*1024 {
-			return response, pkgError.ValidationError(
-				fmt.Sprintf("animated WebP stickers must be under 500KB (got %d KB). Please reduce the file size.", fileInfo.Size()/1024))
-		}
-
-		// Use the animated WebP file directly
-		stickerBytes, err = os.ReadFile(stickerPath)
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to read animated sticker: %v", err))
-		}
-
-		logrus.Infof("Using animated WebP sticker directly: %dx%d, %d bytes", webpWidth, webpHeight, len(stickerBytes))
-
+	stickerBytes, err := animatedStickerBytes(ctx, stickerPath)
+	if err != nil {
+		return response, err
+	}
+	if stickerBytes != nil {
 		// Upload sticker to WhatsApp servers
 		stickerUploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaImage, stickerBytes, dataWaRecipient)
 		if err != nil {
@@ -1948,8 +1882,8 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 				FileSHA256:    stickerUploaded.FileSHA256,
 				FileEncSHA256: stickerUploaded.FileEncSHA256,
 				MediaKey:      stickerUploaded.MediaKey,
-				Width:         proto.Uint32(uint32(webpWidth)),
-				Height:        proto.Uint32(uint32(webpHeight)),
+				Width:         proto.Uint32(stickerMaxEdge),
+				Height:        proto.Uint32(stickerMaxEdge),
 				IsAnimated:    proto.Bool(true),
 			},
 		}
@@ -1993,8 +1927,7 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 		// Fallback for animated WebP (the still decoder does not support it).
 		logrus.Warnf("sticker decode failed for %s: %v. Trying animated WebP fallback...", stickerPath, err)
 
-		fallbackPngPath := filepath.Join(absBaseDir, fmt.Sprintf("fallback_%s.png", fiberUtils.UUIDv4()))
-		deletedItems = append(deletedItems, fallbackPngPath)
+		fallbackPngPath := filepath.Join(dir, "fallback.png")
 
 		convertCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -2010,8 +1943,7 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 		if _, lookErr := exec.LookPath("webpmux"); lookErr == nil {
 			if _, lookErr := exec.LookPath("dwebp"); lookErr == nil {
 				logrus.Info("Trying webpmux to extract first frame from animated WebP...")
-				extractedFramePath := filepath.Join(absBaseDir, fmt.Sprintf("frame_%s.webp", fiberUtils.UUIDv4()))
-				deletedItems = append(deletedItems, extractedFramePath)
+				extractedFramePath := filepath.Join(dir, "frame.webp")
 
 				cmdWebpmux := exec.CommandContext(convertCtx, "webpmux", "-get", "frame", "1", stickerPath, "-o", extractedFramePath)
 				var stderrWebpmux bytes.Buffer
@@ -2049,12 +1981,10 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 	srcImage = utils.FitBox(srcImage, stickerMaxEdge, stickerMaxEdge)
 
 	// Convert to WebP using external command (ffmpeg or cwebp)
-	webpPath := filepath.Join(absBaseDir, fmt.Sprintf("sticker_%s.webp", fiberUtils.UUIDv4()))
-	deletedItems = append(deletedItems, webpPath)
+	webpPath := filepath.Join(dir, "sticker.webp")
 
 	// First save as PNG temporarily
-	pngPath := filepath.Join(absBaseDir, fmt.Sprintf("temp_%s.png", fiberUtils.UUIDv4()))
-	deletedItems = append(deletedItems, pngPath)
+	pngPath := filepath.Join(dir, "temp.png")
 
 	err = imaging.Save(srcImage, pngPath)
 	if err != nil {
@@ -2144,6 +2074,17 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 	return response, nil
 }
 
+func saveStickerInput(ctx context.Context, request domainSend.StickerRequest, path string) error {
+	if request.StickerURL != nil && *request.StickerURL != "" {
+		data, _, err := utils.DownloadStickerFromURL(ctx, *request.StickerURL)
+		if err != nil {
+			return pkgError.InternalServerError(fmt.Sprintf("failed to download sticker from URL: %v", err))
+		}
+		return os.WriteFile(path, data, 0600)
+	}
+	return fasthttp.SaveMultipartFile(request.Sticker, path)
+}
+
 // uploadMedia uploads media for a send to recipient, using the newsletter
 // upload for newsletter recipients.
 func (service serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, media []byte, recipient types.JID) (uploaded whatsmeow.UploadResponse, err error) {
@@ -2164,11 +2105,11 @@ func uploadMediaForRecipient(ctx context.Context, client *whatsmeow.Client, medi
 
 // getWebPInfo returns whether the file is animated WebP and its dimensions.
 // It validates the file exists and is a regular file before executing webpmux.
-func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width int, height int) {
+func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width int, height int, delays []int) {
 	// Validate file exists and is a regular file (prevents command injection)
 	fileInfo, err := os.Stat(filePath)
 	if err != nil || !fileInfo.Mode().IsRegular() {
-		return false, 0, 0
+		return false, 0, 0, nil
 	}
 
 	// Clean path to prevent path traversal
@@ -2177,7 +2118,7 @@ func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width i
 	cmd := exec.CommandContext(ctx, "webpmux", "-info", cleanPath)
 	output, err := cmd.Output()
 	if err != nil {
-		return false, 0, 0
+		return false, 0, 0, nil
 	}
 
 	outputStr := string(output)
@@ -2191,11 +2132,14 @@ func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width i
 		height, errH = strconv.Atoi(matches[2])
 		if errW != nil || errH != nil {
 			logrus.Warnf("Failed to parse WebP dimensions from '%s': width=%v, height=%v", outputStr, errW, errH)
-			return isAnimated, 0, 0
+			return isAnimated, 0, 0, nil
 		}
 	}
 
-	return isAnimated, width, height
+	if isAnimated {
+		delays = webPFrameDelays(outputStr)
+	}
+	return isAnimated, width, height, delays
 }
 
 // getDefaultEphemeralExpiration returns the disappearing-message timer this

@@ -70,6 +70,8 @@ func TestUntrustedFetchBlocksPrivateAndNonHTTPDestinations(t *testing.T) {
 			require.Error(t, metaErr)
 			_, _, imageErr := utils.DownloadImageFromURL(context.Background(), raw)
 			require.Error(t, imageErr)
+			_, _, stickerErr := utils.DownloadStickerFromURL(context.Background(), raw)
+			require.Error(t, stickerErr)
 			_, _, audioErr := utils.DownloadAudioFromURL(context.Background(), raw)
 			require.Error(t, audioErr)
 			_, _, videoErr := utils.DownloadVideoFromURL(context.Background(), raw)

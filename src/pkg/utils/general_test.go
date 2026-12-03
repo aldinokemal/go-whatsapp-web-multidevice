@@ -459,6 +459,11 @@ func (suite *UtilsTestSuite) TestDownloadImageFromURLEdgeCases() {
 	assert.Error(suite.T(), err)
 	assert.Contains(suite.T(), err.Error(), "unsupported file type")
 
+	sticker, name, err := utils.DownloadStickerFromURL(context.Background(), extServer.URL+"/image.gif?v=1")
+	suite.Require().NoError(err)
+	suite.Equal("image.gif", name)
+	suite.Equal([]byte("gif data"), sticker)
+
 	// Test valid image extensions
 	validExtServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -700,4 +705,20 @@ func (suite *UtilsTestSuite) TestDownloadVideoFromURL() {
 
 func TestUtilsTestSuite(t *testing.T) {
 	suite.Run(t, new(UtilsTestSuite))
+}
+
+func (suite *UtilsTestSuite) TestDownloadStickerFromURLRejectsOversizedStream() {
+	suite.allowLoopbackFetch()
+	old := config.WhatsappSettingMaxImageSize
+	config.WhatsappSettingMaxImageSize = 4
+	suite.T().Cleanup(func() { config.WhatsappSettingMaxImageSize = old })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/gif")
+		w.(http.Flusher).Flush()
+		_, _ = w.Write([]byte("12345"))
+	}))
+	defer server.Close()
+	data, _, err := utils.DownloadStickerFromURL(context.Background(), server.URL+"/sticker.gif")
+	suite.ErrorContains(err, "maximum allowed size")
+	suite.Empty(data)
 }
