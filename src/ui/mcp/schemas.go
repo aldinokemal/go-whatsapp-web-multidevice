@@ -95,7 +95,7 @@ const messageSchema = `{
   "type": "object",
   "required": ["action", "phone", "message_id"],
   "properties": {
-    "action": {"type": "string", "enum": ["react","edit","revoke","delete","mark_read","mark_played","star","unstar","download_media"], "description": "Operation on an existing message. revoke = delete for everyone (destructive); delete = delete for me only; mark_played sends the played receipt for an incoming audio message"},
+    "action": {"type": "string", "enum": ["react","edit","revoke","delete","mark_read","mark_played","star","unstar","pin","unpin","download_media"], "description": "Operation on an existing message. revoke = delete for everyone (destructive); delete = delete for me only; mark_played sends the played receipt for an incoming audio message; pin/unpin requests a change for everyone in the chat"},
     "phone": {"type": "string", "description": "Phone number or group JID of the chat containing the message"},
     "message_id": {"type": "string", "description": "The WhatsApp message ID"},
     "return": {"type": "string", "enum": ["path","content"], "default": "path", "description": "download_media: return the local file path or include media up to 5 MiB in an authenticated MCP response"},
@@ -103,7 +103,8 @@ const messageSchema = `{
     "emoji": {"type": "string", "description": "action=react: emoji to react with; empty string removes the reaction"},
     "message": {"type": "string", "description": "action=edit: replacement text (works ~15 minutes after send)"},
     "link": {"type": "string", "description": "action=edit: optional URL; the edit is sent with a rich link preview for it, like send link (appended to message if absent)"},
-    "media_type": {"type": "string", "enum": ["image","document"], "description": "action=edit: set when message_id is an image or document; the edit replaces its caption. Cannot be combined with link"}
+    "media_type": {"type": "string", "enum": ["image","document"], "description": "action=edit: set when message_id is an image or document; the edit replaces its caption. Cannot be combined with link"},
+    "duration": {"type": "integer", "enum": [86400, 604800, 2592000], "description": "action=pin: requested pin duration in seconds (24h, 7d or 30d); default 7 days"}
   },
   "allOf": [
     {"if": {"properties": {"action": {"const": "edit"}}}, "then": {"required": ["message"]}}
