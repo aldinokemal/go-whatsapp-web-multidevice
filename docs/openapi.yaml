@@ -5176,6 +5176,58 @@ paths:
                         type: string
                         example: 'my-device-id'
 
+  /send/interactive-reply:
+    post:
+      operationId: sendInteractiveReply
+      tags: [send]
+      summary: Answer a received list, buttons, template or native-flow message
+      description: |
+        Sends the response a WhatsApp client sends when an option is tapped:
+        ListResponseMessage (kind=list, selected_id = row id), ButtonsResponseMessage
+        (kind=buttons), TemplateButtonReplyMessage (kind=template, optional index) or
+        InteractiveResponseMessage with a native-flow response (kind=native_flow, name and
+        optional params_json). The reply quotes reply_message_id, which must be stored for this
+        device and to the same chat as phone (otherwise 400). A chat storage failure is a
+        500. Immediate-only; not supported by scheduled sends or MCP.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, reply_message_id, kind, title]
+              properties:
+                phone: {type: string, example: '6281234567890'}
+                reply_message_id: {type: string, description: ID of the received business message being answered}
+                kind: {type: string, enum: [list, buttons, template, native_flow, button, template_button], description: 'button and template_button (as reported in webhook interactive_reply.kind) are aliases of buttons and template'}
+                selected_id: {type: string, description: 'Row id (list) or button id (buttons, template). Required for those kinds.'}
+                title: {type: string, description: Visible text of the chosen option}
+                description: {type: string, description: List row description (list only)}
+                index: {type: integer, description: Template button position (template only)}
+                name: {type: string, description: Native-flow button name (native_flow only)}
+                params_json: {type: string, description: 'Native-flow response params as a JSON object string (native_flow only), at most 8192 UTF-8 bytes. For quick_reply/single_select, defaults to {"id": selected_id}; one of the two is required.'}
+            example:
+              phone: '6281234567890'
+              reply_message_id: 3EB0B430B6F8F1D0E053AC120E0A9E5C
+              kind: list
+              selected_id: '2'
+              title: Sales
+              description: Quotes and orders
+      responses:
+        '200':
+          description: Reply sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResponse'
+        '400':
+          description: Invalid recipient, kind, missing selected_id/name, or unknown reply_message_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
   /send/interactive:
     post:
       operationId: sendInteractive
