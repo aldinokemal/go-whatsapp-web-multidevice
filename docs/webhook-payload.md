@@ -787,17 +787,8 @@ Archiving through GOWA's own `POST /chat/{chat_jid}/archive` also produces a `ch
 change, WhatsApp returns it in the next app-state fetch, which is dispatched like a change from any other device.
 Consumers that archive through the API receive their own change back.
 
-`chat.archive` deliveries of one device are sent one at a time, in the order the changes arrive from WhatsApp, so a
-later unarchive is never delivered before an earlier archive of the same device that is still retrying. Deliveries of
-different devices are independent. While a delivery is waiting, a newer change of the same chat replaces it, since only
-the latest state matters; at most 1000 chats can be waiting per device, and further changes are dropped with a warning
-in the log.
-
-A delivery that times out on GOWA's side may still be processed by the receiver after a later one. Receivers that need
-strict state can keep the `timestamp` of the last change applied to a chat and ignore older ones. Two changes with the
-same `timestamp` should be applied in the order they were received, since deliveries of a device are sequential. This
-is best effort: a change dropped because the queue was full never reaches the receiver, so it cannot be corrected from
-the webhook alone. After such a warning, reconcile from GOWA's state with `GET /chats?archived=true`.
+Deliveries are not ordered: a retried delivery can arrive after a later change of the same chat. To keep the latest
+state, compare `timestamp` with the last change applied to the chat and ignore older ones.
 
 WhatsApp can also resend the current archive state of another chat in the same app-state patch, with the timestamp of
 when that chat was originally archived. Such an event is not necessarily a new action; compare `timestamp` with the last
