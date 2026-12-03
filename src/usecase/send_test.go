@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -801,4 +802,18 @@ func TestWithAllowReshare(t *testing.T) {
 	assert.Same(t, existing, got)
 	assert.Equal(t, []string{"628123456789@s.whatsapp.net"}, got.GetMentionedJID())
 	assert.True(t, got.GetFeatureEligibilities().GetCanBeReshared())
+}
+
+func TestSentMessageDeviceKeepsTheSendingAccountAfterRepair(t *testing.T) {
+	first := types.NewADJID("15550100001", types.WhatsAppDomain, 11)
+	second := types.NewADJID("15550100002", types.WhatsAppDomain, 12)
+	client := whatsmeow.NewClient(&store.Device{ID: &first}, nil)
+	slot := whatsapp.NewDeviceInstance("sales", client, nil)
+	sender := sentMessageDevice(whatsapp.ContextWithDevice(t.Context(), slot), client)
+
+	slot.SetClient(whatsmeow.NewClient(&store.Device{ID: &second}, nil))
+	storeCtx := whatsapp.ContextWithDevice(t.Context(), sender)
+	require.Equal(t, first.ToNonAD().String(), deviceIDFromContext(storeCtx))
+	require.Equal(t, "sales", sender.ID())
+	require.Same(t, client, whatsapp.ClientFromContext(storeCtx))
 }

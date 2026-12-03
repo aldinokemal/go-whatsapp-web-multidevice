@@ -1,7 +1,6 @@
 package whatsapp
 
 import (
-	"cmp"
 	"sync"
 	"time"
 
@@ -135,9 +134,11 @@ func (d *DeviceInstance) SetChatStorage(repo domainChatStorage.IChatStorageRepos
 
 // Swap the wrapper so in-flight operations keep the partition they started with.
 func (d *DeviceInstance) refreshChatStorageLocked() {
-	deviceID := cmp.Or(d.jid, d.id)
-	if scoped, ok := d.chatStorageRepo.(*deviceChatStorage); ok && scoped.deviceID != deviceID {
-		d.chatStorageRepo = newDeviceChatStorage(deviceID, scoped.base)
+	if scoped, ok := d.chatStorageRepo.(*deviceChatStorage); ok {
+		previous := scoped.device
+		if previous.client != d.client || previous.id != d.id || previous.jid != d.jid || previous.adJID != d.adJID {
+			d.chatStorageRepo = bindChatStorage(d.eventSnapshotLocked(), scoped.base)
+		}
 	}
 }
 
@@ -186,7 +187,29 @@ func (d *DeviceInstance) refreshIdentityLocked() {
 		d.jid = d.client.Store.ID.ToNonAD().String()
 		d.adJID = d.client.Store.ID.String()
 		d.displayName = d.client.Store.PushName
-		d.refreshChatStorageLocked()
+	}
+	d.refreshChatStorageLocked()
+}
+
+// The owner can change after event admission. Snapshot the emitting client,
+// account and repository together before a handler starts any I/O.
+func (d *DeviceInstance) eventDevice(client *whatsmeow.Client) *DeviceInstance {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.client != client {
+		return nil
+	}
+	d.refreshIdentityLocked()
+	if scoped, ok := d.chatStorageRepo.(*deviceChatStorage); ok {
+		return scoped.device
+	}
+	return d.eventSnapshotLocked()
+}
+
+func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
+	return &DeviceInstance{
+		id: d.id, jid: d.jid, adJID: d.adJID,
+		client: d.client, chatStorageRepo: d.chatStorageRepo,
 	}
 }
 

@@ -680,6 +680,7 @@ func (m *DeviceManager) applyStoreJID(instance *DeviceInstance, storeJID types.J
 	instance.jid = nonAD
 	instance.adJID = storeJID.String()
 	instance.chatStorageRepo = newDeviceChatStorage(nonAD, m.storage)
+	instance.refreshChatStorageLocked()
 	instance.mu.Unlock()
 }
 
@@ -742,14 +743,11 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 			seenIdentities[identity] = true
 		}
 
-		storageDeviceID := rec.DeviceID
-		if rec.JID != "" {
-			storageDeviceID = rec.JID
-		}
-		instance := NewDeviceInstance(rec.DeviceID, nil, newDeviceChatStorage(storageDeviceID, m.storage))
+		instance := NewDeviceInstance(rec.DeviceID, nil, newDeviceChatStorage(rec.DeviceID, m.storage))
 		instance.displayName = rec.DisplayName
 		instance.jid = rec.JID
 		instance.adJID = rec.ADJID
+		instance.refreshChatStorageLocked()
 
 		// Publish the destination and retire the source under one registry lock.
 		m.mu.Lock()
