@@ -249,14 +249,16 @@ func TestStickerToolPathRejectsWritableInstall(t *testing.T) {
 		t.Skip("Unix file modes")
 	}
 	dir := t.TempDir()
+	input := filepath.Join(dir, "upload")
+	require.NoError(t, os.WriteFile(input, stickerGIF(t, 2, 10, 20), 0600))
 	tool := filepath.Join(dir, "ffmpeg")
 	require.NoError(t, os.WriteFile(tool, []byte("fixture"), 0700))
 	t.Setenv(ffmpegPathEnv, tool)
 	require.NoError(t, os.Chmod(tool, 0720))
-	_, err := stickerToolOutput(exec.CommandContext(t.Context(), stickerFFmpeg), ffmpegPathEnv)
+	_, err := animatedStickerBytes(t.Context(), input)
 	require.ErrorContains(t, err, "writable")
 	require.NoError(t, os.Chmod(tool, 0700))
 	require.NoError(t, os.Chmod(dir, 0730))
-	_, err = stickerToolOutput(exec.CommandContext(t.Context(), stickerFFmpeg), ffmpegPathEnv)
+	_, err = animatedStickerBytes(t.Context(), input)
 	require.ErrorContains(t, err, "writable")
 }
