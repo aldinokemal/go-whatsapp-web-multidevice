@@ -51,5 +51,4 @@ type IUserUsecase interface {
 	IUserProfile
 	IUserListing
 	IUserPrivacy
-	IUserBlocklist
 }

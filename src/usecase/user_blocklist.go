@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"strings"
 
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -43,9 +44,15 @@ func (service serviceUser) updateBlocklist(ctx context.Context, request domainUs
 		return response, pkgError.ErrWaCLI
 	}
 
-	jid, err := utils.ValidateJidWithLogin(client, request.Phone)
-	if err != nil {
-		return response, err
+	var jid types.JID
+	if lid, ok := strings.CutSuffix(request.Phone, "@lid"); ok {
+		utils.MustLogin(client)
+		jid = types.NewJID(lid, types.HiddenUserServer)
+	} else {
+		jid, err = utils.ValidateJidWithLogin(client, request.Phone)
+		if err != nil {
+			return response, err
+		}
 	}
 
 	list, err := client.UpdateBlocklist(ctx, jid, action, "")
@@ -62,6 +69,10 @@ func toBlocklistResponse(list *types.Blocklist) domainUser.BlocklistResponse {
 	}
 	for _, item := range list.Items {
 		entry := domainUser.BlocklistItem{LID: item.LID.String()}
+		// whatsmeow also returns false when the server omits the active attribute.
+		if item.Active {
+			entry.Active = new(true)
+		}
 		if !item.PN.IsEmpty() {
 			entry.PN = item.PN.String()
 		}

@@ -1357,6 +1357,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -1389,6 +1390,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -6552,7 +6554,7 @@ components:
         phone:
           type: string
           example: '628912344551@s.whatsapp.net'
-          description: Phone number or JID to block/unblock
+          description: International phone number, phone JID (@s.whatsapp.net), or contact LID (@lid).
     BlocklistResponse:
       type: object
       properties:
@@ -6570,6 +6572,10 @@ components:
               items:
                 type: object
                 properties:
+                  active:
+                    type: boolean
+                    nullable: true
+                    description: True when WhatsApp explicitly marks the entry active. Null when activity is unknown because whatsmeow represents both false and an omitted attribute as false. Presence alone does not establish that the contact is blocked.
                   lid:
                     type: string
                     example: "123456789@lid"

@@ -115,8 +115,9 @@ type BlockRequest struct {
 }
 
 type BlocklistItem struct {
-	LID string `json:"lid"`
-	PN  string `json:"pn,omitempty"`
+	LID    string `json:"lid"`
+	PN     string `json:"pn,omitempty"`
+	Active *bool  `json:"active"`
 }
 
 type BlocklistResponse struct {

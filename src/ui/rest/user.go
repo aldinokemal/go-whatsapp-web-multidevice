@@ -1,8 +1,11 @@
 package rest
 
 import (
+	"context"
+
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 )
@@ -27,59 +30,31 @@ func InitRestUser(app fiber.Router, service domainUser.IUserUsecase) User {
 	app.Get("/user/check", rest.UserCheck)
 	app.Post("/user/presence/subscribe", rest.UserSubscribePresence)
 	app.Get("/user/business-profile", rest.UserBusinessProfile)
-	app.Get("/user/my/blocklist", rest.UserMyBlocklist)
-	app.Post("/user/block", rest.UserBlock)
-	app.Post("/user/unblock", rest.UserUnblock)
+	if blocklist, ok := service.(domainUser.IUserBlocklist); ok {
+		app.Get("/user/my/blocklist", func(c fiber.Ctx) error {
+			ctx := whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))
+			response, err := blocklist.MyBlocklist(ctx)
+			utils.PanicIfNeeded(err)
+			return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Success get blocklist", Results: response})
+		})
+		app.Post("/user/block", changeBlocklist(blocklist.Block, "Success block user"))
+		app.Post("/user/unblock", changeBlocklist(blocklist.Unblock, "Success unblock user"))
+	}
 
 	return rest
 }
 
-func (controller *User) UserMyBlocklist(c fiber.Ctx) error {
-	ctx := whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))
-	response, err := controller.Service.MyBlocklist(ctx)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: "Success get blocklist",
-		Results: response,
-	})
-}
-
-func (controller *User) UserBlock(c fiber.Ctx) error {
-	return controller.changeBlock(c, true)
-}
-
-func (controller *User) UserUnblock(c fiber.Ctx) error {
-	return controller.changeBlock(c, false)
-}
-
-func (controller *User) changeBlock(c fiber.Ctx, block bool) error {
-	var request domainUser.BlockRequest
-	err := c.Bind().Body(&request)
-	utils.PanicIfNeeded(err)
-
-	utils.SanitizePhone(&request.Phone)
-
-	ctx := whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))
-
-	var response domainUser.BlocklistResponse
-	message := "Success block user"
-	if block {
-		response, err = controller.Service.Block(ctx, request)
-	} else {
-		response, err = controller.Service.Unblock(ctx, request)
-		message = "Success unblock user"
+func changeBlocklist(update func(context.Context, domainUser.BlockRequest) (domainUser.BlocklistResponse, error), message string) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		var request domainUser.BlockRequest
+		if err := c.Bind().Body(&request); err != nil {
+			panic(pkgError.ValidationError("Invalid blocklist request body"))
+		}
+		ctx := whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))
+		response, err := update(ctx, request)
+		utils.PanicIfNeeded(err)
+		return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: message, Results: response})
 	}
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: message,
-		Results: response,
-	})
 }
 
 func (controller *User) UserInfo(c fiber.Ctx) error {
