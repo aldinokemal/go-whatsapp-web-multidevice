@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -123,4 +125,62 @@ func TestPublicStaticFileURLKeepsRequestPort(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	assert.Equal(t, "http://172.168.0.101:3000/statics/media/photo.jpg", string(body))
+}
+
+type pinRouteStub struct {
+	domainMessage.IMessageUsecase
+	request domainMessage.PinRequest
+	device  *whatsapp.DeviceInstance
+}
+
+func (s *pinRouteStub) PinMessage(ctx context.Context, req domainMessage.PinRequest) (domainMessage.GenericResponse, error) {
+	s.request = req
+	s.device, _ = whatsapp.DeviceFromContext(ctx)
+	return domainMessage.GenericResponse{MessageID: req.MessageID, Status: "request sent"}, nil
+}
+
+func TestPinMessageRoutes(t *testing.T) {
+	device := whatsapp.NewDeviceInstance("pin-device", nil, nil)
+	app := fiber.New()
+	app.Use(func(c fiber.Ctx) error {
+		c.Locals("device", device)
+		return c.Next()
+	})
+	svc := &pinRouteStub{}
+	InitRestMessage(app, svc, nil)
+	for _, tc := range []struct {
+		action   string
+		body     string
+		duration *uint32
+	}{
+		{"pin", `{"phone":"6281234","duration":86400,"is_pinned":false,"message_id":"other"}`, new(domainMessage.PinDuration24Hours)},
+		{"unpin", `{"phone":"6281234","is_pinned":true}`, nil},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/message/original/"+tc.action, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, fiber.StatusOK, resp.StatusCode)
+			require.Same(t, device, svc.device)
+			require.Equal(t, domainMessage.PinRequest{MessageID: "original", Phone: "6281234@s.whatsapp.net", IsPinned: tc.action == "pin", Duration: tc.duration}, svc.request)
+			var envelope struct {
+				Code    string
+				Message string
+				Results domainMessage.GenericResponse
+			}
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&envelope))
+			require.Equal(t, "SUCCESS", envelope.Code)
+			require.Equal(t, "request sent", envelope.Message)
+			require.Equal(t, domainMessage.GenericResponse{MessageID: "original", Status: "request sent"}, envelope.Results)
+		})
+	}
+	for _, action := range []string{"pin", "unpin"} {
+		req := httptest.NewRequest("POST", "/message/original/"+action, nil)
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
+	}
 }

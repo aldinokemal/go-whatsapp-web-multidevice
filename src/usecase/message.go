@@ -110,7 +110,7 @@ func (service serviceMessage) storedMessageForAction(ctx context.Context, chatJI
 	return service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, chatJID.ToNonAD().String(), messageID)
 }
 
-func isGroupReadSenderServer(server string) bool {
+func isUserSenderServer(server string) bool {
 	switch server {
 	case types.DefaultUserServer, types.HiddenUserServer, types.LegacyUserServer, types.MessengerServer:
 		return true
@@ -133,7 +133,7 @@ func normalizeGroupReadSender(ctx context.Context, client *whatsmeow.Client, raw
 	if senderJID.Server == types.HiddenUserServer {
 		senderJID = utils.ResolveLIDToPhone(ctx, senderJID, client).ToNonAD()
 	}
-	if senderJID.User == "" || !isGroupReadSenderServer(senderJID.Server) {
+	if senderJID.User == "" || !isUserSenderServer(senderJID.Server) {
 		return types.JID{}, fmt.Errorf("invalid sender JID %s for group message %s", senderJID.String(), messageID)
 	}
 	return senderJID, nil
@@ -662,11 +662,8 @@ func (service serviceMessage) StarMessage(ctx context.Context, request domainMes
 	return nil
 }
 
-// PinMessage pins or unpins a message for everyone in the chat.
+// PinMessage sends a pin or unpin request for a message stored for this device and chat.
 func (service serviceMessage) PinMessage(ctx context.Context, request domainMessage.PinRequest) (response domainMessage.GenericResponse, err error) {
-	if request.IsPinned && request.Duration == 0 {
-		request.Duration = domainMessage.PinDuration7Days
-	}
 	if err = validations.ValidatePinMessage(ctx, request); err != nil {
 		return response, err
 	}
@@ -675,60 +672,68 @@ func (service serviceMessage) PinMessage(ctx context.Context, request domainMess
 	if client == nil {
 		return response, pkgError.ErrWaCLI
 	}
-
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
+	chatJID, err := service.validateJID(client, request.Phone)
 	if err != nil {
 		return response, err
 	}
-
-	// Like reactions, the key of the pinned message needs its original sender (Participant in groups);
-	// an empty JID means the message was sent by us.
-	senderJID := types.EmptyJID
-	message, err := service.chatStorageRepo.GetMessageByID(request.MessageID)
+	chatJID = chatJID.ToNonAD()
+	if service.chatStorageRepo == nil {
+		return response, fmt.Errorf("cannot resolve a pin target without chat storage")
+	}
+	target, err := service.storedMessageForAction(ctx, chatJID, request.MessageID)
 	if err != nil {
-		logrus.Warnf("Failed to lookup message %s for pin: %v, assuming sent by me", request.MessageID, err)
-	} else if message != nil && !message.IsFromMe && message.Sender != "" {
-		if parsed, parseErr := utils.ParseJID(message.Sender); parseErr == nil {
-			senderJID = parsed
-		} else {
-			logrus.Warnf("Failed to parse sender JID '%s' for pin: %v", message.Sender, parseErr)
+		return response, fmt.Errorf("failed to resolve pin target: %w", err)
+	}
+	if target == nil {
+		return response, pkgError.ValidationError("message not found for current device and chat")
+	}
+
+	sender := types.EmptyJID // BuildMessageKey interprets an empty sender as an outgoing message.
+	if !target.IsFromMe {
+		sender, err = utils.ParseJID(target.Sender)
+		if err != nil || sender.User == "" || strings.Trim(sender.User, "0123456789") != "" ||
+			strings.Count(target.Sender, "@") > 1 || !isUserSenderServer(sender.Server) {
+			return response, fmt.Errorf("invalid sender for incoming message %s", request.MessageID)
 		}
 	}
+	key := client.BuildMessageKey(chatJID, sender, request.MessageID)
+	if key.GetFromMe() != target.IsFromMe {
+		return response, fmt.Errorf("sender conflicts with stored message direction for %s", request.MessageID)
+	}
 
-	msg := buildPinMessage(client.BuildMessageKey(dataWaRecipient, senderJID, request.MessageID), request.IsPinned, request.Duration, time.Now())
-	ts, err := client.SendMessage(ctx, dataWaRecipient, msg)
+	msg := buildPinMessage(key, request.IsPinned, request.Duration, time.Now())
+	ack, err := service.sendMessage(ctx, client, chatJID, msg)
 	if err != nil {
 		return response, err
 	}
 
-	action := "Unpinned"
+	action := "Unpin"
 	if request.IsPinned {
-		action = "Pinned"
+		action = "Pin"
 	}
 	response.MessageID = request.MessageID
-	response.Status = fmt.Sprintf("%s message %s in %s (server timestamp: %s)", action, request.MessageID, request.Phone, ts.Timestamp)
+	response.Status = fmt.Sprintf("%s request sent for message %s (server timestamp: %s)", action, request.MessageID, ack.Timestamp)
 	return response, nil
 }
 
-func buildPinMessage(key *waCommon.MessageKey, pinned bool, duration int, now time.Time) *waE2E.Message {
+func buildPinMessage(key *waCommon.MessageKey, pinned bool, requestedDuration *uint32, now time.Time) *waE2E.Message {
 	pinType := waE2E.PinInChatMessage_UNPIN_FOR_ALL
+	duration := uint32(0)
 	if pinned {
 		pinType = waE2E.PinInChatMessage_PIN_FOR_ALL
+		duration = domainMessage.PinDuration7Days
+		if requestedDuration != nil {
+			duration = *requestedDuration
+		}
 	}
-
-	msg := &waE2E.Message{
+	return &waE2E.Message{
 		PinInChatMessage: &waE2E.PinInChatMessage{
 			Key:               key,
 			Type:              pinType.Enum(),
 			SenderTimestampMS: proto.Int64(now.UnixMilli()),
 		},
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAddOnDurationInSecs: proto.Uint32(duration)},
 	}
-	if pinned {
-		msg.MessageContextInfo = &waE2E.MessageContextInfo{
-			MessageAddOnDurationInSecs: proto.Uint32(uint32(duration)),
-		}
-	}
-	return msg
 }
 
 // DownloadMedia implements message.IMessageService.

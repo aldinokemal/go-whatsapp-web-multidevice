@@ -115,9 +115,13 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		}
 		return mcpg.NewToolResultText(fmt.Sprintf("Message %s star=%t", messageID, isStarred)), nil
 	case "pin", "unpin":
-		resp, err := h.messageService.PinMessage(ctx, domainMessage.PinRequest{
-			MessageID: messageID, Phone: phone, IsPinned: action == "pin", Duration: request.GetInt("duration", 0),
-		})
+		var pin domainMessage.PinRequest
+		if err := request.BindArguments(&pin); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		pin.Phone = phone
+		pin.IsPinned = action == "pin"
+		resp, err := h.messageService.PinMessage(ctx, pin)
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}

@@ -169,11 +169,21 @@ func TestHandleMessageDispatch(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, svc.pinned)
 		assert.True(t, svc.pinned.IsPinned)
-		assert.Equal(t, 86400, svc.pinned.Duration)
+		assert.Equal(t, "M1", svc.pinned.MessageID)
+		assert.Equal(t, "628@s.whatsapp.net", svc.pinned.Phone)
+		require.NotNil(t, svc.pinned.Duration)
+		assert.Equal(t, domainMessage.PinDuration24Hours, *svc.pinned.Duration)
 
 		_, err = h.handleMessage(deviceCtx(), callReq(withAction("unpin", nil)))
 		require.NoError(t, err)
 		assert.False(t, svc.pinned.IsPinned)
+		assert.Nil(t, svc.pinned.Duration)
+
+		svc.pinned = nil
+		result, err := h.handleMessage(deviceCtx(), callReq(withAction("pin", map[string]any{"duration": 86400.5})))
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		require.Nil(t, svc.pinned)
 	})
 }
 

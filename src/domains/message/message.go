@@ -41,19 +41,20 @@ type MarkAsReadRequest struct {
 // requests WhatsApp's played receipt for an existing voice message.
 type MarkAsPlayedRequest = MarkAsReadRequest
 
-// Allowed pin durations in seconds, matching the options in WhatsApp: 24 hours, 7 days and 30 days.
+// Pin durations accepted by GOWA, in seconds.
 const (
-	PinDuration24Hours = 86400
-	PinDuration7Days   = 604800
-	PinDuration30Days  = 2592000
+	PinDuration24Hours uint32 = 86400
+	PinDuration7Days   uint32 = 604800
+	PinDuration30Days  uint32 = 2592000
 )
 
+// PinRequest identifies a stored message to pin or unpin in the selected chat.
 type PinRequest struct {
 	MessageID string `json:"message_id" uri:"message_id"`
 	Phone     string `json:"phone" form:"phone"`
-	// Duration in seconds (pin only); defaults to 7 days like WhatsApp.
-	Duration int  `json:"duration" form:"duration"`
-	IsPinned bool `json:"is_pinned"`
+	// An omitted pin duration requests seven days. Unpin always sends zero.
+	Duration *uint32 `json:"duration" form:"duration"`
+	IsPinned bool    `json:"-" form:"-"`
 }
 
 type StarRequest struct {

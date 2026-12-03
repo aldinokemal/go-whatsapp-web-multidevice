@@ -292,12 +292,12 @@ func TestValidatePinMessage(t *testing.T) {
 	}{
 		{
 			name:    "should success pinning for 24 hours",
-			request: domainMessage.PinRequest{Phone: "6281234567890@s.whatsapp.net", MessageID: "3EB0789ABC123456", IsPinned: true, Duration: domainMessage.PinDuration24Hours},
+			request: domainMessage.PinRequest{Phone: "6281234567890@s.whatsapp.net", MessageID: "3EB0789ABC123456", IsPinned: true, Duration: new(domainMessage.PinDuration24Hours)},
 			err:     nil,
 		},
 		{
 			name:    "should success pinning for 30 days",
-			request: domainMessage.PinRequest{Phone: "6281234567890@s.whatsapp.net", MessageID: "3EB0789ABC123456", IsPinned: true, Duration: domainMessage.PinDuration30Days},
+			request: domainMessage.PinRequest{Phone: "6281234567890@s.whatsapp.net", MessageID: "3EB0789ABC123456", IsPinned: true, Duration: new(domainMessage.PinDuration30Days)},
 			err:     nil,
 		},
 		{
@@ -307,12 +307,12 @@ func TestValidatePinMessage(t *testing.T) {
 		},
 		{
 			name:    "should error pinning with unsupported duration",
-			request: domainMessage.PinRequest{Phone: "6281234567890@s.whatsapp.net", MessageID: "3EB0789ABC123456", IsPinned: true, Duration: 3600},
+			request: domainMessage.PinRequest{Phone: "6281234567890@s.whatsapp.net", MessageID: "3EB0789ABC123456", IsPinned: true, Duration: new(uint32(3600))},
 			err:     pkgError.ValidationError("duration: duration must be 86400 (24h), 604800 (7d) or 2592000 (30d)."),
 		},
 		{
-			name:    "should error pinning without duration",
-			request: domainMessage.PinRequest{Phone: "6281234567890@s.whatsapp.net", MessageID: "3EB0789ABC123456", IsPinned: true},
+			name:    "should error pinning for zero seconds",
+			request: domainMessage.PinRequest{Phone: "6281234567890@s.whatsapp.net", MessageID: "3EB0789ABC123456", IsPinned: true, Duration: new(uint32(0))},
 			err:     pkgError.ValidationError("duration: cannot be blank."),
 		},
 		{

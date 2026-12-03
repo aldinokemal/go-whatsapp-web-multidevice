@@ -191,18 +191,21 @@ func (controller *Message) UnstarMessage(c fiber.Ctx) error {
 	})
 }
 
+// PinMessage requests a pin for everyone in the chat.
 func (controller *Message) PinMessage(c fiber.Ctx) error {
 	return controller.pin(c, true)
 }
 
+// UnpinMessage requests removal of the pin for everyone in the chat.
 func (controller *Message) UnpinMessage(c fiber.Ctx) error {
 	return controller.pin(c, false)
 }
 
 func (controller *Message) pin(c fiber.Ctx, pinned bool) error {
 	var request domainMessage.PinRequest
-	err := c.Bind().Body(&request)
-	utils.PanicIfNeeded(err)
+	if err := c.Bind().Body(&request); err != nil {
+		return utils.ResponseError(c, "Invalid pin request body")
+	}
 
 	request.MessageID = c.Params("message_id")
 	utils.SanitizePhone(&request.Phone)

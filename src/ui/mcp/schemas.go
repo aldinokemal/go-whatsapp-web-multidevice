@@ -104,7 +104,7 @@ const messageSchema = `{
     "message": {"type": "string", "description": "action=edit: replacement text (works ~15 minutes after send)"},
     "link": {"type": "string", "description": "action=edit: optional URL; the edit is sent with a rich link preview for it, like send link (appended to message if absent)"},
     "media_type": {"type": "string", "enum": ["image","document"], "description": "action=edit: set when message_id is an image or document; the edit replaces its caption. Cannot be combined with link"},
-    "duration": {"type": "integer", "enum": [86400, 604800, 2592000], "description": "action=pin: how long the message stays pinned in seconds (24h, 7d or 30d); default 7 days"}
+    "duration": {"type": "integer", "enum": [86400, 604800, 2592000], "description": "action=pin: requested pin duration in seconds (24h, 7d or 30d); default 7 days"}
   },
   "allOf": [
     {"if": {"properties": {"action": {"const": "edit"}}}, "then": {"required": ["message"]}}

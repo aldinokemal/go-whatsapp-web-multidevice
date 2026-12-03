@@ -2748,7 +2748,7 @@ paths:
       tags:
         - message
       summary: Pin message
-      description: Pin a message for everyone in the chat. In groups, admins may need to allow members to pin messages.
+      description: Request that WhatsApp pin a message for everyone in the chat. The target must exist in the selected device’s chat storage. Group permissions may restrict pinning.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -2758,6 +2758,7 @@ paths:
           required: true
           description: Message ID
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -2766,22 +2767,22 @@ paths:
                 phone:
                   type: string
                   example: '62819273192397132@s.whatsapp.net'
-                  description: Phone number with country code
+                  description: Phone number or group JID of the chat containing the message
                 duration:
                   type: integer
                   enum: [86400, 604800, 2592000]
                   default: 604800
                   example: 86400
-                  description: How long the message stays pinned in seconds (24 hours, 7 days or 30 days)
+                  description: Requested pin duration in seconds (24 hours, 7 days or 30 days)
               required:
                 - phone
       responses:
         '200':
-          description: OK
+          description: Request sent to WhatsApp
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                $ref: '#/components/schemas/SendResponse'
         '400':
           description: Bad Request
           content:
@@ -2800,7 +2801,7 @@ paths:
       tags:
         - message
       summary: Unpin message
-      description: Unpin a message for everyone in the chat.
+      description: Request that WhatsApp unpin a message for everyone in the chat. The target must exist in the selected device’s chat storage.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -2810,6 +2811,7 @@ paths:
           required: true
           description: Message ID
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -2818,16 +2820,16 @@ paths:
                 phone:
                   type: string
                   example: '62819273192397132@s.whatsapp.net'
-                  description: Phone number with country code
+                  description: Phone number or group JID of the chat containing the message
               required:
                 - phone
       responses:
         '200':
-          description: OK
+          description: Request sent to WhatsApp
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                $ref: '#/components/schemas/SendResponse'
         '400':
           description: Bad Request
           content:
