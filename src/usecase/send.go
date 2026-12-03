@@ -1845,11 +1845,11 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 
 	base, err := filepath.Abs(config.PathSendItems)
 	if err != nil {
-		return response, err
+		return response, pkgError.InternalServerError(fmt.Sprintf("failed to resolve sticker directory: %v", err))
 	}
 	dir, err := os.MkdirTemp(base, "sticker_")
 	if err != nil {
-		return response, err
+		return response, pkgError.InternalServerError(fmt.Sprintf("failed to create sticker directory: %v", err))
 	}
 	defer func() {
 		if err := os.RemoveAll(dir); err != nil {
@@ -2080,9 +2080,13 @@ func saveStickerInput(ctx context.Context, request domainSend.StickerRequest, pa
 		if err != nil {
 			return pkgError.InternalServerError(fmt.Sprintf("failed to download sticker from URL: %v", err))
 		}
-		return os.WriteFile(path, data, 0600)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			return pkgError.InternalServerError(fmt.Sprintf("failed to write downloaded sticker: %v", err))
+		}
+	} else if err := fasthttp.SaveMultipartFile(request.Sticker, path); err != nil {
+		return pkgError.InternalServerError(fmt.Sprintf("failed to save sticker upload: %v", err))
 	}
-	return fasthttp.SaveMultipartFile(request.Sticker, path)
+	return nil
 }
 
 // uploadMedia uploads media for a send to recipient, using the newsletter
@@ -2105,7 +2109,7 @@ func uploadMediaForRecipient(ctx context.Context, client *whatsmeow.Client, medi
 
 // getWebPInfo returns whether the file is animated WebP and its dimensions.
 // It validates the file exists and is a regular file before executing webpmux.
-func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width int, height int, delays []int) {
+func getWebPInfo(ctx context.Context, mux, filePath string) (isAnimated bool, width int, height int, delays []int) {
 	// Validate file exists and is a regular file (prevents command injection)
 	fileInfo, err := os.Stat(filePath)
 	if err != nil || !fileInfo.Mode().IsRegular() {
@@ -2115,7 +2119,7 @@ func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width i
 	// Clean path to prevent path traversal
 	cleanPath := filepath.Clean(filePath)
 
-	cmd := exec.CommandContext(ctx, "webpmux", "-info", cleanPath)
+	cmd := exec.CommandContext(ctx, mux, "-info", cleanPath)
 	output, err := cmd.Output()
 	if err != nil {
 		return false, 0, 0, nil

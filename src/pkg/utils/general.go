@@ -352,9 +352,9 @@ func DownloadStickerFromURL(ctx context.Context, url string) ([]byte, string, er
 	return downloadImageFromURL(ctx, url, true)
 }
 
-func downloadImageFromURL(ctx context.Context, url string, allowGIF bool) ([]byte, string, error) {
+func downloadImageFromURL(ctx context.Context, rawURL string, allowGIF bool) ([]byte, string, error) {
 	client := newUntrustedHTTPClient(30 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -383,7 +383,7 @@ func downloadImageFromURL(ctx context.Context, url string, allowGIF bool) ([]byt
 	}
 	reader := io.LimitReader(response.Body, limit)
 	// Extract the file name from the URL and remove query parameters if present
-	fileName := filepath.Base(req.URL.EscapedPath())
+	fileName := url.PathEscape(filepath.Base(strings.ReplaceAll(req.URL.Path, "\\", "/")))
 	// Check if the file extension is supported
 	allowedExtensions := map[string]bool{
 		".jpg":  true,

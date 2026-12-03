@@ -13,7 +13,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
@@ -54,7 +56,7 @@ func TestStickerGIFConversion(t *testing.T) {
 	require.NoFileExists(t, input+".webp")
 	native := filepath.Join(dir, "sticker.webp")
 	require.NoError(t, os.WriteFile(native, sticker, 0600))
-	animated, width, height, ms := getWebPInfo(t.Context(), native)
+	animated, width, height, ms := getWebPInfo(t.Context(), "webpmux", native)
 	require.True(t, animated)
 	require.Equal(t, 512, width)
 	require.Equal(t, 512, height)
@@ -64,9 +66,7 @@ func TestStickerGIFConversion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, sticker, again)
 
-	frame := filepath.Join(dir, "frame.webp")
-	require.NoError(t, exec.Command("webpmux", "-get", "frame", "1", native, "-o", frame).Run())
-	data, err := os.ReadFile(frame)
+	data, err := exec.Command("webpmux", "-get", "frame", "1", native, "-o", "-").Output()
 	require.NoError(t, err)
 	img, err := webp.Decode(bytes.NewReader(data))
 	require.NoError(t, err)
@@ -74,6 +74,14 @@ func TestStickerGIFConversion(t *testing.T) {
 	_, _, _, center := img.At(256, 256).RGBA()
 	require.Zero(t, edge, "the letterbox padding must remain transparent")
 	require.NotZero(t, center)
+
+	// Two small patches on a narrow canvas must still scale to a visible pixel.
+	thin := stickerGIF(t, 1, 10, 10)
+	thin[8], thin[9] = 0, 8 // 2048 pixels high
+	require.NoError(t, os.WriteFile(input, thin, 0600))
+	resized, err := animatedStickerBytes(t.Context(), input)
+	require.NoError(t, err)
+	require.NotEmpty(t, resized)
 
 	xmp := filepath.Join(dir, "metadata")
 	require.NoError(t, os.WriteFile(xmp, make([]byte, maxAnimatedStickerBytes), 0600))
@@ -105,10 +113,10 @@ func TestStickerGIFSources(t *testing.T) {
 	t.Cleanup(utils.AllowUntrustedLoopbackForTest())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/gif")
-		_, _ = w.Write(data)
+		http.ServeContent(w, r, "sticker.gif", time.Time{}, bytes.NewReader(data))
 	}))
 	defer server.Close()
-	url := server.URL + "/sticker.GIF?source=/media"
+	url := server.URL + "/sticker%2EGIF?source=/media"
 	for _, request := range []domainSend.StickerRequest{
 		{Sticker: form.File["sticker"][0]}, {StickerURL: &url},
 	} {
@@ -120,11 +128,20 @@ func TestStickerGIFSources(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []int{120, 340}, delays)
 	}
+	old := config.WhatsappSettingMaxImageSize
+	config.WhatsappSettingMaxImageSize = int64(len(data) - 1)
+	t.Cleanup(func() { config.WhatsappSettingMaxImageSize = old })
+	header := form.File["sticker"][0]
+	for _, typ := range []string{"image/gif", "image/png"} {
+		header.Header.Set("Content-Type", typ)
+		req := domainSend.StickerRequest{BaseRequest: domainSend.BaseRequest{Phone: "+6281234567890"}, Sticker: header}
+		require.ErrorContains(t, validations.ValidateSendSticker(t.Context(), req), "configured image size")
+	}
 }
 
 func TestSingleFrameStickerGIFUsesStaticPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upload")
-	require.NoError(t, os.WriteFile(path, stickerGIF(t, 8, 2000), 0600))
+	require.NoError(t, os.WriteFile(path, append(stickerGIF(t, 8, 2000), 0), 0600))
 	t.Setenv("PATH", t.TempDir())
 	animated, err := animatedStickerBytes(t.Context(), path)
 	require.NoError(t, err)
@@ -132,6 +149,19 @@ func TestSingleFrameStickerGIFUsesStaticPath(t *testing.T) {
 	still, err := openStickerImage(path)
 	require.NoError(t, err)
 	require.Equal(t, image.Rect(0, 0, 8, 16), still.Bounds())
+}
+
+func TestStickerGIFPlainTextConsumesItsDelay(t *testing.T) {
+	data := stickerGIF(t, 4, 990, 20)
+	control := bytes.Index(data, []byte{0x21, 0xf9, 4})
+	require.NotEqual(t, -1, control)
+	after := control + 8
+	text := []byte{0x21, 0x01, 12, 0, 0, 0, 0, 4, 0, 8, 0, 1, 1, 1, 0, 1, 'A', 0}
+	path := filepath.Join(t.TempDir(), "upload")
+	require.NoError(t, os.WriteFile(path, bytes.Join([][]byte{data[:after], text, data[after:]}, nil), 0600))
+	delays, err := stickerGIFDelays(t.Context(), path)
+	require.NoError(t, err)
+	require.Equal(t, []int{100, 200}, delays)
 }
 
 func TestStickerGIFInputLimits(t *testing.T) {
@@ -171,13 +201,17 @@ func TestStickerGIFInputLimits(t *testing.T) {
 }
 
 func TestStickerGIFConversionFailureCleansUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the failing encoder fixture uses /bin/sh")
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "upload")
 	require.NoError(t, os.WriteFile(path, stickerGIF(t, 2, 10, 20), 0600))
 	t.Setenv("PATH", dir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nfor output do :; done\necho partial > \"$output\"\nexit 1\n"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "webpmux"), []byte("#!/bin/sh\nexit 1\n"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nfor output do :; done\necho partial > \"$output\"\necho wrote-partial-output >&2\nexit 1\n"), 0700))
 	sticker, err := animatedStickerBytes(t.Context(), path)
-	require.ErrorContains(t, err, "ffmpeg")
+	require.ErrorContains(t, err, "wrote-partial-output")
 	require.Empty(t, sticker)
 	require.NoFileExists(t, path+".webp")
 
@@ -185,4 +219,21 @@ func TestStickerGIFConversionFailureCleansUp(t *testing.T) {
 	cancel()
 	_, err = animatedStickerBytes(ctx, path)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestStickerToolPathRejectsWritableInstall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file modes")
+	}
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "ffmpeg")
+	require.NoError(t, os.WriteFile(tool, []byte("fixture"), 0700))
+	t.Setenv("PATH", dir)
+	require.NoError(t, os.Chmod(tool, 0720))
+	_, err := stickerToolPath("ffmpeg")
+	require.ErrorContains(t, err, "writable")
+	require.NoError(t, os.Chmod(tool, 0700))
+	require.NoError(t, os.Chmod(dir, 0730))
+	_, err = stickerToolPath("ffmpeg")
+	require.ErrorContains(t, err, "writable")
 }

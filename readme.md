@@ -102,7 +102,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 - **Avatar errors** — `GET /user/avatar` distinguishes `404 AVATAR_NOT_SET` from `403 AVATAR_HIDDEN`. Use the error code before invalidating a cached image.
 - **Send stickers** — Automatically convert images to WebP sticker format.
   - Supports JPG, JPEG, PNG, WebP, and GIF files or URLs. Single-frame GIFs produce static stickers.
-  - Animated GIFs require FFmpeg and webpmux. GOWA fits each frame on a transparent 512×512 canvas and preserves frame timing. GIF delays shorter than 20 ms use the usual 100 ms playback delay. Input is limited to 300 frames, 40 million cumulative canvas pixels, and the configured image size. The animated WebP limits below apply to the result.
+  - Animated GIFs require FFmpeg and webpmux on an absolute system PATH. On Unix, only the owner may have write access to the resolved executables and their containing directories. GOWA fits each frame on a transparent 512×512 canvas and preserves frame timing. GIF delays shorter than 20 ms use the usual 100 ms playback delay. Input is limited to 300 frames, 40 million cumulative canvas pixels, and the configured image size. The animated WebP limits below apply to the result.
   - Automatically resizes images to 512×512 pixels.
   - Preserves transparency in PNG images.
   - **Animated WebP stickers** are supported but must meet WhatsApp requirements:
