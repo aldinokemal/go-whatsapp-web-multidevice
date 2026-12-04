@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -1085,7 +1086,93 @@ func mediaStorageName(displayName, extension string) string {
 }
 
 // ExtractMedia is a helper function to extract media from whatsapp
-func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (extractedMedia ExtractedMedia, err error) {
+func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (ExtractedMedia, error) {
+	var downloader mediaFileDownloader
+	if client != nil {
+		downloader = client
+	}
+	return extractMedia(ctx, downloader, storageLocation, mediaFile)
+}
+
+// mediaFileDownloader is the part of *whatsmeow.Client that ExtractMedia uses.
+type mediaFileDownloader interface {
+	DownloadToFile(ctx context.Context, msg whatsmeow.DownloadableMessage, file whatsmeow.File) error
+	DownloadMediaWithPathToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, mediaType whatsmeow.MediaType, mmsType string, allowNoHash bool, file whatsmeow.File) error
+}
+
+// documentKeyTypes uses the MIME family when known. Otherwise try all three
+// alternate labels, image first, subject to the shared wire budget.
+func documentKeyTypes(msg *waE2E.DocumentMessage) []whatsmeow.MediaType {
+	family, _, _ := strings.Cut(strings.ToLower(msg.GetMimetype()), "/")
+	switch family {
+	case "image":
+		return []whatsmeow.MediaType{whatsmeow.MediaImage}
+	case "video":
+		return []whatsmeow.MediaType{whatsmeow.MediaVideo}
+	case "audio":
+		return []whatsmeow.MediaType{whatsmeow.MediaAudio}
+	default:
+		return []whatsmeow.MediaType{whatsmeow.MediaImage, whatsmeow.MediaVideo, whatsmeow.MediaAudio}
+	}
+}
+
+// downloadWithMediaKeyType changes only the HKDF label, not the media kind or hashes.
+func downloadWithMediaKeyType(ctx context.Context, client mediaFileDownloader, msg *waE2E.DocumentMessage, keyType whatsmeow.MediaType, file whatsmeow.File) error {
+	// Pinned whatsmeow also requires a direct path before it can return an
+	// HMAC error. Never substitute an arbitrary URL in an alternate request.
+	path := msg.GetDirectPath()
+	if path == "" {
+		return whatsmeow.ErrNoURLPresent
+	}
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return errors.New("invalid media direct path")
+	}
+	encHash, plainHash, key := msg.GetFileEncSHA256(), msg.GetFileSHA256(), msg.GetMediaKey()
+	if len(key) != 32 || len(encHash) != sha256.Size || len(plainHash) != sha256.Size || bytes.Equal(encHash, plainHash) {
+		return errors.New("media message is missing encryption details")
+	}
+	return client.DownloadMediaWithPathToFile(ctx, path, encHash, plainHash, key,
+		keyType, reuploadedMediaMMSType[whatsmeow.MediaDocument], false, file)
+}
+
+// A photo sent as a document can be encrypted under the image label. Retry
+// only document messages; other message types would add traffic for no known case.
+func retryDownloadWithAlternateMediaKeys(ctx context.Context, client mediaFileDownloader, msg *waE2E.DocumentMessage, file downloadFile, downloadErr error) error {
+	for _, keyType := range documentKeyTypes(msg) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if file.remainingWireBytes != nil && *file.remainingWireBytes == 0 {
+			return errMediaDownloadBudget
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		if err := file.Truncate(0); err != nil {
+			return err
+		}
+		altErr := downloadWithMediaKeyType(ctx, client, msg, keyType, file)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if errors.Is(altErr, errFileTooLarge) || errors.Is(altErr, errMediaDownloadBudget) {
+			return altErr
+		}
+		if errors.Is(altErr, context.Canceled) || errors.Is(altErr, context.DeadlineExceeded) {
+			return altErr
+		}
+		if altErr == nil {
+			logrus.Debugf("Decrypted %s media using %s key type", reuploadedMediaMMSType[whatsmeow.MediaDocument], reuploadedMediaMMSType[keyType])
+			return nil
+		}
+		if !errors.Is(altErr, whatsmeow.ErrInvalidMediaHMAC) {
+			break
+		}
+	}
+	return downloadErr
+}
+
+func extractMedia(ctx context.Context, client mediaFileDownloader, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (extractedMedia ExtractedMedia, err error) {
 	if mediaFile == nil {
 		logrus.Info("Skip download because data is nil")
 		return extractedMedia, nil
@@ -1096,6 +1183,10 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 	maxFileSize := config.WhatsappSettingMaxDownloadSize
 	if sized, ok := mediaFile.(interface{ GetFileLength() uint64 }); ok && sized.GetFileLength() > uint64(maxFileSize) {
 		return extractedMedia, fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
+	}
+
+	if client == nil {
+		return extractedMedia, whatsmeow.ErrClientIsNil
 	}
 
 	// Decrypt straight to disk: Download holds the whole file in memory.
@@ -1109,19 +1200,35 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 			_ = os.Remove(file.Name())
 		}
 	}()
-	writer := downloadFile{File: file}
 	inlineType := inlineMediaType(ctx)
-	if inlineType != "" {
-		// Whatsmeow first writes the wire representation, then checks its
-		// hashes and decrypts in place. Encrypted media adds padding and a MAC.
-		writer.maxWireBytes = InlineMediaMaxBytes
-		if mediaFile.GetFileEncSHA256() != nil {
-			writer.maxWireBytes += aesBlockSize + mediaHMACLength
-		}
+	inlineBinds := inlineType != "" && maxFileSize >= InlineMediaMaxBytes
+	plainLimit := maxFileSize
+	if inlineBinds {
+		plainLimit = InlineMediaMaxBytes
 	}
+	wireLimit := min(plainLimit, math.MaxInt64-aesBlockSize-mediaHMACLength-1)
+	if len(mediaFile.GetFileEncSHA256()) > 0 {
+		wireLimit += aesBlockSize + mediaHMACLength
+	}
+	writer := downloadFile{File: file, maxWireBytes: wireLimit}
 	err = client.DownloadToFile(ctx, mediaFile, writer)
-	if errors.Is(err, errFileTooLarge) && inlineType != "" {
-		err = InlineMediaSizeError(inlineType, InlineMediaMaxBytes+1, true)
+	if doc, ok := mediaFile.(*waE2E.DocumentMessage); ok && errors.Is(err, whatsmeow.ErrInvalidMediaHMAC) {
+		// Keep the primary download's existing host failover. Bound the extra
+		// bytes across all alternate attempts (including their host retries).
+		retryRemaining := wireLimit
+		writer.remainingWireBytes = &retryRemaining
+		err = retryDownloadWithAlternateMediaKeys(ctx, client, doc, writer, err)
+	}
+	if errors.Is(err, errFileTooLarge) {
+		if inlineBinds {
+			err = InlineMediaSizeError(inlineType, InlineMediaMaxBytes+1, true)
+		} else {
+			err = fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
+		}
+	} else if errors.Is(err, errMediaDownloadBudget) {
+		// The reader uses a cancellation marker to stop library retries. It
+		// does not mean the caller canceled the request.
+		err = errMediaDownloadBudget
 	}
 	head := make([]byte, mediaSniffLength)
 	var n int
@@ -1159,6 +1266,8 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 // sniffing: the longest ADTS or MP3 frame plus the header of the next one.
 const mediaSniffLength = 16 << 10
 
+var errMediaDownloadBudget = errors.New("media download exhausted its total transfer budget")
+
 // downloadFile is the file ExtractMedia hands to DownloadToFile. Not being an
 // *os.File, it skips whatsmeow's fallocate, which fails on filesystems that do
 // not support it. whatsmeow copies each download attempt into the file with
@@ -1166,7 +1275,8 @@ const mediaSniffLength = 16 << 10
 // back to the next host; ReadFrom starts every attempt on an empty file.
 type downloadFile struct {
 	*os.File
-	maxWireBytes int64
+	maxWireBytes       int64
+	remainingWireBytes *int64
 }
 
 func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
@@ -1176,13 +1286,23 @@ func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
 	if err := f.Truncate(0); err != nil {
 		return 0, err
 	}
-	if f.maxWireBytes == 0 {
-		return f.File.ReadFrom(r)
+	limit, limitErr := f.maxWireBytes, errFileTooLarge
+	if f.remainingWireBytes != nil && *f.remainingWireBytes < limit {
+		limit, limitErr = *f.remainingWireBytes, errMediaDownloadBudget
 	}
-	n, err := f.File.ReadFrom(io.LimitReader(r, f.maxWireBytes+1))
-	if n > f.maxWireBytes {
+	if limit == 0 {
+		if f.remainingWireBytes == nil {
+			return f.File.ReadFrom(r)
+		}
+		return 0, errors.Join(limitErr, context.Canceled)
+	}
+	n, err := f.File.ReadFrom(io.LimitReader(r, limit+1))
+	if f.remainingWireBytes != nil {
+		*f.remainingWireBytes = max(0, *f.remainingWireBytes-n)
+	}
+	if n > limit {
 		// Whatsmeow stops trying other hosts when this download is canceled.
-		return n, errors.Join(errFileTooLarge, context.Canceled)
+		return n, errors.Join(limitErr, context.Canceled)
 	}
 	return n, err
 }
