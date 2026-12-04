@@ -258,7 +258,7 @@ To use environment variables:
 |-----------------------------------------|---------------------------------------------------------------|----------------------------------------------|-----------------------------------------------|
 | `APP_PORT`                              | Application port                                              | `3000`                                       | `APP_PORT=8080`                               |
 | `APP_HOST`                              | Host address to bind the server                               | `0.0.0.0`                                    | `APP_HOST=127.0.0.1`                          |
-| `APP_DEBUG`                             | Enable debug logging                                          | `false`                                      | `APP_DEBUG=true`                              |
+| `APP_DEBUG`                             | Enable debug logging (request paths and protocol traces can include phone numbers and device IDs) | `false`                                      | `APP_DEBUG=true`                              |
 | `APP_OS`                                | OS name (device name in WhatsApp)                             | `GOWA`                                       | `APP_OS=MyApp`                                |
 | `APP_TIMEZONE`                          | IANA timezone for chat, message and newsletter timestamps in REST and MCP responses, as RFC3339 with that offset. `TZ` is not used; storage, webhooks and other responses stay in UTC. Flag: `--timezone` | `UTC`                                        | `APP_TIMEZONE=Europe/Paris`                   |
 | `APP_BASIC_AUTH`                        | Basic authentication credentials. Required for a non-loopback bind, with a username and password in every entry; loopback stays open for local dev | -                             | `APP_BASIC_AUTH=user1:pass1,user2:pass2`      |
@@ -561,7 +561,6 @@ services:
       - rest
       - --basic-auth=admin:admin
       - --port=3000
-      - --debug=true
       - --os=Chrome
       - --account-validation=false
 
@@ -587,7 +586,6 @@ services:
       - rest
       - --basic-auth=admin:admin
       - --port=3000
-      - --debug=true
       - --os=Chrome
       - --account-validation=false
 
@@ -612,7 +610,6 @@ services:
     environment:
       - APP_BASIC_AUTH=admin:admin
       - APP_PORT=3000
-      - APP_DEBUG=true
       - APP_OS=Chrome
       - WHATSAPP_ACCOUNT_VALIDATION=false
 
@@ -637,7 +634,6 @@ services:
     environment:
       - APP_BASIC_AUTH=admin:admin
       - APP_PORT=3000
-      - APP_DEBUG=true
       - APP_OS=Chrome
       - WHATSAPP_ACCOUNT_VALIDATION=false
 
