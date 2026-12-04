@@ -15,7 +15,10 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 type serviceChat struct {
@@ -476,6 +479,154 @@ func (service serviceChat) ArchiveChat(ctx context.Context, request domainChat.A
 	}).Info("Chat archive operation completed successfully")
 
 	return response, nil
+}
+
+// MarkChatAsRead marks a chat as read or unread through an app state patch,
+// like "Mark as read" and "Mark as unread" in WhatsApp. It sends no read
+// receipts.
+func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainChat.MarkChatAsReadRequest) (response domainChat.MarkChatAsReadResponse, err error) {
+	if err = validations.ValidateMarkChatAsRead(ctx, &request); err != nil {
+		return response, err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return response, pkgError.ErrWaCLI
+	}
+
+	// Validate JID and ensure connection
+	targetJID, err := utils.ValidateJidWithLogin(client, request.ChatJID)
+	if err != nil {
+		return response, err
+	}
+
+	read := *request.Read
+
+	var lids store.LIDStore
+	if client.Store != nil {
+		lids = client.Store.LIDs
+	}
+	if err = service.sendMarkChatAsRead(ctx, lids, client.SendAppState, request.ChatJID, targetJID, read); err != nil {
+		return response, err
+	}
+
+	// Build response
+	response.Status = "success"
+	response.ChatJID = request.ChatJID
+	response.Read = read
+
+	if read {
+		response.Message = "Chat marked as read successfully"
+	} else {
+		response.Message = "Chat marked as unread successfully"
+	}
+
+	logrus.WithFields(logrus.Fields{
+		"chat_jid": request.ChatJID,
+		"read":     read,
+	}).Info("Chat read state operation completed successfully")
+
+	return response, nil
+}
+
+// appStateSender sends an app state patch; it is client.SendAppState outside
+// tests.
+type appStateSender func(context.Context, appstate.PatchInfo) error
+
+// sendMarkChatAsRead builds the read or unread patch for a chat and sends it.
+// Nothing is sent when the chat's LID mapping or its last stored message cannot
+// be looked up, since an incomplete lookup could name an older message as the end
+// of the range.
+func (service serviceChat) sendMarkChatAsRead(ctx context.Context, lids store.LIDStore, send appStateSender, requested string, target types.JID, read bool) error {
+	// The message range names the newest message the flag applies to. Without
+	// a stored message, BuildMarkChatAsRead falls back to the current time.
+	// Rows of the same chat can sit under its phone JID and its LID.
+	target = target.ToNonAD()
+	keys := chatKeys(requested, target)
+	if parsed := utils.FormatJID(requested); !parsed.IsEmpty() {
+		keys = append(keys, parsed.String())
+	}
+	other, err := counterpartJID(ctx, lids, target)
+	if err != nil {
+		logrus.WithError(err).WithField("chat_jid", requested).Error("Failed to look up the chat's LID mapping")
+		return err
+	}
+	if !other.IsEmpty() {
+		keys = append(keys, other.String())
+	}
+	lastTimestamp, lastKey, err := service.lastMessageKey(ctx, storageDeviceID(ctx), target, keys...)
+	if err != nil {
+		logrus.WithError(err).WithField("chat_jid", requested).Error("Failed to look up the last stored message")
+		return err
+	}
+	patchInfo := appstate.BuildMarkChatAsRead(target, read, lastTimestamp, lastKey)
+
+	if err = send(ctx, patchInfo); err != nil {
+		logrus.WithError(err).WithFields(logrus.Fields{
+			"chat_jid": requested,
+			"read":     read,
+		}).Error("Failed to send mark chat as read app state")
+		return err
+	}
+	return nil
+}
+
+// counterpartJID returns the other key a user chat can be stored under: the LID
+// of a phone JID, or the phone JID of a LID. Unlike utils.ResolvePhoneToLID and
+// utils.ResolveLIDToPhone it keeps a failed lookup apart from a missing
+// mapping: a chat that is not a user chat or has no mapping returns an empty
+// JID and no error, and a failed lookup returns the error.
+func counterpartJID(ctx context.Context, lids store.LIDStore, jid types.JID) (types.JID, error) {
+	if lids == nil {
+		return types.JID{}, nil
+	}
+	switch jid.Server {
+	case types.DefaultUserServer:
+		lid, err := lids.GetLIDForPN(ctx, jid)
+		if err != nil {
+			return types.JID{}, fmt.Errorf("look up LID for %s: %w", jid.String(), err)
+		}
+		return lid, nil
+	case types.HiddenUserServer:
+		phone, err := lids.GetPNForLID(ctx, jid)
+		if err != nil {
+			return types.JID{}, fmt.Errorf("look up phone number for %s: %w", jid.String(), err)
+		}
+		return phone, nil
+	default:
+		return types.JID{}, nil
+	}
+}
+
+// lastMessageKey returns the timestamp and key of the newest stored message of
+// a chat across all the keys it may be stored under. It returns a zero time and
+// a nil key when the device or the chat has no stored message.
+func (service serviceChat) lastMessageKey(ctx context.Context, deviceID string, target types.JID, keys ...string) (time.Time, *waCommon.MessageKey, error) {
+	if deviceID == "" || service.chatStorageRepo == nil {
+		return time.Time{}, nil, nil
+	}
+	newest, err := service.chatStorageRepo.GetNewestMessageAnchor(ctx, deviceID, keys...)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	if newest == nil {
+		return time.Time{}, nil, nil
+	}
+
+	messageKey := &waCommon.MessageKey{
+		RemoteJID: proto.String(target.String()),
+		FromMe:    proto.Bool(newest.IsFromMe),
+		ID:        proto.String(newest.ID),
+	}
+	if !newest.IsFromMe && target.Server != types.DefaultUserServer && target.Server != types.HiddenUserServer && target.Server != types.MessengerServer {
+		participant := utils.FormatJID(newest.Sender)
+		// Legacy group rows can contain the group itself instead of the sender.
+		if participant.User == "" || !isUserSenderServer(participant.Server) {
+			return newest.Timestamp, nil, nil
+		}
+		messageKey.Participant = proto.String(participant.String())
+	}
+	return newest.Timestamp, messageKey, nil
 }
 
 // RequestChatHistory asks the phone for older messages of a chat (what

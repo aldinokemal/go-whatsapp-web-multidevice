@@ -3,6 +3,8 @@ package usecase
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
 	"testing"
 	"time"
 
@@ -10,7 +12,10 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -629,4 +634,300 @@ func TestRequestChatHistoryNoStoredMessages(t *testing.T) {
 		t.Fatalf("anchor lookup used device=%q chat=%q, want device=%q chat=%q",
 			repo.oldestMessageDeviceID, repo.oldestMessageChatJID, deviceID, chatJID)
 	}
+}
+
+func TestMarkChatAsReadRequiresClient(t *testing.T) {
+	service := NewChatService(&chatUsecaseRepoStub{})
+	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("628999999999@s.whatsapp.net", nil, nil))
+
+	read := false
+	_, err := service.MarkChatAsRead(ctx, domainChat.MarkChatAsReadRequest{ChatJID: "628123456789@s.whatsapp.net", Read: &read})
+	if err != pkgError.ErrWaCLI {
+		t.Fatalf("expected ErrWaCLI, got %v", err)
+	}
+}
+
+type lastMessageRepoStub struct {
+	domainChatStorage.IChatStorageRepository
+	byChat  map[string][]*domainChatStorage.Message
+	devices []string
+	err     error
+}
+
+func (r *lastMessageRepoStub) GetNewestMessageAnchor(ctx context.Context, deviceID string, keys ...string) (*domainChatStorage.Message, error) {
+	r.devices = append(r.devices, deviceID)
+	if r.err != nil {
+		return nil, r.err
+	}
+	var newest *domainChatStorage.Message
+	for _, key := range keys {
+		for _, m := range r.byChat[key] {
+			if newest == nil || m.Timestamp.After(newest.Timestamp) {
+				newest = m
+			}
+		}
+	}
+	return newest, nil
+}
+
+func TestLastMessageKey(t *testing.T) {
+	deviceID := "628999999999@s.whatsapp.net"
+	sentAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	chat := types.NewJID("628123456789", types.DefaultUserServer)
+
+	t.Run("outgoing message keeps device scope", func(t *testing.T) {
+		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			chat.String(): {
+
+				{ID: "MSG1", IsFromMe: true, Sender: deviceID, Timestamp: sentAt},
+			},
+		}}
+		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
+		require.NoError(t, err)
+		require.NotNil(t, key)
+		assert.Equal(t, "MSG1", key.GetID())
+		assert.True(t, key.GetFromMe())
+		assert.Equal(t, chat.String(), key.GetRemoteJID())
+		assert.Nil(t, key.Participant)
+		assert.True(t, ts.Equal(sentAt))
+		require.NotEmpty(t, repo.devices)
+		assert.Equal(t, deviceID, repo.devices[0])
+	})
+
+	t.Run("group message carries the participant", func(t *testing.T) {
+		group := types.NewJID("120363025982934543", types.GroupServer)
+		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			group.String(): {{ID: "MSG3", Sender: "628111111111", Timestamp: sentAt}},
+		}}
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, group, group.String())
+		require.NoError(t, err)
+		require.NotNil(t, key)
+		assert.Equal(t, "628111111111@s.whatsapp.net", key.GetParticipant())
+		assert.False(t, key.GetFromMe())
+	})
+
+	for _, tc := range []struct{ name, chat, sender, want string }{
+		{"broadcast publisher", "status@broadcast", "123:4@lid", "123@lid"},
+		{"device-qualified group member", "123@g.us", "6281:4@s.whatsapp.net", "6281@s.whatsapp.net"},
+		{"legacy group as sender", "123@g.us", "123@g.us", ""},
+		{"missing participant", "123@g.us", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jid, err := types.ParseJID(tc.chat)
+			require.NoError(t, err)
+			repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{tc.chat: {{ID: "MSG", Sender: tc.sender, Timestamp: sentAt}}}}
+			ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, jid, tc.chat)
+			require.NoError(t, err)
+			assert.True(t, ts.Equal(sentAt))
+			if tc.want == "" {
+				require.Nil(t, key)
+			} else {
+				require.NotNil(t, key)
+				assert.Equal(t, tc.want, key.GetParticipant())
+			}
+		})
+	}
+	t.Run("newest message across keys", func(t *testing.T) {
+		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			chat.String(): {{ID: "OLDER", Timestamp: sentAt}},
+			"123@lid":     {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
+		}}
+		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String(), "123@lid")
+		require.NoError(t, err)
+		require.NotNil(t, key)
+		assert.Equal(t, "NEWER", key.GetID())
+		assert.Equal(t, chat.String(), key.GetRemoteJID())
+		assert.True(t, ts.Equal(sentAt.Add(time.Minute)))
+	})
+
+	t.Run("no stored message", func(t *testing.T) {
+		ts, key, err := serviceChat{chatStorageRepo: &lastMessageRepoStub{}}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
+		require.NoError(t, err)
+		assert.Nil(t, key)
+		assert.True(t, ts.IsZero())
+	})
+
+	t.Run("lookup error", func(t *testing.T) {
+		repo := &lastMessageRepoStub{err: errors.New("database is locked")}
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
+		require.EqualError(t, err, "database is locked")
+		assert.Nil(t, key)
+	})
+
+	t.Run("no device", func(t *testing.T) {
+		repo := &lastMessageRepoStub{}
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), "", chat, chat.String())
+		require.NoError(t, err)
+		assert.Nil(t, key)
+		assert.Empty(t, repo.devices)
+	})
+}
+
+// lidStoreStub answers LID lookups from a fixed mapping or fails with err.
+type lidStoreStub struct {
+	store.LIDStore
+	lid   types.JID
+	phone types.JID
+	err   error
+}
+
+func (s lidStoreStub) GetLIDForPN(context.Context, types.JID) (types.JID, error) {
+	return s.lid, s.err
+}
+
+func (s lidStoreStub) GetPNForLID(context.Context, types.JID) (types.JID, error) {
+	return s.phone, s.err
+}
+
+func TestSendMarkChatAsRead(t *testing.T) {
+	deviceID := "628999999999@s.whatsapp.net"
+	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, nil))
+	sentAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	chat := types.NewJID("628123456789", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+
+	// An older message is stored under the phone JID and a newer one under
+	// the same contact's LID.
+	newRepo := func() *lastMessageRepoStub {
+		return &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			chat.String(): {{ID: "OLDER", Timestamp: sentAt}},
+			lid.String():  {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
+		}}
+	}
+	rangeEnd := func(t *testing.T, patch appstate.PatchInfo) string {
+		t.Helper()
+		require.Len(t, patch.Mutations, 1)
+		messages := patch.Mutations[0].Value.GetMarkChatAsReadAction().GetMessageRange().GetMessages()
+		require.Len(t, messages, 1)
+		return messages[0].GetKey().GetID()
+	}
+
+	t.Run("LID lookup error sends nothing", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		repo := newRepo()
+		err := serviceChat{chatStorageRepo: repo}.sendMarkChatAsRead(ctx, lidStoreStub{err: errors.New("database is locked")}, send, chat.String(), chat, true)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "database is locked")
+		assert.Empty(t, sent)
+		assert.Empty(t, repo.devices)
+	})
+
+	t.Run("no LID mapping uses the phone JID", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, chat.String(), chat, true)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "OLDER", rangeEnd(t, sent[0]))
+	})
+
+	t.Run("mapped LID picks the newest message", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{lid: lid}, send, chat.String(), chat, false)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "NEWER", rangeEnd(t, sent[0]))
+		assert.False(t, sent[0].Mutations[0].Value.GetMarkChatAsReadAction().GetRead())
+	})
+
+	// For a LID request whose phone number did not resolve, the newer message
+	// sits under the phone JID.
+	newLIDRepo := func() *lastMessageRepoStub {
+		return &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			lid.String():  {{ID: "OLDER", Timestamp: sentAt}},
+			chat.String(): {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
+		}}
+	}
+
+	t.Run("reverse lookup error on a LID request sends nothing", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		repo := newLIDRepo()
+		err := serviceChat{chatStorageRepo: repo}.sendMarkChatAsRead(ctx, lidStoreStub{err: errors.New("database is locked")}, send, lid.String(), lid, true)
+		require.ErrorContains(t, err, "database is locked")
+		assert.Empty(t, sent)
+		assert.Empty(t, repo.devices)
+	})
+
+	t.Run("LID request reads the mapped phone JID", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newLIDRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{phone: chat}, send, lid.String(), lid, true)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "NEWER", rangeEnd(t, sent[0]))
+	})
+
+	t.Run("device-qualified LID uses the account chat and its stored aliases", func(t *testing.T) {
+		adLID := lid
+		adLID.Device = 4
+		adPhone := chat
+		adPhone.Device = 4
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			require.Equal(t, chat.String(), patch.Mutations[0].Index[1])
+			assert.Equal(t, "NEWER", rangeEnd(t, patch))
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, adLID.String(), adPhone, true)
+		require.NoError(t, err)
+	})
+	t.Run("send error is returned", func(t *testing.T) {
+		send := func(context.Context, appstate.PatchInfo) error { return errors.New("not connected") }
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, chat.String(), chat, true)
+		require.EqualError(t, err, "not connected")
+	})
+}
+
+func TestCounterpartJID(t *testing.T) {
+	ctx := context.Background()
+	phone := types.NewJID("628123456789", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	boom := lidStoreStub{err: errors.New("boom")}
+
+	got, err := counterpartJID(ctx, lidStoreStub{lid: lid}, phone)
+	require.NoError(t, err)
+	assert.Equal(t, lid, got)
+
+	got, err = counterpartJID(ctx, lidStoreStub{phone: phone}, lid)
+	require.NoError(t, err)
+	assert.Equal(t, phone, got)
+
+	got, err = counterpartJID(ctx, lidStoreStub{}, phone)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	got, err = counterpartJID(ctx, lidStoreStub{}, lid)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	got, err = counterpartJID(ctx, boom, types.NewJID("120363025982934543", types.GroupServer))
+	require.NoError(t, err, "group chats are not looked up")
+	assert.True(t, got.IsEmpty())
+
+	got, err = counterpartJID(ctx, nil, phone)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	_, err = counterpartJID(ctx, boom, phone)
+	require.ErrorContains(t, err, "boom")
+
+	_, err = counterpartJID(ctx, boom, lid)
+	require.ErrorContains(t, err, "boom")
 }

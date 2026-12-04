@@ -1,7 +1,10 @@
 package chatstorage
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
@@ -53,4 +56,36 @@ func (r *SQLiteRepository) GetOldestMessageByDevice(deviceID, chatJID string) (*
 		return nil, nil
 	}
 	return message, err
+}
+
+func (r *SQLiteRepository) GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*domainChatStorage.Message, error) {
+	if deviceID == "" || len(chatJIDs) == 0 {
+		return nil, fmt.Errorf("device and chat are required for message anchor lookup")
+	}
+	aliases, err := json.Marshal(chatJIDs)
+	if err != nil {
+		return nil, err
+	}
+	// Take one indexed candidate per spelling before comparing timestamps.
+	// Sorting all messages across the aliases would scan the entire chat.
+	const query = `
+    SELECT id, sender, is_from_me, timestamp
+    FROM messages
+    WHERE rowid IN (
+        SELECT (SELECT rowid FROM messages
+                WHERE chat_jid = alias.value AND device_id = ?
+                  AND id != '' AND (media_type IS NULL OR media_type != 'call')
+                ORDER BY timestamp DESC, id DESC LIMIT 1)
+        FROM json_each(?) AS alias
+    )
+    ORDER BY timestamp DESC, id DESC, chat_jid DESC LIMIT 1`
+	var m domainChatStorage.Message
+	err = r.db.QueryRowContext(ctx, query, deviceID, string(aliases)).Scan(&m.ID, &m.Sender, &m.IsFromMe, &m.Timestamp)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
