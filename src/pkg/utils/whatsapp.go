@@ -1625,6 +1625,13 @@ func ExtractMentionedJIDs(msg *waE2E.Message) []string {
 	return out
 }
 
+// MentionsEveryone reports whether a message @mentions the whole group. WhatsApp
+// marks that apart from mentionedJID, and the text alone does not tell: anyone
+// can type "@all" without mentioning anyone.
+func MentionsEveryone(msg *waE2E.Message) bool {
+	return ExtractContextInfo(UnwrapMessage(msg)).GetNonJIDMentions() > 0
+}
+
 func BuildForwarded(evt *events.Message) bool {
 	msg := UnwrapMessage(evt.Message)
 	if ci := ExtractContextInfo(msg); ci != nil {

@@ -13,6 +13,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
 )
 
 type mentionLIDStore struct {
@@ -226,5 +227,41 @@ func TestBuildEventPayloadRepliedToSender(t *testing.T) {
 				assert.Equal(t, tt.wantLID, payload["replied_to_sender_lid"])
 			}
 		})
+	}
+}
+
+// Anyone can type "@all" without mentioning anyone, so the field must come from
+// nonJIDMentions and never from the body.
+func TestBuildEventPayloadMentionsEveryone(t *testing.T) {
+	quietLog(t)
+	oldAutoDownload := config.WhatsappAutoDownloadMedia
+	config.WhatsappAutoDownloadMedia = false
+	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = oldAutoDownload })
+
+	everyone := func() *waE2E.ContextInfo { return &waE2E.ContextInfo{NonJIDMentions: proto.Uint32(1)} }
+	build := func(msg *waE2E.Message) map[string]any {
+		t.Helper()
+		_, payload, err := buildEventPayload(context.Background(), mentionClient(), groupMessage(msg))
+		assert.NoError(t, err)
+		return payload
+	}
+
+	for name, msg := range map[string]*waE2E.Message{
+		"text":          textWithContext("@all dinner?", everyone()),
+		"no label":      textWithContext("dinner?", everyone()),
+		"media caption": {ImageMessage: &waE2E.ImageMessage{Caption: protoString("@all look"), ContextInfo: everyone()}},
+		"ephemeral":     {EphemeralMessage: &waE2E.FutureProofMessage{Message: textWithContext("@all dinner?", everyone())}},
+	} {
+		payload := build(msg)
+		assert.Equal(t, true, payload["mentions_everyone"], name)
+		assert.NotContains(t, payload, "mentions", name)
+	}
+
+	for name, msg := range map[string]*waE2E.Message{
+		"no context":       {Conversation: protoString("@all typed by hand")},
+		"zero":             textWithContext("@all", &waE2E.ContextInfo{NonJIDMentions: proto.Uint32(0)}),
+		"only one mention": textWithContext("hi", &waE2E.ContextInfo{MentionedJID: []string{mentionPhone.String()}}),
+	} {
+		assert.NotContains(t, build(msg), "mentions_everyone", name)
 	}
 }
