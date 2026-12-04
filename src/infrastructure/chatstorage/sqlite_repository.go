@@ -13,6 +13,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -207,11 +208,40 @@ func (r *SQLiteRepository) GetMessageEdits(originalMessageID, deviceID string) (
 	return edits, rows.Err()
 }
 
-// buildChatFilterQuery constructs the shared WHERE clause and JOIN for chat filter queries.
-// Returns the query fragment (starting from JOIN/WHERE), conditions, and args.
-func (r *SQLiteRepository) buildChatFilterQuery(filter *domainChatStorage.ChatFilter) (joinClause string, conditions []string, args []any) {
+// GetPrivateChatNames returns just the labels a device's contact store can override.
+func (r *SQLiteRepository) GetPrivateChatNames(deviceID string) (map[string]string, error) {
+	rows, err := r.db.Query(`SELECT jid,name FROM chats WHERE device_id = ? AND (jid GLOB '*@s.whatsapp.net' OR jid GLOB '*@lid')`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := make(map[string]string)
+	for rows.Next() {
+		var jid, name string
+		if err := rows.Scan(&jid, &name); err != nil {
+			return nil, err
+		}
+		names[jid] = name
+	}
+	return names, rows.Err()
+}
+
+// filteredChatsQuery keeps the page and its total on the same name and device filters.
+func filteredChatsQuery(columns string, filter *domainChatStorage.ChatFilter) (string, []any) {
+	var prefix, join string
+	var conditions []string
+	var args []any
 	if filter.SearchName != "" {
-		conditions = append(conditions, "c.name LIKE ?")
+		name := "c.name"
+		if len(filter.ContactNames) > 0 && filter.DeviceID != "" {
+			// Materialize once so SQLite can index the address book by JID for the join.
+			names, _ := json.Marshal(filter.ContactNames) // map[string]string always encodes
+			prefix = `WITH contacts(jid,name) AS MATERIALIZED (SELECT key, value FROM json_each(?)) `
+			join = " LEFT JOIN contacts ON contacts.jid = c.jid"
+			name = "COALESCE(contacts.name, c.name)"
+			args = append(args, string(names))
+		}
+		conditions = append(conditions, name+" LIKE ?")
 		args = append(args, "%"+filter.SearchName+"%")
 	}
 
@@ -234,22 +264,16 @@ func (r *SQLiteRepository) buildChatFilterQuery(filter *domainChatStorage.ChatFi
 		}
 	}
 
-	return joinClause, conditions, args
+	query := prefix + "SELECT " + columns + " FROM chats c" + join
+	if len(conditions) > 0 {
+		query += " WHERE " + strings.Join(conditions, " AND ")
+	}
+	return query, args
 }
 
 // GetChats retrieves chats with filtering
 func (r *SQLiteRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
-	query := `
-		SELECT c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived
-		FROM chats c
-	`
-
-	joinClause, conditions, args := r.buildChatFilterQuery(filter)
-	query += joinClause
-
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
+	query, args := filteredChatsQuery("c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived", filter)
 
 	query += " ORDER BY c.last_message_time DESC"
 
@@ -369,6 +393,7 @@ func (r *SQLiteRepository) StoreMessage(message *domainChatStorage.Message) erro
 		return nil
 	}
 
+	messageTime := formatMessageTime(message.Timestamp)
 	// Try update first, then insert if no rows affected (cross-db compatible)
 	result, err := r.db.Exec(`
 		UPDATE messages SET sender = ?, content = ?, timestamp = ?, is_from_me = ?,
@@ -376,7 +401,7 @@ func (r *SQLiteRepository) StoreMessage(message *domainChatStorage.Message) erro
 			file_enc_sha256 = ?, file_length = ?, referral_metadata = ?,
 			context_metadata = COALESCE(NULLIF(?, ''), context_metadata, ''), updated_at = ?
 		WHERE id = ? AND chat_jid = ? AND device_id = ?
-	`, message.Sender, message.Content, message.Timestamp, message.IsFromMe,
+	`, message.Sender, message.Content, messageTime, message.IsFromMe,
 		message.MediaType, message.CallMetadata, message.Filename, message.URL, message.DirectPath, message.MediaKey, message.FileSHA256,
 		message.FileEncSHA256, message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.UpdatedAt,
 		message.ID, message.ChatJID, message.DeviceID)
@@ -393,7 +418,7 @@ func (r *SQLiteRepository) StoreMessage(message *domainChatStorage.Message) erro
 				file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, message.ID, message.ChatJID, message.DeviceID, message.Sender, message.Content,
-			message.Timestamp, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
+			messageTime, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
 			message.URL, message.DirectPath, message.MediaKey, message.FileSHA256, message.FileEncSHA256,
 			message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.CreatedAt, message.UpdatedAt)
 	}
@@ -434,8 +459,9 @@ func (r *SQLiteRepository) storeSentMessagePreservingEdits(message *domainChatSt
 			context_metadata = COALESCE(NULLIF(?, ''), context_metadata, ''), updated_at = ?
 		WHERE id = ? AND chat_jid = ? AND device_id = ?
 	`
+	messageTime := formatMessageTime(message.Timestamp)
 	updateArgs := []any{
-		message.Sender, message.Content, message.Timestamp, message.IsFromMe,
+		message.Sender, message.Content, messageTime, message.IsFromMe,
 		message.MediaType, message.CallMetadata, message.Filename, message.URL, message.DirectPath,
 		message.MediaKey, message.FileSHA256, message.FileEncSHA256, message.FileLength,
 		message.ReferralMetadata, message.ContextMetadata, message.UpdatedAt,
@@ -457,7 +483,7 @@ func (r *SQLiteRepository) storeSentMessagePreservingEdits(message *domainChatSt
 			file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, message.ID, message.ChatJID, message.DeviceID, message.Sender, message.Content,
-		message.Timestamp, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
+		messageTime, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
 		message.URL, message.DirectPath, message.MediaKey, message.FileSHA256, message.FileEncSHA256,
 		message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.CreatedAt, message.UpdatedAt)
 	if insertErr == nil {
@@ -544,8 +570,9 @@ func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Mess
 		message.CreatedAt = now
 		message.UpdatedAt = now
 
+		messageTime := formatMessageTime(message.Timestamp)
 		result, err := updateStmt.Exec(
-			message.Sender, message.Content, message.Timestamp, message.IsFromMe,
+			message.Sender, message.Content, messageTime, message.IsFromMe,
 			message.MediaType, message.CallMetadata, message.Filename, message.URL, message.DirectPath, message.MediaKey, message.FileSHA256,
 			message.FileEncSHA256, message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.UpdatedAt,
 			message.ID, message.ChatJID, message.DeviceID,
@@ -558,7 +585,7 @@ func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Mess
 		if rowsAffected == 0 {
 			_, err = insertStmt.Exec(
 				message.ID, message.ChatJID, message.DeviceID, message.Sender, message.Content,
-				message.Timestamp, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
+				messageTime, message.IsFromMe, message.MediaType, message.CallMetadata, message.Filename,
 				message.URL, message.DirectPath, message.MediaKey, message.FileSHA256, message.FileEncSHA256,
 				message.FileLength, message.ReferralMetadata, message.ContextMetadata, message.CreatedAt, message.UpdatedAt,
 			)
@@ -638,12 +665,12 @@ func (r *SQLiteRepository) GetMessages(filter *domainChatStorage.MessageFilter) 
 	// Timestamps are stored as UTC text and compared as strings, so bounds must be UTC too.
 	if filter.StartTime != nil {
 		query += " AND timestamp >= ?"
-		args = append(args, filter.StartTime.UTC())
+		args = append(args, formatMessageTime(*filter.StartTime))
 	}
 
 	if filter.EndTime != nil {
 		query += " AND timestamp <= ?"
-		args = append(args, filter.EndTime.UTC())
+		args = append(args, formatMessageTime(*filter.EndTime))
 	}
 
 	if filter.MediaOnly {
@@ -1696,15 +1723,7 @@ func (r *SQLiteRepository) GetTotalChatCount() (int64, error) {
 
 // GetFilteredChatCount returns the count of chats matching the given filter
 func (r *SQLiteRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFilter) (int64, error) {
-	query := `SELECT COUNT(*) FROM chats c`
-
-	joinClause, conditions, args := r.buildChatFilterQuery(filter)
-	query += joinClause
-
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
-
+	query, args := filteredChatsQuery("COUNT(*)", filter)
 	return r.getCount(query, args...)
 }
 
@@ -2368,6 +2387,11 @@ func (r *SQLiteRepository) GetChatNameWithPushNameByDevice(deviceID string, jid 
 	return name
 }
 
+func (r *SQLiteRepository) eventChatName(ctx context.Context, client *whatsmeow.Client, deviceID string, jid types.JID, senderUser, pushName string) string {
+	fallback := r.GetChatNameWithPushNameByDevice(deviceID, jid, jid.String(), senderUser, pushName)
+	return whatsapp.NewChatDisplayNameResolver(ctx, client).PrivateChatName(ctx, jid, pushName, fallback)
+}
+
 func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Message) error {
 	if evt == nil || evt.Message == nil {
 		return nil
@@ -2408,7 +2432,7 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	}
 
 	// Get appropriate chat name using pushname if available (device-scoped)
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChatJID, chatJID, chatNameSenderUser, chatNamePushName)
+	chatName := r.eventChatName(ctx, client, deviceID, normalizedChatJID, chatNameSenderUser, chatNamePushName)
 
 	// Get existing chat to preserve ephemeral_expiration and archived status if needed (device-scoped)
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
@@ -2691,7 +2715,7 @@ func (r *SQLiteRepository) storeEditedMessage(ctx context.Context, evt *events.M
 				file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, currentMessage.ID, currentMessage.ChatJID, currentMessage.DeviceID, currentMessage.Sender, currentMessage.Content,
-			currentMessage.Timestamp, currentMessage.IsFromMe, currentMessage.MediaType, currentMessage.CallMetadata, currentMessage.Filename,
+			formatMessageTime(currentMessage.Timestamp), currentMessage.IsFromMe, currentMessage.MediaType, currentMessage.CallMetadata, currentMessage.Filename,
 			currentMessage.URL, currentMessage.DirectPath, currentMessage.MediaKey, currentMessage.FileSHA256, currentMessage.FileEncSHA256,
 			currentMessage.FileLength, currentMessage.ReferralMetadata, currentMessage.ContextMetadata, now, now); err != nil {
 			return fmt.Errorf("failed to insert edited message %s: %w", originalMessageID, err)
@@ -2904,7 +2928,7 @@ func (r *SQLiteRepository) CreateIncomingCallRecord(ctx context.Context, evt *ev
 		sender = evt.CallCreator.ToNonAD().String()
 	}
 
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChat, chatJID, normalizedCreator.User, "")
+	chatName := r.eventChatName(ctx, client, deviceID, normalizedChat, normalizedCreator.User, "")
 
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
 	if err != nil {
@@ -3154,7 +3178,7 @@ func (r *SQLiteRepository) StoreSentMessageWithContext(ctx context.Context, mess
 	}
 
 	// Get chat name (no pushname available for sent messages) - device scoped
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedJID, chatJID, normalizedJID.User, "")
+	chatName := r.eventChatName(ctx, client, deviceID, normalizedJID, normalizedJID.User, "")
 
 	// Get existing chat to preserve ephemeral_expiration and archived status (device-scoped)
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
@@ -3234,14 +3258,25 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 	}
 	defer tx.Rollback()
 
-	// Execute migration (single statement)
-	if _, err := tx.Exec(migration); err != nil {
+	// Claim the version before reading any rows or schema. SQLite obtains the
+	// write lock here; concurrent upgraders then skip already committed work.
+	// A failed migration rolls back its marker along with its changes.
+	result, err := tx.Exec(`INSERT INTO schema_info (version)
+		SELECT ? WHERE NOT EXISTS (SELECT 1 FROM schema_info WHERE version = ?)`, version, version)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil || inserted == 0 {
 		return err
 	}
 
-	// Update schema version - delete then insert for cross-db compatibility
-	_, _ = tx.Exec("DELETE FROM schema_info WHERE version = ?", version)
-	if _, err := tx.Exec("INSERT INTO schema_info (version) VALUES (?)", version); err != nil {
+	if migration == updateMessageTimestamp {
+		err = normalizeMessageTimestamps(tx)
+	} else {
+		_, err = tx.Exec(migration)
+	}
+	if err != nil {
 		return err
 	}
 
@@ -3538,5 +3573,11 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 54: Poll retries must reuse the secret as well as the ID.
 		`ALTER TABLE scheduled_sends ADD COLUMN pending_poll_secret BLOB`,
+
+		// Migration 55: Normalize legacy message timestamps for indexed ordering and filters.
+		updateMessageTimestamp,
+
+		// Migration 56: Normalize writes from older instances sharing this database.
+		legacyMessageTimestampTriggers,
 	}
 }

@@ -60,6 +60,35 @@ type BusinessProduct struct {
 	Body                string `json:"body,omitempty"`
 	Footer              string `json:"footer,omitempty"`
 	BusinessOwnerJID    string `json:"business_owner_jid,omitempty"`
+	hasSalePrice        bool
+}
+
+// Separate the wire representation so Go callers can keep using an int64
+// while webhook JSON distinguishes an explicit zero from an absent sale price.
+type businessProductFields BusinessProduct
+type businessProductJSON struct {
+	*businessProductFields
+	SalePrice *int64 `json:"sale_price_amount_1000,omitempty"`
+}
+
+func (p BusinessProduct) MarshalJSON() ([]byte, error) {
+	wire := businessProductJSON{businessProductFields: (*businessProductFields)(&p)}
+	if p.hasSalePrice || p.SalePriceAmount1000 != 0 {
+		wire.SalePrice = &p.SalePriceAmount1000
+	}
+	return json.Marshal(wire)
+}
+
+func (p *BusinessProduct) UnmarshalJSON(data []byte) error {
+	wire := businessProductJSON{businessProductFields: (*businessProductFields)(p)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.SalePrice != nil {
+		p.SalePriceAmount1000 = *wire.SalePrice
+		p.hasSalePrice = true
+	}
+	return nil
 }
 
 // BusinessSelection is a tap on a list row, button, template quick reply or
@@ -259,6 +288,7 @@ func BuildProductPayload(msg *waE2E.Message) *BusinessProduct {
 		CurrencyCode:        product.GetCurrencyCode(),
 		PriceAmount1000:     product.GetPriceAmount1000(),
 		SalePriceAmount1000: product.GetSalePriceAmount1000(),
+		hasSalePrice:        product != nil && product.SalePriceAmount1000 != nil,
 		RetailerID:          product.GetRetailerID(),
 		URL:                 product.GetURL(),
 		CatalogTitle:        pm.GetCatalog().GetTitle(),
@@ -329,7 +359,11 @@ func extractBusinessMessageText(msg *waE2E.Message) string {
 		if product.Title != "" {
 			line += ": " + product.Title
 		}
-		if price := cmp.Or(product.SalePriceAmount1000, product.PriceAmount1000); price > 0 && product.CurrencyCode != "" {
+		price := product.PriceAmount1000
+		if product.hasSalePrice {
+			price = product.SalePriceAmount1000
+		}
+		if (price > 0 || price == 0 && product.hasSalePrice) && product.CurrencyCode != "" {
 			line += fmt.Sprintf(" (%s %.2f)", product.CurrencyCode, float64(price)/1000)
 		}
 		return joinNonEmptyLines(line, product.Body, product.Footer)

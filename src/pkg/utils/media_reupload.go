@@ -72,6 +72,9 @@ func downloadReuploadedMedia(ctx context.Context, downloader mediaDownloader, di
 	mediaType := whatsmeow.GetMediaType(mediaFile)
 	encrypted, err := fetchEncryptedMedia(ctx, downloader, directPath, mediaFile.GetFileEncSHA256(), mediaType)
 	if err != nil {
+		if inlineType := inlineMediaType(ctx); inlineType != "" && errors.Is(err, errFileTooLarge) && config.WhatsappSettingMaxDownloadSize >= InlineMediaMaxBytes {
+			return ReuploadedMedia{}, InlineMediaSizeError(inlineType, InlineMediaMaxBytes+1, true)
+		}
 		return ReuploadedMedia{}, err
 	}
 	// Hash before decrypting: cbcutil.Decrypt works in place on this buffer.
@@ -80,6 +83,9 @@ func downloadReuploadedMedia(ctx context.Context, downloader mediaDownloader, di
 	data, err := decryptAuthenticatedMedia(encrypted, mediaFile.GetMediaKey(), mediaType)
 	if err != nil {
 		return ReuploadedMedia{}, err
+	}
+	if inlineType := inlineMediaType(ctx); inlineType != "" && len(data) > InlineMediaMaxBytes {
+		return ReuploadedMedia{}, InlineMediaSizeError(inlineType, uint64(len(data)), false)
 	}
 	extracted, err := storeExtractedMedia(storageLocation, mediaFile, data)
 	if err != nil {
@@ -128,7 +134,11 @@ func fetchFromMediaHost(ctx context.Context, downloader mediaDownloader, mediaUR
 	}
 	defer response.Body.Close()
 
-	maxEncryptedSize := config.WhatsappSettingMaxDownloadSize + aesBlockSize + mediaHMACLength
+	maxPlainSize := config.WhatsappSettingMaxDownloadSize
+	if inlineMediaType(ctx) != "" {
+		maxPlainSize = min(maxPlainSize, InlineMediaMaxBytes)
+	}
+	maxEncryptedSize := maxPlainSize + aesBlockSize + mediaHMACLength
 	encrypted, err := io.ReadAll(io.LimitReader(response.Body, maxEncryptedSize+1))
 	if err != nil {
 		return nil, err

@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -131,13 +132,19 @@ func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 	if issuer.Scheme != resource.Scheme || !strings.EqualFold(issuer.Host, resource.Host) {
 		return nil, errors.New("MCP OAuth issuer and resource must use the same public origin")
 	}
-	storageURI := strings.TrimSpace(cfg.StorageURI)
-	if storageURI == "" {
-		storageURI = defaultStorageURI
-	}
-	store, err := openStore(storageURI)
+	store, err := openStore(storageURIOrDefault(cfg.StorageURI))
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Usernames != nil {
+		if err := revokeRemovedAccounts(context.Background(), store.db, cfg.Usernames); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("revoke grants for removed OAuth accounts: %w", err)
+		}
+		store.activeSubjects = make(map[string]bool, len(cfg.Usernames))
+		for _, username := range cfg.Usernames {
+			store.activeSubjects[username] = true
+		}
 	}
 	return &Server{
 		issuer:             issuer,
@@ -231,6 +238,14 @@ func routingPathKey(p string) string {
 	return key
 }
 
+type mcpSubjectKey struct{}
+
+// MCPSubject returns the account verified by the OAuth-enabled MCP middleware.
+func MCPSubject(ctx context.Context) string {
+	subject, _ := ctx.Value(mcpSubjectKey{}).(string)
+	return subject
+}
+
 func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		scheme, credentials := splitAuthorization(c.Get(fiber.HeaderAuthorization))
@@ -243,6 +258,7 @@ func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 			if err != nil {
 				return s.mcpUnauthorized(c, basic != nil, true)
 			}
+			c.Locals(mcpSubjectKey{}, principal.Subject)
 			c.Locals("oauth_subject", principal.Subject)
 			c.Locals("oauth_client_id", principal.ClientID)
 			return c.Next()
@@ -254,6 +270,7 @@ func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 			if !ok || !basic(username, password) {
 				return s.mcpUnauthorized(c, true, false)
 			}
+			c.Locals(mcpSubjectKey{}, username)
 			return c.Next()
 		default:
 			return s.mcpUnauthorized(c, basic != nil, false)

@@ -2,9 +2,17 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
@@ -22,7 +30,7 @@ func InitMcpMessage(messageService domainMessage.IMessageUsecase, resolver devic
 
 func (h *MessageHandler) AddMessageTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_message",
-		mcpg.WithDescription("Operate on an existing WhatsApp message: react, edit, revoke (delete for everyone), delete (for me), mark_read, mark_played, star, unstar, or download_media."),
+		mcpg.WithDescription("Operate on an existing WhatsApp message: react, edit, revoke (delete for everyone), delete (for me), mark_read, mark_played, star, unstar, pin, unpin, or download_media."),
 		mcpg.WithTitleAnnotation("Message Operations"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -106,13 +114,84 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
 		return mcpg.NewToolResultText(fmt.Sprintf("Message %s star=%t", messageID, isStarred)), nil
-	case "download_media":
-		resp, err := h.messageService.DownloadMedia(ctx, domainMessage.DownloadMediaRequest{MessageID: messageID, Phone: phone})
+	case "pin", "unpin":
+		var pin domainMessage.PinRequest
+		if err := request.BindArguments(&pin); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		pin.Phone = phone
+		pin.IsPinned = action == "pin"
+		resp, err := h.messageService.PinMessage(ctx, pin)
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructured(resp, resp.Status), nil
+	case "download_media":
+		mode := request.GetString("return", "path")
+		if mode != "path" && mode != "content" {
+			return mcpg.NewToolResultError("return must be path or content"), nil
+		}
+		if mode == "content" && ctx.Value(inlineMediaAuthKey{}) != true {
+			return mcpg.NewToolResultError("Inline media requires MCP authentication. Configure APP_BASIC_AUTH."), nil
+		}
+		resp, err := h.messageService.DownloadMedia(ctx, domainMessage.DownloadMediaRequest{MessageID: messageID, Phone: phone, Inline: mode == "content"})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		if mode == "content" {
+			return inlineMediaResult(resp), nil
 		}
 		return mcpg.NewToolResultStructured(resp, fmt.Sprintf("Media saved to %s (%s)", resp.FilePath, resp.MediaType)), nil
 	default:
 		return mcpg.NewToolResultError(fmt.Sprintf("unknown message action: %s", action)), nil
 	}
+}
+
+func inlineMediaResult(media domainMessage.DownloadMediaResponse) *mcpg.CallToolResult {
+	const limit = utils.InlineMediaMaxBytes
+	rel, err := filepath.Rel(config.PathMedia, media.FilePath)
+	if err != nil {
+		return mcpg.NewToolResultError("Invalid downloaded media path")
+	}
+	file, err := os.OpenInRoot(config.PathMedia, rel)
+	if err != nil {
+		return mcpg.NewToolResultError(fmt.Sprintf("Cannot open downloaded media: %v", utils.MediaErrorForLog(err)))
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return mcpg.NewToolResultError("Cannot read downloaded media as a regular file")
+	}
+	if info.Size() > limit {
+		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(info.Size()), false).Error())
+	}
+
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return mcpg.NewToolResultError(fmt.Sprintf("Cannot read downloaded media: %v", utils.MediaErrorForLog(err)))
+	}
+	if len(data) > limit {
+		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(len(data)), true).Error())
+	}
+	media.FileSize = int64(len(data))
+	mimeType := media.MIMEType
+	if mimeType == "" || mimeType == "application/octet-stream" || media.MediaType == "image" {
+		// Stored images may be labelled JPEG even when their bytes are PNG.
+		mimeType = http.DetectContentType(data)
+	}
+	encoded := base64.StdEncoding.EncodeToString(data)
+	result := mcpg.NewToolResultStructured(media, fmt.Sprintf("%s (%s, %d bytes)", media.Filename, mimeType, len(data)))
+	var block mcpg.Content
+	switch {
+	case media.MediaType == "image" && strings.HasPrefix(mimeType, "image/"):
+		block = mcpg.NewImageContent(encoded, mimeType)
+	case (media.MediaType == "audio" || media.MediaType == "ptt") && strings.HasPrefix(mimeType, "audio/"):
+		block = mcpg.NewAudioContent(encoded, mimeType)
+	default:
+		block = mcpg.NewEmbeddedResource(mcpg.BlobResourceContents{
+			URI: "gowa-media:/" + url.PathEscape(media.Filename), MIMEType: mimeType, Blob: encoded,
+		})
+	}
+	result.Content = append(result.Content, block)
+	return result
 }

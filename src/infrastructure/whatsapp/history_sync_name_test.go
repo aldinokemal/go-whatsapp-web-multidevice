@@ -11,12 +11,14 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 )
 
 type nameContactsSpy struct {
+	store.ContactStore
 	contacts map[types.JID]types.ContactInfo
 }
 
@@ -37,11 +39,11 @@ func TestConversationChatNamePrefersContactOverDisplayName(t *testing.T) {
 
 	// The owner's own push name arriving as a conversation DisplayName is the
 	// case that leaves unrelated chats all named after the account owner.
-	if got := conversationChatName(context.Background(), resolver, jid.String(), jid, "Adrian"); got != "Tuty Rivelli" {
+	if got := resolver.PrivateChatName(context.Background(), jid, "", "Adrian"); got != "Tuty Rivelli" {
 		t.Fatalf("owner push name won over the contact: got %q", got)
 	}
 	// An empty DisplayName is what leaves a bare phone number as the chat name.
-	if got := conversationChatName(context.Background(), resolver, jid.String(), jid, ""); got != "Tuty Rivelli" {
+	if got := resolver.PrivateChatName(context.Background(), jid, "", ""); got != "Tuty Rivelli" {
 		t.Fatalf("empty display name did not fall back to the contact: got %q", got)
 	}
 }
@@ -50,27 +52,43 @@ func TestConversationChatNameKeepsDisplayNameWhenContactUnknown(t *testing.T) {
 	jid := types.NewJID("5491100000000", types.DefaultUserServer)
 	resolver := newChatDisplayNameResolver(nameContactsSpy{contacts: map[types.JID]types.ContactInfo{}}, nil)
 
-	if got := conversationChatName(context.Background(), resolver, jid.String(), jid, "Some Label"); got != "Some Label" {
+	if got := resolver.PrivateChatName(context.Background(), jid, "", "Some Label"); got != "Some Label" {
 		t.Fatalf("discarded the display name with no contact to replace it: got %q", got)
 	}
 }
 
 func TestConversationChatNameWithoutResolver(t *testing.T) {
 	jid := types.NewJID("5491100000000", types.DefaultUserServer)
-	if got := conversationChatName(context.Background(), nil, jid.String(), jid, "Some Label"); got != "Some Label" {
+	if got := (*ChatDisplayNameResolver)(nil).PrivateChatName(context.Background(), jid, "", "Some Label"); got != "Some Label" {
 		t.Fatalf("nil resolver should be a no-op: got %q", got)
 	}
 }
 
-// historyChatNameRepoSpy models the repository's group fallback, including a
-// meaningful device-scoped name saved before the history chunk arrived.
+func TestPushNameSyncKeepsSavedContactName(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = originalLog })
+	client, ctx := groupNameTestDevice(t, "15551230000")
+	peer := types.NewJID("15551230001", types.DefaultUserServer)
+	client.Store.Contacts = nameContactsSpy{contacts: map[types.JID]types.ContactInfo{peer: {FullName: "Jane Doe"}}}
+	repo := &historyMessageBatchRepoSpy{existingChat: &domainChatStorage.Chat{JID: peer.String(), Name: "Jane Doe"}}
+	data := &waHistorySync.HistorySync{Pushnames: []*waHistorySync.Pushname{{ID: proto.String(peer.String()), Pushname: proto.String("janed")}}}
+	if err := processPushNames(ctx, data, repo, client); err != nil {
+		t.Fatal(err)
+	}
+	if repo.existingChat.Name != "Jane Doe" {
+		t.Fatalf("stored name after push-name sync = %q", repo.existingChat.Name)
+	}
+}
+
+// historyChatNameRepoSpy models the repository's device-scoped name fallback.
 type historyChatNameRepoSpy struct {
 	*historyMessageBatchRepoSpy
 	storedName string
 	filled     chan string
 }
 
-func (r *historyChatNameRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _, _ string) string {
+func (r *historyChatNameRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _, pushName string) string {
 	if r.storedName != "" {
 		return r.storedName
 	}
@@ -80,12 +98,46 @@ func (r *historyChatNameRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid t
 	if jid.Server == types.NewsletterServer {
 		return "Newsletter " + jid.User
 	}
+	if pushName != "" {
+		return pushName
+	}
 	return jid.User
 }
 
 func (r *historyChatNameRepoSpy) FillGroupSubject(deviceID, jid, subject string) error {
 	r.filled <- deviceID + "|" + jid + "|" + subject
 	return nil
+}
+
+func TestHistorySyncPrivateChatNamePriority(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = originalLog })
+	client, ctx := groupNameTestDevice(t, "15551230000")
+	peer := types.NewJID("15551230001", types.DefaultUserServer)
+	data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, peer.String(), &waE2E.Message{Conversation: proto.String("hello")})
+	data.Conversations[0].DisplayName = proto.String("Account Owner")
+	for _, tc := range []struct {
+		name, stored string
+		contact      types.ContactInfo
+		want         string
+	}{
+		{"stored push name before business name", "Bob WA", types.ContactInfo{BusinessName: "Bob Shop"}, "Bob WA"},
+		{"saved contact before stored push name", "Bob WA", types.ContactInfo{FullName: "Bob Smith"}, "Bob Smith"},
+		{"business name before conversation label", "", types.ContactInfo{BusinessName: "Bob Shop"}, "Bob Shop"},
+		{"conversation label as last resort", "", types.ContactInfo{}, "Account Owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client.Store.Contacts = nameContactsSpy{contacts: map[types.JID]types.ContactInfo{peer: tc.contact}}
+			repo := &historyChatNameRepoSpy{historyMessageBatchRepoSpy: &historyMessageBatchRepoSpy{}, storedName: tc.stored}
+			if err := processConversationMessages(ctx, data, repo, client); err != nil {
+				t.Fatal(err)
+			}
+			if repo.lastStoredChat == nil || repo.lastStoredChat.Name != tc.want {
+				t.Fatalf("persisted chat = %+v, want name %q", repo.lastStoredChat, tc.want)
+			}
+		})
+	}
 }
 
 func TestHistorySyncPersistsGroupSubjectInChatName(t *testing.T) {
@@ -191,7 +243,7 @@ func TestConversationChatNameKeepsDisplayNameForGroupAndNewsletter(t *testing.T)
 		{"newsletter", types.NewJID("120363111111111111", types.NewsletterServer), "Tech Channel"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := conversationChatName(context.Background(), resolver, tc.jid.String(), tc.jid, tc.displayName)
+			got := resolver.PrivateChatName(context.Background(), tc.jid, "", tc.displayName)
 			if got != tc.displayName {
 				t.Fatalf("expected %q to be kept for %s, got %q", tc.displayName, tc.jid, got)
 			}

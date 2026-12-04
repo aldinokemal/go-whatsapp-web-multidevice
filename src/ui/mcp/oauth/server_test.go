@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,6 +42,112 @@ func newOAuthTestServer(t *testing.T, issuer, resource string) (*Server, *fiber.
 	app := fiber.New()
 	srv.RegisterPublic(app)
 	return srv, app
+}
+
+func TestNewWithCustomValidatorPreservesExistingGrant(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{IssuerURL: testIssuer, ResourceURL: testResource,
+		StorageURI: filepath.Join(t.TempDir(), "oauth.db")}
+	validate := func(username, password string) bool { return username == "fixture-a" && password == "fixture" }
+
+	srv, err := New(cfg, validate)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Close()) })
+	now := srv.now()
+	client := Client{ID: "fixture-client", RedirectURIs: []string{testRedirect}, CreatedAt: now}
+	require.NoError(t, srv.store.createClient(ctx, client))
+	verifier := strings.Repeat("s", 43)
+	sum := sha256.Sum256([]byte(verifier))
+	code, err := srv.store.issueAuthorizationCode(ctx, AuthorizationGrant{
+		ClientID: client.ID, Subject: "fixture-a", RedirectURI: testRedirect, Resource: testResource,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Scope: defaultScope,
+	}, now, codeTTL)
+	require.NoError(t, err)
+	require.NoError(t, srv.Close())
+
+	reopened, err := New(cfg, validate)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	pair, err := reopened.store.exchangeAuthorizationCode(ctx, CodeExchange{
+		ClientID: client.ID, Code: code, RedirectURI: testRedirect, CodeVerifier: verifier,
+	}, now, accessTokenTTL, refreshTokenTTL)
+	require.NoError(t, err)
+	principal, err := reopened.store.validateAccessToken(ctx, pair.AccessToken, testResource, now)
+	require.NoError(t, err)
+	require.Equal(t, "fixture-a", principal.Subject)
+}
+
+func TestRestartRevokesRemovedAccountGrants(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{
+		IssuerURL: testIssuer, ResourceURL: testResource,
+		StorageURI: "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db")),
+	}
+	open := func(usernames ...string) *Server {
+		t.Helper()
+		cfg.Usernames = usernames
+		srv, err := New(cfg, func(username, password string) bool {
+			return slices.Contains(usernames, username) && password == "fixture"
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, srv.Close()) })
+		return srv
+	}
+
+	const removed, retained = "fixture-a", "fixture-b"
+	srv := open(removed, retained)
+	now := srv.now()
+	client := Client{ID: "fixture-client", RedirectURIs: []string{testRedirect}, CreatedAt: now}
+	require.NoError(t, srv.store.createClient(ctx, client))
+	verifier := strings.Repeat("b", 43)
+	sum := sha256.Sum256([]byte(verifier))
+	issueCode := func(subject string) CodeExchange {
+		t.Helper()
+		code, err := srv.store.issueAuthorizationCode(ctx, AuthorizationGrant{
+			ClientID: client.ID, Subject: subject, RedirectURI: testRedirect,
+			CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: defaultScope,
+		}, now, codeTTL)
+		require.NoError(t, err)
+		return CodeExchange{ClientID: client.ID, Code: code, RedirectURI: testRedirect, CodeVerifier: verifier}
+	}
+	issuePair := func(subject string) TokenPair {
+		t.Helper()
+		pair, err := srv.store.exchangeAuthorizationCode(ctx, issueCode(subject), now, accessTokenTTL, refreshTokenTTL)
+		require.NoError(t, err)
+		return pair
+	}
+	former := issuePair(removed)
+	unused := issuePair(removed)
+	current := issuePair(retained)
+	pending := issueCode(removed)
+	require.NoError(t, srv.Close())
+
+	checkRevoked := func(srv *Server, pair TokenPair) {
+		t.Helper()
+		_, err := srv.store.validateAccessToken(ctx, pair.AccessToken, testResource, now)
+		require.ErrorIs(t, err, ErrInvalidToken)
+		_, err = srv.store.rotateRefreshToken(ctx, RefreshExchange{ClientID: client.ID, RefreshToken: pair.RefreshToken}, now, accessTokenTTL, refreshTokenTTL)
+		require.ErrorIs(t, err, ErrInvalidGrant)
+	}
+	srv = open(retained)
+	require.False(t, srv.store.allowsSubject(removed))
+	require.True(t, srv.store.allowsSubject(retained))
+	checkRevoked(srv, former)
+	principal, err := srv.store.validateAccessToken(ctx, current.AccessToken, testResource, now)
+	require.NoError(t, err)
+	require.Equal(t, retained, principal.Subject)
+	rotated, err := srv.store.rotateRefreshToken(ctx, RefreshExchange{ClientID: client.ID, RefreshToken: current.RefreshToken}, now, accessTokenTTL, refreshTokenTTL)
+	require.NoError(t, err)
+	require.NoError(t, srv.Close())
+
+	srv = open(removed, retained)
+	// This family was never presented while the account was absent.
+	checkRevoked(srv, unused)
+	_, err = srv.store.exchangeAuthorizationCode(ctx, pending, now, accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
+	principal, err = srv.store.validateAccessToken(ctx, rotated.AccessToken, testResource, now)
+	require.NoError(t, err)
+	require.Equal(t, retained, principal.Subject)
 }
 
 func TestMetadataUsesRFCWellKnownPathInsertion(t *testing.T) {
@@ -168,7 +276,10 @@ func TestAuthorizationCodeFlowBearerAndBasicFallback(t *testing.T) {
 	protected := app.Group("", srv.MCPAuthMiddleware(func(username, password string) bool {
 		return username == "user" && password == "secret"
 	}))
-	protected.Post("/mcp", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
+	protected.Post("/mcp", adaptor.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "user", MCPSubject(r.Context()))
+		w.WriteHeader(http.StatusNoContent)
+	})))
 
 	bearerReq := httptest.NewRequest("POST", "/mcp", nil)
 	bearerReq.Header.Set("Authorization", "Bearer "+tokens.AccessToken)

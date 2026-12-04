@@ -110,7 +110,7 @@ func (service serviceMessage) storedMessageForAction(ctx context.Context, chatJI
 	return service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, chatJID.ToNonAD().String(), messageID)
 }
 
-func isGroupReadSenderServer(server string) bool {
+func isUserSenderServer(server string) bool {
 	switch server {
 	case types.DefaultUserServer, types.HiddenUserServer, types.LegacyUserServer, types.MessengerServer:
 		return true
@@ -133,7 +133,7 @@ func normalizeGroupReadSender(ctx context.Context, client *whatsmeow.Client, raw
 	if senderJID.Server == types.HiddenUserServer {
 		senderJID = utils.ResolveLIDToPhone(ctx, senderJID, client).ToNonAD()
 	}
-	if senderJID.User == "" || !isGroupReadSenderServer(senderJID.Server) {
+	if senderJID.User == "" || !isUserSenderServer(senderJID.Server) {
 		return types.JID{}, fmt.Errorf("invalid sender JID %s for group message %s", senderJID.String(), messageID)
 	}
 	return senderJID, nil
@@ -662,6 +662,88 @@ func (service serviceMessage) StarMessage(ctx context.Context, request domainMes
 	return nil
 }
 
+// PinMessage sends a pin or unpin request for a message stored for this device and chat.
+func (service serviceMessage) PinMessage(ctx context.Context, request domainMessage.PinRequest) (response domainMessage.GenericResponse, err error) {
+	if err = validations.ValidatePinMessage(ctx, request); err != nil {
+		return response, err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return response, pkgError.ErrWaCLI
+	}
+	chatJID, err := service.validateJID(client, request.Phone)
+	if err != nil {
+		return response, err
+	}
+	chatJID = chatJID.ToNonAD()
+	if service.chatStorageRepo == nil {
+		return response, fmt.Errorf("cannot resolve a pin target without chat storage")
+	}
+	// A chat may have stored messages under its LID before its phone mapping was known.
+	storedChat := chatJID
+	if requested := utils.FormatJID(request.Phone); requested.Server == types.HiddenUserServer {
+		storedChat = requested
+	}
+	target, err := service.storedMessageForAction(ctx, storedChat, request.MessageID)
+	if err == nil && target == nil {
+		if storedChat == chatJID {
+			storedChat = utils.ResolvePhoneToLID(ctx, chatJID, client).ToNonAD()
+		} else {
+			storedChat = chatJID
+		}
+		if !storedChat.IsEmpty() {
+			target, err = service.storedMessageForAction(ctx, storedChat, request.MessageID)
+		}
+	}
+	if err != nil {
+		return response, fmt.Errorf("failed to resolve pin target: %w", err)
+	}
+	if target == nil {
+		return response, pkgError.ValidationError("message not found for current device and chat")
+	}
+
+	sender := types.EmptyJID // BuildMessageKey interprets an empty sender as an outgoing message.
+	if !target.IsFromMe {
+		sender, err = utils.ParseJID(target.Sender)
+		if err != nil || sender.User == "" || strings.Trim(sender.User, "0123456789") != "" ||
+			strings.Count(target.Sender, "@") > 1 || !isUserSenderServer(sender.Server) {
+			return response, fmt.Errorf("invalid sender for incoming message %s", request.MessageID)
+		}
+	}
+	key := client.BuildMessageKey(storedChat, sender, request.MessageID)
+	if key.GetFromMe() != target.IsFromMe {
+		return response, fmt.Errorf("sender conflicts with stored message direction for %s", request.MessageID)
+	}
+
+	action := "Unpin"
+	pinType := waE2E.PinInChatMessage_UNPIN_FOR_ALL
+	duration := uint32(0)
+	if request.IsPinned {
+		action = "Pin"
+		pinType = waE2E.PinInChatMessage_PIN_FOR_ALL
+		duration = domainMessage.PinDuration7Days
+		if request.Duration != nil {
+			duration = *request.Duration
+		}
+	}
+	msg := &waE2E.Message{
+		PinInChatMessage: &waE2E.PinInChatMessage{
+			Key:               key,
+			Type:              pinType.Enum(),
+			SenderTimestampMS: proto.Int64(time.Now().UnixMilli()),
+		},
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAddOnDurationInSecs: proto.Uint32(duration)},
+	}
+	ack, err := service.sendMessage(ctx, client, chatJID, msg)
+	if err != nil {
+		return response, err
+	}
+	response.MessageID = request.MessageID
+	response.Status = fmt.Sprintf("%s request sent for message %s (server timestamp: %s)", action, request.MessageID, ack.Timestamp)
+	return response, nil
+}
+
 // DownloadMedia implements message.IMessageService.
 func (service serviceMessage) DownloadMedia(ctx context.Context, request domainMessage.DownloadMediaRequest) (response domainMessage.DownloadMediaResponse, err error) {
 	if err = validations.ValidateDownloadMedia(ctx, request); err != nil {
@@ -700,6 +782,13 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 		return response, fmt.Errorf("message %s does not contain downloadable media", request.MessageID)
 	}
 
+	if request.Inline {
+		if message.FileLength > utils.InlineMediaMaxBytes {
+			return response, utils.InlineMediaSizeError(message.MediaType, message.FileLength, false)
+		}
+		ctx = utils.WithInlineMediaLimit(ctx, message.MediaType)
+	}
+
 	// Create directory structure for organized storage
 	chatDir := filepath.Join(config.PathMedia, utils.ExtractPhoneNumber(message.ChatJID))
 	dateDir := filepath.Join(chatDir, message.Timestamp.Format("2006-01-02"))
@@ -733,6 +822,7 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 	response.MessageID = request.MessageID
 	response.Status = fmt.Sprintf("Media downloaded successfully to %s", extractedMedia.MediaPath)
 	response.MediaType = message.MediaType
+	response.MIMEType = extractedMedia.MimeType
 	response.Filename = filepath.Base(extractedMedia.MediaPath)
 	response.FilePath = extractedMedia.MediaPath
 	if fileInfo != nil {

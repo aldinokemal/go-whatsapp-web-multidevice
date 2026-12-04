@@ -18,21 +18,20 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// handler is the main event handler for WhatsApp events, scoped to a device instance.
-func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
-	if instance == nil {
+// handleClientEvent is the main event handler for WhatsApp events, scoped to a device instance.
+func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *whatsmeow.Client, rawEvt any) {
+	device := instance.eventDevice(client)
+	if device == nil {
 		return
 	}
 
 	// Ensure downstream handlers see the device context (used for device-scoped storage).
-	ctx = ContextWithDevice(ctx, instance)
-
-	chatStorageRepo := instance.GetChatStorage()
-	client := instance.GetClient()
+	ctx = ContextWithDevice(ctx, device)
+	chatStorageRepo := device.GetChatStorage()
 
 	switch evt := rawEvt.(type) {
 	case *events.DeleteForMe:
-		handleDeleteForMe(ctx, evt, chatStorageRepo, instance.JID(), client)
+		handleDeleteForMe(ctx, evt, chatStorageRepo, device.JID(), client)
 	case *events.AppStateSyncComplete:
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
@@ -64,31 +63,31 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 	case *events.MediaRetry:
 		handleMediaRetry(ctx, client, evt)
 	case *events.Receipt:
-		handleReceipt(ctx, evt, instance.JID(), client)
+		handleReceipt(ctx, evt, device.JID(), client)
 	case *events.Archive:
 		handleArchive(ctx, evt, chatStorageRepo, client)
 	case *events.Presence:
-		handlePresence(ctx, evt, instance.JID(), client)
+		handlePresence(ctx, evt, device.JID(), client)
 	case *events.ChatPresence:
-		handleChatPresence(ctx, evt, instance.JID(), client)
+		handleChatPresence(ctx, evt, device.JID(), client)
 	case *events.HistorySync:
 		handleHistorySync(ctx, evt, chatStorageRepo, client)
 	case *events.AppState:
-		handleAppState(ctx, evt, instance.JID(), client)
+		handleAppState(ctx, evt, device.JID(), client)
 	case *events.GroupInfo:
-		handleGroupInfo(ctx, evt, instance.JID(), client)
+		handleGroupInfo(ctx, evt, device.JID(), client)
 	case *events.JoinedGroup:
-		handleJoinedGroup(ctx, evt, instance.JID(), client)
+		handleJoinedGroup(ctx, evt, device.JID(), client)
 	case *events.NewsletterJoin:
-		handleNewsletterJoin(ctx, evt, instance.JID(), client)
+		handleNewsletterJoin(ctx, evt, device.JID(), client)
 	case *events.NewsletterLeave:
-		handleNewsletterLeave(ctx, evt, instance.JID(), client)
+		handleNewsletterLeave(ctx, evt, device.JID(), client)
 	case *events.NewsletterLiveUpdate:
-		handleNewsletterLiveUpdate(ctx, evt, instance.JID(), client)
+		handleNewsletterLiveUpdate(ctx, evt, device.JID(), client)
 	case *events.NewsletterMuteChange:
-		handleNewsletterMuteChange(ctx, evt, instance.JID(), client)
+		handleNewsletterMuteChange(ctx, evt, device.JID(), client)
 	case *events.CallOffer:
-		handleCallOffer(ctx, evt, chatStorageRepo, instance.JID(), client)
+		handleCallOffer(ctx, evt, chatStorageRepo, device.JID(), client)
 	}
 
 	instance.UpdateStateFromClient()

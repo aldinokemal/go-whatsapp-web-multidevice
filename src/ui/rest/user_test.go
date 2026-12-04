@@ -6,10 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,4 +75,78 @@ func TestUserMyListContactsDetailedUsesTheRequestDevice(t *testing.T) {
 	require.Len(t, envelope.Results.Data, 1)
 	assert.Equal(t, "Alice Example", envelope.Results.Data[0].FullName)
 	assert.Equal(t, "Ali", envelope.Results.Data[0].PushName)
+}
+
+type blocklistServiceStub struct {
+	domainUser.IUserUsecase
+	device *whatsapp.DeviceInstance
+	action string
+	phone  string
+}
+
+func (s *blocklistServiceStub) MyBlocklist(ctx context.Context) (domainUser.BlocklistResponse, error) {
+	s.action = "list"
+	s.device, _ = whatsapp.DeviceFromContext(ctx)
+	return domainUser.BlocklistResponse{Data: []domainUser.BlocklistItem{}}, nil
+}
+
+func (s *blocklistServiceStub) Block(ctx context.Context, request domainUser.BlockRequest) (domainUser.BlocklistResponse, error) {
+	s.action, s.phone = "block", request.Phone
+	s.device, _ = whatsapp.DeviceFromContext(ctx)
+	return domainUser.BlocklistResponse{Data: []domainUser.BlocklistItem{{LID: "101@lid", Active: new(true)}}}, nil
+}
+
+func (s *blocklistServiceStub) Unblock(ctx context.Context, request domainUser.BlockRequest) (domainUser.BlocklistResponse, error) {
+	s.action, s.phone = "unblock", request.Phone
+	s.device, _ = whatsapp.DeviceFromContext(ctx)
+	return domainUser.BlocklistResponse{Data: []domainUser.BlocklistItem{{LID: "101@lid"}}}, nil
+}
+
+func TestBlocklistRoutesUseSelectedDeviceAndReturnOperationResult(t *testing.T) {
+	device := whatsapp.NewDeviceInstance("device-b", nil, nil)
+	service := &blocklistServiceStub{}
+	app := fiber.New()
+	app.Use(func(c fiber.Ctx) error {
+		c.Locals("device", device)
+		return c.Next()
+	})
+	InitRestUser(app, service)
+	for _, tc := range []struct{ method, path, action, body, phone, data string }{
+		{http.MethodGet, "/user/my/blocklist", "list", "", "", "[]"},
+		{http.MethodPost, "/user/block", "block", `{"phone":"+628123456789"}`, "+628123456789", `[{"lid":"101@lid","active":true}]`},
+		{http.MethodPost, "/user/unblock", "unblock", `{"phone":"101@lid"}`, "101@lid", `[{"lid":"101@lid","active":null}]`},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Same(t, device, service.device)
+			require.Equal(t, tc.action, service.action)
+			require.Equal(t, tc.phone, service.phone)
+			var envelope struct {
+				Results struct{ Data json.RawMessage }
+			}
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&envelope))
+			assert.JSONEq(t, tc.data, string(envelope.Results.Data))
+		})
+	}
+}
+
+func TestBlocklistRoutesRejectInvalidRequests(t *testing.T) {
+	app := fiber.New()
+	app.Use(middleware.Recovery())
+	InitRestUser(app, usecase.NewUserService(nil))
+	for _, path := range []string{"/user/block", "/user/unblock"} {
+		for _, body := range []string{`{"phone":"100@g.us"}`, `{"phone":"123@newsletter"}`, "{"} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			resp.Body.Close()
+		}
+	}
 }

@@ -1,10 +1,14 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sirupsen/logrus"
 )
 
 func TestLockLogin_SerializesPerDevice(t *testing.T) {
@@ -44,4 +48,24 @@ func TestLockLogin_SerializesPerDevice(t *testing.T) {
 		t.Fatalf("lock after unlock: %v", err)
 	}
 	unlockAgain()
+}
+
+func TestLoginWithCodeKeepsThePhoneNumberOutOfTheLogs(t *testing.T) {
+	var logs bytes.Buffer
+	previous := logrus.StandardLogger().Out
+	logrus.SetOutput(&logs)
+	t.Cleanup(func() { logrus.SetOutput(previous) })
+
+	// A device keyed by its phone JID, asked to pair a malformed number.
+	deviceID := "6281234567890@s.whatsapp.net"
+	if _, err := (&serviceApp{}).LoginWithCode(context.Background(), deviceID, "6281234567890x"); err == nil {
+		t.Fatal("expected a validation error")
+	}
+
+	if !strings.Contains(logs.String(), "Invalid phone number for pairing") {
+		t.Fatalf("expected the validation log, got %q", logs.String())
+	}
+	if strings.Contains(logs.String(), "6281234567890") {
+		t.Fatalf("the phone number leaked into the logs: %q", logs.String())
+	}
 }

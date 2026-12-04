@@ -1,0 +1,3 @@
+# Shell scripts run inside Linux containers; CRLF breaks the shebang
+# ("exec /entrypoint.sh: no such file or directory") on Windows checkouts.
+*.sh text eol=lf

@@ -101,7 +101,8 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 - **Contact presence** — `POST /user/presence/subscribe` subscribes to a contact's online/offline updates, delivered through the `presence` webhook event. Sending your own presence remains under `/send/presence`.
 - **Avatar errors** — `GET /user/avatar` distinguishes `404 AVATAR_NOT_SET` from `403 AVATAR_HIDDEN`. Use the error code before invalidating a cached image.
 - **Send stickers** — Automatically convert images to WebP sticker format.
-  - Supports JPG, JPEG, PNG, WebP, and GIF formats.
+  - Supports JPG, JPEG, PNG, WebP, and GIF files or URLs. Single-frame GIFs produce static stickers.
+  - Animated GIFs require FFmpeg and webpmux. GOWA uses the system packages in `/usr/bin` on Linux and the standard Homebrew bin directory on macOS. For native Windows or custom installations, set `GOWA_STICKER_FFMPEG_PATH` and `GOWA_STICKER_WEBPMUX_PATH` to the absolute paths of the respective executables. On Unix, only the owner may have write access to each resolved executable and its containing directory. GOWA fits each frame on a transparent 512×512 canvas and preserves frame timing. GIF delays shorter than 20 ms use the usual 100 ms playback delay. Input is limited to 300 frames, 40 million cumulative canvas pixels, and the configured image size. The animated WebP limits below apply to the result.
   - Automatically resizes images to 512×512 pixels.
   - Preserves transparency in PNG images.
   - **Animated WebP stickers** are supported but must meet WhatsApp requirements:
@@ -258,7 +259,7 @@ To use environment variables:
 |-----------------------------------------|---------------------------------------------------------------|----------------------------------------------|-----------------------------------------------|
 | `APP_PORT`                              | Application port                                              | `3000`                                       | `APP_PORT=8080`                               |
 | `APP_HOST`                              | Host address to bind the server                               | `0.0.0.0`                                    | `APP_HOST=127.0.0.1`                          |
-| `APP_DEBUG`                             | Enable debug logging                                          | `false`                                      | `APP_DEBUG=true`                              |
+| `APP_DEBUG`                             | Enable debug logging (request paths and protocol traces can include phone numbers and device IDs) | `false`                                      | `APP_DEBUG=true`                              |
 | `APP_OS`                                | OS name (device name in WhatsApp)                             | `GOWA`                                       | `APP_OS=MyApp`                                |
 | `APP_TIMEZONE`                          | IANA timezone for chat, message and newsletter timestamps in REST and MCP responses, as RFC3339 with that offset. `TZ` is not used; storage, webhooks and other responses stay in UTC. Flag: `--timezone` | `UTC`                                        | `APP_TIMEZONE=Europe/Paris`                   |
 | `APP_BASIC_AUTH`                        | Basic authentication credentials. Required for a non-loopback bind, with a username and password in every entry; loopback stays open for local dev | -                             | `APP_BASIC_AUTH=user1:pass1,user2:pass2`      |
@@ -448,15 +449,58 @@ operation:
 |--------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `whatsapp_send`    | `text`, `image`, `video`, `audio`, `document`, `sticker`, `location`, `contact`, `poll`, `link`, `forward`, `interactive`, `chat_presence`, `presence`        |
 | `whatsapp_schedule` | `list`, `get`, `pause`, `resume`, `cancel`                                                                                                                    |
-| `whatsapp_message` | `react`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `download_media`                                                           |
+| `whatsapp_message` | `react`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
 | `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `archive`, `pin`, `read`, `set_disappearing`, `request_history`                                                |
 | `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
 | `whatsapp_newsletter` | `follow`, `unfollow`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
 | `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
 
+For `whatsapp_message` actions `pin` and `unpin`, supply the chat’s `phone` and the original
+`message_id` stored for the selected device. `pin` accepts an optional `duration` in seconds
+(`86400`, `604800`, or `2592000`, default `604800`). A successful response acknowledges the request.
+
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
+
+For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives the server-local path.
+Remote clients can set `return: "content"` to receive media from the specified chat and message on the selected device.
+Content mode requires GOWA's built-in Basic Auth or MCP OAuth. Both use accounts configured in `APP_BASIC_AUTH`.
+The result's `content` array contains a text summary followed by an image, audio, or embedded binary resource block
+with its MIME type. Clients must support the corresponding block to use the file. `structuredContent` contains only
+metadata. The inline limit is 5 MiB before Base64 encoding. GOWA rejects larger files before downloading when
+the message reports their size. Otherwise it bounds the transfer and checks the downloaded bytes. The error gives
+the media type and size, or a lower bound when the transfer stops early.
+
+#### Uploading a private document
+
+From a connected MCP client, call `whatsapp_send` with a local file's bytes in `content_base64`.
+Use the configured Basic Auth credentials or MCP OAuth token for the connection. These example
+tool arguments send a text attachment containing `Hello!` and a newline. Replace the example
+recipient and device ID with your own.
+
+```json
+{
+  "type": "document",
+  "phone": "12025550123",
+  "device_id": "office",
+  "filename": "note.txt",
+  "mime_type": "text/plain",
+  "content_base64": "SGVsbG8hCg=="
+}
+```
+
+Encode the file on the client with standard Base64. `filename` is an optional display name.
+For a document, supply a concrete MIME type such as `application/pdf`. If omitted, GOWA
+uses the filename extension and then the bytes. Documents accept general file types. Images, video, audio, and stickers use their
+respective format checks. To send a public document by URL, pass `file_url` as the sole media
+source. The existing URL policy blocks private and loopback addresses by default.
+
+The MCP HTTP endpoint accepts up to 4 MiB (4,194,304 bytes) for the entire JSON request.
+Base64 takes four characters per three file bytes, so an inline file must be smaller than
+3 MiB, with room left for the tool arguments and JSON envelope. A reverse proxy may impose
+a smaller limit. For larger private documents, use a multipart `file` upload to
+`POST /send/file`, which accepts documents up to 50,000,000 bytes.
 
 #### Device selection
 
@@ -561,7 +605,6 @@ services:
       - rest
       - --basic-auth=admin:admin
       - --port=3000
-      - --debug=true
       - --os=Chrome
       - --account-validation=false
 
@@ -587,7 +630,6 @@ services:
       - rest
       - --basic-auth=admin:admin
       - --port=3000
-      - --debug=true
       - --os=Chrome
       - --account-validation=false
 
@@ -612,7 +654,6 @@ services:
     environment:
       - APP_BASIC_AUTH=admin:admin
       - APP_PORT=3000
-      - APP_DEBUG=true
       - APP_OS=Chrome
       - WHATSAPP_ACCOUNT_VALIDATION=false
 
@@ -637,7 +678,6 @@ services:
     environment:
       - APP_BASIC_AUTH=admin:admin
       - APP_PORT=3000
-      - APP_DEBUG=true
       - APP_OS=Chrome
       - WHATSAPP_ACCOUNT_VALIDATION=false
 
@@ -668,6 +708,7 @@ You may also fork or modify the source code.
 
 - Check [docs/openapi.yaml](./docs/openapi.yaml) for detailed API specifications.
 - Use [Swagger Editor](https://editor.swagger.io) to visualize the API.
+- See the [official Go, Node, and PHP SDKs](./docs/sdk/readme.md) for installation and release details.
 - Generate HTTP clients using [openapi-generator](https://openapi-generator.tech/#try).
 
 | Status   | Operation                              | Method | URL                                 |
@@ -733,6 +774,8 @@ You may also fork or modify the source code.
 | ✅       | Mark Audio Message as Played           | POST   | /message/:message_id/played         |
 | ✅       | Star Message                           | POST   | /message/:message_id/star           |
 | ✅       | Unstar Message                         | POST   | /message/:message_id/unstar         |
+| ✅       | Pin Message                            | POST   | /message/:message_id/pin            |
+| ✅       | Unpin Message                          | POST   | /message/:message_id/unpin          |
 | ✅       | Forward Message                        | POST   | /message/:message_id/forward        |
 | ✅       | Download Message Media                 | GET    | /message/:message_id/download       |
 | ✅       | Reject Call                            | POST   | /call/reject                        |

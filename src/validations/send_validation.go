@@ -3,7 +3,9 @@ package validations
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -201,6 +203,22 @@ func ValidateSendSticker(ctx context.Context, request domainSend.StickerRequest)
 
 		if !availableMimes[request.Sticker.Header.Get("Content-Type")] {
 			return pkgError.ValidationError("your sticker is not allowed. please use jpg/jpeg/png/webp/gif")
+		}
+		if request.Sticker.Size > config.WhatsappSettingMaxImageSize {
+			// Inspect the signature before staging even if the upload is mislabeled.
+			file, err := request.Sticker.Open()
+			if err != nil {
+				return pkgError.InternalServerError(fmt.Sprintf("failed to open sticker upload: %v", err))
+			}
+			defer file.Close()
+			var header [6]byte
+			n, err := io.ReadFull(file, header[:])
+			if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+				return pkgError.InternalServerError(fmt.Sprintf("failed to read sticker header: %v", err))
+			}
+			if request.Sticker.Header.Get("Content-Type") == "image/gif" || http.DetectContentType(header[:n]) == "image/gif" {
+				return pkgError.ValidationError("GIF exceeds the configured image size limit")
+			}
 		}
 	}
 
@@ -425,6 +443,7 @@ func ValidateSendAudio(ctx context.Context, request domainSend.AudioRequest) err
 			"audio/m4a":      true,
 			"audio/m4r":      true,
 			"audio/mp3":      true,
+			"audio/mp4":      true,
 			"audio/mpeg":     true,
 			"audio/ogg":      true,
 			"audio/wma":      true,

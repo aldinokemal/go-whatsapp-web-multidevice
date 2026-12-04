@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -890,7 +891,7 @@ func TestDownloadFileStartsEachAttemptEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	f := downloadFile{file}
+	f := downloadFile{File: file}
 
 	// The same io.Copy shape as whatsmeow: a TeeReader source, so the copy
 	// goes through the destination's ReadFrom.
@@ -1458,6 +1459,27 @@ func TestSanitizePhone(t *testing.T) {
 		SanitizePhone(&got)
 		if got != want {
 			t.Errorf("SanitizePhone(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestInlineDownloadFileStopsAtWireLimit(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "media")
+	require.NoError(t, err)
+	defer file.Close()
+	const limit = 32
+	f := downloadFile{File: file, maxWireBytes: limit}
+	for _, size := range []int{limit, limit + 8} {
+		body := bytes.NewReader(make([]byte, size))
+		n, err := io.Copy(f, io.TeeReader(body, io.Discard))
+		if size == limit {
+			require.NoError(t, err)
+			require.EqualValues(t, limit, n)
+		} else {
+			require.ErrorIs(t, err, context.Canceled)
+			require.ErrorIs(t, err, errFileTooLarge)
+			require.EqualValues(t, limit+1, n)
+			require.Equal(t, size-limit-1, body.Len())
 		}
 	}
 }

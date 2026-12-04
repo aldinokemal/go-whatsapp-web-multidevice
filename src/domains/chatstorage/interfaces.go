@@ -33,6 +33,7 @@ type IChatStorageRepository interface {
 	// GetChatByDevice.
 	GetChat(jid string) (*Chat, error)
 	GetChatByDevice(deviceID, jid string) (*Chat, error)
+	GetPrivateChatNames(deviceID string) (map[string]string, error)
 	GetChats(filter *ChatFilter) ([]*Chat, error)
 	DeleteChat(jid string) error
 	DeleteChatByDevice(deviceID, jid string) error

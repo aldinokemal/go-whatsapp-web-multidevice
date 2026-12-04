@@ -187,3 +187,24 @@ func TestReuploadedMediaQueryMatchesWhatsmeow(t *testing.T) {
 	require.Equal(t, "&hash=-_8=&mms-type=image&__wa-mms=", reuploadedMediaQuery("/p?oh=1", hash, whatsmeow.MediaImage))
 	require.Equal(t, "?hash=-_8=&mms-type=video&__wa-mms=", reuploadedMediaQuery("/p", hash, whatsmeow.MediaVideo))
 }
+
+func TestReuploadedInlineMediaSizeLimit(t *testing.T) {
+	mediaKey := []byte("0123456789abcdef0123456789abcdef")
+	for _, size := range []int{InlineMediaMaxBytes, InlineMediaMaxBytes + 1, InlineMediaMaxBytes + 32} {
+		encrypted := encryptTestMedia(t, make([]byte, size), mediaKey, whatsmeow.MediaImage)
+		downloader := &fakeMediaDownloader{hosts: []string{"cdn.example"}, responses: map[string]func() (*http.Response, error){"cdn.example": okResponse(encrypted)}}
+		dir := t.TempDir()
+		ctx := WithInlineMediaLimit(t.Context(), "image")
+		media, err := downloadReuploadedMedia(ctx, downloader, "/v/fixture", &waE2E.ImageMessage{MediaKey: mediaKey}, dir)
+		if size == InlineMediaMaxBytes {
+			require.NoError(t, err)
+			require.EqualValues(t, size, media.FileLength)
+		} else {
+			require.ErrorContains(t, err, "image is ")
+			require.ErrorContains(t, err, "5242881 bytes")
+			entries, readErr := os.ReadDir(dir)
+			require.NoError(t, readErr)
+			require.Empty(t, entries)
+		}
+	}
+}

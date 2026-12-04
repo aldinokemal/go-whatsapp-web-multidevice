@@ -389,7 +389,8 @@ func addJIDField(ctx context.Context, client *whatsmeow.Client, payload map[stri
 // buildMentionFields adds the JIDs a message @mentions: "mentions" holds them
 // with LIDs resolved to phone JIDs where known, and "mentions_lid" the LIDs
 // as sent, mirroring from/from_lid. Duplicates are dropped and order is kept;
-// both keys are omitted when nothing is mentioned.
+// both keys are omitted when nothing is mentioned. "mentions_everyone" is true
+// when the message mentions the whole group, and omitted otherwise.
 func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {
 	var mentions, lids []string
 	seen := make(map[string]bool)
@@ -415,6 +416,9 @@ func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *even
 	}
 	if len(lids) > 0 {
 		payload["mentions_lid"] = lids
+	}
+	if utils.MentionsEveryone(evt.Message) {
+		payload["mentions_everyone"] = true
 	}
 }
 

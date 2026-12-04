@@ -1,9 +1,15 @@
 package cmd
 
 import (
+	"database/sql"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,4 +64,132 @@ func TestMcpOAuthMiddlewareOnlyProtectsMcpRoute(t *testing.T) {
 			assert.Equal(t, `Basic realm="Restricted", charset="UTF-8"`, faviconResp.Header.Get(fiber.HeaderWWWAuthenticate))
 		})
 	}
+}
+
+func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
+	oldMCP, oldOAuth, oldURI := config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI
+	oldIssuer, oldResource := config.McpOAuthIssuerURL, config.McpOAuthResourceURL
+	t.Cleanup(func() {
+		config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI = oldMCP, oldOAuth, oldURI
+		config.McpOAuthIssuerURL, config.McpOAuthResourceURL = oldIssuer, oldResource
+	})
+	config.McpOAuthIssuerURL = "https://issuer.example"
+	config.McpOAuthResourceURL = "https://issuer.example/mcp"
+	all := basicAuthAccounts{"former": "fixture-a", "current": "fixture-b"}
+	remaining := basicAuthAccounts{"current": "fixture-b"}
+	for _, tc := range []struct {
+		name                          string
+		mcp, oauth                    bool
+		accounts                      basicAuthAccounts
+		wantErr, failRevoke, readOnly bool
+		former, current               int
+	}{
+		{name: "OAuth disabled", mcp: true, accounts: remaining, current: 3},
+		{name: "MCP disabled", oauth: true, accounts: remaining, current: 3},
+		{name: "inactive with no accounts"},
+		{name: "inactive read-only store without removals", readOnly: true, accounts: all, former: 3, current: 3},
+		{name: "inactive read-only store requiring revocation", readOnly: true, accounts: remaining, wantErr: true, former: 3, current: 3},
+		{name: "active storage error", mcp: true, oauth: true, accounts: remaining, failRevoke: true, wantErr: true, former: 3, current: 3},
+		{name: "inactive storage error", mcp: true, accounts: remaining, failRevoke: true, wantErr: true, former: 3, current: 3},
+		{name: "active with no accounts", mcp: true, oauth: true, wantErr: true, former: 3, current: 3},
+		{name: "active with an empty username", mcp: true, oauth: true, accounts: basicAuthAccounts{"": "fixture"}, wantErr: true, former: 3, current: 3},
+		{name: "active with an empty password", mcp: true, oauth: true, accounts: basicAuthAccounts{"current": ""}, wantErr: true, former: 3, current: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))}).String()
+			startActive := func() {
+				t.Helper()
+				config.McpEnabled, config.McpOAuthEnabled = true, true
+				srv, registered, err := registerMcpOAuth(fiber.New(), nil, all)
+				require.NoError(t, err)
+				require.True(t, registered)
+				require.NoError(t, srv.Close())
+			}
+			startActive()
+			db, err := sql.Open(sqlite.DriverName, config.McpOAuthDBURI)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			_, err = db.Exec(`INSERT INTO oauth_clients
+				(client_id, client_name, redirect_uris_json, application_type, token_endpoint_auth_method, created_at)
+				VALUES ('shared', 'fixture', '[]', 'web', 'none', 0)`)
+			require.NoError(t, err)
+			for subject := range all {
+				_, err = db.Exec(`INSERT INTO oauth_authorization_codes
+					(code_hash, client_id, subject, redirect_uri, code_challenge, resource, scope, expires_at, created_at)
+					VALUES (?, 'shared', ?, '', '', '', 'mcp', 4102444800, 0)`, subject, subject)
+				require.NoError(t, err)
+				for _, kind := range []string{"access", "refresh"} {
+					_, err = db.Exec(`INSERT INTO oauth_tokens
+						(token_hash, token_type, family_id, client_id, subject, resource, scope, expires_at, created_at)
+						VALUES (?1 || ?2, ?2, ?1, 'shared', ?1, '', 'mcp', 4102444800, 0)`, subject, kind)
+					require.NoError(t, err)
+				}
+			}
+
+			if tc.failRevoke {
+				_, err = db.Exec(`CREATE TRIGGER fail_revoke BEFORE DELETE ON oauth_tokens
+					BEGIN SELECT RAISE(ABORT, 'fixture revoke failure'); END`)
+				require.NoError(t, err)
+			}
+			storeURI := config.McpOAuthDBURI
+			if tc.readOnly {
+				config.McpOAuthDBURI += "?mode=ro"
+			}
+			config.McpEnabled, config.McpOAuthEnabled = tc.mcp, tc.oauth
+			app := fiber.New()
+			srv, registered, err := registerMcpOAuth(app, nil, tc.accounts)
+			require.Empty(t, app.GetRoutes())
+			if tc.failRevoke {
+				require.ErrorContains(t, err, "fixture revoke failure")
+			}
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.False(t, registered)
+			require.Nil(t, srv)
+
+			// Restore both names before checking, without using any pending grant.
+			config.McpOAuthDBURI = storeURI
+			startActive()
+			for subject, want := range map[string]int{"former": tc.former, "current": tc.current} {
+				var grants int
+				require.NoError(t, db.QueryRow(`SELECT
+					(SELECT count(*) FROM oauth_authorization_codes WHERE subject = ?) +
+					(SELECT count(*) FROM oauth_tokens WHERE subject = ?)`, subject, subject).Scan(&grants))
+				require.Equal(t, want, grants, subject)
+			}
+		})
+	}
+
+	t.Run("inactive leaves unrelated SQLite schema intact", func(t *testing.T) {
+		config.McpEnabled, config.McpOAuthEnabled = true, false
+		config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "unrelated.db"))}).String()
+		db, err := sql.Open(sqlite.DriverName, config.McpOAuthDBURI)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		_, err = db.Exec(`CREATE TABLE unrelated (id INTEGER)`)
+		require.NoError(t, err)
+
+		app := fiber.New()
+		_, _, err = registerMcpOAuth(app, nil, remaining)
+		require.NoError(t, err)
+		require.Empty(t, app.GetRoutes())
+		var objects string
+		require.NoError(t, db.QueryRow(`SELECT group_concat(name) FROM sqlite_schema`).Scan(&objects))
+		require.Equal(t, "unrelated", objects)
+	})
+
+	t.Run("inactive without previous OAuth storage", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "storages")
+		config.McpOAuthDBURI = "file:" + filepath.ToSlash(filepath.Join(dir, "oauth.db"))
+		config.McpEnabled, config.McpOAuthEnabled = true, false
+		srv, registered, err := registerMcpOAuth(fiber.New(), nil, nil)
+		require.NoError(t, err)
+		require.False(t, registered)
+		require.Nil(t, srv)
+		_, err = os.Stat(dir)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
 }

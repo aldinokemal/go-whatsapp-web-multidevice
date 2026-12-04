@@ -19,6 +19,9 @@ type Config struct {
 	IssuerURL   string
 	ResourceURL string
 	StorageURI  string
+	// Usernames enables startup reconciliation and bounds which subjects may use grants.
+	// Leave nil for a custom credential validator that does not expose an account roster.
+	Usernames []string
 }
 
 type Client struct {

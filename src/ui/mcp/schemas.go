@@ -27,6 +27,9 @@ const sendSchema = `{
     "ptt": {"type": "boolean", "description": "type=audio: send as voice note (requires ffmpeg server-side, default false)"},
     "file_url": {"type": "string", "description": "type=document: URL of the file; MIME type and filename derived server-side"},
     "sticker_url": {"type": "string", "description": "type=sticker: URL of an image to convert to a WebP sticker"},
+    "content_base64": {"type": "string", "minLength": 1, "description": "image/video/audio/document/sticker: standard base64 file contents. Supply exactly one media source. The entire MCP HTTP request must fit within 4 MiB, including base64 and JSON overhead. Decoded media size limits also apply."},
+    "filename": {"type": "string", "description": "Optional name for inline media. For documents, the recipient sees the base name."},
+    "mime_type": {"type": "string", "description": "Optional media type for inline bytes, e.g. application/pdf. Otherwise the type comes from the filename extension or file contents."},
     "latitude": {"type": "string", "description": "type=location: latitude as string"},
     "longitude": {"type": "string", "description": "type=location: longitude as string"},
     "contact_name": {"type": "string", "description": "type=contact: contact display name"},
@@ -54,11 +57,11 @@ const sendSchema = `{
   },
   "allOf": [
     {"if": {"properties": {"type": {"const": "text"}}},     "then": {"required": ["message"]}},
-    {"if": {"properties": {"type": {"const": "image"}}},    "then": {"required": ["image_url"]}},
-    {"if": {"properties": {"type": {"const": "video"}}},    "then": {"required": ["video_url"]}},
-    {"if": {"properties": {"type": {"const": "audio"}}},    "then": {"required": ["audio_url"]}},
-    {"if": {"properties": {"type": {"const": "document"}}}, "then": {"required": ["file_url"]}},
-    {"if": {"properties": {"type": {"const": "sticker"}}},  "then": {"required": ["sticker_url"]}},
+    {"if": {"properties": {"type": {"const": "image"}}},    "then": {"oneOf": [{"required": ["image_url"]}, {"required": ["content_base64"]}]}},
+    {"if": {"properties": {"type": {"const": "video"}}},    "then": {"oneOf": [{"required": ["video_url"]}, {"required": ["content_base64"]}]}},
+    {"if": {"properties": {"type": {"const": "audio"}}},    "then": {"oneOf": [{"required": ["audio_url"]}, {"required": ["content_base64"]}]}},
+    {"if": {"properties": {"type": {"const": "document"}}}, "then": {"oneOf": [{"required": ["file_url"]}, {"required": ["content_base64"]}]}},
+    {"if": {"properties": {"type": {"const": "sticker"}}},  "then": {"oneOf": [{"required": ["sticker_url"]}, {"required": ["content_base64"]}]}},
     {"if": {"properties": {"type": {"const": "location"}}}, "then": {"required": ["latitude", "longitude"]}},
     {"if": {"properties": {"type": {"const": "contact"}}},  "then": {"required": ["contact_name", "contact_phone"]}},
     {"if": {"properties": {"type": {"const": "poll"}}},     "then": {"required": ["question", "options"]}},
@@ -92,14 +95,16 @@ const messageSchema = `{
   "type": "object",
   "required": ["action", "phone", "message_id"],
   "properties": {
-    "action": {"type": "string", "enum": ["react","edit","revoke","delete","mark_read","mark_played","star","unstar","download_media"], "description": "Operation on an existing message. revoke = delete for everyone (destructive); delete = delete for me only; mark_played sends the played receipt for an incoming audio message; download_media returns the local file path"},
+    "action": {"type": "string", "enum": ["react","edit","revoke","delete","mark_read","mark_played","star","unstar","pin","unpin","download_media"], "description": "Operation on an existing message. revoke = delete for everyone (destructive); delete = delete for me only; mark_played sends the played receipt for an incoming audio message; pin/unpin requests a change for everyone in the chat"},
     "phone": {"type": "string", "description": "Phone number or group JID of the chat containing the message"},
     "message_id": {"type": "string", "description": "The WhatsApp message ID"},
+    "return": {"type": "string", "enum": ["path","content"], "default": "path", "description": "download_media: return the local file path or include media up to 5 MiB in an authenticated MCP response"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "emoji": {"type": "string", "description": "action=react: emoji to react with; empty string removes the reaction"},
     "message": {"type": "string", "description": "action=edit: replacement text (works ~15 minutes after send)"},
     "link": {"type": "string", "description": "action=edit: optional URL; the edit is sent with a rich link preview for it, like send link (appended to message if absent)"},
-    "media_type": {"type": "string", "enum": ["image","document"], "description": "action=edit: set when message_id is an image or document; the edit replaces its caption. Cannot be combined with link"}
+    "media_type": {"type": "string", "enum": ["image","document"], "description": "action=edit: set when message_id is an image or document; the edit replaces its caption. Cannot be combined with link"},
+    "duration": {"type": "integer", "enum": [86400, 604800, 2592000], "description": "action=pin: requested pin duration in seconds (24h, 7d or 30d); default 7 days"}
   },
   "allOf": [
     {"if": {"properties": {"action": {"const": "edit"}}}, "then": {"required": ["message"]}}
