@@ -160,7 +160,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 
 func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, phoneNumber string) (loginCode string, err error) {
 	if err = validations.ValidateLoginWithCode(ctx, phoneNumber); err != nil {
-		logrus.Errorf("Error when validate login with code: %s", err.Error())
+		logrus.Errorf("[LOGIN_CODE] Invalid phone number for pairing: %s", err.Error())
 		return loginCode, err
 	}
 
@@ -187,7 +187,10 @@ func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, p
 		}
 	}
 
-	logrus.Infof("[LOGIN_CODE][%s] Starting phone pairing for number: %s", deviceID, phoneNumber)
+	// Keep the phone number and the pairing code out of the logs: while the code
+	// is valid, anyone who reads it can link a device to the account. The device
+	// ID is left out too, since a caller may key the device by its phone JID.
+	logrus.Info("[LOGIN_CODE] Starting phone pairing")
 	loginCode, err = client.PairPhone(ctx, phoneNumber, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 	if err != nil {
 		logrus.Errorf("Error when pairing phone: %s", err.Error())
@@ -195,7 +198,7 @@ func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, p
 	}
 
 	instance.UpdateStateFromClient()
-	logrus.Infof("Successfully paired phone with code: %s", loginCode)
+	logrus.Info("[LOGIN_CODE] Pairing code issued")
 	return loginCode, nil
 }
 
