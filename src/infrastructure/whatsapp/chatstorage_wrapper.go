@@ -186,6 +186,13 @@ func (r *deviceChatStorage) GetOldestMessageByDevice(deviceID, chatJID string) (
 	return r.base.GetOldestMessageByDevice(targetDeviceID, chatJID)
 }
 
+func (r *deviceChatStorage) GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*domainChatStorage.Message, error) {
+	if deviceID == "" {
+		deviceID = r.deviceID
+	}
+	return r.base.GetNewestMessageAnchor(ctx, deviceID, chatJIDs...)
+}
+
 func (r *deviceChatStorage) SearchMessages(deviceID, chatJID, searchText string, limit int) ([]*domainChatStorage.Message, error) {
 	targetDeviceID := deviceID
 	if targetDeviceID == "" {

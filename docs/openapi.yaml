@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "9.7.0"
+  version: "9.8.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -3594,6 +3594,7 @@ paths:
           description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
           example: '6289685028129@s.whatsapp.net'
       requestBody:
+        required: true
         content:
           application/json:
             schema:

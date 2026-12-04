@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"testing"
 	"time"
 
@@ -647,29 +647,27 @@ func TestMarkChatAsReadRequiresClient(t *testing.T) {
 	}
 }
 
-// lastMessageRepoStub returns stored messages per chat JID, newest first and
-// paged like the SQL repository, and records the filters it was asked for.
 type lastMessageRepoStub struct {
 	domainChatStorage.IChatStorageRepository
 	byChat  map[string][]*domainChatStorage.Message
-	filters []domainChatStorage.MessageFilter
+	devices []string
 	err     error
 }
 
-func (r *lastMessageRepoStub) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
-	r.filters = append(r.filters, *filter)
+func (r *lastMessageRepoStub) GetNewestMessageAnchor(ctx context.Context, deviceID string, keys ...string) (*domainChatStorage.Message, error) {
+	r.devices = append(r.devices, deviceID)
 	if r.err != nil {
 		return nil, r.err
 	}
-	rows := r.byChat[filter.ChatJID]
-	if filter.Offset >= len(rows) {
-		return nil, nil
+	var newest *domainChatStorage.Message
+	for _, key := range keys {
+		for _, m := range r.byChat[key] {
+			if newest == nil || m.Timestamp.After(newest.Timestamp) {
+				newest = m
+			}
+		}
 	}
-	rows = rows[filter.Offset:]
-	if filter.Limit > 0 && len(rows) > filter.Limit {
-		rows = rows[:filter.Limit]
-	}
-	return rows, nil
+	return newest, nil
 }
 
 func TestLastMessageKey(t *testing.T) {
@@ -677,14 +675,14 @@ func TestLastMessageKey(t *testing.T) {
 	sentAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	chat := types.NewJID("628123456789", types.DefaultUserServer)
 
-	t.Run("skips call records and keeps device scope", func(t *testing.T) {
+	t.Run("outgoing message keeps device scope", func(t *testing.T) {
 		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
 			chat.String(): {
-				{ID: "call:ABC", MediaType: "call", Timestamp: sentAt.Add(time.Minute)},
+
 				{ID: "MSG1", IsFromMe: true, Sender: deviceID, Timestamp: sentAt},
 			},
 		}}
-		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(deviceID, chat, chat.String())
+		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
 		require.NoError(t, err)
 		require.NotNil(t, key)
 		assert.Equal(t, "MSG1", key.GetID())
@@ -692,22 +690,8 @@ func TestLastMessageKey(t *testing.T) {
 		assert.Equal(t, chat.String(), key.GetRemoteJID())
 		assert.Nil(t, key.Participant)
 		assert.True(t, ts.Equal(sentAt))
-		require.NotEmpty(t, repo.filters)
-		assert.Equal(t, deviceID, repo.filters[0].DeviceID)
-	})
-
-	t.Run("pages past a run of call records", func(t *testing.T) {
-		rows := make([]*domainChatStorage.Message, 0, lastMessageKeyPage+1)
-		for i := 0; i < lastMessageKeyPage; i++ {
-			rows = append(rows, &domainChatStorage.Message{ID: fmt.Sprintf("call:%d", i), MediaType: "call", Timestamp: sentAt.Add(time.Hour)})
-		}
-		rows = append(rows, &domainChatStorage.Message{ID: "MSG2", Timestamp: sentAt})
-		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{chat.String(): rows}}
-		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(deviceID, chat, chat.String())
-		require.NoError(t, err)
-		require.NotNil(t, key)
-		assert.Equal(t, "MSG2", key.GetID())
-		assert.Len(t, repo.filters, 2)
+		require.NotEmpty(t, repo.devices)
+		assert.Equal(t, deviceID, repo.devices[0])
 	})
 
 	t.Run("group message carries the participant", func(t *testing.T) {
@@ -715,19 +699,40 @@ func TestLastMessageKey(t *testing.T) {
 		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
 			group.String(): {{ID: "MSG3", Sender: "628111111111", Timestamp: sentAt}},
 		}}
-		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(deviceID, group, group.String())
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, group, group.String())
 		require.NoError(t, err)
 		require.NotNil(t, key)
 		assert.Equal(t, "628111111111@s.whatsapp.net", key.GetParticipant())
 		assert.False(t, key.GetFromMe())
 	})
 
+	for _, tc := range []struct{ name, chat, sender, want string }{
+		{"broadcast publisher", "status@broadcast", "123:4@lid", "123@lid"},
+		{"device-qualified group member", "123@g.us", "6281:4@s.whatsapp.net", "6281@s.whatsapp.net"},
+		{"legacy group as sender", "123@g.us", "123@g.us", ""},
+		{"missing participant", "123@g.us", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jid, err := types.ParseJID(tc.chat)
+			require.NoError(t, err)
+			repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{tc.chat: {{ID: "MSG", Sender: tc.sender, Timestamp: sentAt}}}}
+			ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, jid, tc.chat)
+			require.NoError(t, err)
+			assert.True(t, ts.Equal(sentAt))
+			if tc.want == "" {
+				require.Nil(t, key)
+			} else {
+				require.NotNil(t, key)
+				assert.Equal(t, tc.want, key.GetParticipant())
+			}
+		})
+	}
 	t.Run("newest message across keys", func(t *testing.T) {
 		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
 			chat.String(): {{ID: "OLDER", Timestamp: sentAt}},
 			"123@lid":     {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
 		}}
-		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(deviceID, chat, chat.String(), "123@lid")
+		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String(), "123@lid")
 		require.NoError(t, err)
 		require.NotNil(t, key)
 		assert.Equal(t, "NEWER", key.GetID())
@@ -736,7 +741,7 @@ func TestLastMessageKey(t *testing.T) {
 	})
 
 	t.Run("no stored message", func(t *testing.T) {
-		ts, key, err := serviceChat{chatStorageRepo: &lastMessageRepoStub{}}.lastMessageKey(deviceID, chat, chat.String())
+		ts, key, err := serviceChat{chatStorageRepo: &lastMessageRepoStub{}}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
 		require.NoError(t, err)
 		assert.Nil(t, key)
 		assert.True(t, ts.IsZero())
@@ -744,17 +749,17 @@ func TestLastMessageKey(t *testing.T) {
 
 	t.Run("lookup error", func(t *testing.T) {
 		repo := &lastMessageRepoStub{err: errors.New("database is locked")}
-		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(deviceID, chat, chat.String())
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
 		require.EqualError(t, err, "database is locked")
 		assert.Nil(t, key)
 	})
 
 	t.Run("no device", func(t *testing.T) {
 		repo := &lastMessageRepoStub{}
-		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey("", chat, chat.String())
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), "", chat, chat.String())
 		require.NoError(t, err)
 		assert.Nil(t, key)
-		assert.Empty(t, repo.filters)
+		assert.Empty(t, repo.devices)
 	})
 }
 
@@ -808,7 +813,7 @@ func TestSendMarkChatAsRead(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "database is locked")
 		assert.Empty(t, sent)
-		assert.Empty(t, repo.filters)
+		assert.Empty(t, repo.devices)
 	})
 
 	t.Run("no LID mapping uses the phone JID", func(t *testing.T) {
@@ -855,7 +860,7 @@ func TestSendMarkChatAsRead(t *testing.T) {
 		err := serviceChat{chatStorageRepo: repo}.sendMarkChatAsRead(ctx, lidStoreStub{err: errors.New("database is locked")}, send, lid.String(), lid, true)
 		require.ErrorContains(t, err, "database is locked")
 		assert.Empty(t, sent)
-		assert.Empty(t, repo.filters)
+		assert.Empty(t, repo.devices)
 	})
 
 	t.Run("LID request reads the mapped phone JID", func(t *testing.T) {
@@ -870,6 +875,19 @@ func TestSendMarkChatAsRead(t *testing.T) {
 		assert.Equal(t, "NEWER", rangeEnd(t, sent[0]))
 	})
 
+	t.Run("device-qualified LID uses the account chat and its stored aliases", func(t *testing.T) {
+		adLID := lid
+		adLID.Device = 4
+		adPhone := chat
+		adPhone.Device = 4
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			require.Equal(t, chat.String(), patch.Mutations[0].Index[1])
+			assert.Equal(t, "NEWER", rangeEnd(t, patch))
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, adLID.String(), adPhone, true)
+		require.NoError(t, err)
+	})
 	t.Run("send error is returned", func(t *testing.T) {
 		send := func(context.Context, appstate.PatchInfo) error { return errors.New("not connected") }
 		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, chat.String(), chat, true)
