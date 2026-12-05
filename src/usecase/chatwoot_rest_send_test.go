@@ -100,7 +100,7 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/accounts/1/contacts/search":
-			fmt.Fprintf(w, `{"payload":[{"id":7,"name":"Customer","phone_number":"+%s"}]}`, phone)
+			_ = json.NewEncoder(w).Encode(map[string]any{"payload": []chatwoot.Contact{{ID: 7, Name: "Customer", PhoneNumber: "+" + phone}}})
 		case "GET /api/v1/accounts/1/contacts/7/conversations":
 			io.WriteString(w, `{"payload":[{"id":42,"inbox_id":2,"status":"open"}]}`)
 		case "POST /api/v1/accounts/1/conversations/42/messages":
@@ -130,7 +130,7 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool) {
 			}
 			select {
 			case id := <-message.ack:
-				fmt.Fprintf(w, `{"id":%d}`, id)
+				_ = json.NewEncoder(w).Encode(chatwoot.Message{ID: id})
 			case <-t.Context().Done():
 			}
 		default:

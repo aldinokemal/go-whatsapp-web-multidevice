@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -17,6 +18,10 @@ import (
 )
 
 const restSendSlotKey = "rest_send_slot"
+
+// Chatwoot buffers each multipart POST in memory. Excess files go through
+// the existing retry worker with just their staged path in the queue.
+var restFileUploads = make(chan struct{}, 2)
 
 type restSendMirrorKey struct{}
 
@@ -78,7 +83,7 @@ func MirrorRESTSendToChatwoot(ctx context.Context, recipient types.JID, msg *waE
 	}
 	data := map[string]any{
 		"id": strings.Clone(sent.ID), "is_from_me": true, "timestamp": sent.Timestamp.Format(time.RFC3339),
-		"body": strings.Clone(content),
+		"body": strings.Clone(replaceLIDMentions(ctx, device.GetClient(), content)),
 	}
 	if body.RepliedId != "" {
 		data["replied_to_id"] = strings.Clone(body.RepliedId)
@@ -93,33 +98,45 @@ func MirrorRESTSendToChatwoot(ctx context.Context, recipient types.JID, msg *waE
 	if chatwootPayloadExcluded(data) {
 		return
 	}
-	if doc != nil {
-		name, mimeType := strings.Clone(doc.GetFileName()), strings.Clone(doc.GetMimetype())
-		doc = &waE2E.DocumentMessage{FileName: &name, Mimetype: &mimeType}
-	}
 	payload := map[string]any{"event": EventTypeMessage, "device_id": device.JID(), restSendSlotKey: device.ID(), "payload": data}
+	var path string
+	if doc != nil {
+		_, route, err := resolveChatwootMessageRoute(ctx, device.JID(), payload)
+		if err == nil && (route == nil || route.Client == nil || !route.Client.IsConfigured()) {
+			return
+		}
+		// Stage before returning to REST. Neither a slow POST nor a queued
+		// delivery should retain the request's uploaded bytes.
+		stored, err := utils.StoreMediaBytes(config.PathStorages, doc, file)
+		if err != nil {
+			logrus.Errorf("Chatwoot: cannot stage sent document %s: %v", data["id"], utils.MediaErrorForLog(err))
+			return
+		}
+		path = stored.MediaPath
+		data["document"] = map[string]any{"path": path, "filename": strings.Clone(doc.GetFileName())}
+		select {
+		case restFileUploads <- struct{}{}:
+		default:
+			if !enqueueChatwootForwardRetry(device.GetChatStorage(), device.JID(), EventTypeMessage, payload, errors.New("REST file uploads busy")) {
+				removeStagedRESTDocument(path)
+			}
+			return
+		}
+	}
 	go func() {
+		if path != "" {
+			defer func() { <-restFileUploads }()
+		}
 		ctx, cancel := context.WithTimeout(ContextWithDevice(context.Background(), device), 30*time.Second)
 		defer cancel()
-		data["body"] = replaceLIDMentions(ctx, device.GetClient(), data["body"].(string))
-		var path string
-		if doc != nil {
-			_, route, err := resolveChatwootMessageRoute(ctx, device.JID(), payload)
-			if err == nil && (route == nil || route.Client == nil || !route.Client.IsConfigured()) {
-				return
-			}
-			stored, err := utils.StoreMediaBytes(config.PathStorages, doc, file)
-			if err != nil {
-				logrus.Errorf("Chatwoot: cannot stage sent document %s: %v", data["id"], utils.MediaErrorForLog(err))
-				return
-			}
-			path = stored.MediaPath
-			data["document"] = map[string]any{"path": path, "filename": doc.GetFileName()}
-		}
 		if queued := forwardToChatwoot(ctx, payload, EventTypeMessage); !queued && path != "" {
-			if err := os.Remove(path); err != nil {
-				logrus.Warnf("Chatwoot: cannot remove staged document: %v", utils.MediaErrorForLog(err))
-			}
+			removeStagedRESTDocument(path)
 		}
 	}()
+}
+
+func removeStagedRESTDocument(path string) {
+	if err := os.Remove(path); err != nil {
+		logrus.Warnf("Chatwoot: cannot remove staged document: %v", utils.MediaErrorForLog(err))
+	}
 }

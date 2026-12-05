@@ -671,7 +671,9 @@ Messages sent from your phone appear as outgoing messages in Chatwoot. By defaul
 
 To mirror those REST sends, set `CHATWOOT_FORWARD_REST_SENDS=true` and restart GOWA. Each successful send goes to the sending device’s configured inbox if the Chatwoot filters allow it. Files retain their uploaded bytes, filename, and caption even with `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`.
 
-GOWA stages the file under `storages/` for delivery and removes it after the first attempt unless it was queued for retry. Queued copies follow the [manual media cleanup procedure](media-storage.md#preview-and-remove-old-media).
+GOWA stages REST documents under `storages/`. It starts up to two immediate file mirrors at a time and sends overflow to the existing retry queue. A file is removed after its first delivery attempt unless it was queued. Queued copies follow the [manual media cleanup procedure](media-storage.md#preview-and-remove-old-media).
+
+A successful REST response confirms the WhatsApp send. If GOWA stops before the mirror reaches Chatwoot or enters the retry queue, the inbox copy can be missing. If Chatwoot creates the message but GOWA loses the response, a retry can create a second inbox entry. Both entries carry the same `WAID:` source ID, which prevents their callbacks from sending the message to WhatsApp again.
 
 Live WhatsApp messages that hit a transient Chatwoot failure (network error, HTTP 429, or HTTP 5xx) are stored in the local chat storage retry queue and replayed in the background with capped exponential backoff. Permanent Chatwoot errors (most HTTP 4xx responses) are logged and not retried.
 
