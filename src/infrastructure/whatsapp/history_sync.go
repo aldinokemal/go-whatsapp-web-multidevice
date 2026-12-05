@@ -298,26 +298,26 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 
 			storeChat := true
-			if data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
-				// ON_DEMAND delivers messages older than the local anchor, so its
-				// batch timestamp must never move the chat's activity time backward
-				// or clobber flags (e.g. archived) that live history didn't touch.
-				// If the current state cannot be read, leave the chat row alone.
-				if existing, err := chatStorageRepo.GetChatByDevice(deviceID, chatJID); err != nil {
+			// History sync arrives in multiple batches (INITIAL_BOOTSTRAP, RECENT, FULL, ON_DEMAND),
+			// and later batches often carry older messages. Never move last_message_time backward
+			// or clobber stored flags when merging with an existing chat row.
+			if existing, err := chatStorageRepo.GetChatByDevice(deviceID, chatJID); err != nil {
+				if data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
 					log.Warnf("Failed to load existing chat %s for on-demand merge, keeping stored metadata: %v", chatJID, err)
 					storeChat = false
-				} else if existing != nil {
-					if existing.LastMessageTime.After(chat.LastMessageTime) {
-						chat.LastMessageTime = existing.LastMessageTime
-					}
-					chat.Archived = existing.Archived
-					// An on-demand chunk carries no ephemeral setting, so a zero
-					// here means "not reported", not "disappearing messages off".
-					// Same rule the live message path uses.
-					if chat.EphemeralExpiration == 0 {
-						chat.EphemeralExpiration = existing.EphemeralExpiration
-					}
 				}
+			} else if existing != nil {
+				if existing.LastMessageTime.After(chat.LastMessageTime) {
+					chat.LastMessageTime = existing.LastMessageTime
+				}
+				chat.Archived = existing.Archived
+				// A chunk without an ephemeral setting means "not reported", not "disappearing messages off".
+				if chat.EphemeralExpiration == 0 {
+					chat.EphemeralExpiration = existing.EphemeralExpiration
+				}
+			}
+			if data.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND && conv.Archived != nil {
+				chat.Archived = conv.GetArchived()
 			}
 
 			// Store or update the chat
