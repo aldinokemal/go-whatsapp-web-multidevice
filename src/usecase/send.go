@@ -1327,6 +1327,8 @@ func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, reci
 		MatchedText:   proto.String(link),
 		Description:   proto.String(metadata.Description),
 		JPEGThumbnail: metadata.JPEGThumb,
+		// Set the preview type explicitly for mobile thumbnail taps.
+		PreviewType: waE2E.ExtendedTextMessage_NONE.Enum(),
 	}}
 
 	// If we have a thumbnail image, upload it to WhatsApp's servers
