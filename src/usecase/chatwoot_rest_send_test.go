@@ -50,12 +50,15 @@ func TestRESTTextAndFileMirrorToChatwoot(t *testing.T) {
 			if tc.ignore != "" {
 				config.ChatwootIgnoreJids = []string{tc.ignore}
 			}
-			testRESTTextAndFileMirror(t, tc.wantMirror)
+			if tc.wantMirror {
+				t.Run("extensionless filename", func(t *testing.T) { testRESTTextAndFileMirror(t, true, "Receipt Copy") })
+			}
+			testRESTTextAndFileMirror(t, tc.wantMirror, "Receipt Copy.txt")
 		})
 	}
 }
 
-func testRESTTextAndFileMirror(t *testing.T, wantMirror bool) {
+func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string) {
 	t.Helper()
 	enabled, auto, dir := config.ChatwootEnabled, config.WhatsappAutoDownloadMedia, config.PathStorages
 	config.ChatwootEnabled, config.WhatsappAutoDownloadMedia, config.PathStorages = true, false, t.TempDir()
@@ -65,7 +68,7 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool) {
 	})
 
 	const phone, slot = "628333333333", "support"
-	const caption, filename, contents = "Your receipt", "Receipt Copy.txt", "original receipt bytes"
+	const caption, contents = "Your receipt", "original receipt bytes"
 	repo := newScopeFixture(t).repo
 	jid, _ := types.ParseJID(scopeDeviceA)
 	client := &whatsmeow.Client{Store: &store.Device{ID: &jid}}

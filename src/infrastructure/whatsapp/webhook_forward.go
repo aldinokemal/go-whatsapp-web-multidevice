@@ -1837,11 +1837,12 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 	messageAttachments := make([]chatwoot.MessageAttachment, 0, len(attachments))
 	document, _ := data["document"].(map[string]any)
 	for _, path := range attachments {
-		name := utils.StoredMediaDisplayName(path)
+		attachment := chatwoot.MessageAttachment{Path: path, FileName: utils.StoredMediaDisplayName(path)}
 		if original, ok := document["filename"].(string); ok && original != "" && path == extractMediaPath(document) {
-			name = original
+			attachment.FileName = original
+			_, attachment.PreserveFileName = payload[restSendSlotKey]
 		}
-		messageAttachments = append(messageAttachments, chatwoot.MessageAttachment{Path: path, FileName: name})
+		messageAttachments = append(messageAttachments, attachment)
 	}
 	result, err := syncMessageToChatwoot(resolved, info, content, messageAttachments, msgOpts, reply, deviceID, deliveredLinkRepo)
 	if err != nil {
