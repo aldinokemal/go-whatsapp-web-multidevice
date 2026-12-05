@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 
@@ -23,9 +24,10 @@ func TestRESTFileMirrorQueuesWhenUploadsAreBusy(t *testing.T) {
 	device := companionInstance("support", "6281777000021", 28)
 	repo := &chatwootForwardQueueTestRepo{}
 	device.SetChatStorage(repo)
+	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
 	getChatwootClientFn = func(slot string) (*chatwoot.ResolvedConfig, error) {
 		require.Equal(t, device.ID(), slot)
-		return &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}, nil
+		return route, nil
 	}
 
 	for range cap(restFileUploads) {
@@ -34,20 +36,25 @@ func TestRESTFileMirrorQueuesWhenUploadsAreBusy(t *testing.T) {
 	}
 	ctx := context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device)
 	msg := &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{FileName: proto.String("Receipt Copy.txt"), Mimetype: proto.String("text/plain")}}
-	MirrorRESTSendToChatwoot(ctx, types.NewJID("62822222222", types.DefaultUserServer), msg, whatsmeow.SendResponse{ID: "receipt"}, []byte("original bytes"))
+	mirror := PrepareRESTSendMirror(ctx, types.NewJID("62822222222", types.DefaultUserServer), msg, whatsmeow.SendResponse{ID: "receipt"}, []byte("original bytes"))
 
+	require.NotNil(t, mirror)
+	require.Empty(t, repo.events)
+	mirror(true)
 	require.Len(t, repo.events, 1)
 	event := repo.events[0]
 	require.Equal(t, device.JID(), event.DeviceID)
 	require.Equal(t, "receipt", event.WhatsAppMessageID)
 	var queued struct {
-		Slot    string `json:"rest_send_slot"`
-		Payload struct {
+		Slot        string `json:"rest_send_slot"`
+		Destination string `json:"rest_send_destination"`
+		Payload     struct {
 			Document struct{ Path, Filename string }
 		} `json:"payload"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(event.PayloadJSON), &queued))
 	require.Equal(t, device.ID(), queued.Slot)
+	require.Equal(t, restMirrorDestination(device.ID(), route), queued.Destination)
 	require.Equal(t, "Receipt Copy.txt", queued.Payload.Document.Filename)
 	content, err := os.ReadFile(queued.Payload.Document.Path)
 	require.NoError(t, err)
@@ -64,14 +71,55 @@ func TestRESTMirrorRetryResolvesOriginalCompanion(t *testing.T) {
 	sibling := companionInstance(sender.JID(), "6281777000021", 32)
 	deviceManager.AddDevice(sender)
 	deviceManager.AddDevice(sibling)
+	lookupErr := errors.New("test inbox lookup")
 	var resolvedSlot string
 	getChatwootClientFn = func(slot string) (*chatwoot.ResolvedConfig, error) {
 		resolvedSlot = slot
-		return nil, nil
+		return nil, lookupErr
 	}
 	err := processChatwootForwardRetryEvent(nil, &chatstorage.ChatwootForwardEvent{
 		DeviceID: sender.JID(), EventName: EventTypeMessage, PayloadJSON: `{"rest_send_slot":"support","payload":{"id":"receipt"}}`,
 	})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, lookupErr)
 	require.Equal(t, sender.ID(), resolvedSlot)
+}
+
+func TestRESTMirrorStaysBoundToOriginalInbox(t *testing.T) {
+	original := getChatwootClientFn
+	t.Cleanup(func() { getChatwootClientFn = original })
+	device := companionInstance("support", "6281777000021", 28)
+	ctx := ContextWithDevice(t.Context(), device)
+	route := chatwoot.ResolvedConfig{ConfigID: 7, DeviceID: device.ID(), Client: &chatwoot.Client{
+		BaseURL: "https://original.invalid", APIToken: "secret", AccountID: 1, InboxID: 2,
+	}}
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return &route, nil }
+	payload := map[string]any{restSendSlotKey: device.ID(), restSendDestinationKey: restMirrorDestination(device.ID(), &route)}
+	for _, tc := range []struct {
+		name, url      string
+		configID       int64
+		account, inbox int
+		want           bool
+	}{
+		{"original", "https://original.invalid", 7, 1, 2, true},
+		{"other server", "https://other.invalid", 7, 1, 2, false},
+		{"other account", "https://original.invalid", 7, 9, 2, false},
+		{"other inbox", "https://original.invalid", 7, 1, 9, false},
+		{"recreated config", "https://original.invalid", 8, 1, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route.ConfigID, route.Client.BaseURL, route.Client.AccountID, route.Client.InboxID = tc.configID, tc.url, tc.account, tc.inbox
+			_, resolved, err := resolveChatwootMessageRoute(ctx, device.JID(), payload)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resolved != nil)
+		})
+	}
+	owner := device.JID()
+	device.ResetClient()
+	_, resolved, err := resolveChatwootMessageRoute(ctx, owner, payload)
+	require.Error(t, err, "an unpaired slot should keep its pending retry")
+	require.Nil(t, resolved)
+	device.SetClient(companionInstance("support", "628111111111", 28).GetClient())
+	_, resolved, err = resolveChatwootMessageRoute(ctx, owner, payload)
+	require.NoError(t, err, "the slot now belongs to another account")
+	require.Nil(t, resolved)
 }

@@ -282,11 +282,17 @@ func sentMessageDevice(ctx context.Context, client *whatsmeow.Client) *whatsapp.
 // "reach-out timelock" rejection is a WhatsApp server-side restriction that the
 // client cannot retry around, so it is surfaced as-is via normalizeSendError.
 func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	return service.sendAndStore(ctx, client, recipient, msg, content, nil, extra...)
+}
+
+func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	sender := sentMessageDevice(ctx, client)
 	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
 	if err != nil {
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
+
+	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
 
 	// Store message asynchronously with timeout.
 	// Preserve device context (for device_id scoping) but detach from request cancellation.
@@ -297,12 +303,16 @@ func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeo
 		storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
 		defer cancel()
 
-		if err := service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg); err != nil {
+		err := service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg)
+		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				logrus.Warnf("Timeout storing sent message %s to %s", ts.ID, recipient.String())
 			} else {
 				logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
 			}
+		}
+		if mirror != nil {
+			mirror(err == nil)
 		}
 	}()
 
@@ -461,8 +471,6 @@ func (service serviceSend) SendText(ctx context.Context, request domainSend.Mess
 	if err != nil {
 		return response, err
 	}
-
-	whatsapp.MirrorRESTSendToChatwoot(ctx, dataWaRecipient, msg, ts, nil)
 
 	response.RecipientJID = dataWaRecipient.String()
 	response.MessageID = ts.ID
@@ -732,12 +740,10 @@ func (service serviceSend) SendFile(ctx context.Context, request domainSend.File
 	if request.Caption != "" {
 		caption = request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploadedFile.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, caption, fileBytes, whatsmeow.SendRequestExtra{MediaHandle: uploadedFile.Handle})
 	if err != nil {
 		return response, err
 	}
-
-	whatsapp.MirrorRESTSendToChatwoot(ctx, dataWaRecipient, msg, ts, fileBytes)
 
 	response.RecipientJID = dataWaRecipient.String()
 	response.MessageID = ts.ID

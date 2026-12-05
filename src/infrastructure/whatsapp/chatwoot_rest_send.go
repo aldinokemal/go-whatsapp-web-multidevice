@@ -2,7 +2,9 @@ package whatsapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -18,6 +20,7 @@ import (
 )
 
 const restSendSlotKey = "rest_send_slot"
+const restSendDestinationKey = "rest_send_destination"
 
 // Chatwoot buffers each multipart POST in memory. Excess files go through
 // the existing retry worker with just their staged path in the queue.
@@ -37,6 +40,17 @@ func ContextForChatwootRESTSend(ctx context.Context, device *DeviceInstance) con
 	return ContextWithDevice(ctx, device)
 }
 
+// A slot can be rebound to another destination between delivery attempts. A
+// fingerprint survives queue serialization without storing URLs or credentials.
+func restMirrorDestination(slot string, route *chatwoot.ResolvedConfig) string {
+	if route == nil || route.Client == nil || !route.Client.IsConfigured() || (route.ConfigID != 0 && route.DeviceID != slot) {
+		return ""
+	}
+	cw := route.Client
+	identity := fmt.Sprintf("%d/%d/%d/%s", route.ConfigID, cw.AccountID, cw.InboxID, cw.BaseURL)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+}
+
 // REST mirrors carry the slot separately from the account JID used for storage.
 // Per-device configs can be created before pairing, with only the slot populated.
 func resolveChatwootMessageRoute(ctx context.Context, deviceID string, payload map[string]any) (context.Context, *chatwoot.ResolvedConfig, error) {
@@ -54,23 +68,32 @@ func resolveChatwootMessageRoute(ctx context.Context, deviceID string, payload m
 			instance = instance.eventDevice(instance.GetClient())
 		}
 	}
-	if instance == nil || instance.ID() != slot || instance.JID() != deviceID {
+	if instance == nil || instance.ID() != slot || instance.JID() == "" {
+		return ctx, nil, errors.New("original REST mirror slot is unavailable")
+	}
+	if instance.JID() != deviceID {
+		logrus.Warn("Chatwoot: dropping REST mirror because the slot now belongs to another WhatsApp account")
 		return ctx, nil, nil
 	}
 	resolved, err := getChatwootClientFn(slot)
-	if resolved != nil && resolved.ConfigID != 0 && resolved.DeviceID != slot {
+	if err != nil {
+		return ctx, nil, err
+	}
+	want, _ := payload[restSendDestinationKey].(string)
+	if want == "" || restMirrorDestination(slot, resolved) != want {
+		logrus.Warn("Chatwoot: dropping REST mirror because its original destination is unavailable or has changed")
 		return ctx, nil, nil
 	}
-	return ContextWithDevice(ctx, instance), resolved, err
+	return ContextWithDevice(ctx, instance), resolved, nil
 }
 
-// MirrorRESTSendToChatwoot forwards an acknowledged text or document only to
-// Chatwoot. The uploaded file bytes already belong to the send usecase.
-func MirrorRESTSendToChatwoot(ctx context.Context, recipient types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse, file []byte) {
+// PrepareRESTSendMirror stages an acknowledged send while REST still owns the
+// request. The sent-message writer calls the result once with its outcome.
+func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse, file []byte) func(stored bool) {
 	device, _ := ctx.Value(restSendMirrorKey{}).(*DeviceInstance)
 	if device == nil || sent.ID == "" || recipient.Server == types.BroadcastServer ||
 		recipient.Server == types.NewsletterServer || utils.IsSystemBroadcastJID(recipient.String()) {
-		return
+		return nil
 	}
 
 	// Fiber may recycle form strings as soon as the handler returns. Only the
@@ -96,43 +119,57 @@ func MirrorRESTSendToChatwoot(ctx context.Context, recipient types.JID, msg *waE
 	buildFromFields(ctx, device.GetClient(), event, data)
 	addChatwootIdentityAliases(data, sent.Chat, sent.Sender, types.EmptyJID, types.EmptyJID)
 	if chatwootPayloadExcluded(data) {
-		return
+		return nil
 	}
-	payload := map[string]any{"event": EventTypeMessage, "device_id": device.JID(), restSendSlotKey: device.ID(), "payload": data}
+	route, err := getChatwootClientFn(device.ID())
+	if err != nil {
+		logrus.Warnf("Chatwoot: cannot bind REST mirror to the sending inbox: %v", utils.MediaErrorForLog(err))
+		return nil
+	}
+	destination := restMirrorDestination(device.ID(), route)
+	if destination == "" {
+		return nil
+	}
+	payload := map[string]any{
+		"event": EventTypeMessage, "device_id": device.JID(), "payload": data,
+		restSendSlotKey: device.ID(), restSendDestinationKey: destination,
+	}
 	var path string
 	if doc != nil {
-		_, route, err := resolveChatwootMessageRoute(ctx, device.JID(), payload)
-		if err == nil && (route == nil || route.Client == nil || !route.Client.IsConfigured()) {
-			return
-		}
 		// Stage before returning to REST. Neither a slow POST nor a queued
 		// delivery should retain the request's uploaded bytes.
 		stored, err := utils.StoreMediaBytes(config.PathStorages, doc, file)
 		if err != nil {
 			logrus.Errorf("Chatwoot: cannot stage sent document %s: %v", data["id"], utils.MediaErrorForLog(err))
-			return
+			return nil
 		}
 		path = stored.MediaPath
 		data["document"] = map[string]any{"path": path, "filename": strings.Clone(doc.GetFileName())}
-		select {
-		case restFileUploads <- struct{}{}:
-		default:
-			if !enqueueChatwootForwardRetry(device.GetChatStorage(), device.JID(), EventTypeMessage, payload, errors.New("REST file uploads busy")) {
+	}
+	return func(stored bool) {
+		if !stored {
+			if path != "" {
 				removeStagedRESTDocument(path)
 			}
 			return
 		}
-	}
-	go func() {
 		if path != "" {
-			defer func() { <-restFileUploads }()
+			select {
+			case restFileUploads <- struct{}{}:
+				defer func() { <-restFileUploads }()
+			default:
+				if !enqueueChatwootForwardRetry(device.GetChatStorage(), device.JID(), EventTypeMessage, payload, errors.New("REST file uploads busy")) {
+					removeStagedRESTDocument(path)
+				}
+				return
+			}
 		}
 		ctx, cancel := context.WithTimeout(ContextWithDevice(context.Background(), device), 30*time.Second)
 		defer cancel()
 		if queued := forwardToChatwoot(ctx, payload, EventTypeMessage); !queued && path != "" {
 			removeStagedRESTDocument(path)
 		}
-	}()
+	}
 }
 
 func removeStagedRESTDocument(path string) {

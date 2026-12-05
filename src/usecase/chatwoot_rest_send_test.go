@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,6 +59,20 @@ func TestRESTTextAndFileMirrorToChatwoot(t *testing.T) {
 	}
 }
 
+type gatedRESTMirrorStore struct {
+	domain.IChatStorageRepository
+	ready <-chan struct{}
+}
+
+func (s gatedRESTMirrorStore) StoreSentMessageWithContext(ctx context.Context, id, from, to, content string, at time.Time, msg *waE2E.Message) error {
+	select {
+	case <-s.ready:
+		return s.IChatStorageRepository.StoreSentMessageWithContext(ctx, id, from, to, content, at, msg)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string) {
 	t.Helper()
 	enabled, auto, dir := config.ChatwootEnabled, config.WhatsappAutoDownloadMedia, config.PathStorages
@@ -77,6 +92,12 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string) {
 	dm.AddDevice(device)
 	var sends atomic.Int32
 	service := NewSendService(nil, repo).(*serviceSend)
+	ready := make(chan struct{})
+	releaseStore := sync.OnceFunc(func() { close(ready) })
+	t.Cleanup(releaseStore)
+	if wantMirror {
+		service.chatStorageRepo = gatedRESTMirrorStore{repo, ready}
+	}
 	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
 	service.uploadMediaFn = func(_ context.Context, _ *whatsmeow.Client, _ whatsmeow.MediaType, data []byte, _ types.JID) (whatsmeow.UploadResponse, error) {
 		return whatsmeow.UploadResponse{FileLength: uint64(len(data))}, nil
@@ -170,6 +191,14 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string) {
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		if !wantMirror {
 			return
+		}
+		if waID == "rest-1" {
+			select {
+			case <-mirrors:
+				t.Fatal("Chatwoot received a message before it was available for a quoted reply")
+			case <-time.After(100 * time.Millisecond):
+			}
+			releaseStore()
 		}
 		select {
 		case message := <-mirrors:
