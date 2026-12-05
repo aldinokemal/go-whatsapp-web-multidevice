@@ -315,6 +315,9 @@ paths:
                         type: string
                         description: WhatsApp JID of the logged-in account (empty until login)
                         example: '6289685028129@s.whatsapp.net'
+                      is_business:
+                        type: boolean
+                        description: Whether the logged-in account uses WhatsApp Business (false until login)
         '400':
           description: Bad Request
           content:
