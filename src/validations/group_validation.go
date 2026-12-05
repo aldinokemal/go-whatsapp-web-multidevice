@@ -8,6 +8,7 @@ import (
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-ozzo/ozzo-validation/v4/is"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 )
 
 func ValidateJoinGroupWithLink(ctx context.Context, request domainGroup.JoinGroupWithLinkRequest) error {
@@ -51,6 +52,7 @@ func ValidateCreateGroup(ctx context.Context, request domainGroup.CreateGroupReq
 		validation.Field(&request.Title, validation.Required),
 		validation.Field(&request.Participants, validation.Required),
 		validation.Field(&request.Participants, validation.Each(validation.Required)),
+		validation.Field(&request.MemberAddMode, validation.In(memberAddModes()...)),
 	)
 
 	if err != nil {
@@ -222,6 +224,36 @@ func ValidateGroupInfo(ctx context.Context, request domainGroup.GroupInfoRequest
 func ValidateGetGroupInviteLink(ctx context.Context, request domainGroup.GetGroupInviteLinkRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.GroupID, validation.Required),
+	)
+
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	return nil
+}
+
+func memberAddModes() []any {
+	return []any{string(types.GroupMemberAddModeAdmin), string(types.GroupMemberAddModeAllMember)}
+}
+
+func ValidateSetGroupJoinApproval(ctx context.Context, request domainGroup.SetGroupJoinApprovalRequest) error {
+	err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.GroupID, validation.Required),
+		// Enabled is a boolean; false is a valid value (turns approval off).
+	)
+
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	return nil
+}
+
+func ValidateSetGroupMemberAddMode(ctx context.Context, request domainGroup.SetGroupMemberAddModeRequest) error {
+	err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.GroupID, validation.Required),
+		validation.Field(&request.Mode, validation.Required, validation.In(memberAddModes()...)),
 	)
 
 	if err != nil {

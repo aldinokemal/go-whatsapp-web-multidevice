@@ -24,6 +24,8 @@ type stubGroupService struct {
 	topicReq     *domainGroup.SetGroupTopicRequest
 	announceReq  *domainGroup.SetGroupAnnounceRequest
 	lockedReq    *domainGroup.SetGroupLockedRequest
+	approvalReq  *domainGroup.SetGroupJoinApprovalRequest
+	addModeReq   *domainGroup.SetGroupMemberAddModeRequest
 	joinReqsReq  *domainGroup.GetGroupRequestParticipantsRequest
 	managedJoins *domainGroup.GroupRequestParticipantsRequest
 	linkInfoReq  *domainGroup.GetGroupInfoFromLinkRequest
@@ -75,6 +77,14 @@ func (s *stubGroupService) SetGroupAnnounce(_ context.Context, r domainGroup.Set
 }
 func (s *stubGroupService) SetGroupLocked(_ context.Context, r domainGroup.SetGroupLockedRequest) error {
 	s.lockedReq = &r
+	return nil
+}
+func (s *stubGroupService) SetGroupJoinApproval(_ context.Context, r domainGroup.SetGroupJoinApprovalRequest) error {
+	s.approvalReq = &r
+	return nil
+}
+func (s *stubGroupService) SetGroupMemberAddMode(_ context.Context, r domainGroup.SetGroupMemberAddModeRequest) error {
+	s.addModeReq = &r
 	return nil
 }
 func (s *stubGroupService) GetGroupRequestParticipants(_ context.Context, r domainGroup.GetGroupRequestParticipantsRequest) ([]domainGroup.GetGroupRequestParticipantsResponse, error) {
@@ -283,6 +293,35 @@ func TestHandleGroupDispatch(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, svc.announceReq)
 		assert.Nil(t, svc.lockedReq)
+	})
+
+	t.Run("set_settings join approval and member add mode", func(t *testing.T) {
+		svc, h := newHandler()
+		_, err := h.handleGroup(deviceCtx(), callReq(map[string]any{
+			"action": "set_settings", "group_id": "123@g.us", "join_approval": false, "member_add_mode": "admin_add",
+		}))
+		require.NoError(t, err)
+		require.NotNil(t, svc.approvalReq)
+		assert.False(t, svc.approvalReq.Enabled)
+		require.NotNil(t, svc.addModeReq)
+		assert.Equal(t, "admin_add", svc.addModeReq.Mode)
+		assert.Nil(t, svc.announceReq)
+		assert.Nil(t, svc.lockedReq)
+	})
+
+	t.Run("create forwards only the settings that were sent", func(t *testing.T) {
+		svc, h := newHandler()
+		_, err := h.handleGroup(deviceCtx(), callReq(map[string]any{
+			"action": "create", "title": "Launch #1", "participants": []any{"628111"}, "locked": true, "join_approval": false, "member_add_mode": "admin_add",
+		}))
+		require.NoError(t, err)
+		require.NotNil(t, svc.created)
+		assert.Nil(t, svc.created.Announce)
+		require.NotNil(t, svc.created.Locked)
+		assert.True(t, *svc.created.Locked)
+		require.NotNil(t, svc.created.JoinApproval)
+		assert.False(t, *svc.created.JoinApproval)
+		assert.Equal(t, "admin_add", svc.created.MemberAddMode)
 	})
 
 	t.Run("join_requests", func(t *testing.T) {

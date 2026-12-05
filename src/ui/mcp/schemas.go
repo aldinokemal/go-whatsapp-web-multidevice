@@ -148,8 +148,10 @@ const groupSchema = `{
     "reset": {"type": "boolean", "description": "invite_link: revoke and regenerate the link (default false)"},
     "name": {"type": "string", "maxLength": 25, "description": "set_name: new group name (max 25 characters)"},
     "topic": {"type": "string", "description": "set_topic: new topic/description; empty string removes it"},
-    "announce": {"type": "boolean", "description": "set_settings: true = only admins can send"},
-    "locked": {"type": "boolean", "description": "set_settings: true = only admins can edit group info"},
+    "announce": {"type": "boolean", "description": "create / set_settings: true = only admins can send"},
+    "locked": {"type": "boolean", "description": "create / set_settings: true = only admins can edit group info"},
+    "join_approval": {"type": "boolean", "description": "create / set_settings: true = admins must approve people who join through the invite link"},
+    "member_add_mode": {"type": "string", "enum": ["admin_add","all_member_add"], "description": "create / set_settings: who can add members (admin_add = only admins)"},
     "photo_url": {"type": "string", "minLength": 1, "description": "set_photo: URL of a JPEG, PNG or WebP image ending in .jpg/.jpeg/.png/.webp (fetched server-side); cropped to a square and resized"},
     "request_action": {"type": "string", "enum": ["approve","reject"], "description": "manage_join_requests: what to do with the listed requesters"}
   },
@@ -160,7 +162,7 @@ const groupSchema = `{
     {"if": {"properties": {"action": {"enum": ["add_participants","remove_participants","promote","demote"]}}}, "then": {"required": ["group_id", "participants"]}},
     {"if": {"properties": {"action": {"const": "set_name"}}},  "then": {"required": ["group_id", "name"]}},
     {"if": {"properties": {"action": {"const": "set_topic"}}}, "then": {"required": ["group_id", "topic"]}},
-    {"if": {"properties": {"action": {"const": "set_settings"}}}, "then": {"required": ["group_id"], "anyOf": [{"required": ["announce"]}, {"required": ["locked"]}]}},
+    {"if": {"properties": {"action": {"const": "set_settings"}}}, "then": {"required": ["group_id"], "anyOf": [{"required": ["announce"]}, {"required": ["locked"]}, {"required": ["join_approval"]}, {"required": ["member_add_mode"]}]}},
     {"if": {"properties": {"action": {"const": "set_photo"}}}, "then": {"required": ["group_id", "photo_url"]}},
     {"if": {"properties": {"action": {"const": "manage_join_requests"}}}, "then": {"required": ["group_id", "participants", "request_action"]}}
   ]

@@ -755,6 +755,8 @@ You may also fork or modify the source code.
 | ✅       | Set Group Name                         | POST   | /group/name                         |
 | ✅       | Lock or Unlock Group Settings          | POST   | /group/locked                       |
 | ✅       | Set Group Announcement Mode            | POST   | /group/announce                     |
+| ✅       | Set Group Join Approval                | POST   | /group/join-approval                |
+| ✅       | Set Who Can Add Group Members          | POST   | /group/member-add-mode              |
 | ✅       | Set Group Topic                        | POST   | /group/topic                        |
 | ✅       | Get Group Invite Link                  | GET    | /group/invite-link                  |
 | ✅       | Follow Newsletter                      | POST   | /newsletter/follow                  |

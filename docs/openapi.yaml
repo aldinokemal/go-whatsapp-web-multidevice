@@ -3448,6 +3448,23 @@ paths:
                     - '6819241294719274'
                     - '6829241294719274'
                     - '6839241294719274'
+                announce:
+                  type: boolean
+                  example: false
+                  description: Optional. Only admins can send messages. Omitted = WhatsApp default (off)
+                locked:
+                  type: boolean
+                  example: true
+                  description: Optional. Only admins can edit group info. Omitted = WhatsApp default (off)
+                join_approval:
+                  type: boolean
+                  example: false
+                  description: Optional. Admins must approve people who join through the invite link. Omitted = off
+                member_add_mode:
+                  type: string
+                  enum: [admin_add, all_member_add]
+                  example: admin_add
+                  description: Optional. Who can add members. Omitted = all_member_add
       responses:
         '200':
           description: OK
@@ -4010,6 +4027,97 @@ paths:
               required:
                 - group_id
                 - locked
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /group/join-approval:
+    post:
+      operationId: setGroupJoinApproval
+      tags:
+        - group
+      summary: Set group join approval
+      description: Turn on/off admin approval for people who join through the invite link
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                group_id:
+                  type: string
+                  example: '120363024512399999@g.us'
+                  description: The group ID
+                enabled:
+                  type: boolean
+                  example: true
+                  description: true = join requests wait for an admin; false = anyone with the link joins
+              required:
+                - group_id
+                - enabled
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /group/member-add-mode:
+    post:
+      operationId: setGroupMemberAddMode
+      tags:
+        - group
+      summary: Set who can add group members
+      description: Choose whether only admins or every member can add people to the group
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                group_id:
+                  type: string
+                  example: '120363024512399999@g.us'
+                  description: The group ID
+                mode:
+                  type: string
+                  enum: [admin_add, all_member_add]
+                  example: admin_add
+                  description: admin_add = only admins add members; all_member_add = every member can
+              required:
+                - group_id
+                - mode
       responses:
         '200':
           description: OK
@@ -5210,6 +5318,14 @@ components:
               message:
                 type: string
                 example: Participant added
+              invite_code:
+                type: string
+                example: 'AbCdEfGhIjK'
+                description: Only when the participant's privacy settings block being added. Send them this group invite instead
+              invite_expiration:
+                type: string
+                format: date-time
+                description: When invite_code stops working
     GroupParticipantsResponse:
       type: object
       additionalProperties: false

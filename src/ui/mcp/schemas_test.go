@@ -153,6 +153,11 @@ func TestSchemas(t *testing.T) {
 		// ---- whatsapp_group ----
 		{"group create ok", groupSchema, `{"action":"create","title":"T","participants":["628"]}`, false},
 		{"group create missing title", groupSchema, `{"action":"create"}`, true},
+		{"group create with settings", groupSchema, `{"action":"create","title":"T","participants":["628"],"locked":true,"join_approval":true,"member_add_mode":"admin_add"}`, false},
+		{"group create bad member add mode", groupSchema, `{"action":"create","title":"T","participants":["628"],"member_add_mode":"anyone"}`, true},
+		{"group settings join approval only", groupSchema, `{"action":"set_settings","group_id":"1@g.us","join_approval":false}`, false},
+		{"group settings member add mode only", groupSchema, `{"action":"set_settings","group_id":"1@g.us","member_add_mode":"all_member_add"}`, false},
+		{"group settings nothing to apply", groupSchema, `{"action":"set_settings","group_id":"1@g.us"}`, true},
 		{"group create missing participants", groupSchema, `{"action":"create","title":"T"}`, true},
 		{"group info_from_link ok", groupSchema, `{"action":"info_from_link","invite_link":"https://chat.whatsapp.com/x"}`, false},
 		{"group info_from_link missing link", groupSchema, `{"action":"info_from_link"}`, true},

@@ -133,6 +133,24 @@ func TestValidateCreateGroup(t *testing.T) {
 			}},
 			err: nil,
 		},
+		{
+			name: "should success with settings and admin_add mode",
+			args: args{request: domainGroup.CreateGroupRequest{
+				Title:         "Test Group",
+				Participants:  []string{"+6281234567890@s.whatsapp.net"},
+				MemberAddMode: "admin_add",
+			}},
+			err: nil,
+		},
+		{
+			name: "should error with unknown member add mode",
+			args: args{request: domainGroup.CreateGroupRequest{
+				Title:         "Test Group",
+				Participants:  []string{"+6281234567890@s.whatsapp.net"},
+				MemberAddMode: "anyone",
+			}},
+			err: pkgError.ValidationError("member_add_mode: must be a valid value."),
+		},
 	}
 
 	for _, tt := range tests {
@@ -711,6 +729,44 @@ func TestValidateGroupInfo(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			err := ValidateGroupInfo(context.Background(), tt.args.request)
 			assert.Equal(t, tt.err, err)
+		})
+	}
+}
+
+func TestValidateSetGroupJoinApproval(t *testing.T) {
+	tests := []struct {
+		name    string
+		request domainGroup.SetGroupJoinApprovalRequest
+		err     any
+	}{
+		{"should success turning approval on", domainGroup.SetGroupJoinApprovalRequest{GroupID: "123456789@g.us", Enabled: true}, nil},
+		{"should success turning approval off", domainGroup.SetGroupJoinApprovalRequest{GroupID: "123456789@g.us", Enabled: false}, nil},
+		{"should error with empty group id", domainGroup.SetGroupJoinApprovalRequest{GroupID: "", Enabled: true}, pkgError.ValidationError("group_id: cannot be blank.")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.err, ValidateSetGroupJoinApproval(context.Background(), tt.request))
+		})
+	}
+}
+
+func TestValidateSetGroupMemberAddMode(t *testing.T) {
+	tests := []struct {
+		name    string
+		request domainGroup.SetGroupMemberAddModeRequest
+		err     any
+	}{
+		{"should success with admin_add", domainGroup.SetGroupMemberAddModeRequest{GroupID: "123456789@g.us", Mode: "admin_add"}, nil},
+		{"should success with all_member_add", domainGroup.SetGroupMemberAddModeRequest{GroupID: "123456789@g.us", Mode: "all_member_add"}, nil},
+		{"should error with empty mode", domainGroup.SetGroupMemberAddModeRequest{GroupID: "123456789@g.us", Mode: ""}, pkgError.ValidationError("mode: cannot be blank.")},
+		{"should error with unknown mode", domainGroup.SetGroupMemberAddModeRequest{GroupID: "123456789@g.us", Mode: "anyone"}, pkgError.ValidationError("mode: must be a valid value.")},
+		{"should error with empty group id", domainGroup.SetGroupMemberAddModeRequest{GroupID: "", Mode: "admin_add"}, pkgError.ValidationError("group_id: cannot be blank.")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.err, ValidateSetGroupMemberAddMode(context.Background(), tt.request))
 		})
 	}
 }

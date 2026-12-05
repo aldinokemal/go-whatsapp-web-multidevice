@@ -24,7 +24,7 @@ func InitMcpGroup(groupService domainGroup.IGroupUsecase, resolver deviceResolve
 
 func (h *GroupHandler) AddGroupTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_group",
-		mcpg.WithDescription("Manage WhatsApp groups: create, join_with_link, info_from_link (preview without joining), leave, info, participants, add/remove/promote/demote participants, invite_link, set_name, set_topic, set_settings (announce/locked), set_photo (from URL), remove_photo, join_requests, manage_join_requests."),
+		mcpg.WithDescription("Manage WhatsApp groups: create, join_with_link, info_from_link (preview without joining), leave, info, participants, add/remove/promote/demote participants, invite_link, set_name, set_topic, set_settings (announce/locked/join_approval/member_add_mode; create accepts the same settings), set_photo (from URL), remove_photo, join_requests, manage_join_requests."),
 		mcpg.WithTitleAnnotation("Group Management"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -55,9 +55,20 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 	switch action {
 	case "create":
 		title := strings.TrimSpace(request.GetString("title", ""))
-		newGroupID, err := h.groupService.CreateGroup(ctx, domainGroup.CreateGroupRequest{
+		createReq := domainGroup.CreateGroupRequest{
 			Title: title, Participants: participants,
-		})
+			MemberAddMode: strings.TrimSpace(request.GetString("member_add_mode", "")),
+		}
+		createArgs := request.GetArguments()
+		for key, target := range map[string]**bool{
+			"announce": &createReq.Announce, "locked": &createReq.Locked, "join_approval": &createReq.JoinApproval,
+		} {
+			if _, ok := createArgs[key]; ok {
+				value := request.GetBool(key, false)
+				*target = &value
+			}
+		}
+		newGroupID, err := h.groupService.CreateGroup(ctx, createReq)
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
@@ -149,8 +160,24 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 			}
 			applied = append(applied, "locked")
 		}
+		if _, ok := args["join_approval"]; ok {
+			if err := h.groupService.SetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{
+				GroupID: groupID, Enabled: request.GetBool("join_approval", false),
+			}); err != nil {
+				return mcpg.NewToolResultError(err.Error()), nil
+			}
+			applied = append(applied, "join_approval")
+		}
+		if _, ok := args["member_add_mode"]; ok {
+			if err := h.groupService.SetGroupMemberAddMode(ctx, domainGroup.SetGroupMemberAddModeRequest{
+				GroupID: groupID, Mode: strings.TrimSpace(request.GetString("member_add_mode", "")),
+			}); err != nil {
+				return mcpg.NewToolResultError(err.Error()), nil
+			}
+			applied = append(applied, "member_add_mode")
+		}
 		if len(applied) == 0 {
-			return mcpg.NewToolResultError("set_settings requires announce and/or locked"), nil
+			return mcpg.NewToolResultError("set_settings requires announce, locked, join_approval and/or member_add_mode"), nil
 		}
 		return mcpg.NewToolResultText(fmt.Sprintf("Updated %s for group %s", strings.Join(applied, "+"), groupID)), nil
 	case "set_photo", "remove_photo":

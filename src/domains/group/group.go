@@ -20,6 +20,12 @@ type LeaveGroupRequest struct {
 type CreateGroupRequest struct {
 	Title        string   `json:"title" form:"title"`
 	Participants []string `json:"participants" form:"participants"`
+	// Optional settings applied in the same create request. Omitted means the WhatsApp
+	// default (everyone sends, everyone edits, no join approval, everyone adds members).
+	Announce      *bool  `json:"announce,omitempty" form:"announce"`
+	Locked        *bool  `json:"locked,omitempty" form:"locked"`
+	JoinApproval  *bool  `json:"join_approval,omitempty" form:"join_approval"`
+	MemberAddMode string `json:"member_add_mode,omitempty" form:"member_add_mode"`
 }
 
 type ParticipantRequest struct {
@@ -32,6 +38,10 @@ type ParticipantStatus struct {
 	Participant string `json:"participant"`
 	Status      string `json:"status"`
 	Message     string `json:"message"`
+	// Set when WhatsApp refused to add the participant because of their privacy settings
+	// and returned a group invite they can accept instead (send it to them as a message).
+	InviteCode       string     `json:"invite_code,omitempty"`
+	InviteExpiration *time.Time `json:"invite_expiration,omitempty"`
 }
 
 type GetGroupParticipantsRequest struct {
@@ -96,6 +106,17 @@ type SetGroupLockedRequest struct {
 type SetGroupAnnounceRequest struct {
 	GroupID  string `json:"group_id" form:"group_id"`
 	Announce bool   `json:"announce" form:"announce"`
+}
+
+type SetGroupJoinApprovalRequest struct {
+	GroupID string `json:"group_id" form:"group_id"`
+	Enabled bool   `json:"enabled" form:"enabled"`
+}
+
+type SetGroupMemberAddModeRequest struct {
+	GroupID string `json:"group_id" form:"group_id"`
+	// admin_add (only admins add members) or all_member_add (every member can add).
+	Mode string `json:"mode" form:"mode"`
 }
 
 type SetGroupTopicRequest struct {

@@ -82,6 +82,7 @@ func (service serviceGroup) CreateGroup(ctx context.Context, request domainGroup
 		GroupParent:       types.GroupParent{},
 		GroupLinkedParent: types.GroupLinkedParent{},
 	}
+	applyCreateGroupSettings(&groupConfig, request)
 
 	groupInfo, err := client.CreateGroup(ctx, groupConfig)
 	if err != nil {
@@ -150,11 +151,20 @@ func (service serviceGroup) ManageParticipant(ctx context.Context, request domai
 
 	for _, participant := range participants {
 		if participant.Error == 403 && participant.AddRequest != nil {
-			result = append(result, domainGroup.ParticipantStatus{
+			status := domainGroup.ParticipantStatus{
 				Participant: participant.JID.String(),
 				Status:      "error",
 				Message:     "Failed to add participant",
-			})
+			}
+			if participant.AddRequest.Code != "" {
+				expiration := participant.AddRequest.Expiration
+				status.Message = "Participant privacy settings block being added; send them the invite instead"
+				status.InviteCode = participant.AddRequest.Code
+				if !expiration.IsZero() {
+					status.InviteExpiration = &expiration
+				}
+			}
+			result = append(result, status)
 		} else {
 			result = append(result, domainGroup.ParticipantStatus{
 				Participant: participant.JID.String(),
@@ -429,6 +439,42 @@ func (service serviceGroup) SetGroupAnnounce(ctx context.Context, request domain
 	return client.SetGroupAnnounce(ctx, groupJID, request.Announce)
 }
 
+func (service serviceGroup) SetGroupJoinApproval(ctx context.Context, request domainGroup.SetGroupJoinApprovalRequest) (err error) {
+	if err = validations.ValidateSetGroupJoinApproval(ctx, request); err != nil {
+		return err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return pkgError.ErrWaCLI
+	}
+
+	groupJID, err := utils.ValidateJidWithLogin(client, request.GroupID)
+	if err != nil {
+		return err
+	}
+
+	return client.SetGroupJoinApprovalMode(ctx, groupJID, request.Enabled)
+}
+
+func (service serviceGroup) SetGroupMemberAddMode(ctx context.Context, request domainGroup.SetGroupMemberAddModeRequest) (err error) {
+	if err = validations.ValidateSetGroupMemberAddMode(ctx, request); err != nil {
+		return err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return pkgError.ErrWaCLI
+	}
+
+	groupJID, err := utils.ValidateJidWithLogin(client, request.GroupID)
+	if err != nil {
+		return err
+	}
+
+	return client.SetGroupMemberAddMode(ctx, groupJID, types.GroupMemberAddMode(request.Mode))
+}
+
 func (service serviceGroup) SetGroupTopic(ctx context.Context, request domainGroup.SetGroupTopicRequest) (err error) {
 	if err = validations.ValidateSetGroupTopic(ctx, request); err != nil {
 		return err
@@ -626,4 +672,22 @@ func verifiedNameFromUserInfo(info types.UserInfo) string {
 		return info.VerifiedName.Details.GetVerifiedName()
 	}
 	return ""
+}
+
+// applyCreateGroupSettings copies the optional settings of a create request into the
+// whatsmeow request, so the group is born configured instead of needing one call per
+// setting afterwards. Omitted fields keep whatsmeow's defaults.
+func applyCreateGroupSettings(req *whatsmeow.ReqCreateGroup, request domainGroup.CreateGroupRequest) {
+	if request.Announce != nil {
+		req.IsAnnounce = *request.Announce
+	}
+	if request.Locked != nil {
+		req.IsLocked = *request.Locked
+	}
+	if request.JoinApproval != nil {
+		req.IsJoinApprovalRequired = *request.JoinApproval
+	}
+	if request.MemberAddMode != "" {
+		req.MemberAddMode = types.GroupMemberAddMode(request.MemberAddMode)
+	}
 }
