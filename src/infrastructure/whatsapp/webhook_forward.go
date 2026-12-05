@@ -1072,23 +1072,19 @@ func findChatwootConversation(resolved *chatwoot.ResolvedConfig, info *chatwootC
 }
 
 // syncMessageToChatwoot creates or finds contact/conversation and sends the message.
-func syncMessageToChatwoot(resolved *chatwoot.ResolvedConfig, info *chatwootContactInfo, content string, attachments []string, opts chatwoot.MessageOptions, reply *chatwootReplyTarget, deviceID string, linkRepo domainChatStorage.IChatStorageRepository) (*chatwootSyncResult, error) {
+func syncMessageToChatwoot(resolved *chatwoot.ResolvedConfig, info *chatwootContactInfo, content string, attachments []chatwoot.MessageAttachment, opts chatwoot.MessageOptions, reply *chatwootReplyTarget, deviceID string, linkRepo domainChatStorage.IChatStorageRepository) (*chatwootSyncResult, error) {
 	cw := resolved.Client
 
 	messageType := "incoming"
 	if info.IsFromMe {
 		messageType = "outgoing"
 	}
-	messageAttachments := make([]chatwoot.MessageAttachment, 0, len(attachments))
-	for _, path := range attachments {
-		messageAttachments = append(messageAttachments, chatwoot.MessageAttachment{Path: path, FileName: utils.StoredMediaDisplayName(path)})
-	}
 	post := func(conversationID int) (int, error) {
 		logrus.Infof("Chatwoot: Conversation ID: %d", conversationID)
 		attemptOpts := opts
 		body := reply.apply(conversationID, content, &attemptOpts)
 		logrus.Infof("Chatwoot: Creating message (Length: %d, Attachments: %d)", len(body), len(attachments))
-		return cw.CreateMessage(conversationID, body, messageType, messageAttachments, attemptOpts)
+		return cw.CreateMessage(conversationID, body, messageType, attachments, attemptOpts)
 	}
 	conversationID, fromLink, err := findChatwootConversation(resolved, info, deviceID, linkRepo, reply)
 	var msgID int
@@ -1699,7 +1695,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 		return nil
 	}
 
-	resolved, err := getChatwootClientFn(deviceID)
+	ctx, resolved, err := resolveChatwootMessageRoute(ctx, deviceID, payload)
 	if err != nil {
 		// Transient resolution failure (e.g. storage error): let the caller retry.
 		logrus.Warnf("Chatwoot: failed to resolve client for device %s: %v", deviceID, err)
@@ -1838,7 +1834,17 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 	if eventName == EventTypeMessage {
 		deliveredLinkRepo = linkRepo
 	}
-	result, err := syncMessageToChatwoot(resolved, info, content, attachments, msgOpts, reply, deviceID, deliveredLinkRepo)
+	messageAttachments := make([]chatwoot.MessageAttachment, 0, len(attachments))
+	document, _ := data["document"].(map[string]any)
+	for _, path := range attachments {
+		attachment := chatwoot.MessageAttachment{Path: path, FileName: utils.StoredMediaDisplayName(path)}
+		if original, ok := document["filename"].(string); ok && original != "" && path == extractMediaPath(document) {
+			attachment.FileName = original
+			_, attachment.PreserveFileName = payload[restSendSlotKey]
+		}
+		messageAttachments = append(messageAttachments, attachment)
+	}
+	result, err := syncMessageToChatwoot(resolved, info, content, messageAttachments, msgOpts, reply, deviceID, deliveredLinkRepo)
 	if err != nil {
 		return err
 	}
@@ -1862,13 +1868,15 @@ func isAlbumHeaderPayload(eventName string, data map[string]any) bool {
 	return ok
 }
 
-func forwardToChatwoot(ctx context.Context, payload map[string]any, eventName string) {
+// forwardToChatwoot reports whether the existing retry queue now owns the delivery.
+func forwardToChatwoot(ctx context.Context, payload map[string]any, eventName string) bool {
 	logrus.Infof("Chatwoot: Attempting to forward %s...", eventName)
 	deviceID, linkRepo := chatwootLinkStorageFromContext(ctx)
 	if err := syncPayloadToChatwoot(ctx, payload, eventName, deviceID, linkRepo); err != nil {
 		logrus.Errorf("Chatwoot: Failed to forward WhatsApp message %s: %v", chatwootForwardMessageID(payload), utils.MediaErrorForLog(err))
-		enqueueChatwootForwardRetry(linkRepo, deviceID, eventName, payload, err)
+		return enqueueChatwootForwardRetry(linkRepo, deviceID, eventName, payload, err)
 	}
+	return false
 }
 
 func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageRepository, event *domainChatStorage.ChatwootForwardEvent) error {

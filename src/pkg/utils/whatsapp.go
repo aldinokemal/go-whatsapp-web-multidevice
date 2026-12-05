@@ -1194,9 +1194,16 @@ func storeExtractedMedia(storageLocation string, mediaFile whatsmeow.Downloadabl
 		return extractedMedia, fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
 	}
 
+	return StoreMediaBytes(storageLocation, mediaFile, data)
+}
+
+// StoreMediaBytes stores already validated plaintext using the same private file
+// permissions and unique, sanitized name as a downloaded WhatsApp attachment.
+func StoreMediaBytes(storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
 	extractedMedia = describeExtractedMedia(storageLocation, mediaFile, data)
 	err = os.WriteFile(extractedMedia.MediaPath, data, 0600)
 	if err != nil {
+		_ = os.Remove(extractedMedia.MediaPath)
 		return extractedMedia, err
 	}
 	return extractedMedia, nil
