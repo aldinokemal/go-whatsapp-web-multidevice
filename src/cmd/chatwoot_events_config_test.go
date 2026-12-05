@@ -39,3 +39,23 @@ func TestChatwootEventsConfigPrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestChatwootForwardRESTSendsConfig(t *testing.T) {
+	if want := os.Getenv("GOWA_TEST_REST_MIRROR_WANT"); want != "" {
+		initEnvConfig()
+		require.Equal(t, want == "true", config.ChatwootForwardRESTSends)
+		return
+	}
+	for _, value := range []string{"unset", "false", "true"} {
+		t.Run(value, func(t *testing.T) {
+			child := exec.Command(os.Args[0], "-test.run=^TestChatwootForwardRESTSendsConfig$")
+			child.Dir = t.TempDir()
+			child.Env = []string{"GOWA_TEST_REST_MIRROR_WANT=" + value}
+			if value != "unset" {
+				child.Env = append(child.Env, "CHATWOOT_FORWARD_REST_SENDS="+value)
+			}
+			output, err := child.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+		})
+	}
+}

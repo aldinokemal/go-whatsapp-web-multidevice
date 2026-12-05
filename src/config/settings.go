@@ -177,6 +177,9 @@ var (
 	ChatwootSignMsg       = false
 	ChatwootSignDelimiter = "\n\n"
 
+	// Opt in to mirroring immediate REST text and file sends to Chatwoot.
+	ChatwootForwardRESTSends = false
+
 	// Chatwoot edit/delete propagation. When enabled, WhatsApp message edits and
 	// delete-for-everyone events are mirrored into the Chatwoot conversation as
 	// threaded notes referencing the original message.
