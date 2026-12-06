@@ -35,6 +35,31 @@ func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 	return repo
 }
 
+func TestStoreChatPreservesNewerActivity(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	latest := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, jid := range []string{"123@s.whatsapp.net", "123@g.us"} {
+		chat := &domainChatStorage.Chat{DeviceID: "sender", JID: jid, LastMessageTime: latest}
+		if err := repo.StoreChat(chat); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate an existing database with the driver's native timestamp.
+		legacy := latest.In(time.FixedZone("EST", -5*3600))
+		if _, err := repo.db.Exec("UPDATE chats SET last_message_time = ? WHERE jid = ? AND device_id = ?", legacy, jid, chat.DeviceID); err != nil {
+			t.Fatal(err)
+		}
+		chat.LastMessageTime = latest.Add(-time.Second).In(time.FixedZone("WIB", 7*3600))
+		chat.Archived = true
+		if err := repo.StoreChat(chat); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.GetChatByDevice(chat.DeviceID, jid)
+		if err != nil || got == nil || !got.LastMessageTime.Equal(latest) || !got.Archived {
+			t.Fatalf("out-of-order update for %s: %+v, %v", jid, got, err)
+		}
+	}
+}
+
 func TestGroupSubjectStoreChatAndRename(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	const group = "12345@g.us"

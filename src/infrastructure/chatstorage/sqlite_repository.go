@@ -34,42 +34,24 @@ func (r *SQLiteRepository) StoreChat(chat *domainChatStorage.Chat) error {
 	now := time.Now()
 	chat.UpdatedAt = now
 
-	if strings.HasSuffix(chat.JID, "@g.us") {
-		// Message/history candidates may be stale. Only a placeholder can be
-		// healed by StoreChat; explicit renames go through UpdateGroupSubject.
-		groupID := strings.TrimSuffix(chat.JID, "@g.us")
-		// Both a bare group ID and its generated "Group <id>" label are fallbacks.
-		meaningful := strings.TrimSpace(chat.Name) != "" && chat.Name != chat.JID &&
-			chat.Name != groupID && strings.TrimPrefix(chat.Name, "Group ") != groupID
-		_, err := r.db.Exec(`
-			INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(jid, device_id) DO UPDATE SET
-				name = CASE WHEN ? AND chats.name IN ('', 'Group ' || ?, chats.jid, ?) THEN excluded.name ELSE chats.name END,
-				last_message_time = excluded.last_message_time,
-				ephemeral_expiration = excluded.ephemeral_expiration,
-				updated_at = excluded.updated_at,
-				archived = excluded.archived
-		`, chat.JID, chat.DeviceID, chat.Name, chat.LastMessageTime, chat.EphemeralExpiration, now, now, chat.Archived, meaningful, groupID, groupID)
-		return err
-	}
+	// Protect established group subjects from stale history snapshots.
+	groupID, group := strings.CutSuffix(chat.JID, "@g.us")
+	meaningful := strings.TrimSpace(chat.Name) != "" && chat.Name != chat.JID &&
+		chat.Name != groupID && strings.TrimPrefix(chat.Name, "Group ") != groupID
 
-	// Try update first, then insert if no rows affected (cross-db compatible)
-	result, err := r.db.Exec(`
-		UPDATE chats SET name = ?, last_message_time = ?, ephemeral_expiration = ?, updated_at = ?, archived = ?
-		WHERE jid = ? AND device_id = ?
-	`, chat.Name, chat.LastMessageTime, chat.EphemeralExpiration, chat.UpdatedAt, chat.Archived, chat.JID, chat.DeviceID)
-	if err != nil {
-		return err
-	}
-
-	rowsAffected, _ := result.RowsAffected()
-	if rowsAffected == 0 {
-		_, err = r.db.Exec(`
-			INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`, chat.JID, chat.DeviceID, chat.Name, chat.LastMessageTime, chat.EphemeralExpiration, now, chat.UpdatedAt, chat.Archived)
-	}
+	// Async writers can finish out of order. Compare activity atomically in
+	// the same UTC format used to order message history across both drivers.
+	_, err := r.db.Exec(`
+		INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(jid, device_id) DO UPDATE SET
+			name = CASE WHEN ? OR (? AND chats.name IN ('', 'Group ' || ?, chats.jid, ?)) THEN excluded.name ELSE chats.name END,
+			last_message_time = max(coalesce(`+chatActivityUTC+`, ''), excluded.last_message_time),
+			ephemeral_expiration = excluded.ephemeral_expiration,
+			updated_at = excluded.updated_at,
+			archived = excluded.archived
+	`, chat.JID, chat.DeviceID, chat.Name, formatMessageTime(chat.LastMessageTime), chat.EphemeralExpiration,
+		now, now, chat.Archived, !group, meaningful, groupID, groupID)
 	return err
 }
 

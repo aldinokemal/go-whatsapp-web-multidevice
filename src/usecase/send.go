@@ -294,8 +294,8 @@ func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.C
 
 	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
 
-	// SQLite can fail updating the chat after saving the message for quotes.
-	// Replaying that write could overwrite activity from a newer message.
+	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
+	// also report a chat update error after saving the message for quotes.
 	go func() {
 		store := func() error {
 			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
@@ -304,10 +304,7 @@ func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.C
 		}
 		err := store()
 		if err != nil && mirror != nil {
-			saved, lookupErr := service.chatStorageRepo.GetMessageByIDAndDevice(sender.JID(), ts.ID)
-			if lookupErr == nil && saved == nil {
-				err = store()
-			}
+			err = store()
 		}
 		if err != nil {
 			logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
