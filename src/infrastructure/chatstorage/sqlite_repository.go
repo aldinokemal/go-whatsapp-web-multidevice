@@ -40,33 +40,30 @@ func (r *SQLiteRepository) StoreChat(chat *domainChatStorage.Chat) error {
 		chat.Name != groupID && strings.TrimPrefix(chat.Name, "Group ") != groupID
 
 	// Async writers can finish out of order. Compare activity atomically in
-	// the same UTC format used to order message history across both drivers.
+	// UTC but keep the winning driver-native value for chat-list ordering.
+	// Convert the offset separately so SQLite never rounds fractional seconds.
 	const upsertChat = `
 		INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(jid, device_id) DO UPDATE SET
 			name = CASE WHEN ? OR (? AND chats.name IN ('', 'Group ' || ?, chats.jid, ?)) THEN excluded.name ELSE chats.name END,
-			last_message_time = max(excluded.last_message_time, coalesce(
-				CASE WHEN ltrim(substr(chats.last_message_time, 20), '.0123456789') = '+00:00'
-				THEN chats.last_message_time
-				ELSE (
-					-- Normalize legacy driver offsets, keeping fractional seconds intact.
-					WITH stamp(seconds, tail) AS (
-						SELECT substr(chats.last_message_time, 1, 19), substr(chats.last_message_time, 20)
-					), parts AS (
-						SELECT seconds, tail, ltrim(tail, '.0123456789') AS zone FROM stamp
-					)
-					SELECT datetime(seconds || CASE WHEN zone GLOB ' [+-][0-9][0-9][0-9][0-9] *'
-						THEN substr(zone, 2, 3) || ':' || substr(zone, 5, 2) ELSE zone END)
-						|| substr(tail, 1, length(tail) - length(zone)) || '+00:00'
-					FROM parts
-				) END, '')),
+			last_message_time = CASE WHEN (
+				WITH stamp(seconds, tail) AS (
+					SELECT substr(chats.last_message_time, 1, 19), substr(chats.last_message_time, 20)
+				), parts AS (
+					SELECT seconds, tail, ltrim(tail, '.0123456789') AS zone FROM stamp
+				)
+				SELECT datetime(seconds || CASE WHEN zone GLOB ' [+-][0-9][0-9][0-9][0-9] *'
+					THEN substr(zone, 2, 3) || ':' || substr(zone, 5, 2) ELSE zone END)
+					|| substr(tail, 1, length(tail) - length(zone)) || '+00:00'
+				FROM parts
+			) >= ? THEN chats.last_message_time ELSE excluded.last_message_time END,
 			ephemeral_expiration = excluded.ephemeral_expiration,
 			updated_at = excluded.updated_at,
 			archived = excluded.archived
 	`
-	_, err := r.db.Exec(upsertChat, chat.JID, chat.DeviceID, chat.Name, formatMessageTime(chat.LastMessageTime), chat.EphemeralExpiration,
-		now, now, chat.Archived, !group, meaningful, groupID, groupID)
+	_, err := r.db.Exec(upsertChat, chat.JID, chat.DeviceID, chat.Name, chat.LastMessageTime, chat.EphemeralExpiration,
+		now, now, chat.Archived, !group, meaningful, groupID, groupID, formatMessageTime(chat.LastMessageTime))
 	return err
 }
 
