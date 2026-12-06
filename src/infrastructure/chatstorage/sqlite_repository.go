@@ -41,7 +41,7 @@ func (r *SQLiteRepository) StoreChat(chat *domainChatStorage.Chat) error {
 
 	// Async writers can finish out of order. Compare activity atomically in
 	// the same UTC format used to order message history across both drivers.
-	_, err := r.db.Exec(`
+	const upsertChat = `
 		INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(jid, device_id) DO UPDATE SET
@@ -50,7 +50,8 @@ func (r *SQLiteRepository) StoreChat(chat *domainChatStorage.Chat) error {
 			ephemeral_expiration = excluded.ephemeral_expiration,
 			updated_at = excluded.updated_at,
 			archived = excluded.archived
-	`, chat.JID, chat.DeviceID, chat.Name, formatMessageTime(chat.LastMessageTime), chat.EphemeralExpiration,
+	`
+	_, err := r.db.Exec(upsertChat, chat.JID, chat.DeviceID, chat.Name, formatMessageTime(chat.LastMessageTime), chat.EphemeralExpiration,
 		now, now, chat.Archived, !group, meaningful, groupID, groupID)
 	return err
 }
