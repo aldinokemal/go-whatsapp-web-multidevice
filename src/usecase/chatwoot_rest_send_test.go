@@ -52,28 +52,39 @@ func TestRESTTextAndFileMirrorToChatwoot(t *testing.T) {
 				config.ChatwootIgnoreJids = []string{tc.ignore}
 			}
 			if tc.wantMirror {
-				t.Run("extensionless filename", func(t *testing.T) { testRESTTextAndFileMirror(t, true, "Receipt Copy") })
+				t.Run("extensionless filename", func(t *testing.T) { testRESTTextAndFileMirror(t, true, "Receipt Copy", false) })
+				t.Run("document storage unavailable", func(t *testing.T) { testRESTTextAndFileMirror(t, true, "Receipt Copy.txt", true) })
 			}
-			testRESTTextAndFileMirror(t, tc.wantMirror, "Receipt Copy.txt")
+			testRESTTextAndFileMirror(t, tc.wantMirror, "Receipt Copy.txt", false)
 		})
 	}
 }
 
 type gatedRESTMirrorStore struct {
 	domain.IChatStorageRepository
-	ready <-chan struct{}
+	ready        <-chan struct{}
+	fileAttempts atomic.Int32
+	failDocument bool
 }
 
-func (s gatedRESTMirrorStore) StoreSentMessageWithContext(ctx context.Context, id, from, to, content string, at time.Time, msg *waE2E.Message) error {
+func (s *gatedRESTMirrorStore) StoreSentMessageWithContext(ctx context.Context, id, from, to, content string, at time.Time, msg *waE2E.Message) error {
+	if msg.GetDocumentMessage() != nil && (s.fileAttempts.Add(1) == 1 || s.failDocument) {
+		return context.DeadlineExceeded
+	}
 	select {
 	case <-s.ready:
-		return s.IChatStorageRepository.StoreSentMessageWithContext(ctx, id, from, to, content, at, msg)
+		err := s.IChatStorageRepository.StoreSentMessageWithContext(ctx, id, from, to, content, at, msg)
+		if err == nil && msg.GetDocumentMessage() != nil {
+			// SQLite can save the message and then time out updating the chat.
+			return context.DeadlineExceeded
+		}
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string) {
+func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string, failDocument bool) {
 	t.Helper()
 	enabled, auto, dir := config.ChatwootEnabled, config.WhatsappAutoDownloadMedia, config.PathStorages
 	config.ChatwootEnabled, config.WhatsappAutoDownloadMedia, config.PathStorages = true, false, t.TempDir()
@@ -95,8 +106,9 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string) {
 	ready := make(chan struct{})
 	releaseStore := sync.OnceFunc(func() { close(ready) })
 	t.Cleanup(releaseStore)
+	history := &gatedRESTMirrorStore{IChatStorageRepository: repo, ready: ready, failDocument: failDocument}
 	if wantMirror {
-		service.chatStorageRepo = gatedRESTMirrorStore{repo, ready}
+		service.chatStorageRepo = history
 	}
 	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
 	service.uploadMediaFn = func(_ context.Context, _ *whatsmeow.Client, _ whatsmeow.MediaType, data []byte, _ types.JID) (whatsmeow.UploadResponse, error) {
@@ -202,6 +214,16 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string) {
 		}
 		select {
 		case message := <-mirrors:
+			stored, err := repo.GetMessageByIDAndDevice(scopeDeviceA, waID)
+			require.NoError(t, err)
+			if name != "" {
+				require.EqualValues(t, 2, history.fileAttempts.Load())
+			}
+			if name != "" && failDocument {
+				require.Nil(t, stored)
+			} else {
+				require.NotNil(t, stored, "the message must be available for quoting")
+			}
 			require.Equal(t, content, message.Content)
 			require.Equal(t, "outgoing", message.Type)
 			require.Equal(t, "WAID:"+waID, message.Source)

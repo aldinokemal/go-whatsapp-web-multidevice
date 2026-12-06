@@ -88,8 +88,8 @@ func resolveChatwootMessageRoute(ctx context.Context, deviceID string, payload m
 }
 
 // PrepareRESTSendMirror stages an acknowledged send while REST still owns the
-// request. The sent-message writer calls the result once with its outcome.
-func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse, file []byte) func(stored bool) {
+// request. The writer invokes the mirror after attempting local storage.
+func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse, file []byte) func() {
 	device, _ := ctx.Value(restSendMirrorKey{}).(*DeviceInstance)
 	if device == nil || sent.ID == "" || recipient.Server == types.BroadcastServer ||
 		recipient.Server == types.NewsletterServer || utils.IsSystemBroadcastJID(recipient.String()) {
@@ -146,13 +146,7 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 		path = stored.MediaPath
 		data["document"] = map[string]any{"path": path, "filename": strings.Clone(doc.GetFileName())}
 	}
-	return func(stored bool) {
-		if !stored {
-			if path != "" {
-				removeStagedRESTDocument(path)
-			}
-			return
-		}
+	return func() {
 		if path != "" {
 			select {
 			case restFileUploads <- struct{}{}:

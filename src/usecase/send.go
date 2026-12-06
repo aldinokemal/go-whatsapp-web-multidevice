@@ -294,25 +294,23 @@ func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.C
 
 	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
 
-	// Store message asynchronously with timeout.
-	// Preserve device context (for device_id scoping) but detach from request cancellation.
-	// The budget must survive chat-storage write contention (history sync batches
-	// hold the SQLite writer for a while; busy_timeout is 30s) — with a short
-	// deadline the sent message is silently missing from the chat viewer.
+	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
+	// also report a chat update error after saving the message for quotes.
 	go func() {
-		storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
-		defer cancel()
-
-		err := service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg)
+		store := func() error {
+			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
+			defer cancel()
+			return service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg)
+		}
+		err := store()
+		if err != nil && mirror != nil {
+			err = store()
+		}
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				logrus.Warnf("Timeout storing sent message %s to %s", ts.ID, recipient.String())
-			} else {
-				logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
-			}
+			logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
 		}
 		if mirror != nil {
-			mirror(err == nil)
+			mirror()
 		}
 	}()
 

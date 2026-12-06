@@ -40,7 +40,7 @@ func TestRESTFileMirrorQueuesWhenUploadsAreBusy(t *testing.T) {
 
 	require.NotNil(t, mirror)
 	require.Empty(t, repo.events)
-	mirror(true)
+	mirror()
 	require.Len(t, repo.events, 1)
 	event := repo.events[0]
 	require.Equal(t, device.JID(), event.DeviceID)
