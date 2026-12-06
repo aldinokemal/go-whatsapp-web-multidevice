@@ -290,3 +290,22 @@ func TestMuteChatDurationNullOmittedAndZero(t *testing.T) {
 		require.Equal(t, int64(0), spy.lastMute.DurationSeconds)
 	})
 }
+
+func TestMuteChatRejectsNonJSONBody(t *testing.T) {
+	for _, contentType := range []string{"application/x-www-form-urlencoded", "text/plain", ""} {
+		app := fiber.New()
+		spy := &requestChatHistorySpy{}
+		controller := &Chat{Service: spy}
+		app.Post("/chat/:chat_jid/mute", controller.MuteChat)
+
+		req := httptest.NewRequest("POST", "/chat/6289685028129%40s.whatsapp.net/mute", strings.NewReader("muted=true&duration_seconds=28800"))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, fiber.StatusBadRequest, resp.StatusCode, "content type %q", contentType)
+		require.Equal(t, 0, spy.calls, "no mute patch may be sent for content type %q", contentType)
+	}
+}

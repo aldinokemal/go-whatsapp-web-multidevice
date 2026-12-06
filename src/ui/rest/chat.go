@@ -247,38 +247,35 @@ func (controller *Chat) MarkChatAsRead(c fiber.Ctx) error {
 	})
 }
 
+// chatBadRequest answers 400 with the given message.
+func chatBadRequest(c fiber.Ctx, message string) error {
+	return c.Status(400).JSON(utils.ResponseData{
+		Status:  400,
+		Code:    "BAD_REQUEST",
+		Message: message,
+		Results: nil,
+	})
+}
+
 func (controller *Chat) MuteChat(c fiber.Ctx) error {
 	var request domainChat.MuteChatRequest
 
-	// Parse path parameter
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "invalid chat_jid path parameter: " + err.Error(),
-			Results: nil,
-		})
+		return chatBadRequest(c, "invalid chat_jid path parameter: "+err.Error())
 	}
-
-	// Parse JSON body
+	// Only JSON is documented. A form body would bind without
+	// duration_seconds and turn a timed mute into a permanent one.
+	if !c.Is("json") {
+		return chatBadRequest(c, "Content-Type must be application/json")
+	}
 	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "Invalid request body",
-			Results: nil,
-		})
+		return chatBadRequest(c, "Invalid request body")
 	}
 	// A JSON null decodes to 0, which would mute the chat forever. Only an
 	// omitted duration takes that default.
 	if jsonFieldIsNull(c.Body(), "duration_seconds") {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "duration_seconds cannot be null; omit it or send 0 to mute always",
-			Results: nil,
-		})
+		return chatBadRequest(c, "duration_seconds cannot be null; omit it or send 0 to mute always")
 	}
 	// Route JID is authoritative; a body chat_jid must never override it.
 	request.ChatJID = chatJID
