@@ -17,16 +17,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestDocumentKeyTypesHonorKnownMIMEFamily(t *testing.T) {
-	for kind, want := range map[string]whatsmeow.MediaType{
-		"image/jpeg": whatsmeow.MediaImage,
-		"VIDEO/MP4":  whatsmeow.MediaVideo,
-		"audio/ogg":  whatsmeow.MediaAudio,
-	} {
-		require.Equal(t, []whatsmeow.MediaType{want}, documentKeyTypes(&waE2E.DocumentMessage{Mimetype: proto.String(kind)}))
-	}
-}
-
 type alternateMediaRequest struct {
 	path                    string
 	encHash, plainHash, key []byte
@@ -48,6 +38,7 @@ type fakeKeyedDownloader struct {
 	failWith            map[whatsmeow.MediaType]error
 	beforeRetry         func()
 	primaryHostFailures int
+	retryHostFailures   int
 	tried               []whatsmeow.MediaType
 	requests            []alternateMediaRequest
 	wireBytes           int64
@@ -72,7 +63,14 @@ func (f *fakeKeyedDownloader) DownloadMediaWithPathToFile(ctx context.Context, p
 	if f.beforeRetry != nil {
 		f.beforeRetry()
 	}
-	f.retryErr = f.serve(ctx, path, encHash, plainHash, key, keyType, file, true)
+	for range f.retryHostFailures {
+		f.tried = append(f.tried, keyType)
+		if _, err := f.copyWire(file); err != nil {
+			f.retryErr = err
+			return err
+		}
+	}
+	f.retryErr = f.serve(ctx, path, encHash, plainHash, key, keyType, file, f.retryHostFailures == 0)
 	return f.retryErr
 }
 
@@ -93,8 +91,8 @@ func (f *fakeKeyedDownloader) serve(ctx context.Context, path string, encHash, p
 		if err != nil {
 			return err
 		}
-		// Check before ReadFrom resets the file; otherwise missing resets in
-		// the fallback loop would be hidden by the writer's host-retry behavior.
+		// Check before ReadFrom resets the file; otherwise a missing reset
+		// before the retry would be hidden by the writer's host-retry behavior.
 		if offset != 0 || info.Size() != 0 {
 			return fmt.Errorf("download did not start with an empty file: offset %d, size %d", offset, info.Size())
 		}
@@ -138,7 +136,8 @@ func mediaDirEntries(t *testing.T, dir string) []string {
 	return names
 }
 
-func TestDownloadWithMediaKeyTypeRejectsIncompleteMessage(t *testing.T) {
+// Without a direct path or complete hashes no alternate request is made.
+func TestExtractMediaSkipsRetryForIncompleteMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*waE2E.DocumentMessage)
@@ -151,20 +150,18 @@ func TestDownloadWithMediaKeyTypeRejectsIncompleteMessage(t *testing.T) {
 		{"non-root path", func(msg *waE2E.DocumentMessage) { msg.DirectPath = proto.String("media") }},
 		{"nil key", func(msg *waE2E.DocumentMessage) { msg.MediaKey = nil }},
 		{"empty key", func(msg *waE2E.DocumentMessage) { msg.MediaKey = []byte{} }},
-		{"empty cipher hash", func(msg *waE2E.DocumentMessage) { msg.FileEncSHA256 = []byte{} }},
 		{"missing plain hash", func(msg *waE2E.DocumentMessage) { msg.FileSHA256 = nil }},
-		{"equal hashes (unencrypted)", func(msg *waE2E.DocumentMessage) { msg.FileEncSHA256 = msg.FileSHA256 }},
+		{"equal hashes (unencrypted)", func(msg *waE2E.DocumentMessage) { msg.FileSHA256 = msg.FileEncSHA256 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg, d := keyedDocument(t, []byte("payload"), whatsmeow.MediaImage)
 			tc.change(msg)
-			err := downloadWithMediaKeyType(t.Context(), d, msg, whatsmeow.MediaImage, nil)
-			if tc.name == "URL only" {
-				require.ErrorIs(t, err, whatsmeow.ErrNoURLPresent)
-			} else {
-				require.Error(t, err)
-			}
+			dir := t.TempDir()
+			_, err := extractMedia(t.Context(), d, dir, msg)
+			require.ErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
+			require.Len(t, d.tried, 1)
 			require.Empty(t, d.requests, "nothing may be requested")
+			require.Empty(t, mediaDirEntries(t, dir))
 		})
 	}
 }
@@ -216,25 +213,43 @@ func TestExtractMediaRetriesImageKeysOnInvalidHMAC(t *testing.T) {
 	require.Len(t, mediaDirEntries(t, dir), 1, "only the downloaded file")
 }
 
-// Two failed attempts before the one that fits: nothing of them stays in front of or behind the plaintext.
-func TestExtractMediaRetriesInOrderUntilKeysFit(t *testing.T) {
-	dir := t.TempDir()
-	plaintext := []byte("short")
-	msg, downloader := keyedDocument(t, plaintext, whatsmeow.MediaAudio)
-	msg.Mimetype = proto.String("application/octet-stream")
+// Only images and untyped documents are retried, once, with the image key.
+func TestExtractMediaRetriesImageKeyOnlyForImageOrUntypedDocuments(t *testing.T) {
+	for mimeType, retried := range map[string]bool{
+		"image/png":                  true,
+		"IMAGE/JPEG; name=photo.jpg": true,
+		"":                           true,
+		"application/octet-stream":   true,
+		"application/pdf":            false,
+		"video/mp4":                  false,
+		"audio/ogg; codecs=opus":     false,
+	} {
+		t.Run(mimeType, func(t *testing.T) {
+			dir := t.TempDir()
+			plaintext := []byte("encrypted under the image label")
+			msg, d := keyedDocument(t, plaintext, whatsmeow.MediaImage)
+			msg.Mimetype = proto.String(mimeType)
 
-	media, err := extractMedia(t.Context(), downloader, dir, msg)
+			media, err := extractMedia(t.Context(), d, dir, msg)
 
-	require.NoError(t, err)
-	require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage, whatsmeow.MediaVideo, whatsmeow.MediaAudio}, downloader.tried)
-	stored, err := os.ReadFile(media.MediaPath)
-	require.NoError(t, err)
-	require.Equal(t, plaintext, stored)
-	require.Len(t, mediaDirEntries(t, dir), 1)
+			if !retried {
+				require.ErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
+				require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument}, d.tried)
+				require.Empty(t, d.requests)
+				require.Empty(t, mediaDirEntries(t, dir))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage}, d.tried)
+			stored, err := os.ReadFile(media.MediaPath)
+			require.NoError(t, err)
+			require.Equal(t, plaintext, stored)
+		})
+	}
 }
 
-// No key type fits (another media key): the original HMAC error is reported and no file is left.
-func TestExtractMediaAllKeyTypesFailLeavesNoFile(t *testing.T) {
+// Neither key fits (another media key): the original HMAC error is reported and no file is left.
+func TestExtractMediaBothKeyTypesFailLeavesNoFile(t *testing.T) {
 	dir := t.TempDir()
 	msg, downloader := keyedDocument(t, []byte("payload"), whatsmeow.MediaImage)
 	msg.Mimetype = nil
@@ -243,7 +258,7 @@ func TestExtractMediaAllKeyTypesFailLeavesNoFile(t *testing.T) {
 	_, err := extractMedia(t.Context(), downloader, dir, msg)
 
 	require.ErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
-	require.Len(t, downloader.tried, 4)
+	require.Len(t, downloader.tried, 2)
 	require.Empty(t, mediaDirEntries(t, dir))
 }
 
@@ -269,14 +284,14 @@ func TestExtractMediaOtherErrorsAreNotRetried(t *testing.T) {
 	}
 }
 
-// A retry cannot turn an integrity failure into success or trigger a re-upload
-// by reporting a retry's 404 in place of the document's original error.
-func TestExtractMediaRetryStopsOnOtherErrorAndReportsOriginal(t *testing.T) {
-	for _, failure := range []error{whatsmeow.ErrInvalidMediaEncSHA256, whatsmeow.ErrInvalidMediaSHA256, whatsmeow.ErrMediaDownloadFailedWith404} {
+// A retry error other than another HMAC mismatch reaches the caller: an
+// integrity failure stays a failure, and an expired-media status (404, 403,
+// 410) lets the caller request a re-upload from the phone.
+func TestExtractMediaRetryReportsRetryError(t *testing.T) {
+	for _, failure := range []error{whatsmeow.ErrInvalidMediaEncSHA256, whatsmeow.ErrInvalidMediaSHA256, whatsmeow.ErrMediaDownloadFailedWith404, whatsmeow.ErrMediaDownloadFailedWith403, whatsmeow.ErrMediaDownloadFailedWith410} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			dir := t.TempDir()
 			msg, d := keyedDocument(t, []byte("payload"), whatsmeow.MediaImage)
-			msg.Mimetype = nil // all alternate labels are eligible
 			switch failure {
 			case whatsmeow.ErrInvalidMediaEncSHA256:
 				// The primary fetch is intact; only the alternate response changed.
@@ -290,8 +305,10 @@ func TestExtractMediaRetryStopsOnOtherErrorAndReportsOriginal(t *testing.T) {
 			_, err := extractMedia(t.Context(), d, dir, msg)
 
 			require.ErrorIs(t, d.retryErr, failure)
-			require.ErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
-			require.False(t, IsExpiredMediaError(err))
+			require.ErrorIs(t, err, failure)
+			require.NotErrorIs(t, err, whatsmeow.ErrInvalidMediaHMAC)
+			expired := failure != whatsmeow.ErrInvalidMediaEncSHA256 && failure != whatsmeow.ErrInvalidMediaSHA256
+			require.Equal(t, expired, IsExpiredMediaError(err))
 			require.Equal(t, []whatsmeow.MediaType{whatsmeow.MediaDocument, whatsmeow.MediaImage}, d.tried)
 			require.Empty(t, mediaDirEntries(t, dir))
 		})
@@ -329,7 +346,7 @@ func TestExtractMediaRetryPropagatesCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	dir := t.TempDir()
-	msg, d := keyedDocument(t, []byte("data"), whatsmeow.MediaVideo)
+	msg, d := keyedDocument(t, []byte("data"), whatsmeow.MediaImage)
 	d.beforeRetry = cancel
 	d.failWith = map[whatsmeow.MediaType]error{whatsmeow.MediaImage: errors.Join(errFileTooLarge, context.Canceled)}
 	_, err := extractMedia(ctx, d, dir, msg)
@@ -338,13 +355,16 @@ func TestExtractMediaRetryPropagatesCallerCancellation(t *testing.T) {
 	require.Empty(t, mediaDirEntries(t, dir))
 }
 
-func TestExtractMediaSharesWireBudgetAcrossAttempts(t *testing.T) {
+// The alternate attempt's host retries share one wire budget.
+func TestExtractMediaSharesWireBudgetAcrossRetryHosts(t *testing.T) {
 	dir := t.TempDir()
 	msg, d := keyedDocument(t, make([]byte, 3<<20), whatsmeow.MediaImage)
-	msg.Mimetype = nil
-	msg.MediaKey[0] ^= 1
+	d.retryHostFailures = 1
 	ctx := WithInlineMediaLimit(t.Context(), "document")
 	_, err := extractMedia(ctx, d, dir, msg)
+
+	require.ErrorIs(t, d.retryErr, errMediaDownloadBudget)
+	require.ErrorIs(t, d.retryErr, context.Canceled, "stops whatsmeow's host failover")
 
 	require.ErrorIs(t, err, errMediaDownloadBudget)
 	require.NotErrorIs(t, err, context.Canceled)

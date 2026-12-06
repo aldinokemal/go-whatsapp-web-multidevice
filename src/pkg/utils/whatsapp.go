@@ -1100,76 +1100,53 @@ type mediaFileDownloader interface {
 	DownloadMediaWithPathToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, mediaType whatsmeow.MediaType, mmsType string, allowNoHash bool, file whatsmeow.File) error
 }
 
-// documentKeyTypes uses the MIME family when known. Otherwise try all three
-// alternate labels, image first, subject to the shared wire budget.
-func documentKeyTypes(msg *waE2E.DocumentMessage) []whatsmeow.MediaType {
-	family, _, _ := strings.Cut(strings.ToLower(msg.GetMimetype()), "/")
-	switch family {
-	case "image":
-		return []whatsmeow.MediaType{whatsmeow.MediaImage}
-	case "video":
-		return []whatsmeow.MediaType{whatsmeow.MediaVideo}
-	case "audio":
-		return []whatsmeow.MediaType{whatsmeow.MediaAudio}
-	default:
-		return []whatsmeow.MediaType{whatsmeow.MediaImage, whatsmeow.MediaVideo, whatsmeow.MediaAudio}
+// documentMayUseImageKey reports whether a document that failed the HMAC check
+// is retried with the image key: a photo sent as a document can be encrypted
+// under the image label. Other types would add a download for no known case.
+// The retry needs a direct path and both hashes; it never substitutes a URL.
+func documentMayUseImageKey(msg *waE2E.DocumentMessage) bool {
+	mimeType, _, _ := strings.Cut(msg.GetMimetype(), ";")
+	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
+	if mimeType != "" && mimeType != "application/octet-stream" && !strings.HasPrefix(mimeType, "image/") {
+		return false
 	}
-}
-
-// downloadWithMediaKeyType changes only the HKDF label, not the media kind or hashes.
-func downloadWithMediaKeyType(ctx context.Context, client mediaFileDownloader, msg *waE2E.DocumentMessage, keyType whatsmeow.MediaType, file whatsmeow.File) error {
-	// Pinned whatsmeow also requires a direct path before it can return an
-	// HMAC error. Never substitute an arbitrary URL in an alternate request.
 	path := msg.GetDirectPath()
-	if path == "" {
-		return whatsmeow.ErrNoURLPresent
-	}
-	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
-		return errors.New("invalid media direct path")
-	}
-	encHash, plainHash, key := msg.GetFileEncSHA256(), msg.GetFileSHA256(), msg.GetMediaKey()
-	if len(key) != 32 || len(encHash) != sha256.Size || len(plainHash) != sha256.Size || bytes.Equal(encHash, plainHash) {
-		return errors.New("media message is missing encryption details")
-	}
-	return client.DownloadMediaWithPathToFile(ctx, path, encHash, plainHash, key,
-		keyType, reuploadedMediaMMSType[whatsmeow.MediaDocument], false, file)
+	encHash, plainHash := msg.GetFileEncSHA256(), msg.GetFileSHA256()
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") &&
+		len(msg.GetMediaKey()) == 32 && len(encHash) == sha256.Size && len(plainHash) == sha256.Size &&
+		!bytes.Equal(encHash, plainHash)
 }
 
-// A photo sent as a document can be encrypted under the image label. Retry
-// only document messages; other message types would add traffic for no known case.
-func retryDownloadWithAlternateMediaKeys(ctx context.Context, client mediaFileDownloader, msg *waE2E.DocumentMessage, file downloadFile, downloadErr error) error {
-	for _, keyType := range documentKeyTypes(msg) {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if file.remainingWireBytes != nil && *file.remainingWireBytes == 0 {
-			return errMediaDownloadBudget
-		}
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return err
-		}
-		if err := file.Truncate(0); err != nil {
-			return err
-		}
-		altErr := downloadWithMediaKeyType(ctx, client, msg, keyType, file)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if errors.Is(altErr, errFileTooLarge) || errors.Is(altErr, errMediaDownloadBudget) {
-			return altErr
-		}
-		if errors.Is(altErr, context.Canceled) || errors.Is(altErr, context.DeadlineExceeded) {
-			return altErr
-		}
-		if altErr == nil {
-			logrus.Debugf("Decrypted %s media using %s key type", reuploadedMediaMMSType[whatsmeow.MediaDocument], reuploadedMediaMMSType[keyType])
-			return nil
-		}
-		if !errors.Is(altErr, whatsmeow.ErrInvalidMediaHMAC) {
-			break
-		}
+// retryDownloadWithImageMediaKey retries an eligible document once with the
+// image key. It changes only the HKDF label, not the media kind or hashes. Any
+// retry error except another HMAC mismatch is returned, so callers still see a
+// 404/403/410 (expired media) or a SHA-256 failure.
+func retryDownloadWithImageMediaKey(ctx context.Context, client mediaFileDownloader, msg *waE2E.DocumentMessage, file downloadFile, downloadErr error) error {
+	if !documentMayUseImageKey(msg) {
+		return downloadErr
 	}
-	return downloadErr
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := file.Truncate(0); err != nil {
+		return err
+	}
+	altErr := client.DownloadMediaWithPathToFile(ctx, msg.GetDirectPath(), msg.GetFileEncSHA256(), msg.GetFileSHA256(), msg.GetMediaKey(),
+		whatsmeow.MediaImage, reuploadedMediaMMSType[whatsmeow.MediaDocument], false, file)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if altErr == nil {
+		logrus.Debug("Decrypted document media using image key type")
+		return nil
+	}
+	if errors.Is(altErr, whatsmeow.ErrInvalidMediaHMAC) {
+		return downloadErr
+	}
+	return altErr
 }
 
 func extractMedia(ctx context.Context, client mediaFileDownloader, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (extractedMedia ExtractedMedia, err error) {
@@ -1214,10 +1191,10 @@ func extractMedia(ctx context.Context, client mediaFileDownloader, storageLocati
 	err = client.DownloadToFile(ctx, mediaFile, writer)
 	if doc, ok := mediaFile.(*waE2E.DocumentMessage); ok && errors.Is(err, whatsmeow.ErrInvalidMediaHMAC) {
 		// Keep the primary download's existing host failover. Bound the extra
-		// bytes across all alternate attempts (including their host retries).
+		// bytes across the alternate attempt's host retries.
 		retryRemaining := wireLimit
 		writer.remainingWireBytes = &retryRemaining
-		err = retryDownloadWithAlternateMediaKeys(ctx, client, doc, writer, err)
+		err = retryDownloadWithImageMediaKey(ctx, client, doc, writer, err)
 	}
 	if errors.Is(err, errFileTooLarge) {
 		if inlineBinds {
