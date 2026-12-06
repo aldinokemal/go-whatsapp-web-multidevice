@@ -1,9 +1,9 @@
 package cmd
 
 import (
-	"crypto/subtle"
 	"errors"
-	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -71,16 +71,21 @@ func loadMcpOAuthEnvConfig() {
 // registerMcpOAuth must run before the application's global Basic Auth
 // middleware is installed so standards discovery, authorization, registration,
 // and token endpoints remain reachable by OAuth clients.
-func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager) (*mcpoauth.Server, bool, error) {
+func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basicAuthAccounts) (*mcpoauth.Server, bool, error) {
+	usernames := slices.Collect(maps.Keys(accounts))
 	if !config.McpEnabled || !config.McpOAuthEnabled {
-		return nil, false, nil
+		return nil, false, mcpoauth.RevokeStoredGrants(config.McpOAuthDBURI, usernames)
+	}
+	if len(accounts) == 0 {
+		return nil, false, errors.New("MCP OAuth requires APP_BASIC_AUTH credentials")
+	}
+	for username, password := range accounts {
+		if username == "" || password == "" {
+			return nil, false, errors.New("MCP OAuth requires a non-empty username and password")
+		}
 	}
 
-	validateCredential, err := mcpOAuthCredentialValidator(config.AppBasicAuthCredential)
-	if err != nil {
-		return nil, false, err
-	}
-
+	var err error
 	resourceURL := strings.TrimSpace(config.McpOAuthResourceURL)
 	if resourceURL == "" {
 		resourceURL, err = mcpoauth.DefaultResourceURL(config.McpOAuthIssuerURL, config.AppBasePath)
@@ -93,7 +98,8 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager) (*mcpoauth.Ser
 		IssuerURL:   config.McpOAuthIssuerURL,
 		ResourceURL: resourceURL,
 		StorageURI:  config.McpOAuthDBURI,
-	}, validateCredential)
+		Usernames:   usernames,
+	}, accounts.validate)
 	if err != nil {
 		return nil, false, err
 	}
@@ -104,7 +110,7 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager) (*mcpoauth.Ser
 	if config.AppBasePath != "" {
 		mcpRouter = app.Group(config.AppBasePath)
 	}
-	useMcpOAuthMiddleware(mcpRouter, oauthServer.MCPAuthMiddleware(validateCredential))
+	useMcpOAuthMiddleware(mcpRouter, oauthServer.MCPAuthMiddleware(accounts.validate))
 	uimcp.Register(mcpRouter, dm, uimcp.Deps{
 		App:        appUsecase,
 		Send:       sendUsecase,
@@ -124,25 +130,4 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager) (*mcpoauth.Ser
 // REST/UI routes registered later and replaces their normal Basic challenge.
 func useMcpOAuthMiddleware(router fiber.Router, auth fiber.Handler) {
 	router.Use("/mcp", auth)
-}
-
-func mcpOAuthCredentialValidator(credentials []string) (mcpoauth.CredentialValidator, error) {
-	if len(credentials) == 0 {
-		return nil, errors.New("MCP OAuth requires APP_BASIC_AUTH credentials")
-	}
-	accounts := make(map[string]string, len(credentials))
-	for _, credential := range credentials {
-		parts := strings.Split(credential, ":")
-		if len(parts) != 2 || parts[0] == "" {
-			return nil, fmt.Errorf("basic auth is not valid, use <user>:<secret>")
-		}
-		accounts[parts[0]] = parts[1]
-	}
-	return func(username, password string) bool {
-		expected, ok := accounts[username]
-		if !ok {
-			return false
-		}
-		return subtle.ConstantTimeCompare([]byte(password), []byte(expected)) == 1
-	}, nil
 }

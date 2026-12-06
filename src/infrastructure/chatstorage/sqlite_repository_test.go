@@ -614,6 +614,31 @@ func getMessagesForTest(t *testing.T, repo *SQLiteRepository, deviceID, chatJID 
 // anchor lookup: it must return the earliest message by timestamp for the
 // given chat/device, ignoring newer messages and other devices' messages, and
 // return (nil, nil) for a chat with nothing stored yet.
+func TestGetNewestMessageAnchor(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	ctx := context.Background()
+	const phone, lid = "62812@s.whatsapp.net", "98@lid"
+	ts := time.Unix(1720000000, 0)
+	rows := []*domainChatStorage.Message{
+		{DeviceID: "a", ChatJID: phone, ID: "older", Content: "fixture", Timestamp: ts},
+		{DeviceID: "a", ChatJID: lid, ID: "latest", Sender: phone, IsFromMe: true, Content: "fixture", Timestamp: ts.Add(time.Second)},
+		{DeviceID: "a", ChatJID: phone, ID: "call:1", MediaType: "call", Content: "fixture", Timestamp: ts.Add(time.Hour)},
+		{DeviceID: "b", ChatJID: lid, ID: "other-device", Content: "fixture", Timestamp: ts.Add(time.Hour)},
+		{DeviceID: "a", ChatJID: "other@lid", ID: "other-chat", Content: "fixture", Timestamp: ts.Add(time.Hour)},
+	}
+	if err := repo.StoreMessagesBatch(rows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetNewestMessageAnchor(ctx, "a", phone, lid)
+	if err != nil || got == nil || got.ID != "latest" || got.Sender != phone || !got.IsFromMe || !got.Timestamp.Equal(ts.Add(time.Second)) {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	got, err = repo.GetNewestMessageAnchor(ctx, "c", phone, lid)
+	if err != nil || got != nil {
+		t.Fatalf("empty device history: %+v, %v", got, err)
+	}
+}
+
 func TestSQLiteRepositoryGetOldestMessageByDevice(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	deviceID := "device-a@s.whatsapp.net"

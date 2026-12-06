@@ -2,11 +2,15 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"io"
+	"mime/multipart"
 	"testing"
 
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -490,4 +494,178 @@ func TestHandleSendDispatch(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, res.IsError)
 	})
+}
+
+// pngBytes is a minimal PNG header, enough for content sniffing.
+var pngBytes = []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+
+func uploadBytes(t *testing.T, header *multipart.FileHeader) []byte {
+	t.Helper()
+	require.NotNil(t, header)
+	f, err := header.Open()
+	require.NoError(t, err)
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	require.NoError(t, err)
+	return data
+}
+
+func TestHandleSendInlineContent(t *testing.T) {
+	t.Run("document from content_base64", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "document", "phone": "628", "caption": "c",
+			"content_base64": base64.StdEncoding.EncodeToString([]byte("%PDF-1.4 hello")),
+			"filename":       "../../etc/report.pdf",
+		}))
+		require.NoError(t, err)
+		require.False(t, res.IsError, resultText(t, res))
+		require.NotNil(t, svc.lastFile)
+		assert.Nil(t, svc.lastFile.FileURL, "an empty URL would fail validation")
+		require.NotNil(t, svc.lastFile.File)
+		assert.Equal(t, "report.pdf", svc.lastFile.File.Filename, "only the base name is kept")
+		assert.Equal(t, "application/pdf", svc.lastFile.File.Header.Get("Content-Type"))
+		assert.Equal(t, []byte("%PDF-1.4 hello"), uploadBytes(t, svc.lastFile.File))
+		assert.Equal(t, "c", svc.lastFile.Caption)
+	})
+
+	t.Run("image sniffed from a data URL without filename", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "image", "phone": "628",
+			"content_base64": "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes),
+		}))
+		require.NoError(t, err)
+		require.False(t, res.IsError, resultText(t, res))
+		require.NotNil(t, svc.lastImage.Image)
+		assert.Nil(t, svc.lastImage.ImageURL)
+		assert.Equal(t, "image.png", svc.lastImage.Image.Filename)
+		assert.Equal(t, "image/png", svc.lastImage.Image.Header.Get("Content-Type"))
+		assert.Equal(t, pngBytes, uploadBytes(t, svc.lastImage.Image))
+	})
+
+	t.Run("ogg audio becomes audio/ogg", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "audio", "phone": "628", "ptt": true,
+			"content_base64": base64.RawStdEncoding.EncodeToString([]byte("OggS\x00\x02 voice")),
+		}))
+		require.NoError(t, err)
+		require.False(t, res.IsError, resultText(t, res))
+		assert.Equal(t, "audio/ogg", svc.lastAudio.Audio.Header.Get("Content-Type"))
+		assert.True(t, svc.lastAudio.PTT)
+	})
+
+	t.Run("explicit audio type survives a conflicting filename", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "audio", "phone": "628", "filename": "recording.txt",
+			"mime_type": "audio/ogg", "content_base64": base64.StdEncoding.EncodeToString([]byte("OggS\x00\x02")),
+		}))
+		require.NoError(t, err)
+		require.False(t, res.IsError, resultText(t, res))
+		require.Equal(t, "audio/ogg", svc.lastAudio.MIMEType)
+	})
+
+	t.Run("explicit mime_type wins", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "video", "phone": "628", "mime_type": "video/mp4; codecs=avc1",
+			"content_base64": base64.StdEncoding.EncodeToString([]byte("not sniffable")),
+		}))
+		require.NoError(t, err)
+		require.False(t, res.IsError, resultText(t, res))
+		assert.Equal(t, "video/mp4", svc.lastVideo.Video.Header.Get("Content-Type"))
+	})
+
+	for name, args := range map[string]map[string]any{
+		"both url and content": {"type": "sticker", "sticker_url": "http://x/a.png", "content_base64": "aGk="},
+		"invalid base64":       {"type": "document", "content_base64": "%%%"},
+		"extra base64 padding": {"type": "document", "content_base64": "aGk==="},
+		"plain data URL":       {"type": "document", "content_base64": "data:text/plain,aGk="},
+		"invalid MIME type":    {"type": "document", "content_base64": "aGk=", "mime_type": "pdf"},
+		"wildcard MIME type":   {"type": "document", "content_base64": "aGk=", "mime_type": "application/*"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := &stubSendService{}
+			h := InitMcpSend(svc, &stubResolver{})
+			args["phone"] = "628"
+			res, err := h.handleSend(deviceCtx(), callReq(args))
+			require.NoError(t, err)
+			assert.True(t, res.IsError)
+			assert.Nil(t, svc.lastSticker)
+			assert.Nil(t, svc.lastFile)
+		})
+	}
+}
+
+func TestInlineAudioMIME(t *testing.T) {
+	for _, tc := range []struct {
+		filename string
+		explicit string
+		want     string
+	}{
+		{"track.M4A", "", "audio/mp4"},
+		{"track.aac", "", "audio/aac"},
+		{"track.flac", "", "audio/flac"},
+		{"track.bin", "audio/mp4", "audio/mp4"},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			svc := &stubSendService{}
+			handler := InitMcpSend(svc, &stubResolver{})
+			res, err := handler.handleSend(deviceCtx(), callReq(map[string]any{
+				"type": "audio", "phone": "12025550123", "filename": tc.filename,
+				"mime_type": tc.explicit, "content_base64": "aGk=",
+			}))
+			require.NoError(t, err)
+			require.False(t, res.IsError, resultText(t, res))
+			require.NoError(t, validations.ValidateSendAudio(t.Context(), *svc.lastAudio))
+			require.Equal(t, tc.want, svc.lastAudio.MIMEType)
+			require.Equal(t, tc.want, svc.lastAudio.Audio.Header.Get("Content-Type"))
+		})
+	}
+}
+
+func TestDecodeInlineContentLimit(t *testing.T) {
+	content := base64.StdEncoding.EncodeToString(make([]byte, 11))
+	_, err := decodeInlineContent(content, 10)
+	require.ErrorContains(t, err, "limit")
+
+	data, err := decodeInlineContent(content, 11)
+	require.NoError(t, err)
+	assert.Len(t, data, 11)
+}
+
+func TestInlineImageValidation(t *testing.T) {
+	for _, tc := range []struct {
+		filename string
+		data     []byte
+		allowed  bool
+	}{
+		{"photo.png", pngBytes, true},
+		{"note.txt", []byte("a text document"), false},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			req := callReq(map[string]any{
+				"filename": tc.filename, "content_base64": base64.StdEncoding.EncodeToString(tc.data),
+			})
+			url, upload, cleanup, err := mediaSource(req, "image")
+			require.NoError(t, err)
+			defer cleanup()
+			err = validations.ValidateSendImage(context.Background(), domainSend.ImageRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "628123456789@s.whatsapp.net"},
+				Image:       upload, ImageURL: url,
+			})
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "image is not allowed")
+			}
+		})
+	}
 }

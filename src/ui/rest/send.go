@@ -86,6 +86,7 @@ func (controller *Send) SendFile(c fiber.Ctx) error {
 	var request domainSend.FileRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	request.MIMEType = "" // Explicit MIME overrides belong to MCP inline uploads.
 
 	// Try to get file but ignore error if not provided (e.g. file_url is used instead)
 	if file, errFile := c.FormFile("file"); errFile == nil {
@@ -209,6 +210,7 @@ func (controller *Send) SendAudio(c fiber.Ctx) error {
 	var request domainSend.AudioRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	request.MIMEType = "" // Only MCP inline uploads supply this override.
 
 	// Try to get file but ignore error if not provided
 	if audioFile, errFile := c.FormFile("audio"); errFile == nil {

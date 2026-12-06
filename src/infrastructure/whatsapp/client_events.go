@@ -12,7 +12,7 @@ import (
 func (m *DeviceManager) eventHandler(client *whatsmeow.Client) func(any) {
 	return func(evt any) {
 		if owner := m.eventOwner(client); owner != nil {
-			handler(context.Background(), owner, evt)
+			handleClientEvent(context.Background(), owner, client, evt)
 		}
 	}
 }

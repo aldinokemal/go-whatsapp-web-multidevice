@@ -139,6 +139,19 @@ func positiveUint32Setting(name, raw string) (uint32, error) {
 	return uint32(n), nil
 }
 
+func loadDeviceName(cmd *cobra.Command, name string) {
+	if cmd.PersistentFlags().Changed("os") {
+		name = config.AppOs
+	}
+	if strings.TrimSpace(name) == "" {
+		config.AppOs = "GOWA"
+		config.DeviceName = config.AppOs + " " + config.AppVersion
+		return
+	}
+	config.AppOs = name
+	config.DeviceName = name
+}
+
 // initEnvConfig loads configuration from environment variables
 func initEnvConfig() {
 	// Key names stay visible; secret values and URL userinfo are masked.
@@ -153,9 +166,7 @@ func initEnvConfig() {
 	if envDebug := viper.GetBool("app_debug"); envDebug {
 		config.AppDebug = envDebug
 	}
-	if envOs := viper.GetString("app_os"); envOs != "" {
-		config.AppOs = envOs
-	}
+	loadDeviceName(rootCmd, viper.GetString("app_os"))
 	if err := loadFullHistoryConfig(rootCmd); err != nil {
 		logrus.Fatal(err)
 	}
@@ -430,8 +441,8 @@ func initFlags() {
 	rootCmd.PersistentFlags().StringVarP(
 		&config.AppOs,
 		"os", "",
-		config.AppOs,
-		`os name --os <string> | example: --os="Chrome"`,
+		"",
+		`Full linked device name (defaults to GOWA plus the version)`,
 	)
 	rootCmd.PersistentFlags().StringSliceVarP(
 		&config.AppBasicAuthCredential,

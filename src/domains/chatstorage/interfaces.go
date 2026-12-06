@@ -33,6 +33,7 @@ type IChatStorageRepository interface {
 	// GetChatByDevice.
 	GetChat(jid string) (*Chat, error)
 	GetChatByDevice(deviceID, jid string) (*Chat, error)
+	GetPrivateChatNames(deviceID string) (map[string]string, error)
 	GetChats(filter *ChatFilter) ([]*Chat, error)
 	DeleteChat(jid string) error
 	DeleteChatByDevice(deviceID, jid string) error
@@ -56,6 +57,8 @@ type IChatStorageRepository interface {
 	// used to anchor on-demand history sync requests. Returns nil (no error)
 	// when the chat has no stored messages.
 	GetOldestMessageByDevice(deviceID, chatJID string) (*Message, error)
+	// GetNewestMessageAnchor returns only the identity, sender, direction and time of the newest non-call message.
+	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*Message, error)
 	SearchMessages(deviceID, chatJID, searchText string, limit int) ([]*Message, error) // Database-level search with device isolation
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)

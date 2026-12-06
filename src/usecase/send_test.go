@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"image"
 	"image/jpeg"
@@ -23,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -58,6 +60,69 @@ func TestOpenImageForSendAppliesEXIFOrientationForHD(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, got.Bounds().Dx())
 	assert.Equal(t, 2, got.Bounds().Dy())
+}
+
+func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("TMPDIR", directory)
+	t.Setenv("TMP", directory)
+	t.Setenv("PATH", t.TempDir()) // Fail after the private source has been saved.
+
+	upload, cleanup, err := utils.NewMultipartFile("video", "private.mp4", "video/mp4", strings.NewReader("private bytes"))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	_, err = prepareVideoForSend(context.Background(), domainSend.VideoRequest{Video: upload})
+	require.ErrorContains(t, err, "ffmpeg not installed")
+	files, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	require.Empty(t, files)
+}
+
+func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg is required to generate and prepare the video")
+	}
+	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "2", "-c:v", "rawvideo", "-f", "avi", "pipe:1").Output()
+	require.NoError(t, err)
+	directory := t.TempDir()
+	t.Setenv("TMPDIR", directory)
+	t.Setenv("TMP", directory)
+	upload, cleanup, err := utils.NewMultipartFile("video", "private.avi", "video/avi", bytes.NewReader(original))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	video, err := prepareVideoForSend(context.Background(), domainSend.VideoRequest{Video: upload})
+	require.NoError(t, err)
+	require.Equal(t, original, video.data)
+	_, err = png.Decode(bytes.NewReader(video.thumbnail))
+	require.NoError(t, err)
+	if _, err := exec.LookPath("ffprobe"); err == nil {
+		require.EqualValues(t, 48, video.metadata.Width)
+		require.EqualValues(t, 32, video.metadata.Height)
+	}
+	files, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	require.Empty(t, files)
+}
+
+func TestImageMessageForUpload(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 180, 90))
+	var pngFile bytes.Buffer
+	require.NoError(t, png.Encode(&pngFile, src))
+
+	msg, err := imageMessageForUpload(pngFile.Bytes(), src)
+	require.NoError(t, err)
+	require.Equal(t, "image/png", msg.GetMimetype())
+	require.EqualValues(t, pngFile.Len(), msg.GetFileLength())
+	require.EqualValues(t, 180, msg.GetWidth())
+	require.EqualValues(t, 90, msg.GetHeight())
+	thumb, err := jpeg.Decode(bytes.NewReader(msg.GetJPEGThumbnail()))
+	require.NoError(t, err)
+	require.Equal(t, image.Rect(0, 0, 100, 50), thumb.Bounds())
+
+	original, err := imageMessageForUpload(pngFile.Bytes(), nil)
+	require.NoError(t, err)
+	require.Nil(t, original.GetJPEGThumbnail())
 }
 
 func TestSaveProcessedImageUsesJPEGForHDPNG(t *testing.T) {
@@ -330,6 +395,37 @@ func TestPersistSentPollDefinitionStoresReadableOptions(t *testing.T) {
 	require.Len(t, repo.definition.Options, 2)
 	assert.Equal(t, "Sushi", repo.definition.Options[1].Name)
 	assert.NotEmpty(t, repo.definition.Options[1].Hash)
+}
+
+func TestBuildDocumentMessageMIME(t *testing.T) {
+	withSendItemsDir(t)
+	pdf := pdfWithMediaBox(100, 100)
+	req := domainSend.FileRequest{MIMEType: "application/pdf", Caption: "invoice"}
+	hash := sha256.Sum256(pdf)
+	upload := whatsmeow.UploadResponse{URL: "https://example.org/fixture", DirectPath: "/fixture", FileSHA256: hash[:], FileLength: uint64(len(pdf))}
+	msg := buildDocumentMessage(req, "report.txt", pdf, upload)
+	assert.Equal(t, "application/pdf", msg.GetMimetype())
+	assert.Equal(t, "report.txt", msg.GetTitle())
+	assert.Equal(t, "report.txt", msg.GetFileName())
+	assert.Equal(t, uint64(len(pdf)), msg.GetFileLength())
+	assert.Equal(t, hash[:], msg.GetFileSHA256())
+	assert.Equal(t, upload.URL, msg.GetURL())
+	assert.Equal(t, upload.DirectPath, msg.GetDirectPath())
+	assert.Equal(t, req.Caption, msg.GetCaption())
+
+	url := "https://example.com/report.txt"
+	req.FileURL = &url
+	msg = buildDocumentMessage(req, "report.txt", pdf, whatsmeow.UploadResponse{})
+	assert.Equal(t, "text/plain; charset=utf-8", msg.GetMimetype())
+
+	msg = buildDocumentMessage(domainSend.FileRequest{}, "report", pdf, whatsmeow.UploadResponse{})
+	assert.Equal(t, "application/pdf", msg.GetMimetype())
+
+	var pngFile bytes.Buffer
+	require.NoError(t, png.Encode(&pngFile, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	msg = buildDocumentMessage(domainSend.FileRequest{MIMEType: "image/png"}, "scan.pdf", pngFile.Bytes(), whatsmeow.UploadResponse{})
+	_, err := jpeg.Decode(bytes.NewReader(msg.GetJPEGThumbnail()))
+	require.NoError(t, err)
 }
 
 func TestResolveDocumentMIME(t *testing.T) {
@@ -706,4 +802,18 @@ func TestWithAllowReshare(t *testing.T) {
 	assert.Same(t, existing, got)
 	assert.Equal(t, []string{"628123456789@s.whatsapp.net"}, got.GetMentionedJID())
 	assert.True(t, got.GetFeatureEligibilities().GetCanBeReshared())
+}
+
+func TestSentMessageDeviceKeepsTheSendingAccountAfterRepair(t *testing.T) {
+	first := types.NewADJID("15550100001", types.WhatsAppDomain, 11)
+	second := types.NewADJID("15550100002", types.WhatsAppDomain, 12)
+	client := whatsmeow.NewClient(&store.Device{ID: &first}, nil)
+	slot := whatsapp.NewDeviceInstance("sales", client, nil)
+	sender := sentMessageDevice(whatsapp.ContextWithDevice(t.Context(), slot), client)
+
+	slot.SetClient(whatsmeow.NewClient(&store.Device{ID: &second}, nil))
+	storeCtx := whatsapp.ContextWithDevice(t.Context(), sender)
+	require.Equal(t, first.ToNonAD().String(), deviceIDFromContext(storeCtx))
+	require.Equal(t, "sales", sender.ID())
+	require.Same(t, client, whatsapp.ClientFromContext(storeCtx))
 }

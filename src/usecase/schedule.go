@@ -10,7 +10,6 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
@@ -827,36 +826,11 @@ func hydrateAsset(asset scheduledAsset, field string) (*hydratedAsset, error) {
 		return nil, fmt.Errorf("read scheduled media: %w", err)
 	}
 	defer src.Close()
-	partHeader := make(textproto.MIMEHeader)
-	partHeader.Set("Content-Disposition", multipart.FileContentDisposition(field, asset.Filename))
-	partHeader.Set("Content-Type", scheduledAssetContentType(asset))
-	// The body streams through a pipe into ReadForm, whose small memory limit
-	// spills the part to a temp file (removed by form.RemoveAll), so large
-	// media is never held in memory here.
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	writer := multipart.NewWriter(pw)
-	boundary := writer.Boundary()
-	go func() {
-		part, err := writer.CreatePart(partHeader)
-		if err == nil {
-			_, err = io.Copy(part, src)
-		}
-		if err == nil {
-			err = writer.Close()
-		}
-		pw.CloseWithError(err)
-	}()
-	form, err := multipart.NewReader(pr, boundary).ReadForm(1 << 20)
+	header, cleanup, err := utils.NewMultipartFile(field, asset.Filename, scheduledAssetContentType(asset), src)
 	if err != nil {
 		return nil, fmt.Errorf("read scheduled media: %w", err)
 	}
-	files := form.File[field]
-	if len(files) == 0 {
-		form.RemoveAll()
-		return nil, fmt.Errorf("scheduled media field %s missing", field)
-	}
-	return &hydratedAsset{Header: files[0], cleanup: func() { _ = form.RemoveAll() }}, nil
+	return &hydratedAsset{Header: header, cleanup: cleanup}, nil
 }
 
 // scheduledSendService preserves ISendUsecase while intercepting only message

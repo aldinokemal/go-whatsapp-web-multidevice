@@ -45,12 +45,20 @@ func TestStartupEventsFollowRegistryOwner(t *testing.T) {
 	storage := &registryStubStorage{records: []*domainChatStorage.DeviceRecord{
 		{DeviceID: "slot-a", DisplayName: "Sales", JID: ad.ToNonAD().String(), ADJID: ad.String()},
 	}}
+	storage.IChatStorageRepository = &scopeRepo{rows: []*domainChatStorage.Message{
+		{ID: "startup-message", DeviceID: "other"},
+		{ID: "startup-message", DeviceID: ad.ToNonAD().String()},
+	}}
 	isolateStartupGlobals(t)
 	got := captureDeviceWebhooks(t)
 	client := InitWaCLI(ctx, container, keys, storage)
 	manager := GetDeviceManager()
 	startup, ok := manager.GetDevice(ad.String())
 	require.True(t, ok)
+	message, err := startup.GetChatStorage().GetMessageByID("startup-message")
+	require.NoError(t, err)
+	require.NotNil(t, message, "startup client must read the bare account partition before the registry loads")
+	require.Equal(t, ad.ToNonAD().String(), message.DeviceID)
 	dispatch := manager.eventHandler(client)
 	cancel()
 	require.NoError(t, manager.LoadExistingDevices(context.Background()))

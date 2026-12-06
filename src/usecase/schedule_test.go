@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,10 +35,57 @@ func (r *scheduleRepoStub) CreateScheduledSend(job *domainChatStorage.ScheduledS
 type scheduleSendStub struct {
 	domainSend.ISendUsecase
 	sendText func() (domainSend.GenericResponse, error)
+	sendFile func(domainSend.FileRequest)
 }
 
 func (s *scheduleSendStub) SendText(context.Context, domainSend.MessageRequest) (domainSend.GenericResponse, error) {
 	return s.sendText()
+}
+
+func (s *scheduleSendStub) SendFile(_ context.Context, req domainSend.FileRequest) (domainSend.GenericResponse, error) {
+	s.sendFile(req)
+	return domainSend.GenericResponse{}, nil
+}
+
+func TestScheduledDocumentPreservesExplicitMIME(t *testing.T) {
+	repo := &scheduleRepoStub{}
+	data := bytes.Repeat([]byte("private fixture\n"), 100_000)
+	var dispatched *domainSend.FileRequest
+	base := &scheduleSendStub{sendFile: func(req domainSend.FileRequest) {
+		dispatched = &req
+		require.NotNil(t, req.File)
+		content, err := utils.ReadMultipartFile(req.File)
+		require.NoError(t, err)
+		require.Equal(t, sha256.Sum256(data), sha256.Sum256(content))
+	}}
+	scheduler := NewScheduleService(repo, base, nil, t.TempDir())
+	scheduler.now = func() time.Time { return scheduleTestNow }
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("slot-a", nil, nil))
+	file, cleanup, err := utils.NewMultipartFile("file", "report.bin", "text/plain", bytes.NewReader(data))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	_, err = NewScheduledSendService(base, scheduler).SendFile(ctx, domainSend.FileRequest{
+		BaseRequest: domainSend.BaseRequest{
+			Phone: "628123456789",
+			ScheduleOptions: domainSend.ScheduleOptions{
+				ScheduledAt: scheduleTestNow.Add(time.Hour).Format(time.RFC3339),
+				Timezone:    "UTC",
+			},
+		},
+		File: file, MIMEType: "text/plain",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, repo.created)
+	cleanup()
+	_, err = utils.ReadMultipartFile(file)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = scheduler.dispatch(ctx, repo.created)
+	require.NoError(t, err)
+	require.NotNil(t, dispatched)
+	require.Equal(t, "text/plain", dispatched.MIMEType)
+	require.Equal(t, "report.bin", dispatched.File.Filename)
+	_, err = utils.ReadMultipartFile(dispatched.File)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestScheduledSendStoresUserFacingDeviceID(t *testing.T) {

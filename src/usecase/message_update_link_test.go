@@ -65,6 +65,8 @@ func TestUpdateMessageWithLinkSendsPreviewAndStoresSentText(t *testing.T) {
 
 	ext := edited().GetExtendedTextMessage()
 	require.NotNil(t, ext, "a link edit must be sent as an ExtendedTextMessage")
+	require.NotNil(t, ext.PreviewType, "the preview type must be set explicitly")
+	assert.Equal(t, waE2E.ExtendedTextMessage_NONE, ext.GetPreviewType())
 	assert.Equal(t, "09:59\n"+link, ext.GetText())
 	assert.Equal(t, link, ext.GetMatchedText())
 	assert.Equal(t, "Countdown", ext.GetTitle())

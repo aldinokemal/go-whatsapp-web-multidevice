@@ -108,7 +108,8 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 
 // forwardDeviceEvent sends a device event to the webhooks. The webhook config and session
 // id come from the emitting slot and are read before this returns, because a remote logout
-// clears its JID right after (keep-slot reset). Only the delivery runs in the background.
+// clears its JID right after (keep-slot reset). Any lookup retry runs alongside delivery
+// work in the background, without delaying the reset.
 func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, payload map[string]any) {
 	body := map[string]any{
 		"event":      eventName,
@@ -119,33 +120,41 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 	if jid := instance.JID(); jid != "" {
 		body["device_id"] = jid
 	}
-	lookupCtx, cancelLookup := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	webhookConfig := instanceWebhookConfig(lookupCtx, instance)
-	cancelLookup()
+	repo, slotID := instance.GetChatStorage(), instance.ID()
+	lookup := func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
+		return slotWebhookConfig(ctx, repo, slotID)
+	}
+	webhookConfig, lookupErr := lookup(context.WithoutCancel(ctx))
 
 	go func() {
 		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
+		if lookupErr != nil {
+			webhookConfig, lookupErr = retryWebhookConfig(webhookCtx, lookupErr, lookup)
+			if lookupErr != nil {
+				logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
+				return
+			}
+		}
 		if err := forwardPayloadWithWebhookConfig(webhookCtx, body, eventName, webhookConfig); err != nil {
 			logrus.Errorf("Failed to forward %s event to webhook: %v", eventName, err)
 		}
 	}()
 }
 
-// instanceWebhookConfig uses the stable slot ID, which survives logout and re-pairing.
-// A companion or bare JID may be stale or belong to another slot on the same number.
-func instanceWebhookConfig(ctx context.Context, instance *DeviceInstance) *domainChatStorage.DeviceWebhookConfig {
-	repo := instance.GetChatStorage()
+// slotWebhookConfig uses the stable slot ID, which survives logout and re-pairing.
+func slotWebhookConfig(ctx context.Context, repo domainChatStorage.IChatStorageRepository, slotID string) (*domainChatStorage.DeviceWebhookConfig, error) {
 	if repo == nil {
-		return nil
+		return nil, nil
 	}
-	webhookConfig, err := repo.GetDeviceWebhookConfig(ctx, instance.ID())
+	lookupCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	webhookConfig, err := repo.GetDeviceWebhookConfig(lookupCtx, slotID)
 	if err != nil {
-		logrus.Warnf("Failed to get webhook config for device %s, falling back to global config: %v", instance.ID(), err)
-		return nil
+		return nil, err
 	}
 	if webhookConfig == nil || webhookConfig.WebhookURL == nil || *webhookConfig.WebhookURL == "" {
-		return nil
+		return nil, nil
 	}
-	return webhookConfig
+	return webhookConfig, nil
 }

@@ -307,6 +307,8 @@ resolution order.
   resolved to the phone JID where the LID store knows it; one it cannot resolve stays a LID.
 - `mentions_lid` lists the mentions WhatsApp sent as LIDs, as sent. Omitted when there are none; `mentions` is omitted
   when nothing is mentioned.
+- `mentions_everyone` is `true` when the message mentions the whole group (`ContextInfo.nonJIDMentions`). Omitted
+  otherwise, also when `body` only contains the same text typed by hand.
 - Mentions in a media caption are rewritten from `@<lid>` to `@<phone>` in `body`, as they already are in text.
 
 ### Reaction Message

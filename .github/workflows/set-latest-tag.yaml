@@ -1,26 +1,92 @@
 name: Set Latest Tag
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      from_build:
+        description: Use the same Docker Hub credentials as the image build
+        required: true
+        type: boolean
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        required: true
+      # Manual dispatch uses these repository secrets. Image builds load them from 1Password.
+      REGISTRY_USERNAME:
+        required: false
+      REGISTRY_PASSWORD:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag version to promote to latest (e.g., v7.0.0)"
+        description: "Stable release tag to promote to latest (e.g., v7.0.0)"
         required: true
         type: string
 
 jobs:
   set-latest:
+    concurrency:
+      group: docker-latest-promotion
+      cancel-in-progress: false
+      # Keep queued promotions (https://docs.github.com/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idconcurrency).
+      queue: max
     environment: production
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice
     steps:
+      - name: Validate published stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_FOR_RELEASE: ${{ inputs.from_build && github.event_name == 'push' }}
+        run: |
+          # The longest build tag appends "-armv7" to the release tag.
+          if [[ ${#TAG} -gt 122 || ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a stable release tag such as v7.0.0 (up to 122 characters)."
+            exit 1
+          fi
+          # A tag push starts the release and image builds independently.
+          deadline=$((SECONDS + 3600))
+          while true; do
+            release=$(gh api graphql -f owner="$GITHUB_REPOSITORY_OWNER" -f repo="${GITHUB_REPOSITORY#*/}" -f tag="$TAG" \
+              -f query='query($owner: String!, $repo: String!, $tag: String!) {
+                repository(owner: $owner, name: $repo) {
+                  release(tagName: $tag) { tagName isDraft isPrerelease publishedAt }
+                }
+              }' --jq '.data.repository.release // {}')
+            if jq -e --arg tag "$TAG" '
+              .tagName == $tag and .isDraft == false and .isPrerelease == false
+              and (.publishedAt | type == "string" and length > 0)
+            ' <<< "$release" > /dev/null; then
+              break
+            fi
+            if [[ "$WAIT_FOR_RELEASE" != true || $SECONDS -ge $deadline ]] || jq -e '.isPrerelease' <<< "$release" > /dev/null; then
+              echo "::error::Release $TAG must be published, non-draft and non-prerelease."
+              exit 1
+            fi
+            sleep 30
+          done
+      - name: Load build credentials from 1Password
+        if: inputs.from_build
+        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          REGISTRY_USERNAME: op://GOWA-OSS/RegistryGithub/username
+          REGISTRY_PASSWORD: op://GOWA-OSS/RegistryGithub/token
       - name: Login Registry
         uses: docker/login-action@v4
         with:
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
+          username: ${{ env.REGISTRY_USERNAME || secrets.REGISTRY_USERNAME }}
+          password: ${{ env.REGISTRY_PASSWORD || secrets.REGISTRY_PASSWORD }}
       - name: Login GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -29,29 +95,53 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-      - name: Validate tag exists (Docker Hub)
+      - name: Promote both registries to the release
+        shell: bash
+        env:
+          DOCKERHUB_IMAGE: ${{ env.REGISTRY_USERNAME || secrets.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice
         run: |
-          echo "Checking if tag ${{ inputs.tag }} exists on Docker Hub..."
-          if ! docker buildx imagetools inspect ${{ secrets.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice:${{ inputs.tag }} > /dev/null 2>&1; then
-            echo "::error::Tag ${{ inputs.tag }} does not exist on Docker Hub. Please ensure the tag has been built first."
-            exit 1
+          digest() {
+            local value errors="$RUNNER_TEMP/imagetools-inspect.err"
+            if value=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1" 2> "$errors"); then
+              if [[ "$value" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "$value"
+                return 0
+              fi
+              echo "::error::Invalid manifest digest for $1." >&2
+            elif [[ ${2:-} == allow-missing ]] && grep -Eqi ':latest: not found$|/manifests/latest: 404 Not Found|manifest unknown' "$errors"; then
+              return 0
+            else
+              cat "$errors" >&2
+            fi
+            return 1
+          }
+
+          # A registry can accept a write even if its response never reaches us.
+          set_latest() {
+            local image=$1 target=$2 attempt
+            for attempt in 1 2; do
+              if [[ "$(digest "$image:latest")" == "$target" ]]; then return 0; fi
+              docker buildx imagetools create --prefer-index=false -t "$image:latest" "$image@$target" ||
+                echo "::warning::Write attempt $attempt for $image:latest failed. Checking the registry."
+            done
+            [[ "$(digest "$image:latest")" == "$target" ]]
+          }
+
+          hub_target=$(digest "$DOCKERHUB_IMAGE:$TAG")
+          ghcr_target=$(digest "$GHCR_IMAGE:$TAG")
+          hub_previous=$(digest "$DOCKERHUB_IMAGE:latest" allow-missing)
+          ghcr_previous=$(digest "$GHCR_IMAGE:latest" allow-missing)
+
+          if set_latest "$DOCKERHUB_IMAGE" "$hub_target" && set_latest "$GHCR_IMAGE" "$ghcr_target"; then
+            exit 0
           fi
-          echo "Tag ${{ inputs.tag }} found on Docker Hub."
-      - name: Validate tag exists (GHCR)
-        run: |
-          echo "Checking if tag ${{ inputs.tag }} exists on GHCR..."
-          if ! docker buildx imagetools inspect ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice:${{ inputs.tag }} > /dev/null 2>&1; then
-            echo "::error::Tag ${{ inputs.tag }} does not exist on GHCR. Please ensure the tag has been built first."
-            exit 1
+
+          echo "::error::Could not verify promotion to $TAG on both registries."
+          if [[ -n "$hub_previous" && -n "$ghcr_previous" ]]; then
+            set_latest "$DOCKERHUB_IMAGE" "$hub_previous" || echo "::error::Could not restore Docker Hub to $hub_previous."
+            set_latest "$GHCR_IMAGE" "$ghcr_previous" || echo "::error::Could not restore GHCR to $ghcr_previous."
+          else
+            echo "::error::An earlier latest tag did not exist. Retry the same release to finish its first promotion."
           fi
-          echo "Tag ${{ inputs.tag }} found on GHCR."
-      - name: Create Latest Manifest (Docker Hub)
-        run: |
-          docker buildx imagetools create \
-            -t ${{ secrets.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice:latest \
-            ${{ secrets.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice:${{ inputs.tag }}
-      - name: Create Latest Manifest (GHCR)
-        run: |
-          docker buildx imagetools create \
-            -t ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice:latest \
-            ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice:${{ inputs.tag }}
+          echo "::error::After registry access recovers, rerun Set Latest Tag for $TAG to reconcile both registries."
+          exit 1

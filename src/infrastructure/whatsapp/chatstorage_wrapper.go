@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 // to keep chat/message separation per device without importing chatstorage to avoid cycles.
 type deviceChatStorage struct {
 	deviceID string
+	device   *DeviceInstance
 	base     domainChatStorage.IChatStorageRepository
 }
 
@@ -21,10 +23,14 @@ func newDeviceChatStorage(deviceID string, base domainChatStorage.IChatStorageRe
 	if base == nil {
 		return nil
 	}
-	return &deviceChatStorage{
-		deviceID: deviceID,
-		base:     base,
-	}
+	return bindChatStorage(&DeviceInstance{id: deviceID}, base)
+}
+
+// The device is a read-only snapshot shared by the event and its storage calls.
+func bindChatStorage(device *DeviceInstance, base domainChatStorage.IChatStorageRepository) *deviceChatStorage {
+	scoped := &deviceChatStorage{deviceID: cmp.Or(device.jid, device.id), device: device, base: base}
+	device.chatStorageRepo = scoped
+	return scoped
 }
 
 func (r *deviceChatStorage) withDeviceChat(chat *domainChatStorage.Chat) *domainChatStorage.Chat {
@@ -37,20 +43,32 @@ func (r *deviceChatStorage) withDeviceChat(chat *domainChatStorage.Chat) *domain
 	return chat
 }
 
+// SQLite resolves both the partition and LID lookups from its context. Retain
+// the client that owns this wrapper even if the live slot has since re-paired.
+func (r *deviceChatStorage) storageContext(ctx context.Context) context.Context {
+	if device, _ := DeviceFromContext(ctx); device == r.device {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return ContextWithDevice(ctx, r.device)
+}
+
 func (r *deviceChatStorage) CreateMessage(ctx context.Context, evt *events.Message) error {
-	return r.base.CreateMessage(ctx, evt)
+	return r.base.CreateMessage(r.storageContext(ctx), evt)
 }
 
 func (r *deviceChatStorage) CreateReaction(ctx context.Context, evt *events.Message) error {
-	return r.base.CreateReaction(ctx, evt)
+	return r.base.CreateReaction(r.storageContext(ctx), evt)
 }
 
 func (r *deviceChatStorage) GetReactionForEvent(ctx context.Context, evt *events.Message) (*domainChatStorage.Reaction, error) {
-	return r.base.GetReactionForEvent(ctx, evt)
+	return r.base.GetReactionForEvent(r.storageContext(ctx), evt)
 }
 
 func (r *deviceChatStorage) CreateIncomingCallRecord(ctx context.Context, evt *events.CallOffer, autoRejected bool) error {
-	return r.base.CreateIncomingCallRecord(ctx, evt, autoRejected)
+	return r.base.CreateIncomingCallRecord(r.storageContext(ctx), evt, autoRejected)
 }
 
 func (r *deviceChatStorage) StoreChat(chat *domainChatStorage.Chat) error {
@@ -77,6 +95,13 @@ func (r *deviceChatStorage) GetChat(jid string) (*domainChatStorage.Chat, error)
 
 func (r *deviceChatStorage) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
 	return r.base.GetChatByDevice(deviceID, jid)
+}
+
+func (r *deviceChatStorage) GetPrivateChatNames(deviceID string) (map[string]string, error) {
+	if deviceID == "" {
+		deviceID = r.deviceID
+	}
+	return r.base.GetPrivateChatNames(deviceID)
 }
 
 func (r *deviceChatStorage) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
@@ -159,6 +184,13 @@ func (r *deviceChatStorage) GetOldestMessageByDevice(deviceID, chatJID string) (
 		targetDeviceID = r.deviceID
 	}
 	return r.base.GetOldestMessageByDevice(targetDeviceID, chatJID)
+}
+
+func (r *deviceChatStorage) GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*domainChatStorage.Message, error) {
+	if deviceID == "" {
+		deviceID = r.deviceID
+	}
+	return r.base.GetNewestMessageAnchor(ctx, deviceID, chatJIDs...)
 }
 
 func (r *deviceChatStorage) SearchMessages(deviceID, chatJID, searchText string, limit int) ([]*domainChatStorage.Message, error) {
@@ -356,10 +388,7 @@ func (r *deviceChatStorage) SetScheduledSendStatus(deviceID, id string, from []s
 }
 
 func (r *deviceChatStorage) StoreSentMessageWithContext(ctx context.Context, messageID string, senderJID string, recipientJID string, content string, timestamp time.Time, msg *waE2E.Message) error {
-	if _, ok := DeviceFromContext(ctx); !ok && r.deviceID != "" {
-		ctx = ContextWithDevice(ctx, NewDeviceInstance(r.deviceID, nil, nil))
-	}
-	return r.base.StoreSentMessageWithContext(ctx, messageID, senderJID, recipientJID, content, timestamp, msg)
+	return r.base.StoreSentMessageWithContext(r.storageContext(ctx), messageID, senderJID, recipientJID, content, timestamp, msg)
 }
 
 func (r *deviceChatStorage) UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error {

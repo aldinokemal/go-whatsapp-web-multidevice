@@ -685,8 +685,9 @@ func (m *DeviceManager) applyStoreJID(instance *DeviceInstance, storeJID types.J
 	instance.mu.Lock()
 	instance.jid = nonAD
 	instance.adJID = storeJID.String()
+	instance.chatStorageRepo = newDeviceChatStorage(nonAD, m.storage)
+	instance.refreshChatStorageLocked()
 	instance.mu.Unlock()
-	instance.SetChatStorage(newDeviceChatStorage(nonAD, m.storage))
 }
 
 // persistInstanceRecord upserts the slot's registry record from its in-memory state.
@@ -752,14 +753,11 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 			seenIdentities[identity] = true
 		}
 
-		storageDeviceID := rec.DeviceID
-		if rec.JID != "" {
-			storageDeviceID = rec.JID
-		}
-		instance := NewDeviceInstance(rec.DeviceID, nil, newDeviceChatStorage(storageDeviceID, m.storage))
+		instance := NewDeviceInstance(rec.DeviceID, nil, newDeviceChatStorage(rec.DeviceID, m.storage))
 		instance.displayName = rec.DisplayName
 		instance.jid = rec.JID
 		instance.adJID = rec.ADJID
+		instance.refreshChatStorageLocked()
 
 		// Publish the destination and retire the source under one registry lock.
 		m.mu.Lock()
@@ -1185,7 +1183,7 @@ var devicePropsOnce sync.Once
 // created concurrently and whatsmeow marshals store.DeviceProps without a lock.
 func configureDeviceProps() {
 	devicePropsOnce.Do(func() {
-		osName := fmt.Sprintf("%s %s", config.AppOs, config.AppVersion)
+		osName := config.DeviceName
 		store.DeviceProps.PlatformType = &config.AppPlatform
 		store.DeviceProps.Os = &osName
 		applyFullHistorySyncProps(store.DeviceProps)

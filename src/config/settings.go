@@ -7,11 +7,12 @@ import (
 )
 
 var (
-	AppVersion             = "v9.11.0"
+	AppVersion             = "v9.12.0"
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
 	AppOs                  = "GOWA"
+	DeviceName             = AppOs + " " + AppVersion
 	AppPlatform            = waCompanionReg.DeviceProps_PlatformType(1)
 	AppBasicAuthCredential []string
 	// AppAllowUnauthenticated exposes device admin, send, logout, and MCP
