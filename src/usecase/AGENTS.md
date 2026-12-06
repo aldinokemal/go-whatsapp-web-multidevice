@@ -26,7 +26,8 @@ the matching domain interface; keep Fiber/MCP response types in the adapters.
   retry after a lost acknowledgment does not create a fresh message identity. An occurrence whose
   lease lapsed (crash, or a send that outlived it) is requeued by
   `recoverInterrupted` and resent under that id, not skipped; a send path the worker
-  dispatches to must go through `wrapSendMessage`, which applies the pinned id.
+  dispatches to must go through `wrapSendMessage` (or `sendAndStore`, its body), which applies
+  the pinned id.
   Polls also persist `pending_poll_secret` with the id and reuse it in the builder.
   Legacy unknown attempts are skipped/failed; no exactly-once delivery is promised.
 - `chat.go` owns history queries; `message.go` owns reactions, revokes, edits, and

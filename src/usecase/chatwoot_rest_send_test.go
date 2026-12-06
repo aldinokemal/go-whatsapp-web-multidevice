@@ -274,6 +274,11 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string, f
 	require.NotNil(t, link)
 	require.Equal(t, 72, link.ChatwootMessageID)
 	require.Empty(t, link.SourceID)
+	// Let the reply's async history write finish before the fixture closes SQLite.
+	require.Eventually(t, func() bool {
+		stored, err := repo.GetMessageByIDAndDevice(scopeDeviceA, "rest-3")
+		return err == nil && stored != nil
+	}, 3*time.Second, 10*time.Millisecond)
 	require.Eventually(t, func() bool {
 		files, err := os.ReadDir(config.PathStorages)
 		return err == nil && len(files) == 0
