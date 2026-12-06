@@ -46,7 +46,21 @@ func (r *SQLiteRepository) StoreChat(chat *domainChatStorage.Chat) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(jid, device_id) DO UPDATE SET
 			name = CASE WHEN ? OR (? AND chats.name IN ('', 'Group ' || ?, chats.jid, ?)) THEN excluded.name ELSE chats.name END,
-			last_message_time = max(coalesce(`+chatActivityUTC+`, ''), excluded.last_message_time),
+			last_message_time = max(excluded.last_message_time, coalesce(
+				CASE WHEN ltrim(substr(chats.last_message_time, 20), '.0123456789') = '+00:00'
+				THEN chats.last_message_time
+				ELSE (
+					-- Normalize legacy driver offsets, keeping fractional seconds intact.
+					WITH stamp(seconds, tail) AS (
+						SELECT substr(chats.last_message_time, 1, 19), substr(chats.last_message_time, 20)
+					), parts AS (
+						SELECT seconds, tail, ltrim(tail, '.0123456789') AS zone FROM stamp
+					)
+					SELECT datetime(seconds || CASE WHEN zone GLOB ' [+-][0-9][0-9][0-9][0-9] *'
+						THEN substr(zone, 2, 3) || ':' || substr(zone, 5, 2) ELSE zone END)
+						|| substr(tail, 1, length(tail) - length(zone)) || '+00:00'
+					FROM parts
+				) END, '')),
 			ephemeral_expiration = excluded.ephemeral_expiration,
 			updated_at = excluded.updated_at,
 			archived = excluded.archived

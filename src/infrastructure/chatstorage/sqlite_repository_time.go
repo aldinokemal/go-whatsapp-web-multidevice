@@ -27,12 +27,7 @@ const normalizeLegacyMessageWrite = ` ON messages
 		UPDATE messages SET timestamp = (
 			WITH stamp(seconds, tail) AS (
 				SELECT substr(NEW.timestamp, 1, 19), substr(NEW.timestamp, 20)
-			)` + legacyTimeParts + `
-		) WHERE rowid = NEW.rowid;
-	END;`
-
-// Both chat activity and message timestamps may contain a legacy driver offset.
-const legacyTimeParts = `, parts(seconds, tail, zone) AS (
+			), parts(seconds, tail, zone) AS (
 				SELECT seconds, tail, ltrim(tail, '.0123456789') FROM stamp
 			)
 			SELECT datetime(seconds || CASE
@@ -41,14 +36,9 @@ const legacyTimeParts = `, parts(seconds, tail, zone) AS (
 					THEN substr(zone, 2, 3) || ':' || substr(zone, 5, 2)
 				ELSE zone END)
 				|| substr(tail, 1, length(tail) - length(zone)) || '+00:00'
-			FROM parts`
-
-const chatActivityUTC = `CASE
-	WHEN ltrim(substr(chats.last_message_time, 20), '.0123456789') = '+00:00'
-		THEN chats.last_message_time
-	ELSE (WITH stamp(seconds, tail) AS (
-		SELECT substr(chats.last_message_time, 1, 19), substr(chats.last_message_time, 20)
-	)` + legacyTimeParts + `) END`
+			FROM parts
+		) WHERE rowid = NEW.rowid;
+	END;`
 
 const legacyMessageTimestampTriggers = `CREATE TRIGGER IF NOT EXISTS messages_legacy_time_insert AFTER INSERT` + normalizeLegacyMessageWrite +
 	`CREATE TRIGGER IF NOT EXISTS messages_legacy_time_update AFTER UPDATE OF timestamp` + normalizeLegacyMessageWrite +
