@@ -1197,7 +1197,9 @@ func extractMedia(ctx context.Context, client mediaFileDownloader, storageLocati
 		err = retryDownloadWithImageMediaKey(ctx, client, doc, writer, err)
 	}
 	if errors.Is(err, errFileTooLarge) {
-		if inlineBinds {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else if inlineBinds {
 			err = InlineMediaSizeError(inlineType, InlineMediaMaxBytes+1, true)
 		} else {
 			err = fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)

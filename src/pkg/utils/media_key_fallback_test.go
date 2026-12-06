@@ -342,6 +342,15 @@ func TestExtractMediaStreamingDoesNotRetrySticker(t *testing.T) {
 	require.Empty(t, mediaDirEntries(t, dir))
 }
 
+func TestExtractMediaPrimarySizeErrorPreservesCallerCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	msg, d := keyedDocument(t, []byte("data"), whatsmeow.MediaDocument)
+	d.failWith = map[whatsmeow.MediaType]error{whatsmeow.MediaDocument: errors.Join(errFileTooLarge, context.Canceled)}
+	_, err := extractMedia(ctx, d, t.TempDir(), msg)
+	require.Equal(t, ctx.Err(), err)
+}
+
 func TestExtractMediaRetryPropagatesCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
