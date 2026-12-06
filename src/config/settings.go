@@ -12,6 +12,7 @@ var (
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
 	AppOs                  = "GOWA"
+	DeviceName             = AppOs + " " + AppVersion
 	AppPlatform            = waCompanionReg.DeviceProps_PlatformType(1)
 	AppBasicAuthCredential []string
 	// AppAllowUnauthenticated exposes device admin, send, logout, and MCP
