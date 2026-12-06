@@ -970,8 +970,9 @@ type MessageOptions struct {
 // Chatwoot should show for it. FileName is optional; when empty, the local
 // Path's basename is used instead (see createMessageWithAttachments).
 type MessageAttachment struct {
-	Path     string
-	FileName string
+	Path             string
+	FileName         string
+	PreserveFileName bool // REST uploads keep their supplied display name even if staging added a suffix.
 }
 
 func (c *Client) CreateMessage(conversationID int, content string, messageType string, attachments []MessageAttachment, opt MessageOptions) (int, error) {
@@ -1215,7 +1216,7 @@ func (c *Client) createMessageWithAttachments(endpoint, content, messageType str
 		// the MIME-resolved extension when the sender's suffix is unusable
 		// ("report.pdf(1)"), while FileName is still the sender's raw name.
 		ext := stripFilenameControls(filepath.Ext(filePath))
-		if ext != "" && !strings.EqualFold(filepath.Ext(fileName), ext) {
+		if !att.PreserveFileName && ext != "" && !strings.EqualFold(filepath.Ext(fileName), ext) {
 			fileName += ext
 		}
 

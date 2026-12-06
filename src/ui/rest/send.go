@@ -46,7 +46,7 @@ func (controller *Send) SendText(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendText(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.SendText(whatsapp.ContextForChatwootRESTSend(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -95,7 +95,7 @@ func (controller *Send) SendFile(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendFile(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.SendFile(whatsapp.ContextForChatwootRESTSend(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

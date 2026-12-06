@@ -377,6 +377,7 @@ func initEnvConfig() {
 	if envChatwootSignDelimiter := viper.GetString("chatwoot_sign_delimiter"); envChatwootSignDelimiter != "" {
 		config.ChatwootSignDelimiter = envChatwootSignDelimiter
 	}
+	config.ChatwootForwardRESTSends = viper.GetBool("chatwoot_forward_rest_sends")
 	// Chatwoot edit/delete propagation settings
 	if viper.IsSet("chatwoot_forward_edits") {
 		config.ChatwootForwardEdits = viper.GetBool("chatwoot_forward_edits")

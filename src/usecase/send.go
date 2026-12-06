@@ -226,6 +226,9 @@ type serviceSend struct {
 	appService      app.IAppUsecase
 	chatStorageRepo domainChatStorage.IChatStorageRepository
 
+	validateRecipient func(*whatsmeow.Client, string) (types.JID, error)
+	sendMessage       func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+
 	// Forward re-upload seams; nil uses the real whatsmeow/CDN implementations.
 	extractMediaFn         extractMediaFunc
 	requestMediaReuploadFn requestMediaReuploadFunc
@@ -235,8 +238,10 @@ type serviceSend struct {
 
 func NewSendService(appService app.IAppUsecase, chatStorageRepo domainChatStorage.IChatStorageRepository) domainSend.ISendUsecase {
 	return &serviceSend{
-		appService:      appService,
-		chatStorageRepo: chatStorageRepo,
+		appService:        appService,
+		validateRecipient: utils.ValidateJidWithLogin,
+		sendMessage:       (*whatsmeow.Client).SendMessage,
+		chatStorageRepo:   chatStorageRepo,
 	}
 }
 
@@ -277,27 +282,35 @@ func sentMessageDevice(ctx context.Context, client *whatsmeow.Client) *whatsapp.
 // "reach-out timelock" rejection is a WhatsApp server-side restriction that the
 // client cannot retry around, so it is surfaced as-is via normalizeSendError.
 func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	return service.sendAndStore(ctx, client, recipient, msg, content, nil, extra...)
+}
+
+func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	sender := sentMessageDevice(ctx, client)
-	ts, err := client.SendMessage(ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
+	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
 	if err != nil {
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
 
-	// Store message asynchronously with timeout.
-	// Preserve device context (for device_id scoping) but detach from request cancellation.
-	// The budget must survive chat-storage write contention (history sync batches
-	// hold the SQLite writer for a while; busy_timeout is 30s) — with a short
-	// deadline the sent message is silently missing from the chat viewer.
-	go func() {
-		storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
-		defer cancel()
+	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
 
-		if err := service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg); err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				logrus.Warnf("Timeout storing sent message %s to %s", ts.ID, recipient.String())
-			} else {
-				logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
-			}
+	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
+	// also report a chat update error after saving the message for quotes.
+	go func() {
+		store := func() error {
+			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
+			defer cancel()
+			return service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg)
+		}
+		err := store()
+		if err != nil && mirror != nil {
+			err = store()
+		}
+		if err != nil {
+			logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
+		}
+		if mirror != nil {
+			mirror()
 		}
 	}()
 
@@ -419,7 +432,7 @@ func (service serviceSend) SendText(ctx context.Context, request domainSend.Mess
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -665,7 +678,7 @@ func (service serviceSend) SendFile(ctx context.Context, request domainSend.File
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -725,7 +738,7 @@ func (service serviceSend) SendFile(ctx context.Context, request domainSend.File
 	if request.Caption != "" {
 		caption = request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploadedFile.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, caption, fileBytes, whatsmeow.SendRequestExtra{MediaHandle: uploadedFile.Handle})
 	if err != nil {
 		return response, err
 	}
