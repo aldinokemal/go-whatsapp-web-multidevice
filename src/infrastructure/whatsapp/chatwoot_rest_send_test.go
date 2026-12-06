@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -122,4 +123,30 @@ func TestRESTMirrorStaysBoundToOriginalInbox(t *testing.T) {
 	_, resolved, err = resolveChatwootMessageRoute(ctx, owner, payload)
 	require.NoError(t, err, "the slot now belongs to another account")
 	require.Nil(t, resolved)
+}
+
+func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
+	oldDM, oldResolve := deviceManager, getChatwootClientFn
+	t.Cleanup(func() { deviceManager, getChatwootClientFn = oldDM, oldResolve })
+	deviceManager = NewDeviceManager(nil, nil, nil)
+	sender := companionInstance("support", "6281777000021", 28)
+	deviceManager.AddDevice(sender)
+	path := filepath.Join(t.TempDir(), "staged.txt")
+	require.NoError(t, os.WriteFile(path, []byte("bytes"), 0600))
+	payload, err := json.Marshal(map[string]any{
+		restSendSlotKey: sender.ID(), restSendDestinationKey: "stale",
+		"payload": map[string]any{"id": "receipt", "document": map[string]any{"path": path, "filename": "r.txt"}},
+	})
+	require.NoError(t, err)
+	event := &chatstorage.ChatwootForwardEvent{DeviceID: sender.JID(), EventName: EventTypeMessage, PayloadJSON: string(payload)}
+	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
+
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return nil, errors.New("temporary") }
+	require.Error(t, processChatwootForwardRetryEvent(nil, event))
+	require.FileExists(t, path, "a pending retry keeps its staged copy")
+
+	// The destination changed, so the job completes by dropping the mirror.
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
+	require.NoError(t, processChatwootForwardRetryEvent(nil, event))
+	require.NoFileExists(t, path)
 }

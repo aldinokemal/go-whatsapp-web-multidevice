@@ -673,7 +673,7 @@ To mirror those REST sends, set `CHATWOOT_FORWARD_REST_SENDS=true` and restart G
 
 GOWA tries to save the sent message locally before forwarding it. If both write attempts fail, GOWA still attempts delivery to Chatwoot, but an agent’s reply may arrive on WhatsApp without a quote.
 
-GOWA stages REST documents under `storages/`. It runs up to two immediate file mirrors at a time and sends overflow to the existing retry queue. Concurrent sends can appear in a different order in Chatwoot. A retry stays bound to the original server, account, and inbox. Queued files follow the [manual media cleanup procedure](media-storage.md#preview-and-remove-old-media).
+GOWA stages REST documents under `storages/`. It runs up to two immediate file mirrors at a time and sends overflow to the existing retry queue. Concurrent sends can appear in a different order in Chatwoot. A retry stays bound to the original server, account, and inbox. GOWA deletes a queued copy once its retry completes; copies left by a restart follow the [manual media cleanup procedure](media-storage.md#preview-and-remove-old-media).
 
 Use one GOWA slot per WhatsApp account for REST mirroring. If several slots share an account, a linked device can forward the same send first. Its copy may reach a different inbox or omit the attachment, and Chatwoot may show duplicates.
 

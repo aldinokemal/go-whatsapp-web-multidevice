@@ -1916,7 +1916,17 @@ func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageReposit
 			NoteMessageRevokeAuthorization(event.DeviceID, chatJID, deleteTargetMessageID(event.EventName, data), authorized)
 		}
 	}
-	return syncPayloadToChatwoot(ctx, payload, event.EventName, event.DeviceID, repo)
+	if err := syncPayloadToChatwoot(ctx, payload, event.EventName, event.DeviceID, repo); err != nil {
+		return err
+	}
+	// The job is done, whether delivered or dropped; its staged REST copy is no longer needed.
+	if _, rest := payload[restSendSlotKey]; rest {
+		data, _ := payload["payload"].(map[string]any)
+		if path := extractMediaPath(data["document"]); path != "" {
+			removeStagedRESTDocument(path)
+		}
+	}
+	return nil
 }
 
 func processDueChatwootForwardRetries(repo domainChatStorage.IChatStorageRepository) {
