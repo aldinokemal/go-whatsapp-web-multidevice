@@ -184,3 +184,35 @@ func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
 	processDueChatwootForwardRetries(repo)
 	require.NoFileExists(t, path)
 }
+
+func TestRESTMirrorRebindsAfterTransientLookupFailure(t *testing.T) {
+	oldDir, oldResolve := config.PathStorages, getChatwootClientFn
+	t.Cleanup(func() { config.PathStorages, getChatwootClientFn = oldDir, oldResolve })
+	config.PathStorages = t.TempDir()
+	device := companionInstance("support", "6281777000021", 28)
+	repo := &chatwootForwardQueueTestRepo{}
+	device.SetChatStorage(repo)
+	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
+	lookups := 0
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) {
+		if lookups++; lookups == 1 {
+			return nil, errors.New("database is locked")
+		}
+		return route, nil
+	}
+	for range cap(restFileUploads) {
+		restFileUploads <- struct{}{}
+		t.Cleanup(func() { <-restFileUploads })
+	}
+	ctx := context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device)
+	msg := &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{FileName: proto.String("r.txt"), Mimetype: proto.String("text/plain")}}
+	mirror := PrepareRESTSendMirror(ctx, types.NewJID("62822222222", types.DefaultUserServer), msg, whatsmeow.SendResponse{ID: "receipt"}, []byte("bytes"))
+	require.NotNil(t, mirror, "a transient lookup failure must not drop the mirror")
+	mirror()
+	require.Len(t, repo.events, 1)
+	var queued struct {
+		Destination string `json:"rest_send_destination"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(repo.events[0].PayloadJSON), &queued))
+	require.Equal(t, restMirrorDestination(device.ID(), route), queued.Destination)
+}

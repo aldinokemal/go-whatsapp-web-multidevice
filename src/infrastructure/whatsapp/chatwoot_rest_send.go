@@ -121,13 +121,9 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 	if chatwootPayloadExcluded(data) {
 		return nil
 	}
-	route, err := getChatwootClientFn(device.ID())
-	if err != nil {
-		logrus.Warnf("Chatwoot: cannot bind REST mirror to the sending inbox: %v", utils.MediaErrorForLog(err))
-		return nil
-	}
-	destination := restMirrorDestination(device.ID(), route)
-	if destination == "" {
+	// A transient lookup failure gets one more try after the history write.
+	destination, err := bindRESTMirror(device.ID())
+	if err != nil && !chatwoot.Retryable(err) || err == nil && destination == "" {
 		return nil
 	}
 	payload := map[string]any{
@@ -147,6 +143,15 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 		data["document"] = map[string]any{"path": path, "filename": strings.Clone(doc.GetFileName())}
 	}
 	return func() {
+		if destination == "" {
+			if destination, _ = bindRESTMirror(device.ID()); destination == "" {
+				if path != "" {
+					removeStagedRESTDocument(path)
+				}
+				return
+			}
+			payload[restSendDestinationKey] = destination
+		}
 		if path != "" {
 			select {
 			case restFileUploads <- struct{}{}:
@@ -164,6 +169,15 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 			removeStagedRESTDocument(path)
 		}
 	}
+}
+
+func bindRESTMirror(slot string) (string, error) {
+	route, err := getChatwootClientFn(slot)
+	if err != nil {
+		logrus.Warnf("Chatwoot: cannot bind REST mirror to the sending inbox: %v", utils.MediaErrorForLog(err))
+		return "", err
+	}
+	return restMirrorDestination(slot, route), nil
 }
 
 func removeStagedRESTDocument(path string) {
