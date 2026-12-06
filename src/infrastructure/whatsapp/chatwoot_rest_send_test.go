@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -125,6 +126,32 @@ func TestRESTMirrorStaysBoundToOriginalInbox(t *testing.T) {
 	require.Nil(t, resolved)
 }
 
+type restRetryQueueRepo struct {
+	chatstorage.IChatStorageRepository
+	event   *chatstorage.ChatwootForwardEvent
+	doneErr error
+	done    bool
+}
+
+func (r *restRetryQueueRepo) ListDueChatwootForwardEvents(time.Time, int) ([]*chatstorage.ChatwootForwardEvent, error) {
+	if r.done {
+		return nil, nil
+	}
+	return []*chatstorage.ChatwootForwardEvent{r.event}, nil
+}
+
+func (r *restRetryQueueRepo) MarkChatwootForwardEventFailed(int64, string, time.Time) error {
+	return nil
+}
+
+func (r *restRetryQueueRepo) MarkChatwootForwardEventDone(int64) error {
+	if r.doneErr != nil {
+		return r.doneErr
+	}
+	r.done = true
+	return nil
+}
+
 func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
 	oldDM, oldResolve := deviceManager, getChatwootClientFn
 	t.Cleanup(func() { deviceManager, getChatwootClientFn = oldDM, oldResolve })
@@ -138,15 +165,22 @@ func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
 		"payload": map[string]any{"id": "receipt", "document": map[string]any{"path": path, "filename": "r.txt"}},
 	})
 	require.NoError(t, err)
-	event := &chatstorage.ChatwootForwardEvent{DeviceID: sender.JID(), EventName: EventTypeMessage, PayloadJSON: string(payload)}
+	repo := &restRetryQueueRepo{event: &chatstorage.ChatwootForwardEvent{
+		DeviceID: sender.JID(), EventName: EventTypeMessage, PayloadJSON: string(payload),
+	}}
 	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
 
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return nil, errors.New("temporary") }
-	require.Error(t, processChatwootForwardRetryEvent(nil, event))
+	processDueChatwootForwardRetries(repo)
 	require.FileExists(t, path, "a pending retry keeps its staged copy")
 
 	// The destination changed, so the job completes by dropping the mirror.
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
-	require.NoError(t, processChatwootForwardRetryEvent(nil, event))
+	repo.doneErr = errors.New("database is locked")
+	processDueChatwootForwardRetries(repo)
+	require.FileExists(t, path, "a job still due after a failed completion write can replay the upload")
+
+	repo.doneErr = nil
+	processDueChatwootForwardRetries(repo)
 	require.NoFileExists(t, path)
 }

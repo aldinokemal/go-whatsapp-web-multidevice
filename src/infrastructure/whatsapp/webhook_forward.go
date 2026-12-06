@@ -1916,17 +1916,23 @@ func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageReposit
 			NoteMessageRevokeAuthorization(event.DeviceID, chatJID, deleteTargetMessageID(event.EventName, data), authorized)
 		}
 	}
-	if err := syncPayloadToChatwoot(ctx, payload, event.EventName, event.DeviceID, repo); err != nil {
-		return err
+	return syncPayloadToChatwoot(ctx, payload, event.EventName, event.DeviceID, repo)
+}
+
+// removeQueuedRESTDocument deletes a finished job's staged REST copy. Call it only
+// after the job is recorded done, so a replayed job can still upload the file.
+func removeQueuedRESTDocument(payloadJSON string) {
+	var payload map[string]any
+	if json.Unmarshal([]byte(payloadJSON), &payload) != nil {
+		return
 	}
-	// The job is done, whether delivered or dropped; its staged REST copy is no longer needed.
-	if _, rest := payload[restSendSlotKey]; rest {
-		data, _ := payload["payload"].(map[string]any)
-		if path := extractMediaPath(data["document"]); path != "" {
-			removeStagedRESTDocument(path)
-		}
+	if _, rest := payload[restSendSlotKey]; !rest {
+		return
 	}
-	return nil
+	data, _ := payload["payload"].(map[string]any)
+	if path := extractMediaPath(data["document"]); path != "" {
+		removeStagedRESTDocument(path)
+	}
 }
 
 func processDueChatwootForwardRetries(repo domainChatStorage.IChatStorageRepository) {
@@ -1949,7 +1955,9 @@ func processDueChatwootForwardRetries(repo domainChatStorage.IChatStorageReposit
 		}
 		if err := repo.MarkChatwootForwardEventDone(event.ID); err != nil {
 			logrus.Errorf("Chatwoot: Failed to delete completed retry job %d: %v", event.ID, err)
+			continue
 		}
+		removeQueuedRESTDocument(event.PayloadJSON)
 	}
 }
 
