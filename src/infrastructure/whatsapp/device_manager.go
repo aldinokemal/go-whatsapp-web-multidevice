@@ -1022,7 +1022,7 @@ var devicePropsOnce sync.Once
 // created concurrently and whatsmeow marshals store.DeviceProps without a lock.
 func configureDeviceProps() {
 	devicePropsOnce.Do(func() {
-		osName := fmt.Sprintf("%s %s", config.AppOs, config.AppVersion)
+		osName := config.DeviceName
 		store.DeviceProps.PlatformType = &config.AppPlatform
 		store.DeviceProps.Os = &osName
 		applyFullHistorySyncProps(store.DeviceProps)
