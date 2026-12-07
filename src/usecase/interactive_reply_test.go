@@ -9,6 +9,7 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -116,4 +117,64 @@ func TestInteractiveReplyContextStorageFailureIsNotAValidationError(t *testing.T
 	require.Error(t, err)
 	require.False(t, errors.As(err, &validation))
 	require.ErrorContains(t, err, "database is locked")
+}
+
+func outgoingParams(t *testing.T, req domainSend.InteractiveReplyRequest) string {
+	t.Helper()
+	require.NoError(t, validations.ValidateInteractiveReply(context.Background(), req))
+	msg := buildInteractiveReply(req, quoting())
+	return msg.GetInteractiveResponseMessage().GetNativeFlowResponseMessage().GetParamsJSON()
+}
+
+func TestNativeFlowEmptyParamsObjectKeepsTheSelectedID(t *testing.T) {
+	for _, name := range []string{"quick_reply", "single_select"} {
+		t.Run(name, func(t *testing.T) {
+			req := domainSend.InteractiveReplyRequest{
+				Phone: "5531932902300", ReplyMessageID: "LIST1", Kind: "native_flow",
+				Name: name, Title: "Sim", SelectedID: "yes", ParamsJSON: "{}",
+			}
+			require.JSONEq(t, `{"id":"yes"}`, outgoingParams(t, req))
+		})
+	}
+}
+
+func TestNativeFlowEmptyParamsWithoutSelectedIDIsRejected(t *testing.T) {
+	for _, name := range []string{"quick_reply", "single_select"} {
+		for _, params := range []string{"{}", `{"id":""}`, `{"id":"  "}`, ""} {
+			t.Run(name+"/"+params, func(t *testing.T) {
+				req := domainSend.InteractiveReplyRequest{
+					Phone: "5531932902300", ReplyMessageID: "LIST1", Kind: "native_flow",
+					Name: name, Title: "Sim", ParamsJSON: params,
+				}
+				require.Error(t, validations.ValidateInteractiveReply(context.Background(), req))
+			})
+		}
+	}
+}
+
+func TestNativeFlowParamsIDWinsAndOtherFieldsAreKept(t *testing.T) {
+	req := domainSend.InteractiveReplyRequest{
+		Phone: "5531932902300", ReplyMessageID: "LIST1", Kind: "native_flow",
+		Name: "single_select", Title: "Dois", SelectedID: "ignored",
+		ParamsJSON: `{"id":"row-2","description":"Segunda opção","n":1.50}`,
+	}
+	require.JSONEq(t, `{"id":"row-2","description":"Segunda opção","n":1.50}`, outgoingParams(t, req))
+}
+
+func TestOtherNativeFlowsSendTheirParamsUnchanged(t *testing.T) {
+	req := domainSend.InteractiveReplyRequest{
+		Phone: "5531932902300", ReplyMessageID: "LIST1", Kind: "native_flow",
+		Name: "payment_info", Title: "Pix", ParamsJSON: `{"reference_id":"r1"}`,
+	}
+	require.Equal(t, `{"reference_id":"r1"}`, outgoingParams(t, req))
+}
+
+func TestTemplateReplyKeepsAZeroIndex(t *testing.T) {
+	zero := uint32(0)
+	msg := buildInteractiveReply(domainSend.InteractiveReplyRequest{Kind: "template", SelectedID: "a", Title: "A", Index: &zero}, quoting())
+	require.NotNil(t, msg.GetTemplateButtonReplyMessage().SelectedIndex)
+	require.Equal(t, uint32(0), msg.GetTemplateButtonReplyMessage().GetSelectedIndex())
+
+	msg = buildInteractiveReply(domainSend.InteractiveReplyRequest{Kind: "template", SelectedID: "a", Title: "A"}, quoting())
+	require.Nil(t, msg.GetTemplateButtonReplyMessage().SelectedIndex)
 }

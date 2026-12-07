@@ -2,7 +2,6 @@ package usecase
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
@@ -43,14 +42,16 @@ func buildInteractiveReply(req domainSend.InteractiveReplyRequest, contextInfo *
 		reply := &waE2E.TemplateButtonReplyMessage{
 			SelectedID:          proto.String(req.SelectedID),
 			SelectedDisplayText: proto.String(req.Title),
+			SelectedIndex:       req.Index,
 			ContextInfo:         contextInfo,
-		}
-		if req.Index != nil {
-			reply.SelectedIndex = proto.Uint32(*req.Index)
 		}
 		return &waE2E.Message{TemplateButtonReplyMessage: reply}
 	default: // native_flow
-		params := nativeFlowReplyParams(req)
+		// Validated before building; "{}" only if a caller skipped validation.
+		params, err := validations.ResolveNativeFlowParams(req)
+		if err != nil {
+			params = "{}"
+		}
 		return &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
 			Body: &waE2E.InteractiveResponseMessage_Body{
 				Text:   proto.String(req.Title),
@@ -96,7 +97,7 @@ func (service serviceSend) SendInteractiveReply(ctx context.Context, req domainS
 		return response, err
 	}
 	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Interactive %s reply sent to %s (server timestamp: %s)", req.Kind, req.Phone, ts.Timestamp.String())
+	response.Status = fmt.Sprintf("Experimental interactive %s reply accepted for %s at %s; whether the recipient handled the choice is unverified", req.Kind, req.Phone, ts.Timestamp.String())
 	return response, nil
 }
 
@@ -123,18 +124,4 @@ func (service serviceSend) interactiveReplyContext(ctx context.Context, replyID 
 		Participant:   proto.String(normalizeStoredSender(ctx, message.Sender)),
 		QuotedMessage: &waE2E.Message{Conversation: proto.String(message.Content)},
 	}, nil
-}
-
-// nativeFlowReplyParams is the response's paramsJSON. A quick_reply or single_select response
-// carries the chosen option as {"id": ...}; when the caller only sent selected_id, it is built
-// from it so the bot still gets the option it reads.
-func nativeFlowReplyParams(req domainSend.InteractiveReplyRequest) string {
-	if req.ParamsJSON != "" {
-		return req.ParamsJSON
-	}
-	if req.SelectedID != "" {
-		encoded, _ := json.Marshal(map[string]string{"id": req.SelectedID})
-		return string(encoded)
-	}
-	return "{}"
 }

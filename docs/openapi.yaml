@@ -4989,15 +4989,29 @@ paths:
     post:
       operationId: sendInteractiveReply
       tags: [send]
-      summary: Answer a received list, buttons, template or native-flow message
+      summary: Answer a received list, buttons, template or native-flow message (experimental)
       description: |
-        Sends the response a WhatsApp client sends when an option is tapped:
-        ListResponseMessage (kind=list, selected_id = row id), ButtonsResponseMessage
+        Experimental, immediate-only REST send that builds the response message for a chosen
+        option: ListResponseMessage (kind=list, selected_id = row id), ButtonsResponseMessage
         (kind=buttons), TemplateButtonReplyMessage (kind=template, optional index) or
         InteractiveResponseMessage with a native-flow response (kind=native_flow, name and
-        optional params_json). The reply quotes reply_message_id, which must be stored for this
-        device and to the same chat as phone (otherwise 400). A chat storage failure is a
-        500. Immediate-only; not supported by scheduled sends or MCP.
+        params_json; version 3 for every flow). Not supported by scheduled sends or MCP.
+        Uses an unofficial protocol: a success response only confirms that WhatsApp accepted
+        the submission; whether the recipient bot recognized the choice is a separate check.
+
+        The reply quotes reply_message_id, which must be stored for this device and belong to
+        the same chat as phone (otherwise 400; a chat storage failure is a 500). The quote
+        carries the stored text of that message in QuotedMessage.Conversation, not the
+        original list or buttons message.
+
+        For quick_reply and single_select native-flow replies, the outgoing params always
+        contain a non-empty string id: params_json.id, or selected_id when params_json has no
+        id (one of them is required).
+
+        Verified end to end: kind=list, answering a third-party bot's ListMessage (the bot
+        advanced to the selected row's next menu). kind=buttons, kind=template and
+        kind=native_flow are built from the matching waE2E types but have not yet been
+        verified against a real recipient.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -5026,7 +5040,7 @@ paths:
               description: Quotes and orders
       responses:
         '200':
-          description: Reply sent
+          description: Accepted for send; whether the recipient handled the choice is unverified
           content:
             application/json:
               schema:

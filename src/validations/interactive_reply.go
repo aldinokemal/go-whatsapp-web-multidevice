@@ -67,12 +67,49 @@ func ValidateInteractiveReply(ctx context.Context, req domainSend.InteractiveRep
 				return pkgError.ValidationError("params_json must be a JSON object")
 			}
 		}
-		if (req.Name == "quick_reply" || req.Name == "single_select") && req.ParamsJSON == "" && strings.TrimSpace(req.SelectedID) == "" {
-			return pkgError.ValidationError("quick_reply and single_select replies need selected_id or params_json with the option id")
+		if _, err := ResolveNativeFlowParams(req); err != nil {
+			return err
 		}
 	}
 	if req.Index != nil && req.Kind != "template" {
 		return pkgError.ValidationError("index is only used by template replies")
 	}
 	return nil
+}
+
+// ResolveNativeFlowParams returns the paramsJSON a native-flow response is sent with. For
+// quick_reply and single_select the bot reads the chosen option from a non-empty string "id":
+// it is taken from params_json and, when missing or empty there, from selected_id; neither is a
+// validation error. Other values in params_json are kept as sent. Other flows send params_json
+// unchanged ("{}" when empty).
+func ResolveNativeFlowParams(req domainSend.InteractiveReplyRequest) (string, error) {
+	params := map[string]json.RawMessage{}
+	if req.ParamsJSON != "" {
+		if err := json.Unmarshal([]byte(req.ParamsJSON), &params); err != nil || params == nil {
+			return "", pkgError.ValidationError("params_json must be a JSON object")
+		}
+	}
+	if req.Name != "quick_reply" && req.Name != "single_select" {
+		if req.ParamsJSON == "" {
+			return "{}", nil
+		}
+		return req.ParamsJSON, nil
+	}
+	var id string
+	if raw, ok := params["id"]; ok {
+		_ = json.Unmarshal(raw, &id)
+	}
+	if strings.TrimSpace(id) == "" {
+		id = strings.TrimSpace(req.SelectedID)
+	}
+	if id == "" {
+		return "", pkgError.ValidationError("quick_reply and single_select replies need the option id in selected_id or params_json.id")
+	}
+	encodedID, _ := json.Marshal(id)
+	params["id"] = encodedID
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		return "", pkgError.ValidationError("params_json could not be encoded")
+	}
+	return string(encoded), nil
 }
