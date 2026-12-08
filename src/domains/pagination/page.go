@@ -1,6 +1,11 @@
 // Package pagination defines the offset-based list response used by GOWA.
 package pagination
 
+type Request struct {
+	Limit  int `json:"limit" query:"limit"`
+	Offset int `json:"offset" query:"offset"`
+}
+
 type Metadata struct {
 	Limit  int `json:"limit"`
 	Offset int `json:"offset"`

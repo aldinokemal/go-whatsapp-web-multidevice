@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
@@ -90,7 +91,10 @@ func (h *UserHandler) handleUser(ctx context.Context, request mcpg.CallToolReque
 		if !ok {
 			return mcpg.NewToolResultError("my_contacts_detailed is not supported by this server"), nil
 		}
-		resp, err = detailed.MyListContactsDetailed(ctx)
+		resp, err = detailed.MyListContactsDetailed(ctx, pagination.Request{
+			Limit:  request.GetInt("limit", 0),
+			Offset: request.GetInt("offset", 0),
+		})
 	default:
 		return mcpg.NewToolResultError(fmt.Sprintf("unknown user action: %s", action)), nil
 	}

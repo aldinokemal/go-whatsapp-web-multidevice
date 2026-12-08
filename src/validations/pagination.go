@@ -1,6 +1,7 @@
 package validations
 
 import (
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -15,10 +16,7 @@ func listLimit(limit *int) *validation.FieldRules {
 
 // ValidatePage applies the same bounds and defaults as the database-backed lists.
 func ValidatePage(limit *int, offset int) error {
-	page := struct {
-		Limit  int `json:"limit"`
-		Offset int `json:"offset"`
-	}{Limit: *limit, Offset: offset}
+	page := pagination.Request{Limit: *limit, Offset: offset}
 	err := validation.ValidateStruct(&page,
 		listLimit(&page.Limit),
 		validation.Field(&page.Offset, validation.Min(0)),

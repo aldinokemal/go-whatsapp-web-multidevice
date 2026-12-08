@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/gofiber/fiber/v3"
 )
@@ -21,6 +22,10 @@ func pathDeviceID(c fiber.Ctx) string {
 		return raw
 	}
 	return decoded
+}
+
+func pageRequest(c fiber.Ctx) pagination.Request {
+	return pagination.Request{Limit: pageQueryInt(c, "limit"), Offset: pageQueryInt(c, "offset")}
 }
 
 // pageQueryInt distinguishes a missing limit (the domain default) from an explicit zero.

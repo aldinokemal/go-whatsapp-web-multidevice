@@ -33,7 +33,7 @@ func InitRestUser(app fiber.Router, service domainUser.IUserUsecase) User {
 	if blocklist, ok := service.(domainUser.IUserBlocklist); ok {
 		app.Get("/user/my/blocklist", func(c fiber.Ctx) error {
 			ctx := whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))
-			response, err := blocklist.MyBlocklist(ctx)
+			response, err := blocklist.MyBlocklist(ctx, pageRequest(c))
 			utils.PanicIfNeeded(err)
 			return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Success get blocklist", Results: response})
 		})
@@ -187,7 +187,7 @@ func (controller *User) UserMyListNewsletter(c fiber.Ctx) error {
 
 func (controller *User) UserMyListContacts(c fiber.Ctx) error {
 	ctx := whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))
-	response, err := controller.Service.MyListContacts(ctx)
+	response, err := controller.Service.MyListContacts(ctx, pageRequest(c))
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -201,7 +201,7 @@ func (controller *User) UserMyListContacts(c fiber.Ctx) error {
 func userMyListContactsDetailed(service domainUser.IUserContactsDetailed) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ctx := whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))
-		response, err := service.MyListContactsDetailed(ctx)
+		response, err := service.MyListContactsDetailed(ctx, pageRequest(c))
 		utils.PanicIfNeeded(err)
 
 		return c.JSON(utils.ResponseData{

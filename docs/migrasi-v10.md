@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Branch `v10` mencakup tujuh operasi daftar yang meliputi chat, riwayat pesan, jadwal pengiriman, log panggilan, grup yang diikuti, anggota grup, dan permintaan bergabung. Sebelas operasi lainnya masih dalam rencana. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
+**Status:** Branch `v10` mencakup sepuluh operasi daftar. Tahap ketiga menambahkan kontak, kontak terperinci, dan daftar blokir. Delapan operasi lainnya masih dalam rencana. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
 
 ## Perubahan bagi pengguna v9
 
@@ -15,7 +15,7 @@ Rute dan tindakan utama langsung memakai kontrak v10. Versi server menjadi batas
 | Direktori kanal | 20 per halaman, kursor | 25, tetap gunakan `cursor` dan `next_cursor`. Ukuran eksplisit maksimum 50. |
 | Pesan kanal, pembaruan pesan kanal | 50 per halaman, penanda ID | 25. Kirim `count=50` untuk ukuran lama. Pertahankan arah `before` atau `after` dan filter `since`. |
 | Grup yang diikuti, anggota grup, permintaan bergabung | Daftar lengkap; daftar grup menyertakan roster | Daftar berpaginasi yang terpisah. Ringkasan grup berisi `jid`, `name`, `participant_count`, dan `created_at`. |
-| Kontak, kontak terperinci, daftar blokir | Daftar lengkap | 25 per halaman. Deduplikasi kontak terperinci sebelum menghitung total. |
+| Kontak, kontak terperinci, daftar blokir | Daftar lengkap | 25 per halaman. Identitas PN/LID yang terbukti berpasangan digabung sebelum menghitung total dan mengambil halaman. |
 | Kanal yang diikuti, langganan pembaruan kanal aktif | Daftar lengkap | 25 per halaman dalam perangkat yang dipilih. |
 | Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot | Daftar lengkap | 25 per halaman dalam kewenangan operasi masing-masing. |
 
@@ -55,6 +55,24 @@ Jika workflow lama membaca `Participants` di setiap grup, pilih `jid` grup lalu 
 ```
 
 Untuk mengunduh seluruh daftar anggota dalam satu berkas, gunakan `GET /group/participants/export?group_id=120363000000000000@g.us`. Endpoint ini menghasilkan CSV lengkap, termasuk ketika jumlah anggota melebihi batas halaman JSON sebesar 100.
+
+## Migrasi tahap ketiga
+
+| REST (GET) | MCP | Isi setiap baris |
+|---|---|---|
+| `/user/my/contacts` | `whatsapp_chat`, tindakan `list_contacts` | `jid` dan satu `name` untuk ditampilkan. |
+| `/user/my/contacts/detailed` | `whatsapp_user`, tindakan `my_contacts_detailed` | Kontak perorangan dengan `jid`, serta `lid`, `full_name`, `first_name`, `push_name`, dan `business_name` bila tersedia. |
+| `/user/my/blocklist` | Hanya REST | `lid`, `pn` bila tersedia, dan `active` yang bernilai `true` atau `null` (status tidak diketahui). |
+
+Ketiga operasi tetap menyediakan baris dalam `data` dan menambahkan `pagination`. Gunakan `limit` 1–100 dan `offset` mulai dari 0. Daftar diurutkan menurut JID. Untuk kontak, PN adalah JID nomor telepon dan LID adalah identitas lokal WhatsApp. Jika penyimpanan identitas perangkat mengaitkan dua entri tersebut, GOWA menampilkan satu kontak dengan JID nomor telepon. Kontak yang hanya mempunyai LID tetap menggunakan LID. Nama atau deretan angka yang sama tidak cukup untuk menyatukan kontak. Pada daftar terperinci, nilai dari entri PN diprioritaskan untuk setiap jenis nama. Jika bidang itu kosong, GOWA mengisinya dari bidang yang sama pada entri LID yang terhubung. Jika pembacaan pemetaan yang diperlukan gagal, permintaan mengembalikan galat agar klien dapat mencoba kembali. Pemetaan yang belum tersedia membiarkan kedua identitas terpisah.
+
+Contohnya, 27 entri kontak perorangan dengan tepat satu pasangan PN/LID menghasilkan 26 kontak. Halaman awal berisi 25 kontak dan `pagination.total` bernilai 26. Ambil kontak terakhir dengan `GET /user/my/contacts/detailed?offset=25` atau kirim parameter berikut ke MCP pada perangkat yang sama.
+
+```json
+{"name":"whatsapp_user","arguments":{"action":"my_contacts_detailed","offset":25}}
+```
+
+Pada daftar blokir, GOWA menyatukan entri PN dengan entri LID jika WhatsApp memberikan hubungan aktif yang tidak ambigu. Bidang `lid` dapat berisi JID nomor telepon jika itu identitas entri dari WhatsApp. Untuk mengecek keberadaan seseorang setelah operasi blokir, baca halaman berikutnya bila diperlukan. Perubahan paginasi hanya berlaku untuk pembacaan daftar; `POST /user/block` dan `POST /user/unblock` tetap mengembalikan entri yang dikirim WhatsApp untuk perintah tersebut.
 
 ## Cara membaca hasil
 

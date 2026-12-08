@@ -125,7 +125,9 @@ func TestSchemas(t *testing.T) {
 
 		// ---- whatsapp_chat ----
 		{"chat list_chats ok", chatSchema, `{"action":"list_chats","limit":10,"search":"bob"}`, false},
-		{"chat list_contacts ok", chatSchema, `{"action":"list_contacts"}`, false},
+		{"chat list_contacts ok", chatSchema, `{"action":"list_contacts","limit":25,"offset":25}`, false},
+		{"chat list_contacts malformed limit", chatSchema, `{"action":"list_contacts","limit":"25"}`, true},
+		{"chat list_contacts negative offset", chatSchema, `{"action":"list_contacts","offset":-1}`, true},
 		{"chat get_messages ok", chatSchema, `{"action":"get_messages","chat_jid":"628@s.whatsapp.net","media_only":true}`, false},
 		{"chat get_messages missing jid", chatSchema, `{"action":"get_messages"}`, true},
 		{"chat archive ok", chatSchema, `{"action":"archive","chat_jid":"628@s.whatsapp.net","archived":true}`, false},
@@ -242,7 +244,9 @@ func TestSchemas(t *testing.T) {
 		{"user my_groups negative offset", userSchema, `{"action":"my_groups","offset":-1}`, true},
 		{"user my_groups invalid search", userSchema, `{"action":"my_groups","search":false}`, true},
 		{"user my_newsletters ok", userSchema, `{"action":"my_newsletters"}`, false},
-		{"user my_contacts_detailed ok", userSchema, `{"action":"my_contacts_detailed","device_id":"dev2"}`, false},
+		{"user my_contacts_detailed ok", userSchema, `{"action":"my_contacts_detailed","device_id":"dev2","limit":25,"offset":25}`, false},
+		{"user my_contacts_detailed zero limit", userSchema, `{"action":"my_contacts_detailed","limit":0}`, true},
+		{"user my_contacts_detailed malformed offset", userSchema, `{"action":"my_contacts_detailed","offset":1.5}`, true},
 		{"user bad action", userSchema, `{"action":"change_avatar"}`, true},
 	}
 

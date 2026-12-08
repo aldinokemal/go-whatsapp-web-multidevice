@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
@@ -70,7 +71,10 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 		}
 		return mcpg.NewToolResultStructuredOnly(resp), nil
 	case "list_contacts":
-		resp, err := h.userService.MyListContacts(ctx)
+		resp, err := h.userService.MyListContacts(ctx, pagination.Request{
+			Limit:  request.GetInt("limit", 0),
+			Offset: request.GetInt("offset", 0),
+		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}

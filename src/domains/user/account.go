@@ -78,9 +78,7 @@ type ChangeAvatarRequest struct {
 	Avatar *multipart.FileHeader `json:"avatar" form:"avatar"`
 }
 
-type MyListContactsResponse struct {
-	Data []MyListContactsResponseData `json:"data"`
-}
+type MyListContactsResponse = pagination.Page[MyListContactsResponseData]
 
 type MyListContactsResponseData struct {
 	JID  types.JID `json:"jid"`
@@ -90,9 +88,7 @@ type MyListContactsResponseData struct {
 // MyListContactsDetailedResponse lists the device's person contacts with each
 // contact-store name in its own field, so a client can tell the name saved in
 // the address book from the contact's own push name or business name.
-type MyListContactsDetailedResponse struct {
-	Data []MyListContactsDetailedData `json:"data"`
-}
+type MyListContactsDetailedResponse = pagination.Page[MyListContactsDetailedData]
 
 type MyListContactsDetailedData struct {
 	JID          string `json:"jid"`
@@ -133,6 +129,8 @@ type BlocklistItem struct {
 	PN     string `json:"pn,omitempty"`
 	Active *bool  `json:"active"`
 }
+
+type MyBlocklistResponse = pagination.Page[BlocklistItem]
 
 type BlocklistResponse struct {
 	Data []BlocklistItem `json:"data"`

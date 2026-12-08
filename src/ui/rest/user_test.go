@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
@@ -21,11 +22,13 @@ import (
 type detailedContactsServiceStub struct {
 	domainUser.IUserUsecase
 	calls  int
+	page   pagination.Request
 	device *whatsapp.DeviceInstance
 }
 
-func (s *detailedContactsServiceStub) MyListContactsDetailed(ctx context.Context) (domainUser.MyListContactsDetailedResponse, error) {
+func (s *detailedContactsServiceStub) MyListContactsDetailed(ctx context.Context, page pagination.Request) (domainUser.MyListContactsDetailedResponse, error) {
 	s.calls++
+	s.page = page
 	s.device, _ = whatsapp.DeviceFromContext(ctx)
 	return domainUser.MyListContactsDetailedResponse{Data: []domainUser.MyListContactsDetailedData{
 		{JID: "628123456789@s.whatsapp.net", FullName: "Alice Example", PushName: "Ali"},
@@ -55,13 +58,14 @@ func TestUserMyListContactsDetailedUsesTheRequestDevice(t *testing.T) {
 	})
 	InitRestUser(app, service)
 
-	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/user/my/contacts/detailed", nil))
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/user/my/contacts/detailed?limit=3&offset=5", nil))
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 	assert.Equal(t, 1, service.calls)
+	assert.Equal(t, pagination.Request{Limit: 3, Offset: 5}, service.page)
 	assert.Same(t, device, service.device)
 
 	var envelope struct {
@@ -84,10 +88,10 @@ type blocklistServiceStub struct {
 	phone  string
 }
 
-func (s *blocklistServiceStub) MyBlocklist(ctx context.Context) (domainUser.BlocklistResponse, error) {
+func (s *blocklistServiceStub) MyBlocklist(ctx context.Context, page pagination.Request) (domainUser.MyBlocklistResponse, error) {
 	s.action = "list"
 	s.device, _ = whatsapp.DeviceFromContext(ctx)
-	return domainUser.BlocklistResponse{Data: []domainUser.BlocklistItem{}}, nil
+	return domainUser.MyBlocklistResponse{Data: []domainUser.BlocklistItem{}, Pagination: pagination.Metadata{Limit: page.Limit, Offset: page.Offset}}, nil
 }
 
 func (s *blocklistServiceStub) Block(ctx context.Context, request domainUser.BlockRequest) (domainUser.BlocklistResponse, error) {
@@ -112,7 +116,7 @@ func TestBlocklistRoutesUseSelectedDeviceAndReturnOperationResult(t *testing.T) 
 	})
 	InitRestUser(app, service)
 	for _, tc := range []struct{ method, path, action, body, phone, data string }{
-		{http.MethodGet, "/user/my/blocklist", "list", "", "", "[]"},
+		{http.MethodGet, "/user/my/blocklist?limit=2&offset=4", "list", "", "", "[]"},
 		{http.MethodPost, "/user/block", "block", `{"phone":"+628123456789"}`, "+628123456789", `[{"lid":"101@lid","active":true}]`},
 		{http.MethodPost, "/user/unblock", "unblock", `{"phone":"101@lid"}`, "101@lid", `[{"lid":"101@lid","active":null}]`},
 	} {
@@ -127,10 +131,18 @@ func TestBlocklistRoutesUseSelectedDeviceAndReturnOperationResult(t *testing.T) 
 			require.Equal(t, tc.action, service.action)
 			require.Equal(t, tc.phone, service.phone)
 			var envelope struct {
-				Results struct{ Data json.RawMessage }
+				Results struct {
+					Data       json.RawMessage
+					Pagination *pagination.Metadata
+				}
 			}
 			require.NoError(t, json.NewDecoder(resp.Body).Decode(&envelope))
 			assert.JSONEq(t, tc.data, string(envelope.Results.Data))
+			if tc.action == "list" {
+				assert.Equal(t, &pagination.Metadata{Limit: 2, Offset: 4}, envelope.Results.Pagination)
+			} else {
+				assert.Nil(t, envelope.Results.Pagination)
+			}
 		})
 	}
 }

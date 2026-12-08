@@ -1290,9 +1290,15 @@ paths:
       operationId: userMyContacts
       tags:
         - user
-      summary: Get list of user contacts
+      summary: List contacts
+      description: |
+        Returns contacts in ascending JID order with one preferred display name per row.
+        Confirmed phone-number (PN) and local identifier (LID) aliases count as one
+        contact before pagination. Use the detailed listing for separate name fields.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -1300,6 +1306,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MyListContactsResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -1313,13 +1325,15 @@ paths:
         - user
       summary: Get list of user contacts with every contact name separate
       description: |
-        Lists the person contacts in the device's contact store. Unlike `/user/my/contacts`,
-        which returns one preferred display name, each name (`full_name`, `first_name`,
-        `push_name`, `business_name`) is returned as stored in its own field and omitted when
-        blank. `lid` is set only when the device's LID store maps the contact's phone-number JID.
-        Groups, broadcast lists and newsletters are excluded. Rows are sorted by `jid`.
+        Lists person contacts in ascending JID order. Groups, broadcast lists,
+        newsletters and bots are excluded. The selected device's identity mapping
+        determines which PN and LID entries represent one person. Linked rows
+        are combined before the total and page are calculated. Each name is kept
+        in its own field; fields with blank values are omitted.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -1327,6 +1341,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MyListContactsDetailedResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -1339,15 +1359,28 @@ paths:
       tags:
         - user
       summary: Get the account's block list
+      description: |
+        Returns one page from the selected account's blocklist, ordered by the
+        normalized entry JID (lid). A separate phone JID is folded into its LID
+        entry only when WhatsApp supplies an unambiguous active link. Unlinked
+        entries stay separate. Pagination applies after deduplication.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BlocklistResponse'
+                $ref: '#/components/schemas/MyBlocklistResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -6560,13 +6593,17 @@ components:
           example: "Success get list contacts"
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
                 $ref: '#/components/schemas/MyListContacts'
     MyListContacts:
       type: object
+      required: [jid, name]
       properties:
         jid:
           type: string
@@ -6585,7 +6622,10 @@ components:
           example: "Success get detailed contacts"
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
@@ -6626,8 +6666,8 @@ components:
       description: >-
         Each block or unblock request is a new change. WhatsApp may apply overlapping
         changes in a different order than you sent them. Send one change at a time
-        for the same device and contact. After a timeout, read the blocklist and
-        retry only if you still want the change.
+        for the same device and contact. After a timeout, check the blocklist,
+        following subsequent pages as needed, before retrying the change.
       required:
         - phone
       properties:
@@ -6635,7 +6675,23 @@ components:
           type: string
           example: '628912344551@s.whatsapp.net'
           description: International phone number, phone JID (@s.whatsapp.net), or contact LID (@lid).
-    BlocklistResponse:
+    BlocklistItem:
+      type: object
+      required: [lid, active]
+      properties:
+        lid:
+          type: string
+          description: Blocklist entry JID as identified by WhatsApp. This can be a phone JID.
+          example: "123456789@lid"
+        pn:
+          type: string
+          description: Phone JID when supplied by WhatsApp.
+          example: "628912344551@s.whatsapp.net"
+        active:
+          type: boolean
+          nullable: true
+          description: True when WhatsApp explicitly marks the entry active. Null denotes unknown activity because whatsmeow maps both false and a missing attribute to false. Only true confirms an active block.
+    MyBlocklistResponse:
       type: object
       properties:
         code:
@@ -6646,23 +6702,31 @@ components:
           example: "Success get blocklist"
         results:
           type: object
+          required: [data, pagination]
           properties:
             data:
               type: array
               items:
-                type: object
-                properties:
-                  active:
-                    type: boolean
-                    nullable: true
-                    description: True when WhatsApp explicitly marks the entry active. Null when activity is unknown because whatsmeow represents both false and an omitted attribute as false. Presence alone does not establish that the contact is blocked.
-                  lid:
-                    type: string
-                    example: "123456789@lid"
-                  pn:
-                    type: string
-                    example: "628912344551@s.whatsapp.net"
-
+                $ref: '#/components/schemas/BlocklistItem'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
+    BlocklistResponse:
+      type: object
+      description: Result of a block or unblock command.
+      properties:
+        code:
+          type: string
+          example: "SUCCESS"
+        message:
+          type: string
+          example: "Success block user"
+        results:
+          type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/BlocklistItem'
 
     GroupParticipantRequestItem:
       type: object

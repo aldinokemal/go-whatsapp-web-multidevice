@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,13 +16,14 @@ import (
 // IUserContactsDetailed capability.
 type stubUserToolService struct {
 	domainUser.IUserUsecase
-	called   string
-	phone    string
-	avatar   domainUser.AvatarRequest
-	groups   domainUser.MyListGroupsRequest
-	pushName string
-	ret      any // response the last call returned
-	err      error
+	called       string
+	phone        string
+	avatar       domainUser.AvatarRequest
+	groups       domainUser.MyListGroupsRequest
+	contactsPage pagination.Request
+	pushName     string
+	ret          any // response the last call returned
+	err          error
 }
 
 func (s *stubUserToolService) record(name, phone string) { s.called, s.phone = name, phone }
@@ -81,8 +83,9 @@ func (s *stubUserToolService) MyListNewsletter(context.Context) (domainUser.MyLi
 	s.ret = r
 	return r, s.err
 }
-func (s *stubUserToolService) MyListContactsDetailed(context.Context) (domainUser.MyListContactsDetailedResponse, error) {
+func (s *stubUserToolService) MyListContactsDetailed(_ context.Context, page pagination.Request) (domainUser.MyListContactsDetailedResponse, error) {
 	s.record("my_contacts_detailed", "")
+	s.contactsPage = page
 	r := domainUser.MyListContactsDetailedResponse{Data: []domainUser.MyListContactsDetailedData{{JID: "628999@s.whatsapp.net", FullName: "Bob"}}}
 	s.ret = r
 	return r, s.err
@@ -145,9 +148,11 @@ func TestHandleUserDispatch(t *testing.T) {
 	})
 
 	t.Run("my_contacts_detailed returns split names", func(t *testing.T) {
-		res, err := InitMcpUser(&stubUserToolService{}, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": "my_contacts_detailed"}))
+		svc := &stubUserToolService{}
+		res, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": "my_contacts_detailed", "limit": 2, "offset": 4}))
 		require.NoError(t, err)
 		assert.Contains(t, resultText(t, res), `"full_name":"Bob"`)
+		assert.Equal(t, pagination.Request{Limit: 2, Offset: 4}, svc.contactsPage)
 	})
 
 	t.Run("my_contacts_detailed without the capability errors", func(t *testing.T) {

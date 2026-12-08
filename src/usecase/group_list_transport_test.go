@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -38,21 +39,27 @@ type groupListRoute struct {
 	jid                func(int) types.JID
 }
 
-// read returns the REST page after comparing it with both MCP representations.
 func (tc groupListRoute) read(t *testing.T, app *fiber.App, device string, filters map[string]any) map[string]any {
 	t.Helper()
-	args := map[string]any{"action": tc.action}
-	qs := url.Values{}
 	if tc.tool == "whatsapp_group" {
-		qs.Set("group_id", groupFixtureJID(0).String())
-		args["group_id"] = groupFixtureJID(0).String()
+		params := map[string]any{"group_id": groupFixtureJID(0).String()}
+		maps.Copy(params, filters)
+		filters = params
 	}
+	return readListPage(t, app, device, tc.path, tc.tool, tc.action, filters)
+}
+
+// readListPage compares REST data with both MCP representations when the operation has a tool.
+func readListPage(t *testing.T, app *fiber.App, device, path, tool, action string, filters map[string]any) map[string]any {
+	t.Helper()
+	args := map[string]any{"action": action}
+	qs := url.Values{}
 	for k, v := range filters {
 		qs.Set(k, fmt.Sprint(v))
 		args[k] = v
 	}
 
-	req := httptest.NewRequest(http.MethodGet, tc.path+"?"+qs.Encode(), nil)
+	req := httptest.NewRequest(http.MethodGet, path+"?"+qs.Encode(), nil)
 	req.Header.Set("X-Device-Id", device)
 	res, err := app.Test(req)
 	require.NoError(t, err)
@@ -63,7 +70,13 @@ func (tc groupListRoute) read(t *testing.T, app *fiber.App, device string, filte
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(restBody, &envelope))
 
-	rpc, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tc.tool, "arguments": args}})
+	var page map[string]any
+	require.NoError(t, json.Unmarshal(envelope.Results, &page))
+	if tool == "" {
+		return page
+	}
+
+	rpc, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
 	require.NoError(t, err)
 	req = httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(rpc))
 	req.Header.Set("Content-Type", "application/json")
@@ -83,7 +96,7 @@ func (tc groupListRoute) read(t *testing.T, app *fiber.App, device string, filte
 	mcpBody, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(mcpBody, &response))
-	if tc.action == "my_groups" && device == "office" && len(filters) == 0 {
+	if action == "my_groups" && device == "office" && len(filters) == 0 {
 		t.Logf("450 joined groups with 126 members each: default REST body %d bytes, MCP JSON-RPC body %d bytes", len(restBody), len(mcpBody))
 		require.Less(t, len(restBody), 16*1024)
 		require.Less(t, len(mcpBody), 32*1024)
@@ -93,8 +106,6 @@ func (tc groupListRoute) read(t *testing.T, app *fiber.App, device string, filte
 	require.Equal(t, "text", response.Result.Content[0].Type)
 	require.JSONEq(t, string(envelope.Results), string(response.Result.StructuredContent))
 	require.JSONEq(t, string(envelope.Results), response.Result.Content[0].Text)
-	var page map[string]any
-	require.NoError(t, json.Unmarshal(envelope.Results, &page))
 	return page
 }
 
