@@ -1,0 +1,79 @@
+# Migrasi ke GOWA v10 — paginasi daftar
+
+**Status:** Rencana implementasi untuk branch integrasi `v10`. Kontrak di bawah adalah target rilis, belum tersedia di server. Perbarui dokumen ini pada setiap perubahan kontrak. Sebelum rilis, cocokkan contoh dengan hasil aktual dan cantumkan versi minimum UI, n8n, serta SDK yang sudah diuji.
+
+## Perubahan bagi pengguna v9
+
+Di v10, rute REST dan tindakan MCP yang sudah dikenal akan mengembalikan maksimal **25 item pada halaman pertama** saat ukuran halaman dihilangkan. Ini berlaku juga untuk daftar perangkat dan daftar anggota grup. Sebelas operasi yang di v9 mengembalikan seluruh koleksi akan mengembalikan satu halaman. Klien yang membutuhkan seluruh koleksi harus membaca halaman berikutnya. Workflow yang menganggap HTTP 200 berarti semua data telah diambil dapat menghasilkan laporan yang terpotong.
+
+Rute dan tindakan utama langsung memakai kontrak v10. Versi server menjadi batas kompatibilitas; alias sementara seperti `/page` dan `_page` tidak diperlukan. Pertahankan instalasi pada v9 sampai klien siap atau uji kandidat v10 pada lingkungan terpisah. Perilaku ekspor eksplisit seperti CSV anggota grup tetap mencakup seluruh hasil.
+
+| Operasi | Perilaku v9 | Target v10 |
+|---|---|---|
+| Daftar chat, jadwal pengiriman, log panggilan | 25 per halaman | Tetap 25. Selaraskan filter daftar chat, termasuk tiga keadaan `archived` (dihilangkan, benar, salah). |
+| Riwayat pesan chat | 50 per halaman | 25. Kirim `limit=50` bila klien memerlukan ukuran lama. |
+| Direktori kanal | 20 per halaman, kursor | 25, tetap gunakan `cursor` dan `next_cursor`. Ukuran eksplisit maksimum 50. |
+| Pesan kanal, pembaruan pesan kanal | 50 per halaman, penanda ID | 25. Kirim `count=50` untuk ukuran lama. Pertahankan arah `before` atau `after` dan filter `since`. |
+| Grup yang diikuti, anggota grup, permintaan bergabung | Daftar lengkap; daftar grup menyertakan roster | Daftar berpaginasi yang terpisah. Ringkasan grup berisi `jid`, `name`, `participant_count`, dan `created_at`. |
+| Kontak, kontak terperinci, daftar blokir | Daftar lengkap | 25 per halaman. Deduplikasi kontak terperinci sebelum menghitung total. |
+| Kanal yang diikuti, langganan pembaruan kanal aktif | Daftar lengkap | 25 per halaman dalam perangkat yang dipilih. |
+| Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot | Daftar lengkap | 25 per halaman dalam kewenangan operasi masing-masing. |
+
+## Cara membaca hasil
+
+REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangkat, hak akses, filter, serta keadaan data yang sama, daftar item, bidang, urutan, dan metadata halaman harus sama. Untuk daftar offset, REST meletakkan objek halaman di `results` dan MCP di `structuredContent`. Berikut contoh target isi objek untuk satu grup.
+
+```json
+{
+  "data": [
+    {
+      "jid": "120363000000000000@g.us",
+      "name": "Operasional",
+      "participant_count": 42,
+      "created_at": "2026-01-15T08:00:00Z"
+    }
+  ],
+  "pagination": { "limit": 25, "offset": 0, "total": 1 }
+}
+```
+
+- **Grup.** Panggil `GET /user/my/groups` atau `whatsapp_user` dengan `action=my_groups`. Jika sebelumnya membaca `Participants` dari setiap grup, pilih `jid` lalu panggil `GET /group/participants` atau `whatsapp_group` dengan `action=participants` untuk grup tersebut. Daftar anggota juga berpaginasi. Menggabungkan semua halaman ringkasan grup tidak akan mengembalikan nomor anggota.
+- **Offset.** Terapkan scope dan filter sebelum menghitung total. Mulai dari 0. Tambahkan jumlah item yang diterima untuk offset berikutnya; berhenti pada halaman kosong atau ketika offset berikutnya mencapai total. Gunakan pengurutan deterministik dengan ID unik sebagai pembeda. Data yang berubah di tengah pembacaan dapat memengaruhi halaman berikutnya.
+- **Kursor dan ID.** Teruskan kursor asli atau penanda ID yang sah sambil mempertahankan filter dan perangkat. Pembaruan kanal tetap membutuhkan `after`. Dokumentasikan penanda akhir aktual untuk setiap operasi pada PR implementasinya. Jangan menyatakan total yang tidak diberikan sumber.
+- **Ukuran.** Default 25, rentang umum 1–100, maksimum direktori 50. Bedakan parameter yang dihilangkan dari nol eksplisit. Tolak ukuran salah tipe, nol, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
+- **Biaya upstream.** Pada pin whatsmeow v9 yang ditinjau, `Client.GetJoinedGroups` meminta peserta dalam kueri grup. Paginasi GOWA mengurangi payload klien. Periksa kembali sumber yang dipatok saat mengimplementasikan v10 sebelum menjanjikan penurunan beban WhatsApp.
+
+## Pembagian pekerjaan
+
+Perubahan server ditujukan ke branch `v10`. Repositori UI, n8n, dokumentasi publik, dan SDK memiliki siklus versi masing-masing. Gunakan kandidat server dari branch ini untuk pengujian integrasi sebelum rilis.
+
+| PR yang direncanakan | Lingkup | Kriteria penerimaan |
+|---|---|---|
+| 1 · Server | Daftar chat, riwayat chat, jadwal, log panggilan (4 operasi) | Tes dasar melalui Fiber dan MCP, default 25, filter archived utuh, halaman SQL stabil pada waktu yang sama termasuk jalur pencarian. |
+| 2 · Server | Grup, anggota, permintaan bergabung (3) | Ringkasan tanpa data anggota/pemilik, hitungan anggota benar ketika ukuran upstream kosong namun roster tersedia, ekspor CSV lengkap. |
+| 3 · Server | Kontak, kontak terperinci, blokir (3) | Pertahankan semantik PN/LID dan hak akses; buktikan deduplikasi lintas batas halaman. |
+| 4 · Server | Kanal yang diikuti dan langganan aktif (2) | Scope perangkat, urutan stabil, pengayaan mahal hanya pada halaman terpilih jika tidak memengaruhi seleksi. |
+| 5 · Server | Direktori, pesan kanal, pembaruan pesan kanal (3) | Verifikasi arah kelanjutan, halaman akhir, batas direktori dan field yang tersedia dari versi whatsmeow terpasang. |
+| 6 · Server | Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot (3) | Pertahankan perbedaan inventaris dan akses, uji konfigurasi dengan token tersamarkan. |
+| 7 · UI | Tampilan dan pemilih yang membaca daftar | Perangkat dan grup ke-26 dapat ditemukan; mengganti filter atau perangkat kembali ke halaman awal. Uji UI yang dapat diperbarui otomatis terhadap versi server yang didukung. |
+| 8 · n8n | Versi node dan migrasi workflow | Operasi baru membaca satu halaman secara bawaan; pilihan ambil semua meneruskan halaman sampai tuntas. Kesalahan halaman kedua tidak menghasilkan sukses parsial. Workflow yang butuh roster memakai operasi anggota atau ekspor. |
+| 9 · Dokumentasi dan SDK | OpenAPI, dokumentasi REST/MCP, SDK Go, Node, PHP | Setiap operasi berubah memiliki contoh v9/v10, bidang yang pindah/hilang, ukuran lama/baru dan contoh halaman berikutnya. SDK kandidat dapat mendeserialisasi dan melanjutkan halaman. |
+| 10 · Verifikasi rilis | Uji lintas klien dan catatan perubahan | Matriks seluruh 18 operasi lulus pada nama utama. Panduan migrasi menyebut versi klien dan paket SDK yang benar-benar tersedia serta risiko upgrade sebelum alur lama dimigrasikan. |
+
+Pada tiap PR server, ubah DTO, use case, adapter yang tersedia, OpenAPI dan skema MCP bersama-sama. Rangkaian PR 1–6 langsung menerapkan perilaku akhir di branch v10. PR 10 memverifikasi dan mendokumentasikan hasilnya.
+
+## Urutan migrasi klien
+
+1. Siapkan kandidat server v10 dan spesifikasi yang terkait dengan revisinya. Pin deployment v9 yang masih dipakai workflow lama.
+2. Bangun SDK kandidat dari spesifikasi tersebut. Uji UI dan n8n terhadap v9 dan kandidat v10 sesuai versi yang diklaim didukung. Pastikan pembaruan otomatis UI tidak menyebabkan UI baru memanggil kontrak v10 pada server v9.
+3. Migrasikan konsumen. Pada n8n bedakan pekerjaan satu halaman, pekerjaan yang membaca seluruh halaman, dan pekerjaan yang membutuhkan data detail. Bandingkan jumlah serta isi hasil untuk dataset tetap, termasuk kegagalan di tengah iterasi. Catat dukungan server minimum secara eksplisit untuk klien khusus v10.
+4. Publikasikan panduan upgrade dan matriks versi sebelum pengguna diarahkan beralih. Koordinasikan tag server, publikasi SDK sesuai `info.version`, dan rilis klien. Selama paket kompatibel belum tersedia bagi konsumen terkait, pertahankan deployment tersebut pada v9.
+
+## Verifikasi sebelum rilis
+
+- Untuk 13 operasi REST dan MCP, gunakan database sementara atau fixture WhatsApp deterministik dengan use case produksi. Kirim permintaan melalui Fiber dan MCP `tools/call` dengan skema aktif. Isi parameter bisnis wajib dan hilangkan ukuran halaman. Bandingkan dengan urutan ID dan isi yang sudah ditentukan dari fixture.
+- Dengan 26 entri pada perangkat A serta entri pengecoh di B, kedua transport harus mengembalikan 25 entri identik lalu satu entri. Uji nilai waktu/nama yang sama di batas halaman. Bandingkan tipe, nilai, nama bidang, urutan dan metadata, termasuk JSON dalam teks fallback MCP bila tersedia. Permintaan eksplisit 25 harus menghasilkan halaman yang sama.
+- Untuk lima operasi REST saja (log panggilan, daftar blokir, kedua daftar perangkat, konfigurasi Chatwoot), gunakan acuan dan asersi setara sesuai scope. Periksa token tersamarkan serta hak akses administratif.
+- Uji kolom, pencarian, hasil kosong dan offset lewat akhir. Uji ukuran 1, 25, 100, 101 dan batas direktori 50/51, selain input salah tipe atau negatif. Untuk sumber berkursor, uji kelanjutan dan terminasi sesuai kontrak asli pada sumber tetap.
+- Uji 450 grup dan anggota dengan nomor penanda. Ukur hasil REST serta kedua representasi MCP, pastikan nomor penanda tidak terserialisasi dalam ringkasan, dan verifikasi ekspor serta pembacaan semua halaman klien lengkap.
+- Jalankan tes, vet, dan build dari `src/`, validasi OpenAPI dan skema MCP, serta jalankan pengujian UI, n8n, dan SDK yang terdampak. Dokumentasikan apa yang diverifikasi dengan fixture dan apa yang diverifikasi terhadap WhatsApp.
