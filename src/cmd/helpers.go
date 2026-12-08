@@ -99,3 +99,20 @@ func startPresencePulseSchedulerIfEnabled() {
 		logrus.Infof("presence pulse scheduler started; interval=%s duration=%s", config.WhatsappPresencePulseInterval, config.WhatsappPresencePulseDuration)
 	})
 }
+
+var clientVersionSyncOnce sync.Once
+
+// startClientVersionSyncIfEnabled applies the current WhatsApp Web client
+// version once per process, before devices connect, and keeps it fresh in the
+// background. WhatsApp rejects outdated clients with a 405 handshake failure.
+func startClientVersionSyncIfEnabled(ctx context.Context) {
+	if !config.WhatsappClientVersionSyncEnabled {
+		logrus.Info("client version sync disabled")
+		return
+	}
+
+	clientVersionSyncOnce.Do(func() {
+		whatsapp.StartClientVersionSync(ctx, config.WhatsappClientVersionSyncInterval)
+		logrus.Infof("client version sync started; interval=%s", config.WhatsappClientVersionSyncInterval)
+	})
+}

@@ -154,6 +154,10 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
   - `--presence-pulse-enabled=true` or `WHATSAPP_PRESENCE_PULSE_ENABLED=true` (default: `true`).
   - `--presence-pulse-interval=24h` controls how often each connected device is pulsed.
   - `--presence-pulse-duration=5m` controls how long the account stays `available` before returning to `unavailable`.
+- Client version sync:
+  - `--client-version-sync-enabled=true` or `WHATSAPP_CLIENT_VERSION_SYNC_ENABLED=true` (default: `true`) replaces the WhatsApp Web client version this build advertises with the one `web.whatsapp.com` publishes, before any device connects and then every `--client-version-sync-interval`.
+  - It only moves forward, so a fresh build keeps its own version, and WhatsApp stops rejecting an older binary with `405 (client outdated)`.
+  - It does not replace upgrading GOWA: a protocol change still requires a newer whatsmeow. Disable it with `--client-version-sync-enabled=false` if the container must not reach `web.whatsapp.com`.
 - Webhooks for received messages and other events:
   - `--webhook="http://yourwebhook.site/handler"`
   - Short form: `-w="http://yourwebhook.site/handler"`
@@ -310,6 +314,8 @@ To use environment variables:
 | `WHATSAPP_PRESENCE_PULSE_ENABLED`       | Enable daily available/unavailable presence pulse             | `true`                                       | `WHATSAPP_PRESENCE_PULSE_ENABLED=false`       |
 | `WHATSAPP_PRESENCE_PULSE_INTERVAL`      | Interval between presence pulses                              | `24h`                                        | `WHATSAPP_PRESENCE_PULSE_INTERVAL=24h`        |
 | `WHATSAPP_PRESENCE_PULSE_DURATION`      | Duration to stay available during each pulse                  | `5m`                                         | `WHATSAPP_PRESENCE_PULSE_DURATION=5m`         |
+| `WHATSAPP_CLIENT_VERSION_SYNC_ENABLED`  | Sync the advertised client version with web.whatsapp.com      | `true`                                       | `WHATSAPP_CLIENT_VERSION_SYNC_ENABLED=false`  |
+| `WHATSAPP_CLIENT_VERSION_SYNC_INTERVAL` | Interval between client version syncs                         | `12h`                                        | `WHATSAPP_CLIENT_VERSION_SYNC_INTERVAL=12h`   |
 | `CHATWOOT_ENABLED`                      | Enable Chatwoot integration                                   | `false`                                      | `CHATWOOT_ENABLED=true`                       |
 | `CHATWOOT_URL`                          | Chatwoot instance URL                                         | -                                            | `CHATWOOT_URL=https://app.chatwoot.com`       |
 | `CHATWOOT_API_TOKEN`                    | Chatwoot API access token                                     | -                                            | `CHATWOOT_API_TOKEN=your-api-token`           |

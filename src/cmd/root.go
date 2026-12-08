@@ -303,6 +303,14 @@ func initEnvConfig() {
 			config.WhatsappPresencePulseDuration = duration
 		}
 	}
+	if viper.IsSet("whatsapp_client_version_sync_enabled") {
+		config.WhatsappClientVersionSyncEnabled = viper.GetBool("whatsapp_client_version_sync_enabled")
+	}
+	if viper.IsSet("whatsapp_client_version_sync_interval") {
+		if interval := viper.GetDuration("whatsapp_client_version_sync_interval"); interval > 0 {
+			config.WhatsappClientVersionSyncInterval = interval
+		}
+	}
 
 	// Chatwoot settings
 	if viper.IsSet("chatwoot_enabled") {
@@ -637,6 +645,18 @@ func initFlags() {
 		config.WhatsappPresencePulseDuration,
 		`duration to stay available during a presence pulse --presence-pulse-duration <duration> | example: --presence-pulse-duration=5m`,
 	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.WhatsappClientVersionSyncEnabled,
+		"client-version-sync-enabled", "",
+		config.WhatsappClientVersionSyncEnabled,
+		`keep the advertised WhatsApp Web client version in sync with web.whatsapp.com --client-version-sync-enabled <true/false> | example: --client-version-sync-enabled=false`,
+	)
+	rootCmd.PersistentFlags().DurationVarP(
+		&config.WhatsappClientVersionSyncInterval,
+		"client-version-sync-interval", "",
+		config.WhatsappClientVersionSyncInterval,
+		`interval between client version syncs --client-version-sync-interval <duration> | example: --client-version-sync-interval=12h`,
+	)
 
 	// Chatwoot flags
 	rootCmd.PersistentFlags().BoolVarP(
@@ -826,6 +846,11 @@ func initApp() {
 	}
 
 	ctx := context.Background()
+
+	// Refresh the advertised WhatsApp Web client version before any client
+	// connects: a build older than WhatsApp's minimum version fails the
+	// handshake with 405 (err-client-outdated).
+	startClientVersionSyncIfEnabled(ctx)
 
 	chatStorageDB, err = initChatStorage()
 	if err != nil {
