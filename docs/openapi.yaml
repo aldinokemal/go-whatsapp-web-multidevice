@@ -6644,15 +6644,18 @@ components:
           example: "2026-06-30T10:00:00Z"
         views_count:
           type: integer
+          format: int64
           description: Only reported to channel admins; 0 otherwise
           example: 42
         forwards_count:
           type: integer
+          format: int64
           example: 7
         reaction_counts:
           type: object
           additionalProperties:
             type: integer
+            format: int64
           example: { "😀": 3, "👍": 5 }
         text:
           type: string
