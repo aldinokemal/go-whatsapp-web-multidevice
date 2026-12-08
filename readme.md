@@ -27,6 +27,12 @@ Monthly sponsorship helps make ongoing maintenance more sustainable. Individuals
 
 Not ready to sponsor? Reproducible bug reports, documentation improvements, and sharing GOWA also help.
 
+### Supported by
+
+<a href="https://www.navicat.com">
+  <img src="gallery/navicat.png" alt="Navicat" width="240">
+</a>
+
 ---
 
 ![release version](https://img.shields.io/github/v/release/aldinokemal/go-whatsapp-web-multidevice)
