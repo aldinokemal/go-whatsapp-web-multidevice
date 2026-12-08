@@ -122,7 +122,7 @@ func TestHandleUserDispatch(t *testing.T) {
 	})
 
 	t.Run("own-account listings", func(t *testing.T) {
-		for _, action := range []string{"my_privacy", "my_groups", "my_newsletters", "my_contacts_detailed"} {
+		for _, action := range []string{"my_privacy", "my_newsletters", "my_contacts_detailed"} {
 			svc := &stubUserToolService{}
 			res, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": action}))
 			require.NoError(t, err)

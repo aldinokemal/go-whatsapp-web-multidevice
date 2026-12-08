@@ -222,7 +222,11 @@ const userSchema = `{
     "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. avatar also accepts a group JID."},
     "is_preview": {"type": "boolean", "description": "avatar: return the low-resolution preview (default false)"},
     "is_community": {"type": "boolean", "description": "avatar: phone is a community group JID (default false)"},
-    "push_name": {"type": "string", "minLength": 1, "description": "set_push_name: new display name for this account"}
+    "push_name": {"type": "string", "minLength": 1, "description": "set_push_name: new display name for this account"},
+    "search": {"type": "string", "description": "my_groups: only groups whose name contains this text (case-insensitive)"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "my_groups: max groups to return (default all matches); use with offset to page"},
+    "offset": {"type": "integer", "minimum": 0, "description": "my_groups: matches to skip (default 0); groups are ordered by name"},
+    "include_participants": {"type": "boolean", "description": "my_groups: include every group's member list (default false; the full list can be tens of MB, participant_count is always returned)"}
   },
   "allOf": [
     {"if": {"properties": {"action": {"enum": ["info","check","business_profile","avatar","subscribe_presence"]}}}, "then": {"required": ["phone"]}},
