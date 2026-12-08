@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -17,6 +19,7 @@ type IAppUsecase interface {
 	Reconnect(ctx context.Context, deviceID string) (err error)
 	Status(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
 	FirstDevice(ctx context.Context) (response DevicesResponse, err error)
+	ListSessionDevices(ctx context.Context, request pagination.Request) (pagination.Page[DevicesResponse], error)
 	FetchDevices(ctx context.Context) (response []DevicesResponse, err error)
 }
 

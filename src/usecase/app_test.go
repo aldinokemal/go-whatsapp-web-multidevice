@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLockLogin_SerializesPerDevice(t *testing.T) {
@@ -68,4 +72,20 @@ func TestLoginWithCodeKeepsThePhoneNumberOutOfTheLogs(t *testing.T) {
 	if strings.Contains(logs.String(), "6281234567890") {
 		t.Fatalf("the phone number leaked into the logs: %q", logs.String())
 	}
+}
+
+func TestFetchDevicesStillReturnsEverySessionSlot(t *testing.T) {
+	manager := whatsapp.NewDeviceManager(nil, nil, nil)
+	for i := range 26 {
+		manager.AddDevice(whatsapp.NewDeviceInstance(fmt.Sprintf("device-%02d", i), nil, nil))
+	}
+	service := NewAppService(nil, manager)
+	full, err := service.FetchDevices(t.Context())
+	require.NoError(t, err)
+	require.Len(t, full, 26)
+
+	page, err := service.ListSessionDevices(t.Context(), pagination.Request{Offset: 25})
+	require.NoError(t, err)
+	require.Equal(t, pagination.Metadata{Limit: 25, Offset: 25, Total: 26}, page.Pagination)
+	require.Equal(t, full[25:], page.Data)
 }

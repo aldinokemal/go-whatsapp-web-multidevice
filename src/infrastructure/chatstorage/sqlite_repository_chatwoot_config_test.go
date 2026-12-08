@@ -2,14 +2,40 @@ package chatstorage
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	"github.com/stretchr/testify/require"
 )
+
+func TestListChatwootDeviceConfigsPage(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	for i := 25; i >= 0; i-- {
+		require.NoError(t, repo.SaveChatwootDeviceConfig(&domainChatStorage.ChatwootDeviceConfig{
+			DeviceID: fmt.Sprintf("slot-%02d", i), ChatwootURL: "https://chat.example.com",
+			AccountID: 1, InboxID: i + 1, APIToken: "test-token", Enabled: i%2 == 0,
+		}))
+	}
+	for _, tt := range []struct{ offset, size int }{{0, 25}, {25, 1}, {100, 0}} {
+		page, err := repo.ListChatwootDeviceConfigsPage(t.Context(), pagination.Request{Limit: 25, Offset: tt.offset})
+		require.NoError(t, err)
+		require.Equal(t, pagination.Metadata{Limit: 25, Offset: tt.offset, Total: 26}, page.Pagination)
+		require.NotNil(t, page.Data)
+		require.Len(t, page.Data, tt.size)
+		for i, cfg := range page.Data {
+			require.Equal(t, fmt.Sprintf("slot-%02d", tt.offset+i), cfg.DeviceID)
+		}
+	}
+	all, err := repo.ListChatwootDeviceConfigs()
+	require.NoError(t, err)
+	require.Len(t, all, 26)
+}
 
 func TestSQLiteRepositoryChatwootDeviceConfigCRUD(t *testing.T) {
 	repo := newTestSQLiteRepository(t)

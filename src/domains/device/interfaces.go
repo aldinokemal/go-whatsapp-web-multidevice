@@ -5,11 +5,12 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 )
 
 // IDeviceUsecase defines device lifecycle operations.
 type IDeviceUsecase interface {
-	ListDevices(ctx context.Context) ([]Device, error)
+	ListDevices(ctx context.Context, request pagination.Request) (pagination.Page[Device], error)
 	GetDevice(ctx context.Context, deviceID string) (*Device, error)
 	// AddDevice creates a new device. A non-nil webhook applies the full device-specific
 	// webhook configuration (url, secret, events, insecure_skip_verify) at creation time.

@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Branch `v10` mencakup 15 dari 18 operasi daftar. Tahap kelima mencakup direktori kanal, pesan kanal, dan pembaruan pesan kanal. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
+**Status:** Branch `v10` mencakup 18 dari 18 operasi daftar pada server. Tahap keenam menambahkan kedua daftar perangkat dan konfigurasi Chatwoot. Migrasi klien, verifikasi versi UI, n8n, dan SDK, serta rilis v10 masih merupakan tahap berikutnya.
 
 ## Perubahan bagi pengguna v9
 
@@ -110,6 +110,18 @@ Untuk pesan dengan ID server 138, 145, dan 141, respons membawa `next_before=138
 ```
 
 Pada daftar pesan dan pembaruan, penanda menunjukkan posisi untuk permintaan berikutnya. Halaman pendek tetap dapat dilanjutkan; pemeriksaan terakhir dapat menghasilkan `data: []` tanpa penanda. Jika WhatsApp memberi kursor yang tidak maju atau halaman pesan dengan ID ganda, ID tidak valid, atau ID di luar batas yang diminta, GOWA mengembalikan galat. Simpan penanda setelah seluruh halaman berhasil diproses. Klien yang membaca seluruh direktori sebaiknya mencatat kursor yang sudah dipakai dan melaporkan galat jika kursor lama muncul kembali dalam rangkaian permintaan. Ketiga operasi membaca keadaan WhatsApp saat tiap permintaan berlangsung, sehingga perubahan data upstream di tengah pembacaan dapat memengaruhi hasil.
+
+## Migrasi tahap keenam
+
+Ketiga operasi berikut tersedia melalui REST dan mengikuti autentikasi API yang dikonfigurasi di server. Pada v9, seluruh baris berada langsung di `results`. Di v10, baca `results.data` dan `results.pagination`. Ukuran bawaan adalah 25 baris, maksimum 100, dengan offset awal 0.
+
+| Rute GET | Cakupan dan isi baris |
+|---|---|
+| `/app/devices` | Middleware harus dapat memilih perangkat melalui `X-Device-Id`, parameter kueri `device_id`, atau satu-satunya slot yang ada. Setelah itu hasil memuat ringkasan semua slot yang dikenal, termasuk slot terputus atau belum dipasangkan. Setiap baris memuat `device`, `name`, dan `jid`. |
+| `/devices` | Rute administrasi ini dapat dipanggil tanpa memilih perangkat. Hasil memuat inventaris slot dari pengelola perangkat yang sama dengan `id`, `state`, dan `created_at`; `jid`, `phone_number`, dan `display_name` muncul bila tersedia. |
+| `/chatwoot/configs` | Saat `CHATWOOT_ENABLED=true`, rute administrasi ini mengembalikan konfigurasi per perangkat yang tersimpan tanpa perlu memilih perangkat. Token API tetap tersamarkan pada setiap halaman. Bidang `webhook_secret_set` menunjukkan apakah rahasia webhook telah diisi. |
+
+Kedua daftar perangkat memakai urutan waktu pembuatan terlama lalu ID perangkat. Pada `/app/devices`, pilihan perangkat berlaku untuk mengakses rute; total tetap menghitung seluruh slot. Konfigurasi Chatwoot diurutkan berdasarkan `device_id`. Untuk 26 slot, `GET /devices` mengembalikan 25 baris dengan `total=26`, lalu `GET /devices?offset=25` mengembalikan satu baris. Untuk mengambil semua slot melalui `/app/devices`, pertahankan pilihan perangkat saat berpindah halaman.
 
 ## Cara membaca hasil
 

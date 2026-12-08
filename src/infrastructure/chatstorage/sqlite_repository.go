@@ -10,6 +10,7 @@ import (
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
@@ -1649,14 +1650,43 @@ func (r *SQLiteRepository) GetChatwootDeviceConfigByInbox(accountID, inboxID int
 	return match, rows.Err()
 }
 
+const listChatwootConfigsSQL = "SELECT " + chatwootDeviceConfigColumns + " FROM chatwoot_device_configs ORDER BY device_id"
+const countChatwootConfigsSQL = "SELECT COUNT(*) FROM chatwoot_device_configs"
+
 func (r *SQLiteRepository) ListChatwootDeviceConfigs() ([]*domainChatStorage.ChatwootDeviceConfig, error) {
-	rows, err := r.db.Query("SELECT " + chatwootDeviceConfigColumns + " FROM chatwoot_device_configs ORDER BY device_id")
+	rows, err := r.db.Query(listChatwootConfigsSQL)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return r.scanChatwootDeviceConfigs(rows)
+}
 
-	var configs []*domainChatStorage.ChatwootDeviceConfig
+func (r *SQLiteRepository) ListChatwootDeviceConfigsPage(ctx context.Context, request pagination.Request) (page pagination.Page[*domainChatStorage.ChatwootDeviceConfig], err error) {
+	// Read the total and the rows from the same SQLite snapshot.
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return page, err
+	}
+	defer tx.Rollback()
+
+	page.Pagination = pagination.Metadata{Limit: request.Limit, Offset: request.Offset}
+	if err = tx.QueryRowContext(ctx, countChatwootConfigsSQL).Scan(&page.Pagination.Total); err != nil {
+		return page, err
+	}
+	rows, err := tx.QueryContext(ctx, listChatwootConfigsSQL+" LIMIT ? OFFSET ?", request.Limit, request.Offset)
+	if err != nil {
+		return page, err
+	}
+	page.Data, err = r.scanChatwootDeviceConfigs(rows)
+	if err != nil {
+		return page, err
+	}
+	return page, tx.Commit()
+}
+
+func (r *SQLiteRepository) scanChatwootDeviceConfigs(rows *sql.Rows) ([]*domainChatStorage.ChatwootDeviceConfig, error) {
+	defer rows.Close()
+	configs := []*domainChatStorage.ChatwootDeviceConfig{}
 	for rows.Next() {
 		cfg, err := r.scanChatwootDeviceConfig(rows)
 		if err != nil {
@@ -1677,7 +1707,7 @@ func (r *SQLiteRepository) DeleteChatwootDeviceConfig(deviceID string) error {
 
 func (r *SQLiteRepository) CountChatwootDeviceConfigs() (int, error) {
 	var count int
-	err := r.db.QueryRow("SELECT COUNT(*) FROM chatwoot_device_configs").Scan(&count)
+	err := r.db.QueryRow(countChatwootConfigsSQL).Scan(&count)
 	return count, err
 }
 

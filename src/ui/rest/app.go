@@ -236,7 +236,7 @@ func (handler *App) Reconnect(c fiber.Ctx) error {
 }
 
 func (handler *App) Devices(c fiber.Ctx) error {
-	devices, err := handler.Service.FetchDevices(c.Context())
+	devices, err := handler.Service.ListSessionDevices(c.Context(), pageRequest(c))
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

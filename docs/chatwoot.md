@@ -316,8 +316,8 @@ config or its messages are skipped (fail-fast) rather than misrouted to the env 
 ### REST API (authenticated)
 
 ```bash
-# List all per-device configs (api_token is masked in responses)
-curl http://your-api:3000/chatwoot/configs
+# List a page of per-device configs (api_token is masked on every page)
+curl 'http://your-api:3000/chatwoot/configs?limit=25&offset=0'
 
 # Create/update a device's Chatwoot destination
 curl -X PUT http://your-api:3000/devices/<device_id>/chatwoot/config \

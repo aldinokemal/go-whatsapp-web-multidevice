@@ -7,8 +7,10 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
 	"github.com/sirupsen/logrus"
 )
@@ -71,21 +73,25 @@ func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]
 	}
 }
 
-// ListChatwootConfigs returns all per-device Chatwoot configs (tokens masked).
-// GET /chatwoot/configs
+// ListChatwootConfigs returns a page of per-device Chatwoot configurations.
 func (h *ChatwootHandler) ListChatwootConfigs(c fiber.Ctx) error {
+	request := pageRequest(c)
+	utils.PanicIfNeeded(validations.ValidatePage(&request.Limit, request.Offset))
 	if h.ChatStorageRepo == nil {
 		return utils.ResponseError(c, "storage not available")
 	}
-	configs, err := h.ChatStorageRepo.ListChatwootDeviceConfigs()
+	configs, err := h.ChatStorageRepo.ListChatwootDeviceConfigsPage(c.Context(), request)
 	if err != nil {
 		return utils.ResponseError(c, fmt.Sprintf("failed to list configs: %v", err))
 	}
-	views := make([]map[string]any, 0, len(configs))
-	for _, cfg := range configs {
-		views = append(views, chatwootConfigView(cfg))
+	result := pagination.Page[map[string]any]{
+		Data:       make([]map[string]any, 0, len(configs.Data)),
+		Pagination: configs.Pagination,
 	}
-	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device configs", Results: views})
+	for _, cfg := range configs.Data {
+		result.Data = append(result.Data, chatwootConfigView(cfg))
+	}
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device configs", Results: result})
 }
 
 // GetChatwootConfig returns one device's Chatwoot config (token masked).

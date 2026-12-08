@@ -11,6 +11,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
@@ -383,26 +384,41 @@ func (service *serviceApp) FirstDevice(ctx context.Context) (response domainApp.
 	return devices[0], nil
 }
 
+func (service *serviceApp) ListSessionDevices(_ context.Context, request pagination.Request) (pagination.Page[domainApp.DevicesResponse], error) {
+	var result pagination.Page[domainApp.DevicesResponse]
+	if err := validations.ValidatePage(&request.Limit, request.Offset); err != nil {
+		return result, err
+	}
+	if service.deviceManager == nil {
+		return result, fmt.Errorf("device manager not initialized")
+	}
+	page := pagination.Slice(service.deviceManager.ListDevices(), request.Limit, request.Offset)
+	result.Pagination = page.Pagination
+	result.Data = make([]domainApp.DevicesResponse, 0, len(page.Data))
+	for _, inst := range page.Data {
+		result.Data = append(result.Data, sessionDevice(inst))
+	}
+	return result, nil
+}
+
+// FetchDevices supplies the complete inventory to reconnect and websocket callers.
 func (service *serviceApp) FetchDevices(_ context.Context) (response []domainApp.DevicesResponse, err error) {
 	if service.deviceManager == nil {
 		return response, fmt.Errorf("device manager not initialized")
 	}
-
 	for _, inst := range service.deviceManager.ListDevices() {
-		inst.UpdateStateFromClient()
-		name := inst.DisplayName()
-		if name == "" {
-			name = inst.PhoneNumber()
-		}
-
-		response = append(response, domainApp.DevicesResponse{
-			Name:   name,
-			Device: inst.ID(),
-			JID:    inst.JID(),
-		})
+		response = append(response, sessionDevice(inst))
 	}
-
 	return response, nil
+}
+
+func sessionDevice(inst *whatsapp.DeviceInstance) domainApp.DevicesResponse {
+	inst.UpdateStateFromClient()
+	name := inst.DisplayName()
+	if name == "" {
+		name = inst.PhoneNumber()
+	}
+	return domainApp.DevicesResponse{Name: name, Device: inst.ID(), JID: inst.JID()}
 }
 
 func (service *serviceApp) ensureClient(ctx context.Context, deviceID string) (*whatsapp.DeviceInstance, *whatsmeow.Client, error) {

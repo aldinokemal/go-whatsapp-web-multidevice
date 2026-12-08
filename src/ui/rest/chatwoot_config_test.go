@@ -1,17 +1,22 @@
 package rest
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMaskAPIToken(t *testing.T) {
@@ -77,6 +82,15 @@ func (f *fakeConfigStore) ListChatwootDeviceConfigs() ([]*domainChatStorage.Chat
 		out = append(out, &clone)
 	}
 	return out, nil
+}
+
+func (f *fakeConfigStore) ListChatwootDeviceConfigsPage(_ context.Context, request pagination.Request) (pagination.Page[*domainChatStorage.ChatwootDeviceConfig], error) {
+	configs, err := f.ListChatwootDeviceConfigs()
+	if err != nil {
+		return pagination.Page[*domainChatStorage.ChatwootDeviceConfig]{}, err
+	}
+	sort.Slice(configs, func(i, j int) bool { return configs[i].DeviceID < configs[j].DeviceID })
+	return pagination.Slice(configs, request.Limit, request.Offset), nil
 }
 
 func (f *fakeConfigStore) DeleteChatwootDeviceConfig(deviceID string) error {
@@ -225,28 +239,27 @@ func TestChatwootConfigWriteInvalidatesRegistry(t *testing.T) {
 	}
 }
 
-// TestChatwootConfigListEndpoint smoke-tests GET /chatwoot/configs: it must
-// return every config with the token masked.
 func TestChatwootConfigListEndpoint(t *testing.T) {
 	store := newFakeConfigStore()
 	app := newConfigTestApp(t, store)
-
-	doJSON(t, app, http.MethodPut, "/devices/dev/chatwoot/config",
-		`{"chatwoot_url":"https://203.0.113.10","account_id":1,"inbox_id":5,"api_token":"super-secret-token"}`)
-
+	store.configs["dev"] = &domainChatStorage.ChatwootDeviceConfig{
+		DeviceID: "dev", APIToken: "super-secret-token", WebhookSecret: "secret-webhook-value",
+	}
 	resp, body := doJSON(t, app, http.MethodGet, "/chatwoot/configs", "")
-	if resp.StatusCode != fiber.StatusOK {
-		t.Fatalf("list status = %d body=%s", resp.StatusCode, body)
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+	require.NotContains(t, body, "super-secret-token")
+	require.NotContains(t, body, "secret-webhook-value")
+	var envelope struct {
+		Results pagination.Page[map[string]any]
 	}
-	if !strings.Contains(body, `"device_id":"dev"`) {
-		t.Fatalf("list missing config: %s", body)
-	}
-	if strings.Contains(body, "super-secret-token") {
-		t.Fatalf("list leaked raw token: %s", body)
-	}
-	if !strings.Contains(body, "****oken") {
-		t.Fatalf("list should show masked token: %s", body)
-	}
+	require.NoError(t, json.Unmarshal([]byte(body), &envelope))
+	require.Equal(t, pagination.Metadata{Limit: 25, Offset: 0, Total: 1}, envelope.Results.Pagination)
+	require.Len(t, envelope.Results.Data, 1)
+	config := envelope.Results.Data[0]
+	require.Equal(t, "dev", config["device_id"])
+	require.Equal(t, "****oken", config["api_token"])
+	require.Equal(t, true, config["webhook_secret_set"])
+	require.NotContains(t, config, "webhook_secret")
 }
 
 // TestChatwootConfigMaskedTokenRoundTrip proves a client that echoes the masked

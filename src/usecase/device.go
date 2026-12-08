@@ -8,6 +8,7 @@ import (
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
@@ -27,15 +28,21 @@ func NewDeviceService(manager *whatsapp.DeviceManager, app domainApp.IAppUsecase
 	}
 }
 
-func (s *serviceDevice) ListDevices(_ context.Context) ([]domainDevice.Device, error) {
-	if s.manager == nil {
-		return []domainDevice.Device{}, nil
+func (s *serviceDevice) ListDevices(_ context.Context, request pagination.Request) (pagination.Page[domainDevice.Device], error) {
+	var result pagination.Page[domainDevice.Device]
+	if err := validations.ValidatePage(&request.Limit, request.Offset); err != nil {
+		return result, err
 	}
-
-	var result []domainDevice.Device
-	for _, inst := range s.manager.ListDevices() {
+	var instances []*whatsapp.DeviceInstance
+	if s.manager != nil {
+		instances = s.manager.ListDevices()
+	}
+	page := pagination.Slice(instances, request.Limit, request.Offset)
+	result.Pagination = page.Pagination
+	result.Data = make([]domainDevice.Device, 0, len(page.Data))
+	for _, inst := range page.Data {
 		inst.UpdateStateFromClient()
-		result = append(result, convertInstance(inst))
+		result.Data = append(result.Data, convertInstance(inst))
 	}
 	return result, nil
 }

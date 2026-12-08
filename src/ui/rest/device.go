@@ -35,7 +35,7 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 }
 
 func (handler *Device) ListDevices(c fiber.Ctx) error {
-	devices, err := handler.Service.ListDevices(c.Context())
+	devices, err := handler.Service.ListDevices(c.Context(), pageRequest(c))
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

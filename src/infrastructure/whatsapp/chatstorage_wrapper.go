@@ -6,6 +6,7 @@ import (
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -294,6 +295,10 @@ func (r *deviceChatStorage) GetChatwootDeviceConfigByInbox(accountID, inboxID in
 
 func (r *deviceChatStorage) ListChatwootDeviceConfigs() ([]*domainChatStorage.ChatwootDeviceConfig, error) {
 	return r.base.ListChatwootDeviceConfigs()
+}
+
+func (r *deviceChatStorage) ListChatwootDeviceConfigsPage(ctx context.Context, request pagination.Request) (pagination.Page[*domainChatStorage.ChatwootDeviceConfig], error) {
+	return r.base.ListChatwootDeviceConfigsPage(ctx, request)
 }
 
 func (r *deviceChatStorage) DeleteChatwootDeviceConfig(deviceID string) error {

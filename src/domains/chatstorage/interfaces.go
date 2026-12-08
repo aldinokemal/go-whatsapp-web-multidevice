@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -155,6 +157,7 @@ type IChatStorageRepository interface {
 	GetChatwootDeviceConfigByIdentifier(identifier string) (*ChatwootDeviceConfig, error)
 	GetChatwootDeviceConfigByInbox(accountID, inboxID int) (*ChatwootDeviceConfig, error)
 	ListChatwootDeviceConfigs() ([]*ChatwootDeviceConfig, error)
+	ListChatwootDeviceConfigsPage(ctx context.Context, request pagination.Request) (pagination.Page[*ChatwootDeviceConfig], error)
 	DeleteChatwootDeviceConfig(deviceID string) error
 	CountChatwootDeviceConfigs() (int, error)
 

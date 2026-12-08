@@ -254,11 +254,17 @@ paths:
       operationId: appDevices
       tags:
         - app
-      summary: Get list connected devices
-      description: >
-        Returns all device IDs known to the server, including placeholders
-        created via the device API. Devices are now persisted in the storage
-        registry so IDs remain stable after application restarts.
+      summary: List device session summaries
+      description: |
+        Returns session summaries for the slots known to the device manager, including
+        disconnected and unpaired slots. To select a device for this route, supply
+        X-Device-Id (or device_id in the query), or omit it when exactly one slot exists.
+        The selected slot does not narrow the list. Slots are ordered by creation time,
+        oldest first, then by device ID.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -266,6 +272,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeviceResponse'
+        '400':
+          description: Invalid pagination parameters or a device selector is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: The supplied device selector is unknown
         '500':
           description: Internal Server Error
           content:
@@ -467,8 +481,14 @@ paths:
       operationId: listDevices
       tags:
         - device
-      summary: List all devices
-      description: Returns all registered devices with their connection status
+      summary: List registered devices
+      description: |
+        Returns a page of registered slots and their connection state, including slots
+        that have never been paired. This management route requires no device selector.
+        Slots are ordered by creation time, oldest first, then by device ID.
+      parameters:
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -476,6 +496,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeviceListResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -5086,7 +5112,14 @@ paths:
       tags:
         - chatwoot
       summary: List per-device Chatwoot configs
-      description: Returns every per-device Chatwoot routing config. API tokens are masked.
+      description: |
+        Lists stored per-device Chatwoot routing configurations in device ID order.
+        This management route is available when CHATWOOT_ENABLED is true and requires
+        no device selector. Each row includes a masked API token and a boolean indicating
+        whether a per-device webhook secret is set.
+      parameters:
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: Configs retrieved
@@ -5102,9 +5135,21 @@ paths:
                     type: string
                     example: Chatwoot device configs
                   results:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/ChatwootDeviceConfig'
+                    type: object
+                    required: [data, pagination]
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ChatwootDeviceConfig'
+                      pagination:
+                        $ref: '#/components/schemas/OffsetPagination'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
 
   /devices/{device_id}/chatwoot/config:
     get:
@@ -5368,7 +5413,7 @@ components:
         total:
           type: integer
           minimum: 0
-          description: Number of items matching the filters across all pages for the selected device.
+          description: Number of matching items across all pages within this operation's scope.
           example: 26
     ChatwootDeviceConfig:
       type: object
@@ -5392,7 +5437,7 @@ components:
           example: 5
         api_token:
           type: string
-          description: Masked; only the last 4 characters are revealed
+          description: An empty token stays empty. A set token is masked as **** with a four-character suffix for tokens longer than four characters.
           example: '****1234'
         enabled:
           type: boolean
@@ -5927,21 +5972,27 @@ components:
           type: string
           example: Fetch device success
         results:
-          type: array
-          items:
-            type: object
-            properties:
-              name:
-                type: string
-                example: 'Aldino Kemal'
-              device:
-                type: string
-                description: Session ID registered via POST /devices (stable across restarts)
-                example: 'org_2'
-              jid:
-                type: string
-                description: WhatsApp JID of the logged-in account (empty until login)
-                example: '628960561XXX@s.whatsapp.net'
+          type: object
+          required: [data, pagination]
+          properties:
+            data:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    example: 'Aldino Kemal'
+                  device:
+                    type: string
+                    description: Session ID registered via POST /devices (stable across restarts)
+                    example: 'org_2'
+                  jid:
+                    type: string
+                    description: WhatsApp JID of the logged-in account (empty until login)
+                    example: '628960561XXX@s.whatsapp.net'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
 
     # Device Management Schemas (v8)
     DeviceListResponse:
@@ -5953,13 +6004,16 @@ components:
         message:
           type: string
           example: List devices
-        status:
-          type: integer
-          example: 200
         results:
-          type: array
-          items:
-            $ref: '#/components/schemas/DeviceInfo'
+          type: object
+          required: [data, pagination]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/DeviceInfo'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
     DeviceAddResponse:
       type: object
       properties:
