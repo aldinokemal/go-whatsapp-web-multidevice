@@ -15,11 +15,13 @@ func TestListQueryRejectsMalformedPagination(t *testing.T) {
 	InitRestChat(app, nil)
 	InitRestCall(app, nil)
 	InitRestSchedule(app, nil)
+	InitRestUser(app, nil)
+	InitRestGroup(app, nil)
 
-	for _, path := range []string{"/chats", "/chat/123/messages", "/call/logs", "/send/schedules"} {
+	for _, path := range []string{"/chats", "/chat/123/messages", "/call/logs", "/send/schedules", "/user/my/groups", "/group/participants", "/group/participant-requests"} {
 		for _, query := range []string{"limit=0", "limit=", "limit=not-an-int", "limit=1.2", "offset=", "offset=abc", "offset=99999999999999999999"} {
 			t.Run(path+"?"+query, func(t *testing.T) {
-				resp, err := app.Test(httptest.NewRequest("GET", path+"?"+query, nil))
+				resp, err := app.Test(httptest.NewRequest("GET", path+"?group_id=123@g.us&"+query, nil))
 				require.NoError(t, err)
 				defer resp.Body.Close()
 				require.Equal(t, fiber.StatusBadRequest, resp.StatusCode)

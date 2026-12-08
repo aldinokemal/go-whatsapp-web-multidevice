@@ -837,9 +837,9 @@ You may also fork or modify the source code.
 
 **Notes:**
 
-- `*List My Groups`: Returns a maximum of 500 groups because of a WhatsApp protocol limitation. WhatsApp's servers,
-  not this API, enforce the limit. See the [whatsmeow source](https://github.com/tulir/whatsmeow/blob/main/group.go)
-  for details.
+- List My Groups returns 25 summaries per page by default (maximum 100). GOWA filters and pages the
+  groups returned by WhatsApp for the selected device. Use the participant list for individual members
+  or the CSV export for the complete roster. [v10 migration guide](docs/migrasi-v10.md)
 - `/health` is public and always registered at the root path, even when `APP_BASE_PATH` is set.
 - Chatwoot routes are registered only when `CHATWOOT_ENABLED=true`.
 

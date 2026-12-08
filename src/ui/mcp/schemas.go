@@ -148,6 +148,8 @@ const groupSchema = `{
   "properties": {
     "action": {"type": "string", "enum": ["create","join_with_link","info_from_link","leave","info","participants","add_participants","remove_participants","promote","demote","invite_link","set_name","set_topic","set_settings","set_photo","remove_photo","join_requests","manage_join_requests"], "description": "Group operation. info_from_link previews a group from its invite link without joining"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "participants / join_requests: maximum rows per page"},
+    "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "participants / join_requests: rows to skip"},
     "group_id": {"type": "string", "description": "Group JID or numeric ID (all actions except create/join_with_link/info_from_link)"},
     "title": {"type": "string", "description": "create: group subject"},
     "participants": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "create / add_participants / remove_participants / promote / demote / manage_join_requests: phone numbers without suffix"},
@@ -219,6 +221,9 @@ const userSchema = `{
   "properties": {
     "action": {"type": "string", "enum": ["info","check","business_profile","avatar","subscribe_presence","set_push_name","my_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. my_* reads this account's own data."},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
+    "search": {"type": "string", "description": "my_groups: match a substring of the group name or JID (case-insensitive)"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "my_groups: maximum rows per page"},
+    "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "my_groups: rows to skip"},
     "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. avatar also accepts a group JID."},
     "is_preview": {"type": "boolean", "description": "avatar: return the low-resolution preview (default false)"},
     "is_community": {"type": "boolean", "description": "avatar: phone is a community group JID (default false)"},

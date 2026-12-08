@@ -23,7 +23,7 @@ func InitMcpUser(userService domainUser.IUserUsecase, resolver deviceResolver) *
 
 func (h *UserHandler) AddUserTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_user",
-		mcpg.WithDescription("Look up WhatsApp users and this account: info, check (is the number on WhatsApp), business_profile, avatar, subscribe_presence, set_push_name (change this account's display name), my_privacy, my_groups, my_newsletters, my_contacts_detailed."),
+		mcpg.WithDescription("Look up WhatsApp users and this account: info, check (is the number on WhatsApp), business_profile, avatar, subscribe_presence, set_push_name (change this account's display name), my_privacy, my_groups (paged group summaries; use whatsapp_group participants for members), my_newsletters, my_contacts_detailed."),
 		mcpg.WithTitleAnnotation("User and Account"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -77,7 +77,11 @@ func (h *UserHandler) handleUser(ctx context.Context, request mcpg.CallToolReque
 	case "my_privacy":
 		resp, err = h.userService.MyPrivacySetting(ctx)
 	case "my_groups":
-		resp, err = h.userService.MyListGroups(ctx)
+		resp, err = h.userService.MyListGroups(ctx, domainUser.MyListGroupsRequest{
+			Search: request.GetString("search", ""),
+			Limit:  request.GetInt("limit", 0),
+			Offset: request.GetInt("offset", 0),
+		})
 	case "my_newsletters":
 		resp, err = h.userService.MyListNewsletter(ctx)
 	case "my_contacts_detailed":

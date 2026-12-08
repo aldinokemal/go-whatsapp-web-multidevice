@@ -116,20 +116,21 @@ func (controller *Group) CreateGroup(c fiber.Ctx) error {
 }
 
 func (controller *Group) ListParticipants(c fiber.Ctx) error {
-	var request domainGroup.GetGroupParticipantsRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
-
-	if request.GroupID == "" {
+	groupID := strings.TrimSpace(c.Query("group_id"))
+	if groupID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  400,
 			Code:    "INVALID_GROUP_ID",
 			Message: "Group ID cannot be empty",
 		})
 	}
+	utils.SanitizePhone(&groupID)
 
-	utils.SanitizePhone(&request.GroupID)
-
+	request := domainGroup.GetGroupParticipantsRequest{
+		GroupID: groupID,
+		Limit:   pageQueryInt(c, "limit"),
+		Offset:  pageQueryInt(c, "offset"),
+	}
 	result, err := controller.Service.GetGroupParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
 
@@ -142,21 +143,17 @@ func (controller *Group) ListParticipants(c fiber.Ctx) error {
 }
 
 func (controller *Group) ExportParticipants(c fiber.Ctx) error {
-	var request domainGroup.GetGroupParticipantsRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
-
-	if request.GroupID == "" {
+	groupID := strings.TrimSpace(c.Query("group_id"))
+	if groupID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  400,
 			Code:    "INVALID_GROUP_ID",
 			Message: "Group ID cannot be empty",
 		})
 	}
+	utils.SanitizePhone(&groupID)
 
-	utils.SanitizePhone(&request.GroupID)
-
-	result, err := controller.Service.GetGroupParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	result, err := controller.Service.ExportGroupParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), groupID)
 	utils.PanicIfNeeded(err)
 
 	var buffer bytes.Buffer
@@ -234,20 +231,21 @@ func (controller *Group) DemoteParticipants(c fiber.Ctx) error {
 }
 
 func (controller *Group) ListParticipantRequests(c fiber.Ctx) error {
-	var request domainGroup.GetGroupRequestParticipantsRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
-
-	if request.GroupID == "" {
+	groupID := strings.TrimSpace(c.Query("group_id"))
+	if groupID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  400,
 			Code:    "INVALID_GROUP_ID",
 			Message: "Group ID cannot be empty",
 		})
 	}
+	utils.SanitizePhone(&groupID)
 
-	utils.SanitizePhone(&request.GroupID)
-
+	request := domainGroup.GetGroupRequestParticipantsRequest{
+		GroupID: groupID,
+		Limit:   pageQueryInt(c, "limit"),
+		Offset:  pageQueryInt(c, "offset"),
+	}
 	result, err := controller.Service.GetGroupRequestParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
 

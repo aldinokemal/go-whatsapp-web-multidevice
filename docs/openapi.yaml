@@ -1229,21 +1229,21 @@ paths:
       operationId: userMyGroups
       tags:
         - user
-      summary: User My List Groups
+      summary: List joined groups
       description: |
-        Get all groups that the authenticated user has joined.
-
-        ⚠️ **Known Limitation**: This endpoint returns a maximum of 500 groups due to a WhatsApp protocol limitation.
-        The underlying whatsmeow library's `GetJoinedGroups()` function sends a single query to WhatsApp servers,
-        which enforces this limit. This is not a bug in this API - it's a constraint imposed by WhatsApp's
-        multi-device protocol. Users with more than 500 groups will only receive the first 500 groups.
-
-        For more details, see: https://github.com/tulir/whatsmeow/blob/main/group.go
-      externalDocs:
-        description: WhatsApp protocol limitation reference (whatsmeow source)
-        url: https://github.com/tulir/whatsmeow/blob/main/group.go
+        Read a page of group summaries for the selected account. Groups are ordered by
+        case-insensitive name, then JID. Use GET /group/participants to read the members
+        of one group. WhatsApp returns the joined groups in a single upstream query;
+        GOWA filters and pages those results.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: search
+          in: query
+          description: Case-insensitive substring of the group name or JID.
+          schema:
+            type: string
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -1251,6 +1251,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserGroupResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -3672,7 +3678,8 @@ paths:
       operationId: getGroupParticipants
       tags:
         - group
-      summary: Get list of participants in a group
+      summary: List group participants
+      description: Read a page of members ordered by participant JID.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: group_id
@@ -3682,6 +3689,8 @@ paths:
             type: string
           example: '120363024512399999@g.us'
           description: The group ID to fetch participants for
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -3737,7 +3746,8 @@ paths:
       operationId: exportGroupParticipants
       tags:
         - group
-      summary: Export group participants as CSV
+      summary: Export all group participants as CSV
+      description: A single download contains the entire roster of the selected group, including groups with more than 100 members.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: group_id
@@ -3939,7 +3949,8 @@ paths:
       operationId: getGroupParticipantRequests
       tags:
         - group
-      summary: Get list of participant requests to join group
+      summary: List pending requests to join a group
+      description: Read a page of pending requests ordered by requester JID.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: group_id
@@ -3949,6 +3960,8 @@ paths:
             type: string
           example: '120363024512399999@g.us'
           description: The group ID to get participant requests for
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -5460,6 +5473,7 @@ components:
     GroupParticipantsResult:
       type: object
       additionalProperties: false
+      required: [group_id, name, data, pagination]
       properties:
         group_id:
           type: string
@@ -5467,7 +5481,9 @@ components:
         name:
           type: string
           example: My Awesome Group
-        participants:
+        pagination:
+          $ref: '#/components/schemas/OffsetPagination'
+        data:
           type: array
           items:
             $ref: '#/components/schemas/GroupParticipantItem'
@@ -5520,105 +5536,22 @@ components:
 
     UserMyGroupItem:
       type: object
-      description: |
-        One joined group as serialized `whatsmeow/types.GroupInfo`. Embedded structs are flattened; field names stay PascalCase (Go default JSON).
+      additionalProperties: false
+      required: [jid, name, participant_count, created_at]
       properties:
-        JID:
+        jid:
           type: string
           example: "120363416355796813@g.us"
-        OwnerJID:
+        name:
           type: string
-        OwnerPN:
-          type: string
-        Name:
-          type: string
-        NameSetAt:
+          example: "Operations"
+        participant_count:
+          type: integer
+          minimum: 0
+          example: 42
+        created_at:
           type: string
           format: date-time
-        NameSetBy:
-          type: string
-        NameSetByPN:
-          type: string
-        GroupCreated:
-          type: string
-          format: date-time
-        CreatorCountryCode:
-          type: string
-        ParticipantVersionID:
-          type: string
-        ParticipantCount:
-          type: integer
-        Participants:
-          type: array
-          items:
-            $ref: '#/components/schemas/JoinedGroupParticipant'
-        MemberAddMode:
-          type: string
-          example: "admin_add"
-        Suspended:
-          type: boolean
-        AddressingMode:
-          type: string
-        IsLocked:
-          type: boolean
-        IsAnnounce:
-          type: boolean
-        AnnounceVersionID:
-          type: string
-        IsEphemeral:
-          type: boolean
-        DisappearingTimer:
-          type: integer
-        IsIncognito:
-          type: boolean
-        IsJoinApprovalRequired:
-          type: boolean
-        DefaultMembershipApprovalMode:
-          type: string
-        IsParent:
-          type: boolean
-        LinkedParentJID:
-          type: string
-        IsDefaultSubGroup:
-          type: boolean
-        Topic:
-          type: string
-        TopicID:
-          type: string
-        TopicDeleted:
-          type: boolean
-        TopicSetAt:
-          type: string
-          format: date-time
-        TopicSetBy:
-          type: string
-        TopicSetByPN:
-          type: string
-
-    JoinedGroupParticipant:
-      type: object
-      description: Serialized `whatsmeow/types.GroupParticipant` in joined-group list payloads.
-      properties:
-        JID:
-          type: string
-          description: Primary ID for the member (often `@lid`).
-        PhoneNumber:
-          type: string
-          description: User JID string when known (e.g. `628...@s.whatsapp.net`); may be empty in edge cases.
-        LID:
-          type: string
-        IsAdmin:
-          type: boolean
-        IsSuperAdmin:
-          type: boolean
-        DisplayName:
-          type: string
-          description: Set for some anonymous / announcement cases; often empty.
-        Error:
-          type: integer
-        AddRequest:
-          type: object
-          nullable: true
 
     UserGroupResponse:
       type: object
@@ -5631,7 +5564,10 @@ components:
           example: Success get list groups
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
@@ -6760,10 +6696,15 @@ components:
           type: string
           example: "Success getting list requested participants"
         results:
-          type: array
-          description: Pending join requests for the group (not wrapped in `data`).
-          items:
-            $ref: '#/components/schemas/GroupParticipantRequestItem'
+          type: object
+          required: [data, pagination]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/GroupParticipantRequestItem'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
     UserCheckResponse:
       type: object
       properties:

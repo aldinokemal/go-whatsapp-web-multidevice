@@ -18,6 +18,7 @@ type stubUserToolService struct {
 	called   string
 	phone    string
 	avatar   domainUser.AvatarRequest
+	groups   domainUser.MyListGroupsRequest
 	pushName string
 	ret      any // response the last call returned
 	err      error
@@ -67,9 +68,10 @@ func (s *stubUserToolService) MyPrivacySetting(context.Context) (domainUser.MyPr
 	s.ret = r
 	return r, s.err
 }
-func (s *stubUserToolService) MyListGroups(context.Context) (domainUser.MyListGroupsResponse, error) {
+func (s *stubUserToolService) MyListGroups(_ context.Context, req domainUser.MyListGroupsRequest) (domainUser.MyListGroupsResponse, error) {
 	s.record("my_groups", "")
-	r := domainUser.MyListGroupsResponse{Data: []types.GroupInfo{{JID: types.NewJID("123", types.GroupServer)}}}
+	s.groups = req
+	r := domainUser.MyListGroupsResponse{Data: []domainUser.GroupSummary{{JID: "123@g.us"}}}
 	s.ret = r
 	return r, s.err
 }
@@ -119,6 +121,15 @@ func TestHandleUserDispatch(t *testing.T) {
 		}))
 		require.NoError(t, err)
 		assert.Equal(t, domainUser.AvatarRequest{Phone: "120363025246125486@g.us", IsPreview: true, IsCommunity: true}, svc.avatar)
+	})
+
+	t.Run("my_groups forwards search and pagination", func(t *testing.T) {
+		svc := &stubUserToolService{}
+		_, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{
+			"action": "my_groups", "search": "Rapat", "limit": 5, "offset": 10,
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, domainUser.MyListGroupsRequest{Search: "Rapat", Limit: 5, Offset: 10}, svc.groups)
 	})
 
 	t.Run("own-account listings", func(t *testing.T) {

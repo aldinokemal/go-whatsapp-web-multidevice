@@ -157,7 +157,11 @@ func (controller *User) UserMyListGroups(c fiber.Ctx) error {
 		ctx = whatsapp.ContextWithDevice(ctx, device)
 	}
 
-	response, err := controller.Service.MyListGroups(ctx)
+	response, err := controller.Service.MyListGroups(ctx, domainUser.MyListGroupsRequest{
+		Search: c.Query("search"),
+		Limit:  pageQueryInt(c, "limit"),
+		Offset: pageQueryInt(c, "offset"),
+	})
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

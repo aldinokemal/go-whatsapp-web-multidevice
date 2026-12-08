@@ -4,6 +4,7 @@ import (
 	"mime/multipart"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"go.mau.fi/whatsmeow"
 )
 
@@ -36,6 +37,8 @@ type ParticipantStatus struct {
 
 type GetGroupParticipantsRequest struct {
 	GroupID string `json:"group_id" query:"group_id"`
+	Limit   int    `json:"limit" query:"limit"`
+	Offset  int    `json:"offset" query:"offset"`
 }
 
 type GroupParticipant struct {
@@ -48,13 +51,20 @@ type GroupParticipant struct {
 }
 
 type GetGroupParticipantsResponse struct {
-	GroupID      string             `json:"group_id"`
-	Name         string             `json:"name"`
-	Participants []GroupParticipant `json:"participants"`
+	pagination.Page[GroupParticipant]
+	GroupID string `json:"group_id"`
+	Name    string `json:"name"`
+}
+
+type GroupParticipantsExport struct {
+	GroupID      string
+	Participants []GroupParticipant
 }
 
 type GetGroupRequestParticipantsRequest struct {
 	GroupID string `json:"group_id" query:"group_id"`
+	Limit   int    `json:"limit" query:"limit"`
+	Offset  int    `json:"offset" query:"offset"`
 }
 
 type GetGroupRequestParticipantsResponse struct {
@@ -63,6 +73,8 @@ type GetGroupRequestParticipantsResponse struct {
 	DisplayName string    `json:"display_name,omitempty"`
 	RequestedAt time.Time `json:"requested_at"`
 }
+
+type GroupJoinRequestsResponse = pagination.Page[GetGroupRequestParticipantsResponse]
 
 type GroupRequestParticipantsRequest struct {
 	GroupID      string                             `json:"group_id" form:"group_id"`

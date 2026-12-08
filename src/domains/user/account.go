@@ -2,6 +2,9 @@ package user
 
 import (
 	"mime/multipart"
+	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 
 	"go.mau.fi/whatsmeow/types"
 )
@@ -52,9 +55,20 @@ type MyPrivacySettingResponse struct {
 	ReadReceipts string `json:"read_receipts"`
 }
 
-type MyListGroupsResponse struct {
-	Data []types.GroupInfo `json:"data"`
+type MyListGroupsRequest struct {
+	Search string `json:"search" query:"search"`
+	Limit  int    `json:"limit" query:"limit"`
+	Offset int    `json:"offset" query:"offset"`
 }
+
+type GroupSummary struct {
+	JID              string    `json:"jid"`
+	Name             string    `json:"name"`
+	ParticipantCount int       `json:"participant_count"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+type MyListGroupsResponse = pagination.Page[GroupSummary]
 
 type MyListNewsletterResponse struct {
 	Data []types.NewsletterMetadata `json:"data"`

@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Tahap pertama pada branch `v10` mencakup daftar chat, riwayat pesan chat, jadwal pengiriman, dan log panggilan. Empat belas operasi lainnya masih dalam rencana. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
+**Status:** Branch `v10` mencakup tujuh operasi daftar yang meliputi chat, riwayat pesan, jadwal pengiriman, log panggilan, grup yang diikuti, anggota grup, dan permintaan bergabung. Sebelas operasi lainnya masih dalam rencana. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
 
 ## Perubahan bagi pengguna v9
 
@@ -38,9 +38,27 @@ Contoh berikut memakai perangkat yang sama dengan 26 chat dalam arsip. Ambil hal
 
 Kedua hasil berisi 25 chat dengan `pagination` bernilai `{"limit":25,"offset":0,"total":26}`. Untuk satu chat terakhir, panggil `GET /chats?archived=true&offset=25`, atau tambahkan `"offset": 25` ke `arguments` MCP. Pertahankan nilai `X-Device-Id` pada kedua permintaan. Baca halaman dari `results` di REST dan `structuredContent` di MCP. Untuk riwayat pesan, gunakan JID chat lengkap yang sama di REST dan MCP (misalnya `628123456789@s.whatsapp.net`). Objek halaman juga memuat `chat_info`. Di v10, `search` dapat digabung dengan filter waktu, media, dan pengirim. Nilai `pagination.total` menghitung seluruh pesan yang cocok dengan gabungan filter itu dan `offset` diterapkan sesudah penyaringan.
 
+## Migrasi tahap kedua
+
+| REST (GET) | MCP | Perubahan dari v9 |
+|---|---|---|
+| `/user/my/groups` | `whatsapp_user`, tindakan `my_groups` | Setiap entri `data` kini hanya memuat `jid`, `name`, `participant_count`, dan `created_at`. Ganti akses ke `JID`, `Name`, `ParticipantCount`, dan `GroupCreated` dengan nama baru tersebut. |
+| `/group/participants` | `whatsapp_group`, tindakan `participants` | Baca anggota dari `data` (sebelumnya `participants`). Objek halaman masih menyertakan `group_id` dan `name`. |
+| `/group/participant-requests` | `whatsapp_group`, tindakan `join_requests` | Hasil yang sebelumnya berbentuk larik langsung kini berbentuk objek dengan `data` dan `pagination`. |
+
+Ketiganya memakai bawaan `limit=25` dan `offset=0`. Pada daftar grup, `search` mencocokkan sebagian nama atau JID tanpa membedakan huruf besar dan kecil. Untuk melanjutkan pencarian, pertahankan perangkat serta nilai `search` pada setiap halaman. Untuk daftar anggota atau permintaan bergabung, pertahankan `group_id` dan perangkat.
+
+Jika workflow lama membaca `Participants` di setiap grup, pilih `jid` grup lalu panggil daftar anggota. Pada grup dengan 26 anggota, halaman pertama melalui `GET /group/participants?group_id=120363000000000000@g.us` memuat 25 anggota, lalu `offset=25` mengembalikan anggota terakhir. Permintaan MCP yang setara untuk halaman kedua memakai argumen berikut.
+
+```json
+{"name":"whatsapp_group","arguments":{"action":"participants","group_id":"120363000000000000@g.us","offset":25}}
+```
+
+Untuk mengunduh seluruh daftar anggota dalam satu berkas, gunakan `GET /group/participants/export?group_id=120363000000000000@g.us`. Endpoint ini menghasilkan CSV lengkap, termasuk ketika jumlah anggota melebihi batas halaman JSON sebesar 100.
+
 ## Cara membaca hasil
 
-REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangkat, hak akses, filter, serta keadaan data yang sama, daftar item, bidang, urutan, dan metadata halaman harus sama. Untuk daftar offset, REST meletakkan objek halaman di `results` dan MCP di `structuredContent`. Berikut contoh target isi objek untuk satu grup.
+REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangkat, hak akses, filter, serta keadaan data yang sama, daftar item, bidang, urutan, dan metadata halaman harus sama. Untuk daftar offset, REST meletakkan objek halaman di `results` dan MCP di `structuredContent`. Berikut contoh isi objek untuk satu grup.
 
 ```json
 {
@@ -56,11 +74,10 @@ REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangk
 }
 ```
 
-- **Grup.** Panggil `GET /user/my/groups` atau `whatsapp_user` dengan `action=my_groups`. Jika sebelumnya membaca `Participants` dari setiap grup, pilih `jid` lalu panggil `GET /group/participants` atau `whatsapp_group` dengan `action=participants` untuk grup tersebut. Daftar anggota juga berpaginasi. Menggabungkan semua halaman ringkasan grup tidak akan mengembalikan nomor anggota.
 - **Offset.** Terapkan scope dan filter sebelum menghitung total. Mulai dari 0. Tambahkan jumlah item yang diterima untuk offset berikutnya; berhenti pada halaman kosong atau ketika offset berikutnya mencapai total. Gunakan pengurutan deterministik dengan ID unik sebagai pembeda. Data yang berubah di tengah pembacaan dapat memengaruhi halaman berikutnya.
 - **Kursor dan ID.** Teruskan kursor asli atau penanda ID yang sah sambil mempertahankan filter dan perangkat. Pembaruan kanal tetap membutuhkan `after`. Dokumentasikan penanda akhir aktual untuk setiap operasi pada PR implementasinya. Jangan menyatakan total yang tidak diberikan sumber.
 - **Ukuran.** Default 25, rentang umum 1–100, maksimum direktori 50. Bedakan parameter yang dihilangkan dari nol eksplisit. Tolak ukuran salah tipe, nol, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
-- **Biaya upstream.** Pada pin whatsmeow v9 yang ditinjau, `Client.GetJoinedGroups` meminta peserta dalam kueri grup. Paginasi GOWA mengurangi payload klien. Periksa kembali sumber yang dipatok saat mengimplementasikan v10 sebelum menjanjikan penurunan beban WhatsApp.
+- **Biaya upstream.** Pada revisi whatsmeow `f9f3b1a41006`, `Client.GetJoinedGroups` meminta peserta dalam satu kueri grup. GOWA mengambil halaman dari hasil kueri itu dan hanya mengirim ringkasan grup ke klien.
 
 ## Pembagian pekerjaan
 

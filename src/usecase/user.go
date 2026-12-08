@@ -14,6 +14,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -27,6 +28,7 @@ import (
 )
 
 type serviceUser struct {
+	getJoinedGroups         func(context.Context) ([]*types.GroupInfo, error)
 	chatStorageRepo         domainChatStorage.IChatStorageRepository
 	validateJIDFn           func(client *whatsmeow.Client, phone string) (types.JID, error)
 	getProfilePictureInfoFn func(ctx context.Context, client *whatsmeow.Client, jid types.JID, params *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error)
@@ -37,6 +39,7 @@ var _ domainUser.IUserContactsDetailed = (*serviceUser)(nil)
 func NewUserService(chatStorageRepo domainChatStorage.IChatStorageRepository) domainUser.IUserUsecase {
 	return &serviceUser{
 		chatStorageRepo: chatStorageRepo,
+		getJoinedGroups: fetchJoinedGroups,
 	}
 }
 
@@ -225,31 +228,51 @@ func (service serviceUser) Avatar(ctx context.Context, request domainUser.Avatar
 	return response, nil
 }
 
-// MyListGroups returns all groups the user has joined.
-//
-// ⚠️ KNOWN LIMITATION: This endpoint returns a maximum of 500 groups due to a WhatsApp protocol limitation.
-// The underlying whatsmeow library's GetJoinedGroups() function sends a single "participating" IQ query
-// to WhatsApp servers, which enforces this limit server-side. This is not a bug - it's a constraint
-// imposed by WhatsApp's multi-device protocol. Pagination is not supported by WhatsApp for this query.
-//
-// For more details, see: https://github.com/tulir/whatsmeow/blob/main/group.go
-// Related issue: https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/553
-func (service serviceUser) MyListGroups(ctx context.Context) (response domainUser.MyListGroupsResponse, err error) {
+// GetJoinedGroups requests participants too and returns a single upstream result.
+func fetchJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error) {
 	client := whatsapp.ClientFromContext(ctx)
 	if client == nil {
-		return response, pkgError.ErrWaCLI
+		return nil, pkgError.ErrWaCLI
 	}
 	utils.MustLogin(client)
+	return client.GetJoinedGroups(ctx)
+}
 
-	groups, err := client.GetJoinedGroups(ctx)
+func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.MyListGroupsRequest) (domainUser.MyListGroupsResponse, error) {
+	if err := validations.ValidatePage(&request.Limit, request.Offset); err != nil {
+		return domainUser.MyListGroupsResponse{}, err
+	}
+	groups, err := service.getJoinedGroups(ctx)
 	if err != nil {
-		return
+		return domainUser.MyListGroupsResponse{}, err
 	}
 
+	search := strings.ToLower(strings.TrimSpace(request.Search))
+	summaries := make([]domainUser.GroupSummary, 0, len(groups))
 	for _, group := range groups {
-		response.Data = append(response.Data, *group)
+		if group == nil {
+			continue
+		}
+		jid := group.JID.String()
+		if search != "" && !strings.Contains(strings.ToLower(group.Name), search) && !strings.Contains(strings.ToLower(jid), search) {
+			continue
+		}
+		count := group.ParticipantCount
+		if count <= 0 {
+			count = len(group.Participants)
+		}
+		summaries = append(summaries, domainUser.GroupSummary{
+			JID: jid, Name: group.Name, ParticipantCount: count, CreatedAt: group.GroupCreated,
+		})
 	}
-	return response, nil
+	sort.Slice(summaries, func(i, j int) bool {
+		a, b := strings.ToLower(summaries[i].Name), strings.ToLower(summaries[j].Name)
+		if a == b {
+			return summaries[i].JID < summaries[j].JID
+		}
+		return a < b
+	})
+	return pagination.Slice(summaries, request.Limit, request.Offset), nil
 }
 
 func (service serviceUser) MyListNewsletter(ctx context.Context) (response domainUser.MyListNewsletterResponse, err error) {
