@@ -33,14 +33,13 @@ func (controller *Chat) ListChats(c fiber.Ctx) error {
 	var request domainChat.ListChatsRequest
 
 	// Parse query parameters
-	request.Limit = fiber.Query[int](c, "limit", 25)
-	request.Offset = fiber.Query[int](c, "offset", 0)
+	request.Limit = pageQueryInt(c, "limit")
+	request.Offset = pageQueryInt(c, "offset")
 	request.Search = c.Query("search", "")
-	request.HasMedia = fiber.Query[bool](c, "has_media", false)
-	if archivedStr := c.Query("archived"); archivedStr != "" {
-		isArchived := fiber.Query[bool](c, "archived")
-		request.Archived = &isArchived
+	if filter := optionalQueryBool(c, "has_media"); filter != nil {
+		request.HasMedia = *filter
 	}
+	request.Archived = optionalQueryBool(c, "archived")
 
 	response, err := controller.Service.ListChats(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
@@ -69,9 +68,11 @@ func (controller *Chat) GetChatMessages(c fiber.Ctx) error {
 	request.ChatJID = chatJID
 
 	// Parse query parameters
-	request.Limit = fiber.Query[int](c, "limit", 50)
-	request.Offset = fiber.Query[int](c, "offset", 0)
-	request.MediaOnly = fiber.Query[bool](c, "media_only", false)
+	request.Limit = pageQueryInt(c, "limit")
+	request.Offset = pageQueryInt(c, "offset")
+	if filter := optionalQueryBool(c, "media_only"); filter != nil {
+		request.MediaOnly = *filter
+	}
 	request.Search = c.Query("search", "")
 
 	// Parse time filters
@@ -83,10 +84,7 @@ func (controller *Chat) GetChatMessages(c fiber.Ctx) error {
 	}
 
 	// Parse is_from_me filter
-	if isFromMeStr := c.Query("is_from_me"); isFromMeStr != "" {
-		isFromMe := fiber.Query[bool](c, "is_from_me")
-		request.IsFromMe = &isFromMe
-	}
+	request.IsFromMe = optionalQueryBool(c, "is_from_me")
 
 	response, err := controller.Service.GetChatMessages(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)

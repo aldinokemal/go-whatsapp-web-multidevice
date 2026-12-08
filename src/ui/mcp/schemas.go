@@ -83,8 +83,8 @@ const scheduleSchema = `{
     "device_id": {"type": "string"},
     "search": {"type": "string", "description": "action=list: match recipient or message text"},
     "message_type": {"type": "string", "enum": ["text","image","file","video","audio","sticker","contact","link","location","poll","forward"], "description": "action=list: only this kind of scheduled send (file = whatsapp_send type=document)"},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "action=list: max rows (default 25)"},
-    "offset": {"type": "integer", "minimum": 0, "description": "action=list: rows to skip (default 0)"}
+    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "action=list: maximum rows per page"},
+    "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "action=list: rows to skip"}
   },
   "allOf": [
     {"if": {"properties": {"action": {"enum": ["get", "pause", "resume", "cancel"]}}}, "then": {"required": ["schedule_id"]}}
@@ -118,15 +118,15 @@ const chatSchema = `{
     "action": {"type": "string", "enum": ["list_chats","list_contacts","get_messages","archive","pin","read","set_disappearing","request_history"], "description": "Chat/contact query or chat setting. request_history asks the phone for older messages, anchored at the oldest stored message; they arrive asynchronously via history sync"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "chat_jid": {"type": "string", "description": "get_messages/archive/pin/read/set_disappearing/request_history: chat JID (e.g. 628@s.whatsapp.net or group@g.us)"},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "list_chats (default 25) / get_messages (default 50): max rows, 1 to 100"},
-    "offset": {"type": "integer", "minimum": 0, "description": "list_chats/get_messages: rows to skip (default 0)"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "list_chats/get_messages: maximum rows per page"},
+    "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "list_chats/get_messages: rows to skip"},
     "search": {"type": "string", "description": "list_chats: filter by chat name; get_messages: full-text search"},
     "has_media": {"type": "boolean", "description": "list_chats: only chats containing media"},
     "start_time": {"type": "string", "description": "get_messages: only messages after this RFC3339 timestamp"},
     "end_time": {"type": "string", "description": "get_messages: only messages before this RFC3339 timestamp"},
     "media_only": {"type": "boolean", "description": "get_messages: only media messages"},
     "is_from_me": {"type": "boolean", "description": "get_messages: filter by sender (true = sent by me)"},
-    "archived": {"type": "boolean", "description": "archive: true to archive, false to unarchive"},
+    "archived": {"type": "boolean", "description": "list_chats: filter by archive status (omit for all chats). archive: true to archive, false to unarchive"},
     "pinned": {"type": "boolean", "description": "pin: true to pin, false to unpin"},
     "read": {"type": "boolean", "description": "read: true to mark the chat as read, false to mark it as unread. Chat-level flag only; no read receipts are sent"},
     "timer_seconds": {"type": "integer", "enum": [0, 86400, 604800, 7776000], "description": "set_disappearing: 0 (off), 86400 (24h), 604800 (7d), 7776000 (90d)"},

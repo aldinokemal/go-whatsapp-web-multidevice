@@ -48,7 +48,7 @@ func (h *ScheduleHandler) handle(ctx context.Context, request mcpg.CallToolReque
 			Status:      request.GetString("status", ""),
 			Search:      request.GetString("search", ""),
 			MessageType: request.GetString("message_type", ""),
-			Limit:       request.GetInt("limit", 25),
+			Limit:       request.GetInt("limit", 0),
 			Offset:      request.GetInt("offset", 0),
 		})
 		if err != nil {

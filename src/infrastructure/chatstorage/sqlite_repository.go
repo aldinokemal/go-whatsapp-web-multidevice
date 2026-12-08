@@ -269,7 +269,7 @@ func filteredChatsQuery(columns string, filter *domainChatStorage.ChatFilter) (s
 func (r *SQLiteRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
 	query, args := filteredChatsQuery("c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived", filter)
 
-	query += " ORDER BY c.last_message_time DESC"
+	query += " ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC"
 
 	// Safely add LIMIT and OFFSET using parameterized values
 	if filter.Limit > 0 {
@@ -646,37 +646,58 @@ func (r *SQLiteRepository) DeleteReaction(messageID, reactorJID, deviceID string
 	return err
 }
 
-// GetMessages retrieves messages with filtering
-func (r *SQLiteRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
-	// Require device_id for data isolation - fail fast if missing
-	if filter.DeviceID == "" {
-		return nil, fmt.Errorf("device_id is required for message queries (data isolation)")
+func filteredMessagesScope(filter *domainChatStorage.MessageFilter) (string, []any, error) {
+	if filter == nil || filter.DeviceID == "" {
+		return "", nil, fmt.Errorf("device_id is required for message queries (data isolation)")
 	}
-
-	query := selectChatMessages
+	scope := " FROM messages WHERE device_id = ? AND chat_jid = ?"
 	args := []any{filter.DeviceID, filter.ChatJID}
+	if filter.Search != "" {
+		if strings.TrimSpace(filter.Search) == "" {
+			return scope + " AND 0", args, nil
+		}
+		scope += " AND LOWER(content) LIKE ?"
+		args = append(args, "%"+strings.ToLower(filter.Search)+"%")
+	}
 
 	// Timestamps are stored as UTC text and compared as strings, so bounds must be UTC too.
 	if filter.StartTime != nil {
-		query += " AND timestamp >= ?"
+		scope += " AND timestamp >= ?"
 		args = append(args, formatMessageTime(*filter.StartTime))
 	}
 
 	if filter.EndTime != nil {
-		query += " AND timestamp <= ?"
+		scope += " AND timestamp <= ?"
 		args = append(args, formatMessageTime(*filter.EndTime))
 	}
 
 	if filter.MediaOnly {
-		query += " AND media_type NOT IN ('', 'call')"
+		scope += " AND media_type NOT IN ('', 'call')"
 	}
 
 	if filter.IsFromMe != nil {
-		query += " AND is_from_me = ?"
+		scope += " AND is_from_me = ?"
 		args = append(args, *filter.IsFromMe)
 	}
 
-	query += " ORDER BY timestamp DESC"
+	return scope, args, nil
+}
+
+func (r *SQLiteRepository) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
+	scope, args, err := filteredMessagesScope(filter)
+	if err != nil {
+		return 0, err
+	}
+	return r.getCount("SELECT COUNT(*)"+scope, args...)
+}
+
+// GetMessages retrieves messages with filtering.
+func (r *SQLiteRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
+	scope, args, err := filteredMessagesScope(filter)
+	if err != nil {
+		return nil, err
+	}
+	query := "SELECT " + messageListColumns + scope + " ORDER BY timestamp DESC, id DESC"
 
 	// Safely add LIMIT and OFFSET using parameterized values
 	if filter.Limit > 0 {
@@ -729,43 +750,9 @@ func (r *SQLiteRepository) SearchMessages(deviceID, chatJID, searchText string, 
 		return []*domainChatStorage.Message{}, nil
 	}
 
-	query := selectChatMessages
-	query += " AND LOWER(content) LIKE ? ORDER BY timestamp DESC"
-	args := []any{deviceID, chatJID, "%" + strings.ToLower(searchText) + "%"}
-
-	// Add limit with validation
-	if limit > 0 {
-		if limit > 1000 {
-			limit = 1000
-		}
-		query += " LIMIT ?"
-		args = append(args, limit)
-	}
-
-	rows, err := r.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to search messages: %w", err)
-	}
-	defer rows.Close()
-
-	var messages []*domainChatStorage.Message
-	for rows.Next() {
-		message, err := r.scanMessage(rows)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan message: %w", err)
-		}
-		messages = append(messages, message)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating messages: %w", err)
-	}
-
-	if err := r.loadMessageReactions(deviceID, chatJID, messages); err != nil {
-		return nil, fmt.Errorf("failed to load message reactions: %w", err)
-	}
-
-	return messages, nil
+	return r.GetMessages(&domainChatStorage.MessageFilter{
+		DeviceID: deviceID, ChatJID: chatJID, Search: searchText, Limit: limit,
+	})
 }
 
 func (r *SQLiteRepository) loadMessageReactions(deviceID, chatJID string, messages []*domainChatStorage.Message) error {
@@ -1429,12 +1416,11 @@ func (r *SQLiteRepository) getCount(query string, args ...any) (int64, error) {
 }
 
 // Device-scoped list queries share scanMessage's column order.
-const selectDeviceMessages = `SELECT id, chat_jid, device_id, sender, content, timestamp, is_from_me,
+const messageListColumns = `id, chat_jid, device_id, sender, content, timestamp, is_from_me,
 	media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
-	file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
-	FROM messages WHERE device_id = ?`
+	file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at`
 
-const selectChatMessages = selectDeviceMessages + " AND chat_jid = ?"
+const selectDeviceMessages = "SELECT " + messageListColumns + " FROM messages WHERE device_id = ?"
 
 // scanMessage is a private helper for scanning message rows
 func (r *SQLiteRepository) scanMessage(scanner interface{ Scan(...any) error }) (*domainChatStorage.Message, error) {
@@ -3009,7 +2995,7 @@ func (r *SQLiteRepository) GetCallRecords(filter *domainChatStorage.CallRecordFi
 		return nil, 0, err
 	}
 
-	query += " ORDER BY timestamp DESC, id DESC"
+	query += " ORDER BY timestamp DESC, id DESC, chat_jid ASC"
 	if filter.Limit > 0 {
 		filter.Limit = min(filter.Limit, 1000)
 		query += " LIMIT ? OFFSET ?"

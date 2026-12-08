@@ -197,3 +197,45 @@ func TestEarlierSchemaFailureKeepsItsError(t *testing.T) {
 	err = repo.InitializeSchema()
 	require.ErrorContains(t, err, "failed to run migration 54")
 }
+
+func TestGetMessagesSearchPagesAndCountsTheSameFilteredRows(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	now := time.Date(2026, time.December, 8, 10, 0, 0, 0, time.UTC)
+	const device, chat = "device", "chat"
+	for _, scope := range [][2]string{{device, chat}, {"another-device", chat}, {device, "another-chat"}} {
+		require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: scope[0], JID: scope[1], Name: scope[1], LastMessageTime: now}))
+	}
+	seed := func(deviceID, chatJID, id, text, media string, fromMe bool, at time.Time) {
+		t.Helper()
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{DeviceID: deviceID, ChatJID: chatJID, ID: id, Sender: chatJID, Content: text, MediaType: media, IsFromMe: fromMe, Timestamp: at}))
+	}
+	seed(device, chat, "a", "Mixed Case", "image", true, now)
+	seed(device, chat, "b", "mixed case", "image", true, now)
+	seed(device, chat, "sender", "mixed case", "image", false, now)
+	seed(device, chat, "media", "mixed case", "", true, now)
+	seed(device, chat, "search", "different", "image", true, now)
+	seed(device, chat, "early", "mixed case", "image", true, now.Add(-time.Hour))
+	seed(device, chat, "late", "mixed case", "image", true, now.Add(time.Hour))
+	seed("another-device", chat, "device-scope", "mixed case", "image", true, now)
+	seed(device, "another-chat", "chat-scope", "mixed case", "image", true, now)
+
+	fromMe := true
+	filter := &domainChatStorage.MessageFilter{DeviceID: device, ChatJID: chat, Search: "CASE", MediaOnly: true, IsFromMe: &fromMe, StartTime: &now, EndTime: &now, Limit: 1}
+	for i, id := range []string{"b", "a"} {
+		filter.Offset = i
+		page, err := repo.GetMessages(filter)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, id, page[0].ID)
+	}
+	filter.Offset = 2
+	page, err := repo.GetMessages(filter)
+	require.NoError(t, err)
+	require.Empty(t, page)
+	total, err := repo.GetFilteredMessageCount(filter)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	filter.DeviceID = ""
+	_, err = repo.GetFilteredMessageCount(filter)
+	require.Error(t, err)
+}

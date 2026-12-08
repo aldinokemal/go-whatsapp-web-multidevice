@@ -74,8 +74,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 	totalCount, err := service.chatStorageRepo.GetFilteredChatCount(filter)
 	if err != nil {
 		logrus.WithError(err).Error("Failed to get total chat count")
-		// Continue with partial data
-		totalCount = 0
+		return response, err
 	}
 
 	// Convert entities to domain objects
@@ -153,6 +152,8 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 
 	// Create message filter from request
 	filter := &domainChatStorage.MessageFilter{
+		DeviceID:  deviceID,
+		Search:    request.Search,
 		ChatJID:   request.ChatJID,
 		Limit:     request.Limit,
 		Offset:    request.Offset,
@@ -177,31 +178,16 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		filter.EndTime = &endTime
 	}
 
-	// Get messages from storage
-	var messages []*domainChatStorage.Message
-	if request.Search != "" {
-		// Use search functionality if search query is provided
-		messages, err = service.chatStorageRepo.SearchMessages(deviceID, request.ChatJID, request.Search, request.Limit)
-		if err != nil {
-			logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to search messages")
-			return response, err
-		}
-	} else {
-		// Use regular filter with device_id for data isolation
-		filter.DeviceID = deviceID
-		messages, err = service.chatStorageRepo.GetMessages(filter)
-		if err != nil {
-			logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get messages")
-			return response, err
-		}
+	messages, err := service.chatStorageRepo.GetMessages(filter)
+	if err != nil {
+		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get messages")
+		return response, err
 	}
 
-	// Get total message count for pagination
-	totalCount, err := service.chatStorageRepo.GetChatMessageCountByDevice(deviceID, request.ChatJID)
+	totalCount, err := service.chatStorageRepo.GetFilteredMessageCount(filter)
 	if err != nil {
 		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get message count")
-		// Continue with partial data
-		totalCount = 0
+		return response, err
 	}
 
 	// Convert entities to domain objects

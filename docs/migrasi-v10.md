@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Rencana implementasi untuk branch integrasi `v10`. Kontrak di bawah adalah target rilis, belum tersedia di server. Perbarui dokumen ini pada setiap perubahan kontrak. Sebelum rilis, cocokkan contoh dengan hasil aktual dan cantumkan versi minimum UI, n8n, serta SDK yang sudah diuji.
+**Status:** Tahap pertama pada branch `v10` mencakup daftar chat, riwayat pesan chat, jadwal pengiriman, dan log panggilan. Empat belas operasi lainnya masih dalam rencana. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
 
 ## Perubahan bagi pengguna v9
 
@@ -18,6 +18,25 @@ Rute dan tindakan utama langsung memakai kontrak v10. Versi server menjadi batas
 | Kontak, kontak terperinci, daftar blokir | Daftar lengkap | 25 per halaman. Deduplikasi kontak terperinci sebelum menghitung total. |
 | Kanal yang diikuti, langganan pembaruan kanal aktif | Daftar lengkap | 25 per halaman dalam perangkat yang dipilih. |
 | Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot | Daftar lengkap | 25 per halaman dalam kewenangan operasi masing-masing. |
+
+## Migrasi tahap pertama
+
+| REST (GET) | MCP | Perubahan untuk klien |
+|---|---|---|
+| `/chats` | `whatsapp_chat`, tindakan `list_chats` | Bawaan tetap 25. Pada kedua transport, hilangkan `archived` untuk semua chat, gunakan `true` hanya untuk arsip dan `false` hanya untuk chat aktif. |
+| `/chat/{chat_jid}/messages` | `whatsapp_chat`, tindakan `get_messages` | Bawaan turun dari 50 ke 25. Klien yang memerlukan 50 pesan cukup mengirim `limit=50` di REST atau `"limit": 50` di MCP. |
+| `/send/schedules` | `whatsapp_schedule`, tindakan `list` | Bawaan tetap 25. Pertahankan filter status, jenis pesan, dan pencarian saat mengambil halaman berikutnya. |
+| `/call/logs` | Hanya REST | Bawaan tetap 25. Pertahankan perangkat dan filter `chat_jid` saat berpindah halaman. |
+
+Keempat operasi memakai `limit` 1–100 dan `offset` mulai dari 0. Hilangkan kedua parameter untuk halaman awal. Klien v9 yang mengirim `limit=0` untuk memperoleh nilai bawaan harus menghilangkan parameter itu di v10. Perangkat dan filter menentukan jumlah kecocokan di `pagination.total`.
+
+Contoh berikut memakai perangkat yang sama dengan 26 chat dalam arsip. Ambil halaman pertama dengan `GET /chats?archived=true` atau panggil alat MCP melalui `tools/call` dengan parameter berikut.
+
+```json
+{"name":"whatsapp_chat","arguments":{"action":"list_chats","archived":true}}
+```
+
+Kedua hasil berisi 25 chat dengan `pagination` bernilai `{"limit":25,"offset":0,"total":26}`. Untuk satu chat terakhir, panggil `GET /chats?archived=true&offset=25`, atau tambahkan `"offset": 25` ke `arguments` MCP. Pertahankan nilai `X-Device-Id` pada kedua permintaan. Baca halaman dari `results` di REST dan `structuredContent` di MCP. Untuk riwayat pesan, gunakan JID chat lengkap yang sama di REST dan MCP (misalnya `628123456789@s.whatsapp.net`). Objek halaman juga memuat `chat_info`. Di v10, `search` dapat digabung dengan filter waktu, media, dan pengirim. Nilai `pagination.total` menghitung seluruh pesan yang cocok dengan gabungan filter itu dan `offset` diterapkan sesudah penyaringan.
 
 ## Cara membaca hasil
 

@@ -495,11 +495,11 @@ func (r *chatUsecaseRepoStub) GetChatMessageCount(string) (int64, error) {
 	return int64(len(r.messages)), nil
 }
 
-func (r *chatUsecaseRepoStub) GetChatMessageCountByDevice(deviceID, chatJID string) (int64, error) {
+func (r *chatUsecaseRepoStub) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
 	if r.deviceMessageCounts == nil {
 		return int64(len(r.messages)), nil
 	}
-	return r.deviceMessageCounts[deviceID+"\x00"+chatJID], nil
+	return r.deviceMessageCounts[filter.DeviceID+"\x00"+filter.ChatJID], nil
 }
 
 func (r *chatUsecaseRepoStub) CreateReaction(context.Context, *events.Message) error {

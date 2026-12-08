@@ -56,10 +56,13 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 	switch action {
 	case "list_chats":
 		req := domainChat.ListChatsRequest{
-			Limit:    request.GetInt("limit", 25),
+			Limit:    request.GetInt("limit", 0),
 			Offset:   request.GetInt("offset", 0),
 			Search:   request.GetString("search", ""),
 			HasMedia: request.GetBool("has_media", false),
+		}
+		if archived, ok := request.GetArguments()["archived"].(bool); ok {
+			req.Archived = &archived
 		}
 		resp, err := h.chatService.ListChats(ctx, req)
 		if err != nil {
@@ -89,7 +92,7 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 		}
 		req := domainChat.GetChatMessagesRequest{
 			ChatJID:   chatJID,
-			Limit:     request.GetInt("limit", 50),
+			Limit:     request.GetInt("limit", 0),
 			Offset:    request.GetInt("offset", 0),
 			StartTime: startTimePtr,
 			EndTime:   endTimePtr,

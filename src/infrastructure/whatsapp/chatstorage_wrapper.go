@@ -171,11 +171,21 @@ func (r *deviceChatStorage) GetMessageEdits(originalMessageID, deviceID string) 
 	return r.base.GetMessageEdits(originalMessageID, targetDeviceID)
 }
 
-func (r *deviceChatStorage) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
-	if filter != nil && filter.DeviceID == "" {
-		filter.DeviceID = r.deviceID
+func (r *deviceChatStorage) scopedMessageFilter(filter *domainChatStorage.MessageFilter) *domainChatStorage.MessageFilter {
+	if filter == nil || filter.DeviceID != "" {
+		return filter
 	}
-	return r.base.GetMessages(filter)
+	scoped := *filter
+	scoped.DeviceID = r.deviceID
+	return &scoped
+}
+
+func (r *deviceChatStorage) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
+	return r.base.GetMessages(r.scopedMessageFilter(filter))
+}
+
+func (r *deviceChatStorage) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
+	return r.base.GetFilteredMessageCount(r.scopedMessageFilter(filter))
 }
 
 func (r *deviceChatStorage) GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error) {

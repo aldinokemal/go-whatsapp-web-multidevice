@@ -170,3 +170,18 @@ func TestGetCallRecordsRequiresDeviceID(t *testing.T) {
 	_, _, err = repo.GetCallRecords(nil)
 	require.Error(t, err)
 }
+
+func TestGetCallRecordsBreaksSameIDTieByChat(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	now := time.Date(2026, time.December, 8, 10, 0, 0, 0, time.UTC)
+	for _, chat := range []string{"chat-b", "chat-a"} {
+		seedCallRecord(t, repo, "device", chat, "same-call", "", now)
+	}
+	for i, chat := range []string{"chat-a", "chat-b"} {
+		page, total, err := repo.GetCallRecords(&domainChatStorage.CallRecordFilter{DeviceID: "device", Limit: 1, Offset: i})
+		require.NoError(t, err)
+		require.EqualValues(t, 2, total)
+		require.Len(t, page, 1)
+		require.Equal(t, chat, page[0].ChatJID)
+	}
+}

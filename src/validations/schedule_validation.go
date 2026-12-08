@@ -178,12 +178,8 @@ func wallClock(t time.Time) time.Time {
 // ValidateListSchedules applies the list page defaults and bounds, mirroring
 // ValidateListChats.
 func ValidateListSchedules(ctx context.Context, request *domainSend.ScheduleFilter) error {
-	if request.Limit == 0 {
-		request.Limit = 25
-	}
-
 	err := validation.ValidateStructWithContext(ctx, request,
-		validation.Field(&request.Limit, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Limit),
 		validation.Field(&request.Offset, validation.Min(0)),
 		validation.Field(&request.Status, validation.In("active", "running", "paused", "completed", "failed", "cancelled")),
 		validation.Field(&request.MessageType, validation.In("text", "image", "file", "video", "audio", "sticker", "contact", "link", "location", "poll", "forward")),

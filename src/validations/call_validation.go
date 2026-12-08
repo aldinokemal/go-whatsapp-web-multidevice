@@ -29,13 +29,8 @@ func ValidateRejectCall(ctx context.Context, callerJID string, callID string) er
 }
 
 func ValidateListCallLogs(ctx context.Context, request *domainCall.ListCallLogsRequest) error {
-	// Set default limit if not provided
-	if request.Limit == 0 {
-		request.Limit = 25
-	}
-
 	err := validation.ValidateStructWithContext(ctx, request,
-		validation.Field(&request.Limit, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Limit),
 		validation.Field(&request.Offset, validation.Min(0)),
 	)
 

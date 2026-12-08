@@ -28,8 +28,8 @@ func (controller Schedule) List(c fiber.Ctx) error {
 		Status:      strings.TrimSpace(c.Query("status")),
 		Search:      strings.TrimSpace(c.Query("search")),
 		MessageType: strings.TrimSpace(c.Query("message_type")),
-		Limit:       fiber.Query[int](c, "limit", 25),
-		Offset:      fiber.Query[int](c, "offset", 0),
+		Limit:       pageQueryInt(c, "limit"),
+		Offset:      pageQueryInt(c, "offset"),
 	}
 	result, err := controller.Service.List(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), filter)
 	utils.PanicIfNeeded(err)

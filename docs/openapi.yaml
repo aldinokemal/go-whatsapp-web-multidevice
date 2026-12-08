@@ -2277,21 +2277,8 @@ paths:
             type: string
             enum: [text, image, file, video, audio, sticker, contact, link, location, poll, forward]
           description: Only this kind of scheduled send
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 25
-            minimum: 1
-            maximum: 100
-          description: Maximum number of schedules to return
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-            minimum: 0
-          description: Number of schedules to skip (for pagination)
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -3152,19 +3139,8 @@ paths:
         not tracked yet.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 25
-            maximum: 100
-          description: Maximum number of call logs to return
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-          description: Number of call logs to skip (for pagination)
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
         - name: chat_jid
           in: query
           schema:
@@ -3206,19 +3182,8 @@ paths:
       description: Retrieve a list of chat conversations with their basic information
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 25
-            maximum: 100
-          description: Maximum number of chats to return
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-          description: Number of chats to skip (for pagination)
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
         - name: search
           in: query
           schema:
@@ -3276,19 +3241,8 @@ paths:
           required: true
           description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
           example: '6289685028129@s.whatsapp.net'
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 50
-            maximum: 100
-          description: Maximum number of messages to return
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-          description: Number of messages to skip (for pagination)
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
         - name: start_time
           in: query
           schema:
@@ -5280,6 +5234,23 @@ paths:
 
 components:
   parameters:
+    PageLimit:
+      name: limit
+      in: query
+      description: Maximum number of matching items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    PageOffset:
+      name: offset
+      in: query
+      description: Number of matching items to skip.
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
     DeviceIdHeader:
       name: X-Device-Id
       in: header
@@ -5312,6 +5283,24 @@ components:
       type: http
       scheme: basic
   schemas:
+    OffsetPagination:
+      type: object
+      required: [limit, offset, total]
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          example: 25
+        offset:
+          type: integer
+          minimum: 0
+          example: 0
+        total:
+          type: integer
+          minimum: 0
+          description: Number of items matching the filters across all pages for the selected device.
+          example: 26
     ChatwootDeviceConfig:
       type: object
       description: Per-device Chatwoot routing config (API token masked on every read)
@@ -5928,23 +5917,14 @@ components:
           example: Schedules fetched
         results:
           type: object
+          required: [data, pagination]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/Schedule'
             pagination:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  example: 25
-                offset:
-                  type: integer
-                  example: 0
-                total:
-                  type: integer
-                  example: 3
+              $ref: '#/components/schemas/OffsetPagination'
     DeviceResponse:
       type: object
       properties:
@@ -6875,23 +6855,14 @@ components:
           example: Success get call logs
         results:
           type: object
+          required: [data, pagination]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/CallLog'
             pagination:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  example: 25
-                offset:
-                  type: integer
-                  example: 0
-                total:
-                  type: integer
-                  example: 12
+              $ref: '#/components/schemas/OffsetPagination'
 
     CallLog:
       type: object
@@ -6952,23 +6923,14 @@ components:
           example: Success get chat list
         results:
           type: object
+          required: [data, pagination]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/Chat'
             pagination:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  example: 25
-                offset:
-                  type: integer
-                  example: 0
-                total:
-                  type: integer
-                  example: 150
+              $ref: '#/components/schemas/OffsetPagination'
 
     Chat:
       type: object
@@ -7016,23 +6978,14 @@ components:
           example: Success get chat messages
         results:
           type: object
+          required: [data, pagination, chat_info]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/ChatMessage'
             pagination:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  example: 50
-                offset:
-                  type: integer
-                  example: 0
-                total:
-                  type: integer
-                  example: 1250
+              $ref: '#/components/schemas/OffsetPagination'
             chat_info:
               $ref: '#/components/schemas/Chat'
 

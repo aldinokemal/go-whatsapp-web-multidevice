@@ -94,6 +94,10 @@ func TestSchemas(t *testing.T) {
 
 		// ---- whatsapp_schedule ----
 		{"schedule list", scheduleSchema, `{"action":"list"}`, false},
+		{"schedule list limit zero", scheduleSchema, `{"action":"list","limit":0}`, true},
+		{"schedule list limit over max", scheduleSchema, `{"action":"list","limit":101}`, true},
+		{"schedule list fractional limit", scheduleSchema, `{"action":"list","limit":2.5}`, true},
+		{"schedule list negative offset", scheduleSchema, `{"action":"list","offset":-1}`, true},
 		{"schedule get", scheduleSchema, `{"action":"get","schedule_id":"s1"}`, false},
 		{"schedule get missing id", scheduleSchema, `{"action":"get"}`, true},
 
@@ -142,6 +146,8 @@ func TestSchemas(t *testing.T) {
 		{"chat list_chats limit over max", chatSchema, `{"action":"list_chats","limit":101}`, true},
 		{"chat list_chats limit zero", chatSchema, `{"action":"list_chats","limit":0}`, true},
 		{"chat list_chats negative offset", chatSchema, `{"action":"list_chats","offset":-1}`, true},
+		{"chat list_chats malformed archive filter", chatSchema, `{"action":"list_chats","archived":"false"}`, true},
+		{"chat list_chats malformed limit", chatSchema, `{"action":"list_chats","limit":"25"}`, true},
 		{"chat get_messages limit over max", chatSchema, `{"action":"get_messages","chat_jid":"628@s.whatsapp.net","limit":500}`, true},
 
 		// ---- whatsapp_newsletter ----

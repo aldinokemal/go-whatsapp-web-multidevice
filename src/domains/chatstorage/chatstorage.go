@@ -198,6 +198,7 @@ type DeviceWebhookConfig struct {
 
 // MessageFilter represents query filters for messages
 type MessageFilter struct {
+	Search    string
 	DeviceID  string
 	ChatJID   string
 	Limit     int
