@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -153,11 +154,13 @@ func TestNewsletterDirectoryRouteBindsFilters(t *testing.T) {
 	service := &newsletterServiceStub{}
 	app := newNewsletterTestApp(service, whatsapp.NewDeviceInstance("device-a", nil, nil))
 
-	response, err := app.Test(httptest.NewRequest("GET", "/newsletter/directory?view=TRENDING&limit=10&country_codes=BR&country_codes=ID&search_text=news", nil))
+	cursor := " +/&=?% opaque "
+	response, err := app.Test(httptest.NewRequest("GET", "/newsletter/directory?view=TRENDING&limit=10&country_codes=BR&country_codes=ID&search_text=news&cursor="+url.QueryEscape(cursor), nil))
 
 	require.NoError(t, err)
 	require.Equal(t, fiber.StatusOK, response.StatusCode)
 	require.NotNil(t, service.directoryRequest)
+	assert.Equal(t, cursor, service.directoryRequest.Cursor)
 	assert.Equal(t, "TRENDING", service.directoryRequest.View)
 	assert.Equal(t, 10, service.directoryRequest.Limit)
 	assert.Equal(t, "news", service.directoryRequest.SearchText)

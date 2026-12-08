@@ -34,18 +34,25 @@ func newsletterMexClientOf(client *whatsmeow.Client) newsletterMexClient {
 	return client.DangerousInternals()
 }
 
+func deviceDirectoryClient(ctx context.Context) (newsletterMexClient, error) {
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return nil, pkgError.ErrWaCLI
+	}
+	utils.MustLogin(client)
+	return newsletterMexClientOf(client), nil
+}
+
 func (service serviceNewsletter) Directory(ctx context.Context, request domainNewsletter.DirectoryRequest) (response domainNewsletter.DirectoryResponse, err error) {
 	if err = validations.ValidateNewsletterDirectory(ctx, &request); err != nil {
 		return response, err
 	}
 
-	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return response, pkgError.ErrWaCLI
+	client, err := service.directoryClient(ctx)
+	if err != nil {
+		return response, err
 	}
-	utils.MustLogin(client)
-
-	return fetchNewsletterDirectory(ctx, newsletterMexClientOf(client), request)
+	return fetchNewsletterDirectory(ctx, client, request)
 }
 
 func fetchNewsletterDirectory(ctx context.Context, client newsletterMexClient, request domainNewsletter.DirectoryRequest) (response domainNewsletter.DirectoryResponse, err error) {
@@ -54,7 +61,7 @@ func fetchNewsletterDirectory(ctx context.Context, client newsletterMexClient, r
 	if err != nil {
 		return response, fmt.Errorf("failed to query newsletter directory: %w", err)
 	}
-	return parseNewsletterDirectory(data)
+	return parseNewsletterDirectory(data, request.Cursor)
 }
 
 func newsletterDirectoryQuery(request domainNewsletter.DirectoryRequest) (string, map[string]any) {
@@ -91,31 +98,33 @@ func newsletterDirectoryQuery(request domainNewsletter.DirectoryRequest) (string
 type newsletterDirectoryPage struct {
 	Result   []types.NewsletterMetadata `json:"result"`
 	PageInfo struct {
-		HasNextPage bool   `json:"hasNextPage"`
+		HasNextPage *bool  `json:"hasNextPage"`
 		EndCursor   string `json:"endCursor"`
 	} `json:"page_info"`
 }
 
-func parseNewsletterDirectory(data json.RawMessage) (response domainNewsletter.DirectoryResponse, err error) {
-	var root map[string]json.RawMessage
-	if err = json.Unmarshal(data, &root); err != nil {
+func parseNewsletterDirectory(data json.RawMessage, startCursor string) (response domainNewsletter.DirectoryResponse, err error) {
+	// Decode the single GraphQL result without depending on its field alias.
+	var root map[string]newsletterDirectoryPage
+	if err := json.Unmarshal(data, &root); err != nil {
 		return response, fmt.Errorf("failed to decode newsletter directory: %w", err)
 	}
-
-	for _, raw := range root {
-		var page newsletterDirectoryPage
-		if err = json.Unmarshal(raw, &page); err != nil {
-			return response, fmt.Errorf("failed to decode newsletter directory page: %w", err)
+	if len(root) != 1 {
+		return response, fmt.Errorf("expected one newsletter directory page, got %d", len(root))
+	}
+	for _, page := range root {
+		if page.Result == nil || page.PageInfo.HasNextPage == nil {
+			return response, fmt.Errorf("newsletter directory page is missing result or hasNextPage")
+		}
+		if *page.PageInfo.HasNextPage {
+			cursor := page.PageInfo.EndCursor
+			if cursor == "" || cursor == startCursor {
+				return response, fmt.Errorf("newsletter directory did not return an advancing cursor")
+			}
+			response.NextCursor = cursor
+			response.HasMore = true
 		}
 		response.Data = page.Result
-		response.HasMore = page.PageInfo.HasNextPage
-		if response.HasMore {
-			response.NextCursor = page.PageInfo.EndCursor
-		}
-		break
-	}
-	if response.Data == nil {
-		response.Data = []types.NewsletterMetadata{}
 	}
 	return response, nil
 }

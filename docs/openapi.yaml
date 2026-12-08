@@ -4544,8 +4544,9 @@ paths:
         Mirrors the "Find channels" screen of the official clients. Without
         `search_text` it browses a `view` and requires at least one country
         code; with `search_text` it searches channels by name (country codes
-        are not supported by the search). Paginate with `cursor` while
-        `has_more` is true. Uses undocumented WhatsApp queries captured from
+        are not supported by the search). While `has_more` is true, pass the
+        opaque `next_cursor` back unchanged as `cursor`, preserving the device
+        and all filters. Stop when `has_more` is false. Uses undocumented WhatsApp queries captured from
         WhatsApp Web, which may change without notice.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
@@ -4584,13 +4585,13 @@ paths:
           required: false
           schema:
             type: integer
-            default: 20
+            default: 25
             minimum: 1
             maximum: 50
         - name: cursor
           in: query
           required: false
-          description: next_cursor from the previous page
+          description: Opaque next_cursor from the previous page, URL-encoded as a query value.
           schema:
             type: string
       responses:
@@ -4622,7 +4623,9 @@ paths:
         Fetches the latest messages posted in a newsletter (channel) directly
         from WhatsApp servers. Following the channel is not required. The
         server keeps roughly the last 30 days of posts; `views_count` is only
-        reported to channel admins and is 0 otherwise.
+        reported to channel admins and is 0 otherwise. For older messages, use
+        `next_before` as the next request's `before`. Continue after a short
+        page. An empty page ends the traversal.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: newsletter_id
@@ -4634,16 +4637,16 @@ paths:
         - name: count
           in: query
           required: false
-          description: Number of messages to return (default 50, max 100)
+          description: Maximum number of messages in one page.
           schema:
             type: integer
-            default: 50
+            default: 25
             minimum: 1
             maximum: 100
         - name: before
           in: query
           required: false
-          description: Fetch messages older than this message server ID, used for pagination
+          description: Exclusive upper bound on message server ID. Omit on the first page.
           schema:
             type: integer
             minimum: 0
@@ -4677,6 +4680,8 @@ paths:
         Returns only the counters (forwards and reactions per emoji) of the
         messages after `after`, without message content. Cheaper than
         re-fetching messages to refresh engagement. Does not require following.
+        Pass `next_after` to `after` and keep `since` unchanged across pages.
+        Continue until an empty page.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: newsletter_id
@@ -4688,7 +4693,7 @@ paths:
         - name: after
           in: query
           required: true
-          description: Return updates for messages with a server ID greater than this one
+          description: Exclusive lower bound on message server ID. Start with a known positive server ID.
           schema:
             type: integer
             minimum: 1
@@ -4697,13 +4702,13 @@ paths:
           required: false
           schema:
             type: integer
-            default: 50
+            default: 25
             minimum: 1
             maximum: 100
         - name: since
           in: query
           required: false
-          description: Unix timestamp (seconds); only messages updated after it
+          description: Unix timestamp in seconds for the update filter. Keep this value fixed during traversal.
           schema:
             type: integer
             minimum: 0
@@ -4713,7 +4718,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/NewsletterMessagesResponse'
+                $ref: '#/components/schemas/NewsletterMessageUpdatesResponse'
         '400':
           description: Bad Request
           content:
@@ -6455,6 +6460,7 @@ components:
           example: "Success search newsletter directory"
         results:
           type: object
+          required: [data, has_more]
           properties:
             data:
               type: array
@@ -6462,6 +6468,7 @@ components:
                 $ref: '#/components/schemas/Newsletter'
             next_cursor:
               type: string
+              description: Present when has_more is true. Pass this token unchanged to the next request.
               example: "GTby6Oiy0/jOqwPYxYXQtvjOqwPC0uaVue3OqwMZ"
             has_more:
               type: boolean
@@ -6525,11 +6532,37 @@ components:
           example: "Success get newsletter messages"
         results:
           type: object
+          required: [data]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/NewsletterMessage'
+            next_before:
+              type: integer
+              minimum: 1
+              description: Smallest server_id in this nonempty page. Pass as before to continue. Omitted on an empty page.
+    NewsletterMessageUpdatesResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: "SUCCESS"
+        message:
+          type: string
+          example: "Success get newsletter message updates"
+        results:
+          type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/NewsletterMessage'
+            next_after:
+              type: integer
+              minimum: 1
+              description: Largest server_id in this nonempty page. Pass as after with the original since filter to continue. Omitted on an empty page.
     NewsletterMessage:
       type: object
       properties:

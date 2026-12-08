@@ -50,3 +50,23 @@ func TestChatListsRejectMalformedBoolean(t *testing.T) {
 		})
 	}
 }
+
+func TestNewsletterRoutesRejectMalformedPageParameters(t *testing.T) {
+	app := fiber.New()
+	app.Use(middleware.Recovery())
+	InitRestNewsletter(app, nil)
+	for path, queries := range map[string][]string{
+		"/newsletter/directory":       {"limit=0", "limit=", "limit=x", "limit=1.1"},
+		"/newsletter/messages":        {"count=0", "count=", "count=x", "before=", "before=x"},
+		"/newsletter/message-updates": {"count=0", "count=0.5", "after=", "after=x", "since=", "since=x", "since=9223372036854775808"},
+	} {
+		for _, query := range queries {
+			t.Run(path+"?"+query, func(t *testing.T) {
+				resp, err := app.Test(httptest.NewRequest("GET", path+"?"+query, nil))
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				require.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
+			})
+		}
+	}
+}

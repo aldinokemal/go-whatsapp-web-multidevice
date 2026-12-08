@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"strings"
 
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
@@ -93,11 +95,15 @@ func (h *NewsletterHandler) handleNewsletter(ctx context.Context, request mcpg.C
 		}
 		return mcpg.NewToolResultStructuredOnly(resp), nil
 	case "message_updates":
+		since, err := newsletterUpdateSince(request)
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
 		resp, err := h.newsletterService.GetMessageUpdates(ctx, domainNewsletter.GetMessageUpdatesRequest{
 			NewsletterID: newsletterID,
 			Count:        request.GetInt("count", 0),
-			Since:        int64(request.GetInt("since", 0)),
 			After:        request.GetInt("after", 0),
+			Since:        since,
 		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
@@ -126,4 +132,35 @@ func (h *NewsletterHandler) handleNewsletter(ctx context.Context, request mcpg.C
 	default:
 		return mcpg.NewToolResultError(fmt.Sprintf("unknown newsletter action: %s", action)), nil
 	}
+}
+
+// Unix seconds are int64 even on the 32-bit builds where mcp-go's GetInt is narrower.
+func newsletterUpdateSince(request mcpg.CallToolRequest) (int64, error) {
+	var args struct {
+		Since json.Number `json:"since"`
+	}
+	if err := request.BindArguments(&args); err != nil {
+		return 0, err
+	}
+	if args.Since == "" {
+		return 0, nil
+	}
+	if since, err := args.Since.Int64(); err == nil {
+		return since, nil
+	}
+
+	// JSON Schema also accepts integral decimal and exponent notation.
+	approx, err := args.Since.Float64()
+	if err == nil && approx == 0 {
+		mantissa, _, _ := strings.Cut(strings.ToLower(args.Since.String()), "e")
+		if strings.Trim(mantissa, "-0.") == "" {
+			return 0, nil
+		}
+	}
+	if err == nil && approx >= 1 && approx <= math.MaxInt64 && len(args.Since) <= 64 {
+		if value, ok := new(big.Rat).SetString(args.Since.String()); ok && value.IsInt() && value.Num().IsInt64() {
+			return value.Num().Int64(), nil
+		}
+	}
+	return 0, fmt.Errorf("since must be a nonnegative 64-bit integer")
 }

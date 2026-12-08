@@ -28,7 +28,7 @@ func pageRequest(c fiber.Ctx) pagination.Request {
 	return pagination.Request{Limit: pageQueryInt(c, "limit"), Offset: pageQueryInt(c, "offset")}
 }
 
-// pageQueryInt distinguishes a missing limit (the domain default) from an explicit zero.
+// pageQueryInt preserves zero as the domain default only when a page size is omitted.
 func pageQueryInt(c fiber.Ctx, key string) int {
 	if !c.Request().URI().QueryArgs().Has(key) {
 		return 0
@@ -37,8 +37,8 @@ func pageQueryInt(c fiber.Ctx, key string) int {
 	if err != nil {
 		panic(pkgError.ValidationError(key + ": must be an integer."))
 	}
-	if key == "limit" && n == 0 {
-		panic(pkgError.ValidationError("limit: must be no less than 1."))
+	if (key == "limit" || key == "count") && n == 0 {
+		panic(pkgError.ValidationError(key + ": must be no less than 1."))
 	}
 	return n
 }

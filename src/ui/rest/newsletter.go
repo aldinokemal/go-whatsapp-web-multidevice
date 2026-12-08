@@ -62,8 +62,10 @@ func (controller *Newsletter) GetInfo(c fiber.Ctx) error {
 
 func (controller *Newsletter) Directory(c fiber.Ctx) error {
 	var request domainNewsletter.DirectoryRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
+	if err := c.Bind().Query(&request); err != nil {
+		utils.PanicIfNeeded(pkgError.ValidationError(err.Error()))
+	}
+	request.Limit = pageQueryInt(c, "limit")
 
 	response, err := controller.Service.Directory(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
@@ -77,9 +79,18 @@ func (controller *Newsletter) Directory(c fiber.Ctx) error {
 }
 
 func (controller *Newsletter) GetMessageUpdates(c fiber.Ctx) error {
-	var request domainNewsletter.GetMessageUpdatesRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
+	request := domainNewsletter.GetMessageUpdatesRequest{
+		NewsletterID: c.Query("newsletter_id"),
+		Count:        pageQueryInt(c, "count"),
+		After:        pageQueryInt(c, "after"),
+	}
+	if c.Request().URI().QueryArgs().Has("since") {
+		since, err := strconv.ParseInt(c.Query("since"), 10, 64)
+		if err != nil {
+			utils.PanicIfNeeded(pkgError.ValidationError("since: must be an integer."))
+		}
+		request.Since = since
+	}
 
 	response, err := controller.Service.GetMessageUpdates(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
@@ -151,9 +162,11 @@ func (controller *Newsletter) Unfollow(c fiber.Ctx) error {
 }
 
 func (controller *Newsletter) GetMessages(c fiber.Ctx) error {
-	var request domainNewsletter.GetMessagesRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
+	request := domainNewsletter.GetMessagesRequest{
+		NewsletterID: c.Query("newsletter_id"),
+		Count:        pageQueryInt(c, "count"),
+		Before:       pageQueryInt(c, "before"),
+	}
 
 	response, err := controller.Service.GetMessages(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)

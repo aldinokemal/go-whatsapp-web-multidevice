@@ -89,3 +89,40 @@ func TestFetchNewsletterDirectoryEmptyAndErrors(t *testing.T) {
 	_, err = fetchNewsletterDirectory(context.Background(), client, domainNewsletter.DirectoryRequest{View: "NEW", Limit: 5})
 	require.ErrorContains(t, err, "graphql error")
 }
+
+func TestNewsletterDirectoryCursorIsOpaque(t *testing.T) {
+	const opaque = " A+/=%25 "
+	for _, request := range []domainNewsletter.DirectoryRequest{
+		{View: "POPULAR", CountryCodes: []string{"BR"}, Limit: 25},
+		{SearchText: "news", Limit: 25},
+	} {
+		client := &fakeMexClient{response: json.RawMessage(`{"channels":{"result":[],"page_info":{"hasNextPage":true,"endCursor":" A+/=%25 "}}}`)}
+		first, err := fetchNewsletterDirectory(t.Context(), client, request)
+		require.NoError(t, err)
+		require.True(t, first.HasMore)
+		require.Equal(t, opaque, first.NextCursor)
+		require.Equal(t, []types.NewsletterMetadata{}, first.Data)
+
+		request.Cursor = first.NextCursor
+		client.response = json.RawMessage(`{"channels":{"result":[],"page_info":{"hasNextPage":false,"endCursor":"ignored"}}}`)
+		last, err := fetchNewsletterDirectory(t.Context(), client, request)
+		require.NoError(t, err)
+		require.Equal(t, opaque, client.variables.(map[string]any)["input"].(map[string]any)["start_cursor"])
+		require.False(t, last.HasMore)
+		require.Empty(t, last.NextCursor)
+	}
+}
+
+func TestNewsletterDirectoryRejectsIncompletePage(t *testing.T) {
+	for _, raw := range []string{
+		`{}`,
+		`{"first":{"result":[],"page_info":{"hasNextPage":false}},"second":{"result":[],"page_info":{"hasNextPage":false}}}`,
+		`{"channels":{"page_info":{"hasNextPage":false}}}`,
+		`{"channels":{"result":[],"page_info":{}}}`,
+		`{"channels":{"result":[],"page_info":{"hasNextPage":true}}}`,
+		`{"channels":{"result":[],"page_info":{"hasNextPage":true,"endCursor":"same"}}}`,
+	} {
+		_, err := parseNewsletterDirectory(json.RawMessage(raw), "same")
+		require.Error(t, err, raw)
+	}
+}

@@ -55,7 +55,13 @@ func readListPage(t *testing.T, app *fiber.App, device, path, tool, action strin
 	args := map[string]any{"action": action}
 	qs := url.Values{}
 	for k, v := range filters {
-		qs.Set(k, fmt.Sprint(v))
+		if values, ok := v.([]string); ok {
+			for _, value := range values {
+				qs.Add(k, value)
+			}
+		} else {
+			qs.Set(k, fmt.Sprint(v))
+		}
 		args[k] = v
 	}
 

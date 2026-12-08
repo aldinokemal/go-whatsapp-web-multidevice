@@ -37,14 +37,9 @@ func ValidateUnfollowNewsletter(ctx context.Context, request domainNewsletter.Un
 }
 
 func ValidateGetNewsletterMessages(ctx context.Context, request *domainNewsletter.GetMessagesRequest) error {
-	// Set default count if not provided
-	if request.Count == 0 {
-		request.Count = 50
-	}
-
 	err := validation.ValidateStructWithContext(ctx, request,
 		validation.Field(&request.NewsletterID, validation.Required, validation.By(validateNewsletterJIDShape)),
-		validation.Field(&request.Count, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Count),
 		validation.Field(&request.Before, validation.Min(0)),
 	)
 
@@ -73,13 +68,9 @@ func ValidateGetNewsletterInfo(ctx context.Context, request domainNewsletter.Get
 }
 
 func ValidateGetNewsletterMessageUpdates(ctx context.Context, request *domainNewsletter.GetMessageUpdatesRequest) error {
-	if request.Count == 0 {
-		request.Count = 50
-	}
-
 	err := validation.ValidateStructWithContext(ctx, request,
 		validation.Field(&request.NewsletterID, validation.Required, validation.By(validateNewsletterJIDShape)),
-		validation.Field(&request.Count, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Count),
 		validation.Field(&request.Since, validation.Min(int64(0))),
 		validation.Field(&request.After, validation.Required.Error("must be a message server ID; WhatsApp does not answer message_updates without it"), validation.Min(1)),
 	)
@@ -155,7 +146,7 @@ func ValidateNewsletterDirectory(ctx context.Context, request *domainNewsletter.
 		request.View = "RECOMMENDED"
 	}
 	if request.Limit == 0 {
-		request.Limit = 20
+		request.Limit = defaultPageSize
 	}
 	request.CountryCodes = normalizeUpperList(request.CountryCodes)
 	request.Categories = normalizeUpperList(request.Categories)

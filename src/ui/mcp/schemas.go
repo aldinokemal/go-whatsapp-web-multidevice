@@ -200,10 +200,10 @@ const newsletterSchema = `{
     "search_text": {"type": "string", "description": "directory: search channels by name"},
     "country_codes": {"type": "array", "items": {"type": "string", "minLength": 2, "maxLength": 2}, "description": "directory: ISO country codes, e.g. [\"BR\"]; required unless search_text is set"},
     "categories": {"type": "array", "items": {"type": "string", "enum": ["BUSINESS","ENTERTAINMENT","LIFESTYLE","NEWS","ORGANIZATIONS","PEOPLE","SPORTS"]}, "description": "directory: category filter"},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "directory: page size (default 20, max 50); live_updates_list: page size (default 25, max 100)"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "directory: page size (max 50); live_updates_list: page size (max 100)"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "live_updates_list: rows to skip"},
     "cursor": {"type": "string", "description": "directory: next_cursor from the previous page"},
-    "count": {"type": "integer", "minimum": 1, "maximum": 100, "description": "messages/message_updates: how many (default 50)"},
+    "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "messages/message_updates: maximum rows per page"},
     "before": {"type": "integer", "minimum": 0, "description": "messages: return messages older than this server_id"},
     "since": {"type": "integer", "minimum": 0, "description": "message_updates: Unix timestamp; only messages updated after it"},
     "after": {"type": "integer", "minimum": 1, "description": "message_updates (required): only messages with server_id greater than this"}
@@ -212,7 +212,7 @@ const newsletterSchema = `{
     {"if": {"properties": {"action": {"enum": ["follow","unfollow","messages","message_updates","live_updates_subscribe","live_updates_unsubscribe"]}}}, "then": {"required": ["newsletter_id"]}},
     {"if": {"properties": {"action": {"const": "info"}}}, "then": {"oneOf": [{"required": ["newsletter_id"]}, {"required": ["invite"]}]}},
     {"if": {"properties": {"action": {"const": "message_updates"}}}, "then": {"required": ["after"]}},
-    {"if": {"properties": {"action": {"const": "live_updates_list"}}}, "then": {"properties": {"limit": {"default": 25}}}, "else": {"properties": {"limit": {"maximum": 50}}}},
+    {"if": {"properties": {"action": {"not": {"const": "live_updates_list"}}}}, "then": {"properties": {"limit": {"maximum": 50}}}},
     {"if": {"properties": {"action": {"const": "directory"}}}, "then": {"anyOf": [{"required": ["search_text"], "properties": {"search_text": {"minLength": 1}}}, {"required": ["country_codes"], "properties": {"country_codes": {"minItems": 1}}}]}}
   ]
 }`

@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Branch `v10` mencakup 12 dari 18 operasi daftar. Tahap keempat menambahkan kanal yang diikuti dan langganan pembaruan kanal aktif. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
+**Status:** Branch `v10` mencakup 15 dari 18 operasi daftar. Tahap kelima mencakup direktori kanal, pesan kanal, dan pembaruan pesan kanal. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
 
 ## Perubahan bagi pengguna v9
 
@@ -91,6 +91,26 @@ GOWA mengambil daftar kanal dari WhatsApp, memilih halaman, lalu meminta detail 
 
 Untuk langganan pembaruan, `pagination.total` menghitung semua langganan yang masih terdaftar untuk perpanjangan pada perangkat yang dipilih. Langganan tetap terhitung saat GOWA mencoba kembali perpanjangan, termasuk setelah izin sebelumnya kedaluwarsa. Periksa `expires_at` dan `last_error` untuk melihat keadaan izin tersebut.
 
+## Migrasi tahap kelima
+
+Ketiga operasi tersedia di REST dan alat MCP `whatsapp_newsletter`. Ambil penanda dari `results` di REST atau `structuredContent` di MCP. Perangkat, kanal, dan filter harus sama sepanjang pembacaan.
+
+| REST (GET) | Tindakan MCP | Ukuran bawaan v9 → v10 | Cara melanjutkan |
+|---|---|---|---|
+| `/newsletter/directory` | `directory` | `limit` 20 → 25 (maksimum 50) | Selama `has_more=true`, teruskan `next_cursor` sebagai `cursor` dengan pencarian atau filter penjelajahan yang sama. Berhenti ketika `has_more=false`. |
+| `/newsletter/messages` | `messages` | `count` 50 → 25 (maksimum 100) | Hilangkan `before` untuk pesan terbaru. Gunakan `next_before` dari setiap halaman berisi data untuk mengambil pesan yang lebih lama. |
+| `/newsletter/message-updates` | `message_updates` | `count` 50 → 25 (maksimum 100) | Mulai dengan `after` berupa ID server positif yang sudah diketahui. Ganti `after` dengan `next_after` pada setiap halaman berikutnya. Jika memakai `since`, pertahankan waktu Unix awal dalam detik. |
+
+Misalnya, pencarian direktori `search_text=news` mengembalikan `next_cursor` bernilai `abc+/=`. Untuk REST, kirim `GET /newsletter/directory?search_text=news&cursor=abc%2B%2F%3D`. Untuk MCP, kirim nilai asli `"cursor":"abc+/="` bersama `"search_text":"news"`. Kursor hanya berlaku untuk hasil kueri yang menghasilkannya.
+
+Untuk pesan dengan ID server 138, 145, dan 141, respons membawa `next_before=138`, yaitu ID terkecil pada halaman. Untuk pembaruan dengan ID yang sama, respons membawa `next_after=145`, yaitu ID terbesar. Gunakan nilai tersebut langsung sebagai batas eksklusif, termasuk ketika ID tidak berurutan atau beberapa pembaruan memiliki waktu yang sama. Contoh berikut melanjutkan pembaruan melalui MCP dengan filter waktu yang sama.
+
+```json
+{"name":"whatsapp_newsletter","arguments":{"action":"message_updates","newsletter_id":"120363024512399999@newsletter","after":145,"since":1782777600}}
+```
+
+Pada daftar pesan dan pembaruan, penanda menunjukkan posisi untuk permintaan berikutnya. Halaman pendek tetap dapat dilanjutkan; pemeriksaan terakhir dapat menghasilkan `data: []` tanpa penanda. Jika WhatsApp memberi kursor yang tidak maju atau halaman pesan dengan ID ganda, ID tidak valid, atau ID di luar batas yang diminta, GOWA mengembalikan galat. Simpan penanda setelah seluruh halaman berhasil diproses. Klien yang membaca seluruh direktori sebaiknya mencatat kursor yang sudah dipakai dan melaporkan galat jika kursor lama muncul kembali dalam rangkaian permintaan. Ketiga operasi membaca keadaan WhatsApp saat tiap permintaan berlangsung, sehingga perubahan data upstream di tengah pembacaan dapat memengaruhi hasil.
+
 ## Cara membaca hasil
 
 REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangkat, hak akses, filter, serta keadaan data yang sama, daftar item, bidang, urutan, dan metadata halaman harus sama. Untuk daftar offset, REST meletakkan objek halaman di `results` dan MCP di `structuredContent`. Berikut contoh isi objek untuk satu grup.
@@ -110,7 +130,7 @@ REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangk
 ```
 
 - **Offset.** Terapkan scope dan filter sebelum menghitung total. Mulai dari 0. Tambahkan jumlah item yang diterima untuk offset berikutnya; berhenti pada halaman kosong atau ketika offset berikutnya mencapai total. Gunakan pengurutan deterministik dengan ID unik sebagai pembeda. Data yang berubah di tengah pembacaan dapat memengaruhi halaman berikutnya.
-- **Kursor dan ID.** Teruskan kursor asli atau penanda ID yang sah sambil mempertahankan filter dan perangkat. Pembaruan kanal tetap membutuhkan `after`. Dokumentasikan penanda akhir aktual untuk setiap operasi pada PR implementasinya. Jangan menyatakan total yang tidak diberikan sumber.
+- **Kursor dan ID.** Teruskan kursor asli atau penanda ID yang sah sambil mempertahankan filter dan perangkat. Pembaruan kanal tetap membutuhkan `after`. Gunakan aturan akhir per operasi pada bagian migrasi tahap kelima. Total hanya tersedia jika disediakan oleh sumber.
 - **Ukuran.** Default 25, rentang umum 1–100, maksimum direktori 50. Bedakan parameter yang dihilangkan dari nol eksplisit. Tolak ukuran salah tipe, nol, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
 - **Biaya upstream.** Pada revisi whatsmeow `f9f3b1a41006`, `Client.GetJoinedGroups` meminta peserta dalam satu kueri grup. GOWA mengambil halaman dari hasil kueri itu dan hanya mengirim ringkasan grup ke klien.
 
