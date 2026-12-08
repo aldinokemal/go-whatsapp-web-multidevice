@@ -3,6 +3,8 @@ package newsletter
 import (
 	"context"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -14,7 +16,7 @@ type INewsletterUsecase interface {
 	GetMessageUpdates(ctx context.Context, request GetMessageUpdatesRequest) (response GetMessagesResponse, err error)
 	SubscribeLiveUpdates(ctx context.Context, request LiveUpdatesRequest) (response LiveUpdatesSubscription, err error)
 	UnsubscribeLiveUpdates(ctx context.Context, request LiveUpdatesRequest) (err error)
-	ListLiveUpdates(ctx context.Context) (response ListLiveUpdatesResponse, err error)
+	ListLiveUpdates(ctx context.Context, request pagination.Request) (response ListLiveUpdatesResponse, err error)
 	Directory(ctx context.Context, request DirectoryRequest) (response DirectoryResponse, err error)
 	DownloadMedia(ctx context.Context, request DownloadMediaRequest) (response DownloadMediaResponse, err error)
 }
@@ -92,9 +94,7 @@ type LiveUpdatesSubscription struct {
 	LastError       string `json:"last_error,omitempty"`
 }
 
-type ListLiveUpdatesResponse struct {
-	Data []LiveUpdatesSubscription `json:"data"`
-}
+type ListLiveUpdatesResponse = pagination.Page[LiveUpdatesSubscription]
 
 // DirectoryRequest searches the public channel directory (the "Find channels"
 // screen of the official clients).

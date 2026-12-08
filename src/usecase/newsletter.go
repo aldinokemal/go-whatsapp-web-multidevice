@@ -10,6 +10,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -20,10 +21,12 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-type serviceNewsletter struct{}
+type serviceNewsletter struct {
+	listLiveUpdates func(deviceID string) []whatsapp.LiveUpdatesStatus
+}
 
 func NewNewsletterService() domainNewsletter.INewsletterUsecase {
-	return &serviceNewsletter{}
+	return &serviceNewsletter{listLiveUpdates: whatsapp.ListNewsletterLiveUpdates}
 }
 
 func (service serviceNewsletter) Follow(ctx context.Context, request domainNewsletter.FollowRequest) (err error) {
@@ -206,15 +209,19 @@ func (service serviceNewsletter) UnsubscribeLiveUpdates(ctx context.Context, req
 	return nil
 }
 
-func (service serviceNewsletter) ListLiveUpdates(ctx context.Context) (response domainNewsletter.ListLiveUpdatesResponse, err error) {
+func (service serviceNewsletter) ListLiveUpdates(ctx context.Context, request pagination.Request) (response domainNewsletter.ListLiveUpdatesResponse, err error) {
+	if err = validations.ValidatePage(&request.Limit, request.Offset); err != nil {
+		return response, err
+	}
 	instance, err := liveUpdatesDevice(ctx)
 	if err != nil {
 		return response, err
 	}
 
-	statuses := whatsapp.ListNewsletterLiveUpdates(instance.ID())
-	response.Data = make([]domainNewsletter.LiveUpdatesSubscription, 0, len(statuses))
-	for _, status := range statuses {
+	page := pagination.Slice(service.listLiveUpdates(instance.ID()), request.Limit, request.Offset)
+	response.Pagination = page.Pagination
+	response.Data = make([]domainNewsletter.LiveUpdatesSubscription, 0, len(page.Data))
+	for _, status := range page.Data {
 		response.Data = append(response.Data, liveUpdatesStatusToDomain(status))
 	}
 	return response, nil

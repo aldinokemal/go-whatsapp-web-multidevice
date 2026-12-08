@@ -1269,9 +1269,15 @@ paths:
       operationId: userMyNewsletter
       tags:
         - user
-      summary: User My List Groups
+      summary: List followed newsletters
+      description: |
+        Returns newsletters followed by the selected device, ordered by channel JID.
+        GOWA selects the page before requesting missing subscriber counts. If a
+        detail lookup fails, the response keeps the count from the original list.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -1279,6 +1285,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NewsletterResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -4719,9 +4731,15 @@ paths:
       operationId: listNewsletterLiveUpdates
       tags:
         - newsletter
-      summary: List live updates subscriptions of the device
+      summary: List newsletter live-update subscriptions
+      description: |
+        Returns subscriptions registered for renewal on the selected device, ordered
+        by channel JID. A subscription remains listed while renewal is retried,
+        even if its previous grant has expired. The total counts these registrations.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -6306,7 +6324,10 @@ components:
           example: "Success get list newsletter"
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
@@ -6485,7 +6506,10 @@ components:
           example: "Success list newsletter live updates"
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:

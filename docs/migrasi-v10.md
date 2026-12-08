@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Branch `v10` mencakup sepuluh operasi daftar. Tahap ketiga menambahkan kontak, kontak terperinci, dan daftar blokir. Delapan operasi lainnya masih dalam rencana. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
+**Status:** Branch `v10` mencakup 12 dari 18 operasi daftar. Tahap keempat menambahkan kanal yang diikuti dan langganan pembaruan kanal aktif. Versi minimum UI, n8n, dan SDK akan dicantumkan setelah pengujian rilis.
 
 ## Perubahan bagi pengguna v9
 
@@ -73,6 +73,23 @@ Contohnya, 27 entri kontak perorangan dengan tepat satu pasangan PN/LID menghasi
 ```
 
 Pada daftar blokir, GOWA menyatukan entri PN dengan entri LID jika WhatsApp memberikan hubungan aktif yang tidak ambigu. Bidang `lid` dapat berisi JID nomor telepon jika itu identitas entri dari WhatsApp. Untuk mengecek keberadaan seseorang setelah operasi blokir, baca halaman berikutnya bila diperlukan. Perubahan paginasi hanya berlaku untuk pembacaan daftar; `POST /user/block` dan `POST /user/unblock` tetap mengembalikan entri yang dikirim WhatsApp untuk perintah tersebut.
+
+## Migrasi tahap keempat
+
+| REST (GET) | MCP | Isi `data` |
+|---|---|---|
+| `/user/my/newsletters` | `whatsapp_user`, tindakan `my_newsletters` | Kanal yang diikuti perangkat, dengan metadata seperti `id` dan `thread_metadata.subscribers_count`. |
+| `/newsletter/live-updates` | `whatsapp_newsletter`, tindakan `live_updates_list` | Langganan yang didaftarkan perangkat agar GOWA memperbarui izin penerimaan pembaruan kanal. |
+
+Kedua daftar diurutkan menurut JID kanal. Satu permintaan mengambil 25 entri secara bawaan, dengan `limit` 1–100 dan `offset` mulai dari 0. Klien v9 yang mengandalkan seluruh daftar dalam satu respons perlu melanjutkan pembacaan sampai akhir. Gunakan perangkat yang sama di setiap halaman. Dengan 26 kanal yang diikuti, kanal terakhir tersedia melalui `GET /user/my/newsletters?offset=25` atau permintaan MCP berikut.
+
+```json
+{"name":"whatsapp_user","arguments":{"action":"my_newsletters","offset":25}}
+```
+
+GOWA mengambil daftar kanal dari WhatsApp, memilih halaman, lalu meminta detail hanya untuk kanal di halaman tersebut yang jumlah pelanggannya belum tersedia atau bernilai nol. Jika permintaan detail gagal, klien tetap menerima metadata kanal dari daftar awal.
+
+Untuk langganan pembaruan, `pagination.total` menghitung semua langganan yang masih terdaftar untuk perpanjangan pada perangkat yang dipilih. Langganan tetap terhitung saat GOWA mencoba kembali perpanjangan, termasuk setelah izin sebelumnya kedaluwarsa. Periksa `expires_at` dan `last_error` untuk melihat keadaan izin tersebut.
 
 ## Cara membaca hasil
 

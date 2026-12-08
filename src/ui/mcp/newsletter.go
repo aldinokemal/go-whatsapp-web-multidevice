@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -114,7 +115,10 @@ func (h *NewsletterHandler) handleNewsletter(ctx context.Context, request mcpg.C
 		}
 		return mcpg.NewToolResultText(fmt.Sprintf("Stopped renewing live updates of %s", newsletterID)), nil
 	case "live_updates_list":
-		resp, err := h.newsletterService.ListLiveUpdates(ctx)
+		resp, err := h.newsletterService.ListLiveUpdates(ctx, pagination.Request{
+			Limit:  request.GetInt("limit", 0),
+			Offset: request.GetInt("offset", 0),
+		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}

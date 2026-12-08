@@ -24,7 +24,7 @@ type IUserProfile interface {
 // IUserListing handles user listing operations
 type IUserListing interface {
 	MyListGroups(ctx context.Context, request MyListGroupsRequest) (response MyListGroupsResponse, err error)
-	MyListNewsletter(ctx context.Context) (response MyListNewsletterResponse, err error)
+	MyListNewsletter(ctx context.Context, request pagination.Request) (response MyListNewsletterResponse, err error)
 	MyListContacts(ctx context.Context, request pagination.Request) (response MyListContactsResponse, err error)
 }
 

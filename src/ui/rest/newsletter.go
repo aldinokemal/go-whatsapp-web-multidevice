@@ -93,7 +93,7 @@ func (controller *Newsletter) GetMessageUpdates(c fiber.Ctx) error {
 }
 
 func (controller *Newsletter) ListLiveUpdates(c fiber.Ctx) error {
-	response, err := controller.Service.ListLiveUpdates(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)))
+	response, err := controller.Service.ListLiveUpdates(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), pageRequest(c))
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

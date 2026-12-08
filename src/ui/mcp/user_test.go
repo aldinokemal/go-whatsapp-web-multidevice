@@ -16,14 +16,15 @@ import (
 // IUserContactsDetailed capability.
 type stubUserToolService struct {
 	domainUser.IUserUsecase
-	called       string
-	phone        string
-	avatar       domainUser.AvatarRequest
-	groups       domainUser.MyListGroupsRequest
-	contactsPage pagination.Request
-	pushName     string
-	ret          any // response the last call returned
-	err          error
+	called          string
+	phone           string
+	avatar          domainUser.AvatarRequest
+	groups          domainUser.MyListGroupsRequest
+	contactsPage    pagination.Request
+	newslettersPage pagination.Request
+	pushName        string
+	ret             any // response the last call returned
+	err             error
 }
 
 func (s *stubUserToolService) record(name, phone string) { s.called, s.phone = name, phone }
@@ -77,8 +78,9 @@ func (s *stubUserToolService) MyListGroups(_ context.Context, req domainUser.MyL
 	s.ret = r
 	return r, s.err
 }
-func (s *stubUserToolService) MyListNewsletter(context.Context) (domainUser.MyListNewsletterResponse, error) {
+func (s *stubUserToolService) MyListNewsletter(_ context.Context, page pagination.Request) (domainUser.MyListNewsletterResponse, error) {
 	s.record("my_newsletters", "")
+	s.newslettersPage = page
 	r := domainUser.MyListNewsletterResponse{Data: []types.NewsletterMetadata{{ID: types.NewJID("1", types.NewsletterServer)}}}
 	s.ret = r
 	return r, s.err
@@ -145,6 +147,14 @@ func TestHandleUserDispatch(t *testing.T) {
 			require.NotNil(t, svc.ret, action)
 			assert.Equal(t, svc.ret, res.StructuredContent, action)
 		}
+	})
+
+	t.Run("my_newsletters forwards pagination", func(t *testing.T) {
+		svc := &stubUserToolService{}
+		res, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": "my_newsletters", "limit": 2, "offset": 4}))
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		assert.Equal(t, pagination.Request{Limit: 2, Offset: 4}, svc.newslettersPage)
 	})
 
 	t.Run("my_contacts_detailed returns split names", func(t *testing.T) {

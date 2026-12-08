@@ -28,6 +28,7 @@ import (
 )
 
 type serviceUser struct {
+	newsletterClient        func(context.Context) (subscribedNewsletterClient, error)
 	contactStores           func(context.Context) (contactLister, pnLIDMapper, error)
 	getBlocklist            func(context.Context) (*types.Blocklist, error)
 	getJoinedGroups         func(context.Context) ([]*types.GroupInfo, error)
@@ -40,10 +41,11 @@ var _ domainUser.IUserContactsDetailed = (*serviceUser)(nil)
 
 func NewUserService(chatStorageRepo domainChatStorage.IChatStorageRepository) domainUser.IUserUsecase {
 	return &serviceUser{
-		chatStorageRepo: chatStorageRepo,
-		getJoinedGroups: fetchJoinedGroups,
-		contactStores:   deviceContactStores,
-		getBlocklist:    fetchBlocklist,
+		chatStorageRepo:  chatStorageRepo,
+		getJoinedGroups:  fetchJoinedGroups,
+		newsletterClient: deviceNewsletterClient,
+		contactStores:    deviceContactStores,
+		getBlocklist:     fetchBlocklist,
 	}
 }
 
@@ -279,64 +281,83 @@ func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.
 	return pagination.Slice(summaries, request.Limit, request.Offset), nil
 }
 
-func (service serviceUser) MyListNewsletter(ctx context.Context) (response domainUser.MyListNewsletterResponse, err error) {
+type subscribedNewsletterClient interface {
+	GetSubscribedNewsletters(context.Context) ([]*types.NewsletterMetadata, error)
+	GetNewsletterInfo(context.Context, types.JID) (*types.NewsletterMetadata, error)
+}
+
+func deviceNewsletterClient(ctx context.Context) (subscribedNewsletterClient, error) {
 	client := whatsapp.ClientFromContext(ctx)
 	if client == nil {
-		return response, pkgError.ErrWaCLI
+		return nil, pkgError.ErrWaCLI
 	}
 	utils.MustLogin(client)
+	return client, nil
+}
 
-	datas, err := client.GetSubscribedNewsletters(ctx)
+func (service serviceUser) MyListNewsletter(ctx context.Context, request pagination.Request) (response domainUser.MyListNewsletterResponse, err error) {
+	if err := validations.ValidatePage(&request.Limit, request.Offset); err != nil {
+		return response, err
+	}
+	client, err := service.newsletterClient(ctx)
 	if err != nil {
-		return
+		return response, err
+	}
+	newsletters, err := client.GetSubscribedNewsletters(ctx)
+	if err != nil {
+		return response, err
 	}
 
-	// GetSubscribedNewsletters may return incomplete metadata from WhatsApp,
-	// especially subscribers_count. Enrich entries that are missing the count via
-	// GetNewsletterInfo with bounded parallelism so we don't fan out unboundedly
-	// to the WhatsApp socket, and a per-call timeout so one slow newsletter
-	// cannot stall the whole request.
+	ordered := make([]*types.NewsletterMetadata, 0, len(newsletters))
+	for _, channel := range newsletters {
+		if channel != nil {
+			ordered = append(ordered, channel)
+		}
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID.String() < ordered[j].ID.String() })
+	page := pagination.Slice(ordered, request.Limit, request.Offset)
+	response.Pagination = page.Pagination
+	response.Data = make([]types.NewsletterMetadata, len(page.Data))
+	for i, channel := range page.Data {
+		response.Data[i] = *channel
+	}
+
+	// WhatsApp may omit subscriber counts from its bulk response. Enrich only
+	// the selected rows and retain the base metadata if a detail lookup fails.
 	const (
 		newsletterDetailParallelism = 5
 		newsletterDetailTimeout     = 5 * time.Second
 	)
-
 	sem := make(chan struct{}, newsletterDetailParallelism)
 	var wg sync.WaitGroup
-	for _, data := range datas {
-		if data == nil {
+	for i := range response.Data {
+		channel := &response.Data[i]
+		if channel.ThreadMeta.SubscriberCount > 0 {
 			continue
 		}
-		// Skip the detail fetch when the base response already populated the count.
-		if data.ThreadMeta.SubscriberCount > 0 {
-			continue
-		}
-		wg.Add(1)
 		sem <- struct{}{}
-		go func(d *types.NewsletterMetadata) {
-			defer wg.Done()
+		if ctx.Err() != nil {
+			<-sem
+			break
+		}
+		wg.Go(func() {
 			defer func() { <-sem }()
-
 			detailCtx, cancel := context.WithTimeout(ctx, newsletterDetailTimeout)
 			defer cancel()
 
-			detail, detailErr := client.GetNewsletterInfo(detailCtx, d.ID)
-			if detailErr != nil {
-				logrus.Debugf("Could not fetch newsletter detail for %s: %v", d.ID.String(), detailErr)
+			detail, err := client.GetNewsletterInfo(detailCtx, channel.ID)
+			if err != nil {
+				logrus.Debugf("Could not fetch newsletter detail for %s: %v", channel.ID, err)
 				return
 			}
 			if detail != nil {
-				d.ThreadMeta.SubscriberCount = detail.ThreadMeta.SubscriberCount
+				channel.ThreadMeta.SubscriberCount = detail.ThreadMeta.SubscriberCount
 			}
-		}(data)
+		})
 	}
 	wg.Wait()
-
-	for _, data := range datas {
-		if data == nil {
-			continue
-		}
-		response.Data = append(response.Data, *data)
+	if err := ctx.Err(); err != nil {
+		return domainUser.MyListNewsletterResponse{}, err
 	}
 	return response, nil
 }

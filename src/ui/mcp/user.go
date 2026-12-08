@@ -84,7 +84,10 @@ func (h *UserHandler) handleUser(ctx context.Context, request mcpg.CallToolReque
 			Offset: request.GetInt("offset", 0),
 		})
 	case "my_newsletters":
-		resp, err = h.userService.MyListNewsletter(ctx)
+		resp, err = h.userService.MyListNewsletter(ctx, pagination.Request{
+			Limit:  request.GetInt("limit", 0),
+			Offset: request.GetInt("offset", 0),
+		})
 	case "my_contacts_detailed":
 		// Optional capability, as for REST GET /user/my/contacts/detailed.
 		detailed, ok := h.userService.(domainUser.IUserContactsDetailed)

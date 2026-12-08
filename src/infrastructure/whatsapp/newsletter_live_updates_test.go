@@ -96,6 +96,29 @@ func TestLiveUpdatesSubscribeRecordsGrant(t *testing.T) {
 	assert.Empty(t, manager.list("device-b"))
 }
 
+func TestLiveUpdatesListRegisteredChannelsPerDevice(t *testing.T) {
+	manager := newNewsletterLiveUpdatesManager()
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	manager.now = func() time.Time { return now }
+
+	a := types.NewJID("100", types.NewsletterServer)
+	b := types.NewJID("200", types.NewsletterServer)
+	retrying := &liveUpdatesSubscription{jid: b}
+	retrying.recordSuccess(now.Add(-time.Minute), time.Minute)
+	retrying.recordFailure(errors.New("device is not connected"))
+	otherGrant := &liveUpdatesSubscription{jid: b}
+	otherGrant.recordSuccess(now, 2*time.Minute)
+	active := &liveUpdatesSubscription{jid: a}
+	active.recordSuccess(now, time.Minute)
+	manager.subs["office"] = map[string]*liveUpdatesSubscription{b.String(): retrying, a.String(): active}
+	manager.subs["sales"] = map[string]*liveUpdatesSubscription{b.String(): otherGrant}
+
+	// The renewal registration remains visible at grant expiry, including its last error.
+	require.Equal(t, []LiveUpdatesStatus{active.status(), retrying.status()}, manager.list("office"))
+	require.Equal(t, []LiveUpdatesStatus{otherGrant.status()}, manager.list("sales"))
+	require.Empty(t, manager.list("unregistered"))
+}
+
 func TestLiveUpdatesSubscribeRejectsDisconnectedDevice(t *testing.T) {
 	manager := newNewsletterLiveUpdatesManager()
 	client := newFakeLiveUpdatesClient(time.Minute)

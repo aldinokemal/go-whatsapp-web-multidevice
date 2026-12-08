@@ -18,8 +18,9 @@ func TestListQueryRejectsMalformedPagination(t *testing.T) {
 	InitRestSchedule(app, nil)
 	InitRestUser(app, usecase.NewUserService(nil))
 	InitRestGroup(app, nil)
+	InitRestNewsletter(app, nil)
 
-	for _, path := range []string{"/chats", "/chat/123/messages", "/call/logs", "/send/schedules", "/user/my/groups", "/user/my/contacts", "/user/my/contacts/detailed", "/user/my/blocklist", "/group/participants", "/group/participant-requests"} {
+	for _, path := range []string{"/chats", "/chat/123/messages", "/call/logs", "/send/schedules", "/user/my/groups", "/user/my/contacts", "/user/my/contacts/detailed", "/user/my/blocklist", "/group/participants", "/group/participant-requests", "/user/my/newsletters", "/newsletter/live-updates"} {
 		for _, query := range []string{"limit=0", "limit=", "limit=not-an-int", "limit=1.2", "offset=", "offset=abc", "offset=99999999999999999999"} {
 			t.Run(path+"?"+query, func(t *testing.T) {
 				resp, err := app.Test(httptest.NewRequest("GET", path+"?group_id=123@g.us&"+query, nil))

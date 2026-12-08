@@ -70,9 +70,7 @@ type GroupSummary struct {
 
 type MyListGroupsResponse = pagination.Page[GroupSummary]
 
-type MyListNewsletterResponse struct {
-	Data []types.NewsletterMetadata `json:"data"`
-}
+type MyListNewsletterResponse = pagination.Page[types.NewsletterMetadata]
 
 type ChangeAvatarRequest struct {
 	Avatar *multipart.FileHeader `json:"avatar" form:"avatar"`

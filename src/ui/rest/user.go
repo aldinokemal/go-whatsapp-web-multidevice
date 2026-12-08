@@ -174,7 +174,7 @@ func (controller *User) UserMyListGroups(c fiber.Ctx) error {
 
 func (controller *User) UserMyListNewsletter(c fiber.Ctx) error {
 	ctx := whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))
-	response, err := controller.Service.MyListNewsletter(ctx)
+	response, err := controller.Service.MyListNewsletter(ctx, pageRequest(c))
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
