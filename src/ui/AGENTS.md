@@ -21,11 +21,16 @@ usecases. REST and MCP share the `rest` process and device manager.
   sync/config routes authenticated and preserve webhook device routing and echo guards.
   New public routes need an explicit public contract, such as a health check or webhook.
 
+- Preserve route scope: `/app/devices` needs a resolvable device and then lists
+  session summaries for all slots. `/devices` and `/chatwoot/configs` are
+  administrative lists outside `DeviceMiddleware`. Keep their existing auth gates.
+
 ## MCP
 
 - `mcp/<domain>.go` defines tools/handlers and registers them via `Add*Tools`.
   The consolidated `whatsapp_send`, `whatsapp_schedule`, `whatsapp_message`,
-  `whatsapp_chat`, `whatsapp_group`, `whatsapp_app`, and `whatsapp_user` tools dispatch on `type` or `action`.
+  `whatsapp_chat`, `whatsapp_group`, `whatsapp_app`, `whatsapp_newsletter`, and
+  `whatsapp_user` tools dispatch on `type` or `action`.
   MCP send arguments cover a subset of REST DTOs; validate types and preserve result formats.
 - Resolve device-bound calls with `resolveDeviceContext` in `mcp/device.go`:
   explicit `device_id` overrides the device injected by `mcp/route.go` from
@@ -36,6 +41,11 @@ usecases. REST and MCP share the `rest` process and device manager.
 - For authentication changes, read [MCP OAuth](../../docs/mcp-oauth.md) and
   `../cmd/mcp_oauth.go`. OAuth-protected MCP mounts before global Basic Auth;
   when OAuth is disabled, MCP uses the ordinary authenticated router.
+
+For equivalent list operations, compare REST `results` with MCP
+`structuredContent` and its JSON text fallback on the same device. Include
+omitted size, explicit 25, continuation and an empty page. See
+[the transport test](../cmd/list_pagination_test.go).
 
 Use the relevant handler tests, Fiber's `app.Test`, or MCP tool tests for changed
 routing, auth, parsing, and device resolution behavior.

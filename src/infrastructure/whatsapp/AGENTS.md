@@ -11,6 +11,12 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - JIDs: use `NormalizeJIDFromLID` in `jid_utils.go` before phone-JID lookups/storage
   and `ToNonAD()` for stable identities. LID lookup may fail or have nil client,
   store, or LID store; preserve the original JID fallback.
+- `DeviceManager.ListDevices()` supplies the complete slot inventory (including
+  unpaired and disconnected slots), ordered by creation time then ID. Preserve
+  this for reconnect and WebSocket callers when changing public pages.
+- `newsletter_live_updates.go` tracks renewal registrations by device slot and
+  newsletter JID. A grant awaiting renewal can remain visible with its expiry
+  and last error. Keep listing separate from the renewal worker's lifecycle.
 - Webhooks: `event_message.go` and `webhook_forward.go`; use
   [the payload contract](../../../docs/webhook-payload.md) for payload changes.
   Keep work bounded and failures observable without blocking the event loop.
