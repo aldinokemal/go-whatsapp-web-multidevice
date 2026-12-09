@@ -91,19 +91,21 @@ func (service serviceSend) SendInteractive(ctx context.Context, req domainSend.I
 	}
 	nodes := interactiveNodes(name)
 	msg := buildInteractive(req)
+	var cardImages [][]byte
 	for index, card := range req.Cards {
 		if card.ImageBase64 == "" {
 			continue
 		}
 		header := msg.GetViewOnceMessage().GetMessage().GetInteractiveMessage().GetCarouselMessage().Cards[index].Header
 		err = populateInteractiveCardImage(ctx, header, card.ImageBase64, func(ctx context.Context, data []byte) (whatsmeow.UploadResponse, error) {
+			cardImages = append(cardImages, data)
 			return service.uploadMedia(ctx, client, whatsmeow.MediaImage, data, to)
 		})
 		if err != nil {
 			return response, err
 		}
 	}
-	ts, err := service.wrapSendMessage(ctx, client, to, msg, req.Body, whatsmeow.SendRequestExtra{AdditionalNodes: &nodes})
+	ts, err := service.wrapSendMessage(whatsapp.ContextWithRESTMirrorCardImages(ctx, cardImages), client, to, msg, req.Body, whatsmeow.SendRequestExtra{AdditionalNodes: &nodes})
 	if err != nil {
 		return response, err
 	}

@@ -622,7 +622,7 @@ With `CHATWOOT_MESSAGE_READ=true`, WhatsApp read receipts update Chatwoot `last_
 
 ### Delivery ticks
 
-With `CHATWOOT_MESSAGE_STATUS=true`, WhatsApp receipts update the status of outgoing Chatwoot messages: a delivered receipt sets `delivered` (double tick) and a read or played receipt sets `read` (blue ticks). It uses the same message-link table as read sync, so it covers agent replies and outgoing messages mirrored from the phone or REST. Chatwoot ignores downgrades, so out-of-order receipts cannot move a read message back to delivered. In groups the first recipient's receipt sets the status.
+With `CHATWOOT_MESSAGE_STATUS=true`, WhatsApp receipts update the status of outgoing Chatwoot messages: a delivered receipt sets `delivered` (double tick) and a read or played receipt sets `read` (blue ticks). It uses the same message-link table as read sync, so it covers agent replies and outgoing messages mirrored from the phone or REST. Chatwoot ignores downgrades, so out-of-order receipts cannot move a read message back to delivered. A receipt that arrives before GOWA has stored the message's Chatwoot link (for example while a REST mirror is still being posted) is held for up to 10 minutes and applied as soon as the link is written. In groups the first recipient's receipt sets the status.
 
 ### Replies & reactions
 
@@ -674,7 +674,7 @@ An exact entry matches a chat under either of its addresses, so `111222333@lid` 
 
 Messages sent from your phone appear as outgoing messages in Chatwoot. By default, immediate REST sends go only to WhatsApp.
 
-To mirror those REST sends, set `CHATWOOT_FORWARD_REST_SENDS=true` and restart GOWA. Each successful send goes to the sending device’s configured inbox if the Chatwoot filters allow it. Images, videos, audio, stickers and files are attached with the bytes that were sent (documents also keep their filename), and captions are kept, even with `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`. Sends without text or media, such as locations and contacts, appear as the same summary GOWA stores locally (for example `📍 <lat>, <long>`).
+To mirror those REST sends, set `CHATWOOT_FORWARD_REST_SENDS=true` and restart GOWA. Each successful send goes to the sending device’s configured inbox if the Chatwoot filters allow it. Images, videos, audio, stickers and files are attached with the bytes that were sent (documents also keep their filename), and captions are kept, even with `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`. Sends without text or media, such as locations and contacts, appear as the same summary GOWA stores locally (for example `📍 <lat>, <long>`). Polls show the question and every option, and interactive carousels attach each card image.
 
 GOWA tries to save the sent message locally before forwarding it. If both write attempts fail, GOWA still attempts delivery to Chatwoot, but an agent’s reply may arrive on WhatsApp without a quote.
 

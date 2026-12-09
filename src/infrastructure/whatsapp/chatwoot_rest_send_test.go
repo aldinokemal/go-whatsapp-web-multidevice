@@ -270,3 +270,90 @@ func TestRESTMirrorBodyFallsBackToSendSummary(t *testing.T) {
 	uncaptioned := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
 	require.Empty(t, restMirrorBody(uncaptioned, "", "🖼️ Image"), "media keeps an empty caption instead of the placeholder")
 }
+
+func TestRESTPollMirrorCarriesOptions(t *testing.T) {
+	recipient := types.NewJID("62822222222", types.DefaultUserServer)
+	msg := &waE2E.Message{PollCreationMessageV3: &waE2E.PollCreationMessage{
+		Name:    proto.String("Lunch?"),
+		Options: []*waE2E.PollCreationMessage_Option{{OptionName: proto.String("Pizza")}, {OptionName: proto.String("Sushi")}},
+	}}
+	poll := restMirrorPoll(msg, recipient, "poll-1")
+	require.NotNil(t, poll)
+
+	// Same shapes the forwarder sees: live, and after the retry queue's JSON round trip.
+	raw, err := json.Marshal(map[string]any{"body": "📊 Lunch?", "poll": poll})
+	require.NoError(t, err)
+	var queued map[string]any
+	require.NoError(t, json.Unmarshal(raw, &queued))
+	for _, data := range []map[string]any{{"body": "📊 Lunch?", "poll": poll}, queued} {
+		content, _ := buildChatwootMessageContent(data, false, "")
+		require.Equal(t, "📊 Poll: Lunch?\n• Pizza\n• Sushi", content)
+	}
+	require.Nil(t, restMirrorPoll(&waE2E.Message{Conversation: proto.String("hi")}, recipient, "text-1"))
+}
+
+func TestRESTInteractiveMirrorStagesCardImages(t *testing.T) {
+	oldDir, oldResolve := config.PathStorages, getChatwootClientFn
+	t.Cleanup(func() { config.PathStorages, getChatwootClientFn = oldDir, oldResolve })
+	config.PathStorages = t.TempDir()
+	device := companionInstance("support", "6281777000021", 28)
+	repo := &chatwootForwardQueueTestRepo{}
+	device.SetChatStorage(repo)
+	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
+	for range cap(restFileUploads) {
+		restFileUploads <- struct{}{}
+		t.Cleanup(func() { <-restFileUploads })
+	}
+	ctx := context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device)
+	ctx = ContextWithRESTMirrorCardImages(ctx, [][]byte{[]byte("card one"), []byte("card two")})
+	msg := &waE2E.Message{Conversation: proto.String("Pick a plan")}
+
+	mirror := PrepareRESTSendMirror(ctx, types.NewJID("62822222222", types.DefaultUserServer), msg, whatsmeow.SendResponse{ID: "carousel"}, nil, "Pick a plan")
+	require.NotNil(t, mirror)
+	mirror()
+	require.Len(t, repo.events, 1)
+	var queued struct {
+		Payload struct {
+			Body             string   `json:"body"`
+			InteractiveMedia []string `json:"interactive_media"`
+		} `json:"payload"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(repo.events[0].PayloadJSON), &queued))
+	require.Equal(t, "Pick a plan", queued.Payload.Body)
+	require.Len(t, queued.Payload.InteractiveMedia, 2)
+	for i, want := range []string{"card one", "card two"} {
+		content, err := os.ReadFile(queued.Payload.InteractiveMedia[i])
+		require.NoError(t, err)
+		require.Equal(t, want, string(content))
+	}
+}
+
+func TestRESTMirrorRetryRemovesEveryStagedMediaWhenDone(t *testing.T) {
+	oldDM, oldResolve := deviceManager, getChatwootClientFn
+	t.Cleanup(func() { deviceManager, getChatwootClientFn = oldDM, oldResolve })
+	deviceManager = NewDeviceManager(nil, nil, nil)
+	sender := companionInstance("support", "6281777000021", 28)
+	deviceManager.AddDevice(sender)
+	dir := t.TempDir()
+	image, card1, card2 := filepath.Join(dir, "image.jpg"), filepath.Join(dir, "card1.jpg"), filepath.Join(dir, "card2.jpg")
+	for _, path := range []string{image, card1, card2} {
+		require.NoError(t, os.WriteFile(path, []byte("bytes"), 0600))
+	}
+	payload, err := json.Marshal(map[string]any{
+		restSendSlotKey: sender.ID(), restSendDestinationKey: "stale",
+		"payload": map[string]any{"id": "receipt", "image": map[string]any{"path": image}, "interactive_media": []string{card1, card2}},
+	})
+	require.NoError(t, err)
+	repo := &restRetryQueueRepo{event: &chatstorage.ChatwootForwardEvent{
+		DeviceID: sender.JID(), EventName: EventTypeMessage, PayloadJSON: string(payload),
+	}}
+	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
+
+	// The destination changed, so the job completes by dropping the mirror.
+	processDueChatwootForwardRetries(repo)
+	for _, path := range []string{image, card1, card2} {
+		require.NoFileExists(t, path)
+	}
+}

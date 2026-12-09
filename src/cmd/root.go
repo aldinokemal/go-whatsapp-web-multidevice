@@ -391,7 +391,7 @@ func initEnvConfig() {
 	if viper.IsSet("chatwoot_message_read") {
 		config.ChatwootMessageRead = viper.GetBool("chatwoot_message_read")
 	}
-	if viper.IsSet("chatwoot_message_status") {
+	if !rootCmd.PersistentFlags().Changed("chatwoot-message-status") && viper.IsSet("chatwoot_message_status") {
 		config.ChatwootMessageStatus = viper.GetBool("chatwoot_message_status")
 	}
 	if viper.IsSet("chatwoot_message_delete") {

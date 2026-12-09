@@ -823,7 +823,7 @@ func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, 
 	if inboxID == 0 {
 		inboxID = payload.Conversation.InboxID
 	}
-	if err := h.ChatStorageRepo.UpsertChatwootMessageLink(&domainChatStorage.ChatwootMessageLink{
+	link := &domainChatStorage.ChatwootMessageLink{
 		DeviceID:                     deviceID,
 		WhatsAppMessageID:            waMessageID,
 		WhatsAppChatJID:              chatJID,
@@ -837,9 +837,13 @@ func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, 
 		CreatedAt:                    time.Now(),
 		ChatwootConfigID:             route.ConfigID,
 		ChatwootAccountID:            route.AccountID,
-	}); err != nil {
-		logrus.Errorf("Chatwoot Webhook: Failed to store outbound message link for Chatwoot %d / WhatsApp %s: %v", payload.ID, waMessageID, err)
 	}
+	if err := h.ChatStorageRepo.UpsertChatwootMessageLink(link); err != nil {
+		logrus.Errorf("Chatwoot Webhook: Failed to store outbound message link for Chatwoot %d / WhatsApp %s: %v", payload.ID, waMessageID, err)
+		return
+	}
+	// A delivered receipt can arrive before the link exists; apply it now.
+	whatsapp.ApplyPendingChatwootStatus(link)
 }
 
 func (h *ChatwootHandler) markLatestInboundAsRead(c fiber.Ctx, deviceID, chatJID string) {
