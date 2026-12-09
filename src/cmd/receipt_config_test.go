@@ -1,18 +1,9 @@
 package cmd
 
-import (
-	"testing"
-
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
-)
+import "testing"
 
 func TestReceiptConfigPrecedence(t *testing.T) {
-	boolFlagPrecedence{
-		testName: "TestReceiptConfigPrecedence",
-		flagName: "webhook-all-device-receipts",
-		envName:  "WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS",
-		target:   &config.WhatsappWebhookAllDeviceReceipts,
-	}.run(t, []boolFlagPrecedenceCase{
+	runBoolFlagPrecedence(t, "webhook-all-device-receipts", []boolFlagPrecedenceCase{
 		{"default disabled", "", "", false},
 		{"environment enabled", "true", "", true},
 		{"environment disabled", "false", "", false},

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,32 +29,36 @@ var fullBoolFlagPrecedenceCases = []boolFlagPrecedenceCase{
 	{"explicit true overrides environment false", "false", "true", true},
 }
 
-// boolFlagPrecedence checks that a boolean setting follows flag > env > default.
-// Each case runs testName in a child process, since initEnvConfig changes Viper
-// and other package globals; in the child, the test calls this again and it
-// applies the case and asserts on target.
-type boolFlagPrecedence struct {
-	testName string // the calling test, run again in the child process
-	flagName string // e.g. "chatwoot-message-status"
-	envName  string // e.g. "CHATWOOT_MESSAGE_STATUS"
-	target   *bool  // the config global initEnvConfig sets
+// boolFlagSetting is a boolean setting initEnvConfig resolves from its CLI
+// flag, its environment variable and its default.
+type boolFlagSetting struct {
+	envName string
+	target  *bool
+}
+
+// boolFlagSettings lists the settings covered, keyed by flag name.
+var boolFlagSettings = map[string]boolFlagSetting{
+	"chatwoot-message-status":     {"CHATWOOT_MESSAGE_STATUS", &config.ChatwootMessageStatus},
+	"chatwoot-revoke-on-delete":   {"CHATWOOT_REVOKE_ON_DELETE", &config.ChatwootRevokeOnDelete},
+	"webhook-all-device-receipts": {"WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS", &config.WhatsappWebhookAllDeviceReceipts},
 }
 
 const boolFlagHelperEnv = "GOWA_BOOL_FLAG_HELPER"
 
-func (p boolFlagPrecedence) run(t *testing.T, cases []boolFlagPrecedenceCase) {
+// runBoolFlagPrecedence checks that flagName follows flag > env > default.
+// Each case runs TestBoolFlagPrecedenceChild in a child process, since
+// initEnvConfig changes Viper and other package globals.
+func runBoolFlagPrecedence(t *testing.T, flagName string, cases []boolFlagPrecedenceCase) {
 	t.Helper()
-	if os.Getenv(boolFlagHelperEnv) == p.flagName {
-		p.assertInChild(t)
-		return
-	}
+	setting, ok := boolFlagSettings[flagName]
+	require.True(t, ok, "add %s to boolFlagSettings", flagName)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^"+p.testName+"$")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestBoolFlagPrecedenceChild$")
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(),
-				boolFlagHelperEnv+"="+p.flagName,
-				p.envName+"="+tc.env,
+				boolFlagHelperEnv+"="+flagName,
+				setting.envName+"="+tc.env,
 				"GOWA_BOOL_FLAG_VALUE="+tc.flag,
 				"GOWA_BOOL_FLAG_WANT="+strconv.FormatBool(tc.want))
 			output, err := cmd.CombinedOutput()
@@ -62,20 +67,27 @@ func (p boolFlagPrecedence) run(t *testing.T, cases []boolFlagPrecedenceCase) {
 	}
 }
 
-func (p boolFlagPrecedence) assertInChild(t *testing.T) {
-	t.Helper()
-	original := *p.target
-	flag := rootCmd.PersistentFlags().Lookup(p.flagName)
+// TestBoolFlagPrecedenceChild is the child side of runBoolFlagPrecedence. It
+// applies one case and checks the resolved value; outside a child it skips.
+func TestBoolFlagPrecedenceChild(t *testing.T) {
+	flagName := os.Getenv(boolFlagHelperEnv)
+	if flagName == "" {
+		t.Skip("runs only as a runBoolFlagPrecedence child process")
+	}
+	setting, ok := boolFlagSettings[flagName]
+	require.True(t, ok, "unknown flag %s", flagName)
+	original := *setting.target
+	flag := rootCmd.PersistentFlags().Lookup(flagName)
 	originalChanged := flag.Changed
 	t.Cleanup(func() {
-		*p.target = original
+		*setting.target = original
 		flag.Changed = originalChanged
 	})
 	if value := os.Getenv("GOWA_BOOL_FLAG_VALUE"); value != "" {
-		require.NoError(t, rootCmd.ParseFlags([]string{"--" + p.flagName + "=" + value}))
+		require.NoError(t, rootCmd.ParseFlags([]string{"--" + flagName + "=" + value}))
 	}
 	initEnvConfig()
 	want, err := strconv.ParseBool(os.Getenv("GOWA_BOOL_FLAG_WANT"))
 	require.NoError(t, err)
-	require.Equal(t, want, *p.target)
+	require.Equal(t, want, *setting.target)
 }
