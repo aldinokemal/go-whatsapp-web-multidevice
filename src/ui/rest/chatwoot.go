@@ -842,8 +842,13 @@ func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, 
 		logrus.Errorf("Chatwoot Webhook: Failed to store outbound message link for Chatwoot %d / WhatsApp %s: %v", payload.ID, waMessageID, err)
 		return
 	}
-	// A delivered receipt can arrive before the link exists; apply it now.
-	whatsapp.ApplyPendingChatwootStatus(link)
+	// A delivered receipt can arrive before the link exists; apply it now with
+	// the device's current client, which must still match the link's config.
+	if config.ChatwootMessageStatus {
+		if rc := h.resolveChatwootForDevice(deviceID); rc != nil {
+			whatsapp.ApplyPendingChatwootStatus(link, rc.Client, rc.ConfigID)
+		}
+	}
 }
 
 func (h *ChatwootHandler) markLatestInboundAsRead(c fiber.Ctx, deviceID, chatJID string) {

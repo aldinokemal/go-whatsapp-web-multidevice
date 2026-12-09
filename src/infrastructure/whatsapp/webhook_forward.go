@@ -1858,7 +1858,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 			if err := linkRepo.UpsertChatwootMessageLink(link); err != nil {
 				logrus.Errorf("Chatwoot: Failed to store message link for %s: %v", link.WhatsAppMessageID, err)
 			} else {
-				ApplyPendingChatwootStatus(link)
+				ApplyPendingChatwootStatus(link, cw, resolved.ConfigID)
 			}
 		}
 	}

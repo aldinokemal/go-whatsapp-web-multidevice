@@ -16,16 +16,17 @@ import (
 // acknowledges the send. Such receipts wait here, keyed by device and WhatsApp
 // message id, until the link is stored. Entries are bounded in age and count,
 // since a receipt for a message that is never linked must not stay forever.
+// An entry keeps only the status: the Chatwoot client is the one current when
+// the link is stored, so a configuration change in between cannot send the
+// PATCH to the previous server.
 const (
 	pendingChatwootStatusTTL = 10 * time.Minute
 	pendingChatwootStatusMax = 2048
 )
 
 type pendingChatwootStatus struct {
-	status   string
-	cw       *chatwoot.Client
-	configID int64
-	expires  time.Time
+	status  string
+	expires time.Time
 }
 
 var (
@@ -62,16 +63,19 @@ func chatwootStatusForReceipt(receiptType string) string {
 	return ""
 }
 
-func rememberPendingChatwootStatus(deviceID, waMessageID, status string, cw *chatwoot.Client, configID int64) {
+func rememberPendingChatwootStatus(deviceID, waMessageID, status string) {
 	now := pendingChatwootNow()
 	key := pendingChatwootStatusKey(deviceID, waMessageID)
 	pendingChatwootStatusMu.Lock()
 	defer pendingChatwootStatusMu.Unlock()
-	if existing, ok := pendingChatwootStatuses[key]; ok && now.Before(existing.expires) &&
+	existing, exists := pendingChatwootStatuses[key]
+	if exists && now.Before(existing.expires) &&
 		chatwootStatusRank(existing.status) >= chatwootStatusRank(status) {
 		return
 	}
-	if len(pendingChatwootStatuses) >= pendingChatwootStatusMax {
+	// Replacing an existing key does not grow the buffer, so the cap only
+	// applies to new keys and a full buffer never blocks delivered -> read.
+	if !exists && len(pendingChatwootStatuses) >= pendingChatwootStatusMax {
 		for k, entry := range pendingChatwootStatuses {
 			if !now.Before(entry.expires) {
 				delete(pendingChatwootStatuses, k)
@@ -82,7 +86,7 @@ func rememberPendingChatwootStatus(deviceID, waMessageID, status string, cw *cha
 			return
 		}
 	}
-	pendingChatwootStatuses[key] = pendingChatwootStatus{status: status, cw: cw, configID: configID, expires: now.Add(pendingChatwootStatusTTL)}
+	pendingChatwootStatuses[key] = pendingChatwootStatus{status: status, expires: now.Add(pendingChatwootStatusTTL)}
 }
 
 func takePendingChatwootStatus(deviceID, waMessageID string) (pendingChatwootStatus, bool) {
@@ -98,8 +102,9 @@ func takePendingChatwootStatus(deviceID, waMessageID string) (pendingChatwootSta
 }
 
 // ApplyPendingChatwootStatus applies a receipt that arrived before link was
-// stored. Callers invoke it right after persisting an outgoing message link.
-func ApplyPendingChatwootStatus(link *domainChatStorage.ChatwootMessageLink) {
+// stored. Callers invoke it right after persisting an outgoing message link,
+// passing the Chatwoot client and configuration that stored it.
+func ApplyPendingChatwootStatus(link *domainChatStorage.ChatwootMessageLink, cw *chatwoot.Client, configID int64) {
 	if !config.ChatwootMessageStatus || link == nil {
 		return
 	}
@@ -107,7 +112,7 @@ func ApplyPendingChatwootStatus(link *domainChatStorage.ChatwootMessageLink) {
 	if !ok {
 		return
 	}
-	applyChatwootMessageStatus(entry.cw, entry.configID, link, entry.status)
+	applyChatwootMessageStatus(cw, configID, link, entry.status)
 }
 
 // applyChatwootMessageStatus PATCHes one linked outgoing message, applying the
@@ -145,7 +150,17 @@ func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo 
 			continue
 		}
 		if link == nil {
-			rememberPendingChatwootStatus(deviceID, messageID, status, cw, configID)
+			rememberPendingChatwootStatus(deviceID, messageID, status)
+			// The link may have been stored between the lookup and the insert,
+			// and its ApplyPendingChatwootStatus would then have found nothing.
+			// Look again; whichever side takes the entry first applies it.
+			link, err = linkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, messageID)
+			if err != nil || link == nil {
+				continue
+			}
+			if entry, ok := takePendingChatwootStatus(deviceID, messageID); ok {
+				applyChatwootMessageStatus(cw, configID, link, entry.status)
+			}
 			continue
 		}
 		applyChatwootMessageStatus(cw, configID, link, status)

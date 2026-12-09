@@ -19,24 +19,38 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestRESTFileMirrorQueuesWhenUploadsAreBusy(t *testing.T) {
+// setupRESTMirrorTest points storage at a temp dir, resolves every slot to a
+// test Chatwoot route (or to lookup when given), fills the upload slots so
+// mirrors queue instead of uploading, and returns a REST-send context.
+func setupRESTMirrorTest(t *testing.T, repo *chatwootForwardQueueTestRepo, lookup func(string) (*chatwoot.ResolvedConfig, error)) (context.Context, *DeviceInstance, *chatwoot.ResolvedConfig) {
+	t.Helper()
 	oldDir, oldResolve := config.PathStorages, getChatwootClientFn
 	t.Cleanup(func() { config.PathStorages, getChatwootClientFn = oldDir, oldResolve })
 	config.PathStorages = t.TempDir()
 	device := companionInstance("support", "6281777000021", 28)
-	repo := &chatwootForwardQueueTestRepo{}
-	device.SetChatStorage(repo)
-	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
-	getChatwootClientFn = func(slot string) (*chatwoot.ResolvedConfig, error) {
-		require.Equal(t, device.ID(), slot)
-		return route, nil
+	if repo != nil {
+		device.SetChatStorage(repo)
 	}
-
+	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
+	if lookup != nil {
+		getChatwootClientFn = lookup
+	}
 	for range cap(restFileUploads) {
 		restFileUploads <- struct{}{}
 		t.Cleanup(func() { <-restFileUploads })
 	}
-	ctx := context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device)
+	return context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device), device, route
+}
+
+func TestRESTFileMirrorQueuesWhenUploadsAreBusy(t *testing.T) {
+	repo := &chatwootForwardQueueTestRepo{}
+	var device *DeviceInstance
+	var route *chatwoot.ResolvedConfig
+	ctx, device, route := setupRESTMirrorTest(t, repo, func(slot string) (*chatwoot.ResolvedConfig, error) {
+		require.Equal(t, device.ID(), slot)
+		return route, nil
+	})
 	msg := &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{FileName: proto.String("Receipt Copy.txt"), Mimetype: proto.String("text/plain")}}
 	mirror := PrepareRESTSendMirror(ctx, types.NewJID("62822222222", types.DefaultUserServer), msg, whatsmeow.SendResponse{ID: "receipt"}, []byte("original bytes"))
 
@@ -186,25 +200,15 @@ func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
 }
 
 func TestRESTMirrorRebindsAfterTransientLookupFailure(t *testing.T) {
-	oldDir, oldResolve := config.PathStorages, getChatwootClientFn
-	t.Cleanup(func() { config.PathStorages, getChatwootClientFn = oldDir, oldResolve })
-	config.PathStorages = t.TempDir()
-	device := companionInstance("support", "6281777000021", 28)
 	repo := &chatwootForwardQueueTestRepo{}
-	device.SetChatStorage(repo)
-	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
+	var route *chatwoot.ResolvedConfig
 	lookups := 0
-	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) {
+	ctx, device, route := setupRESTMirrorTest(t, repo, func(string) (*chatwoot.ResolvedConfig, error) {
 		if lookups++; lookups == 1 {
 			return nil, errors.New("database is locked")
 		}
 		return route, nil
-	}
-	for range cap(restFileUploads) {
-		restFileUploads <- struct{}{}
-		t.Cleanup(func() { <-restFileUploads })
-	}
-	ctx := context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device)
+	})
 	msg := &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{FileName: proto.String("r.txt"), Mimetype: proto.String("text/plain")}}
 	mirror := PrepareRESTSendMirror(ctx, types.NewJID("62822222222", types.DefaultUserServer), msg, whatsmeow.SendResponse{ID: "receipt"}, []byte("bytes"))
 	require.NotNil(t, mirror, "a transient lookup failure must not drop the mirror")
@@ -218,17 +222,7 @@ func TestRESTMirrorRebindsAfterTransientLookupFailure(t *testing.T) {
 }
 
 func TestRESTMediaMirrorStagesEverySendType(t *testing.T) {
-	oldDir, oldResolve := config.PathStorages, getChatwootClientFn
-	t.Cleanup(func() { config.PathStorages, getChatwootClientFn = oldDir, oldResolve })
-	config.PathStorages = t.TempDir()
-	device := companionInstance("support", "6281777000021", 28)
-	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
-	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
-	for range cap(restFileUploads) {
-		restFileUploads <- struct{}{}
-		t.Cleanup(func() { <-restFileUploads })
-	}
-	ctx := context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device)
+	ctx, device, _ := setupRESTMirrorTest(t, nil, nil)
 	recipient := types.NewJID("62822222222", types.DefaultUserServer)
 
 	for _, tc := range []struct {
@@ -293,19 +287,8 @@ func TestRESTPollMirrorCarriesOptions(t *testing.T) {
 }
 
 func TestRESTInteractiveMirrorStagesCardImages(t *testing.T) {
-	oldDir, oldResolve := config.PathStorages, getChatwootClientFn
-	t.Cleanup(func() { config.PathStorages, getChatwootClientFn = oldDir, oldResolve })
-	config.PathStorages = t.TempDir()
-	device := companionInstance("support", "6281777000021", 28)
 	repo := &chatwootForwardQueueTestRepo{}
-	device.SetChatStorage(repo)
-	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
-	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
-	for range cap(restFileUploads) {
-		restFileUploads <- struct{}{}
-		t.Cleanup(func() { <-restFileUploads })
-	}
-	ctx := context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device)
+	ctx, _, _ := setupRESTMirrorTest(t, repo, nil)
 	ctx = ContextWithRESTMirrorCardImages(ctx, [][]byte{[]byte("card one"), []byte("card two")})
 	msg := &waE2E.Message{Conversation: proto.String("Pick a plan")}
 
