@@ -22,11 +22,6 @@ Direct Postgres changes have a [scoped guide](pgimport/AGENTS.md).
 - Private contacts use normalized phone lookup; groups and unresolved `@lid`
   contacts use identifiers/custom attributes. Keep API tokens and config secrets out of logs.
 
-- For the administrative config list, project every selected row through
-  `chatwootConfigView` in `../../ui/rest/chatwoot_config.go`. Return the masked
-  API token and `webhook_secret_set`. Internal routing and secret lookup need
-  the complete device configuration, including entries beyond the first page.
-
 ## History import
 
 - Direct Postgres import is separate from live REST forwarding and is supported

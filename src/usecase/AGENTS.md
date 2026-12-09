@@ -36,17 +36,8 @@ the matching domain interface; keep Fiber/MCP response types in the adapters.
   whose "from me" flag and media keys differ. Media downloads use
   `storedMessageForAction`; resolve scope with `storageDeviceID(ctx)` and refuse
   that read when it is empty.
-- `user_contacts.go` resolves verified PN/LID aliases before counting and paging
-  contact rows. Preserve the basic and detailed views' distinct scopes.
-- `user.go` projects the four-field joined-group summary and enriches missing
-  subscriber counts only on the selected newsletter page. `group.go` pages
-  participants before enrichment; the explicit CSV export reads the full roster.
-- `newsletter_directory.go` passes through opaque cursors. For message history
-  and updates in `newsletter.go`, keep the exclusive minimum `next_before` and
-  maximum `next_after` respectively; retain `since` across update pages. A
-  short nonempty message page still has a continuation.
-- `device.go` delegates lifecycle operations to `DeviceManager`. Keep the
-  complete `FetchDevices` used by internal callers when editing session pages.
+- `group.go` handles participant JIDs and group settings, `user.go` account/contact
+  operations, and `device.go` delegates lifecycle operations to `DeviceManager`.
 
 For mapping, media, quote, or isolation changes, use the colocated tests and stubs
 to cover the affected behavior. Choose test scope from the change rather than

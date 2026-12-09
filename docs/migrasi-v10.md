@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Seluruh 18 operasi daftar sudah dimigrasikan pada branch `v10`. Kandidat dashboard (`26254c3`) dan node n8n (`388c2f5`) sudah diuji bersama server v9 dan v10. SDK Go, Node, dan PHP yang digenerasikan dari OpenAPI `10.0.0` sudah diuji secara lokal. Nomor paket publik dan versi minimum klien rilis akan ditetapkan saat rilis.
+**Status:** Branch `v10` mencakup 18 dari 18 operasi daftar pada server. Tahap keenam menambahkan kedua daftar perangkat dan konfigurasi Chatwoot. Migrasi klien, verifikasi versi UI, n8n, dan SDK, serta rilis v10 masih merupakan tahap berikutnya.
 
 ## Perubahan bagi pengguna v9
 
@@ -145,19 +145,6 @@ REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangk
 - **Kursor dan ID.** Teruskan kursor asli atau penanda ID yang sah sambil mempertahankan filter dan perangkat. Pembaruan kanal tetap membutuhkan `after`. Gunakan aturan akhir per operasi pada bagian migrasi tahap kelima. Total hanya tersedia jika disediakan oleh sumber.
 - **Ukuran.** Default 25, rentang umum 1–100, maksimum direktori 50. Bedakan parameter yang dihilangkan dari nol eksplisit. Tolak ukuran salah tipe, nol, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
 - **Biaya upstream.** Pada revisi whatsmeow `f9f3b1a41006`, `Client.GetJoinedGroups` meminta peserta dalam satu kueri grup. GOWA mengambil halaman dari hasil kueri itu dan hanya mengirim ringkasan grup ke klien.
-
-## Verifikasi SDK kandidat
-
-Sumber yang diuji adalah `docs/openapi.yaml` pada commit `1062020`, dengan SHA-256 `1cbf51ca5c9fff884d06a9b36bce8603e016667a0c57455a9f80daac20d7fdad`. Klien Go, Node/TypeScript, dan PHP dibangun dengan alur generator masing-masing. Salinan `openapi.yml` bahasa Inggris pada branch `v10` di repositori `gowa-docs` identik dengan sumber tersebut.
-
-| Cara melanjutkan | Perilaku yang teruji melalui HTTP pada tiap SDK |
-|---|---|
-| Offset perangkat | Membaca 25 slot, mengirim `offset=25`, lalu membaca slot ke-26. |
-| Kursor direktori | Mengirim kembali kursor opak dari halaman pertama dan mempertahankan parameter pencarian sampai `has_more=false`. |
-| Riwayat kanal | Memakai `next_before` dari respons untuk memperoleh pesan lebih lama dan melanjutkan sampai halaman kosong. |
-| Pembaruan pesan kanal | Memakai `next_after` dan mempertahankan `since` awal sampai halaman kosong. |
-
-Dataset HTTP lokal menghasilkan 26 ID unik untuk setiap jenis daftar. Pengujian juga memakai ID dan penghitung di atas batas 32-bit, serta `since=4000000001`. Gunakan PHP 64-bit untuk rentang tersebut. Pada Node, penanda numerik yang dipakai untuk melanjutkan halaman harus berada dalam rentang `Number.isSafeInteger`. Nilai OpenAPI `info.version` menandai kontrak yang dipakai generator; paket lokal yang diuji belum diterbitkan.
 
 ## Pembagian pekerjaan
 

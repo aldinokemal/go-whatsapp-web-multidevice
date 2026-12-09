@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.0.0"
+  version: "9.8.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -4675,7 +4675,6 @@ paths:
           description: Exclusive upper bound on message server ID. Omit on the first page.
           schema:
             type: integer
-            format: int64
             minimum: 0
       responses:
         '200':
@@ -4723,7 +4722,6 @@ paths:
           description: Exclusive lower bound on message server ID. Start with a known positive server ID.
           schema:
             type: integer
-            format: int64
             minimum: 1
         - name: count
           in: query
@@ -4739,7 +4737,6 @@ paths:
           description: Unix timestamp in seconds for the update filter. Keep this value fixed during traversal.
           schema:
             type: integer
-            format: int64
             minimum: 0
       responses:
         '200':
@@ -4887,7 +4884,6 @@ paths:
           description: Newsletter message server ID returned by GET /newsletter/messages
           schema:
             type: integer
-            format: int64
             minimum: 1
           example: 8872
         - name: newsletter_id
@@ -5367,7 +5363,6 @@ components:
       description: Number of matching items to skip.
       schema:
         type: integer
-        format: int64
         minimum: 0
         default: 0
     DeviceIdHeader:
@@ -5413,12 +5408,10 @@ components:
           example: 25
         offset:
           type: integer
-          format: int64
           minimum: 0
           example: 0
         total:
           type: integer
-          format: int64
           minimum: 0
           description: Number of matching items across all pages within this operation's scope.
           example: 26
@@ -6601,7 +6594,6 @@ components:
                 $ref: '#/components/schemas/NewsletterMessage'
             next_before:
               type: integer
-              format: int64
               minimum: 1
               description: Smallest server_id in this nonempty page. Pass as before to continue. Omitted on an empty page.
     NewsletterMessageUpdatesResponse:
@@ -6623,7 +6615,6 @@ components:
                 $ref: '#/components/schemas/NewsletterMessage'
             next_after:
               type: integer
-              format: int64
               minimum: 1
               description: Largest server_id in this nonempty page. Pass as after with the original since filter to continue. Omitted on an empty page.
     NewsletterMessage:
@@ -6631,7 +6622,6 @@ components:
       properties:
         server_id:
           type: integer
-          format: int64
           example: 123
         message_id:
           type: string
@@ -6644,18 +6634,15 @@ components:
           example: "2026-06-30T10:00:00Z"
         views_count:
           type: integer
-          format: int64
           description: Only reported to channel admins; 0 otherwise
           example: 42
         forwards_count:
           type: integer
-          format: int64
           example: 7
         reaction_counts:
           type: object
           additionalProperties:
             type: integer
-            format: int64
           example: { "😀": 3, "👍": 5 }
         text:
           type: string
@@ -6677,7 +6664,6 @@ components:
           properties:
             server_id:
               type: integer
-              format: int64
               example: 8872
             message_id:
               type: string

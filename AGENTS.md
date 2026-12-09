@@ -45,9 +45,8 @@ enabled; both transports share the same device manager and usecases.
 - Chatwoot routing, live sync, and history: [Chatwoot infrastructure](src/infrastructure/chatwoot/AGENTS.md).
   Setup or routing-mode changes: [configuration](docs/chatwoot.md).
   Direct Postgres changes: [scoped guide](src/infrastructure/chatwoot/pgimport/AGENTS.md).
-- Browser dashboard changes belong in the separate `gowa-ui` React repository.
-  In this server, `registerUIRoute` in `src/cmd/rest.go` serves the dashboard and
-  `src/infrastructure/uiasset/` manages its downloaded single-file release asset.
+- Embedded browser UI: `src/views/components/` and `src/views/index.html`. These are
+  plain Vue 3 modules loaded from CDN, with Fomantic UI and `[[`, `]]` delimiters.
 - Startup and configuration: `src/cmd/root.go`, `src/cmd/rest.go`,
   `src/cmd/helpers.go`, `src/config/settings.go`, and `src/.env.example`. Configuration
   and service wiring use package globals; flags override env/Viper and `.env` defaults.
@@ -62,15 +61,8 @@ enabled; both transports share the same device manager and usecases.
 
 ## Cross-layer contracts
 
-- Keep transport parsing in `src/ui/`, orchestration in `src/usecase/`, and DTOs/interfaces
-  in `src/domains/`. Preserve JSON/form fields used by REST, MCP, and browser clients.
-- [OpenAPI](docs/openapi.yaml) is the canonical REST contract. Align the affected
-  REST handlers, MCP schemas, examples and [migration guide](docs/migrasi-v10.md)
-  when changing public fields, defaults or continuation semantics. Mirror the
-  same revision in `gowa-docs`. SDK generation uses OpenAPI `info.version`;
-  the binary's `AppVersion` has its own release lifecycle. See the [SDK guide](docs/sdk/readme.md).
-- Keep the owning `AGENTS.md` current in the same change when entry points,
-  repository boundaries, public contracts or verification commands move.
+- Keep transport parsing in `ui/`, orchestration in `usecase/`, and DTOs/interfaces
+  in `domains/`. Preserve JSON/form fields used by REST, MCP, and browser clients.
 - User-facing chat/message access must carry device scope. After login, storage
   uses `client.Store.ID.ToNonAD().String()`, not the user-facing device alias.
 - Repository interface changes must reach all three layers:

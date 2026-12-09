@@ -22,11 +22,6 @@ For a contract change, update the domain interface and WhatsApp wrapper together
 - Poll occurrences persist `pending_poll_secret` atomically with the id; clear both
   when moving to a new occurrence. `legacy_attempt_unknown` marks pre-protocol
   running/retried rows for conservative skip/fail recovery, including paused retries.
-- For public pages, reuse the same device and filter predicates for rows and
-  total; apply a unique tie-breaker after the business sort. History uses
-  `GetMessages` and `GetFilteredMessageCount` with the same `MessageFilter`.
-  Keep `ListChatwootDeviceConfigsPage`'s total and rows in one read transaction
-  and retain the complete list for webhook routing.
 - Parameterize values in SQL; dynamic clauses use fixed fragments plus arguments.
 - `message_edits` retains append-only history while the current message updates.
 
