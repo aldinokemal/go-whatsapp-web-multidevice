@@ -166,22 +166,29 @@ func (r *restRetryQueueRepo) MarkChatwootForwardEventDone(int64) error {
 	return nil
 }
 
-func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
+// setupRESTRetryTest registers a sender device and queues one REST mirror job
+// with the given payload. The job's stored destination is
+// stale, so a resolved route drops the mirror and completes the job.
+func setupRESTRetryTest(t *testing.T, payload map[string]any) *restRetryQueueRepo {
+	t.Helper()
 	oldDM, oldResolve := deviceManager, getChatwootClientFn
 	t.Cleanup(func() { deviceManager, getChatwootClientFn = oldDM, oldResolve })
 	deviceManager = NewDeviceManager(nil, nil, nil)
 	sender := companionInstance("support", "6281777000021", 28)
 	deviceManager.AddDevice(sender)
+	body := map[string]any{"payload": payload}
+	body[restSendSlotKey], body[restSendDestinationKey] = sender.ID(), "stale"
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	return &restRetryQueueRepo{event: &chatstorage.ChatwootForwardEvent{
+		DeviceID: sender.JID(), EventName: EventTypeMessage, PayloadJSON: string(raw),
+	}}
+}
+
+func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "staged.txt")
 	require.NoError(t, os.WriteFile(path, []byte("bytes"), 0600))
-	payload, err := json.Marshal(map[string]any{
-		restSendSlotKey: sender.ID(), restSendDestinationKey: "stale",
-		"payload": map[string]any{"id": "receipt", "document": map[string]any{"path": path, "filename": "r.txt"}},
-	})
-	require.NoError(t, err)
-	repo := &restRetryQueueRepo{event: &chatstorage.ChatwootForwardEvent{
-		DeviceID: sender.JID(), EventName: EventTypeMessage, PayloadJSON: string(payload),
-	}}
+	repo := setupRESTRetryTest(t, map[string]any{"id": "receipt", "document": map[string]any{"path": path, "filename": "r.txt"}})
 	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
 
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return nil, errors.New("temporary") }
@@ -313,24 +320,12 @@ func TestRESTInteractiveMirrorStagesCardImages(t *testing.T) {
 }
 
 func TestRESTMirrorRetryRemovesEveryStagedMediaWhenDone(t *testing.T) {
-	oldDM, oldResolve := deviceManager, getChatwootClientFn
-	t.Cleanup(func() { deviceManager, getChatwootClientFn = oldDM, oldResolve })
-	deviceManager = NewDeviceManager(nil, nil, nil)
-	sender := companionInstance("support", "6281777000021", 28)
-	deviceManager.AddDevice(sender)
 	dir := t.TempDir()
 	image, card1, card2 := filepath.Join(dir, "image.jpg"), filepath.Join(dir, "card1.jpg"), filepath.Join(dir, "card2.jpg")
 	for _, path := range []string{image, card1, card2} {
 		require.NoError(t, os.WriteFile(path, []byte("bytes"), 0600))
 	}
-	payload, err := json.Marshal(map[string]any{
-		restSendSlotKey: sender.ID(), restSendDestinationKey: "stale",
-		"payload": map[string]any{"id": "receipt", "image": map[string]any{"path": image}, "interactive_media": []string{card1, card2}},
-	})
-	require.NoError(t, err)
-	repo := &restRetryQueueRepo{event: &chatstorage.ChatwootForwardEvent{
-		DeviceID: sender.JID(), EventName: EventTypeMessage, PayloadJSON: string(payload),
-	}}
+	repo := setupRESTRetryTest(t, map[string]any{"id": "receipt", "image": map[string]any{"path": image}, "interactive_media": []string{card1, card2}})
 	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
 
