@@ -46,7 +46,7 @@ Before setting up the integration, ensure you have:
 | `CHATWOOT_IGNORE_JIDS` | No | - | Comma-separated exact JIDs or wildcards to never mirror to Chatwoot. Supports exact values plus `@g.us`, `@s.whatsapp.net`, and `@lid`. System JIDs such as `status@broadcast` are already ignored. |
 | `CHATWOOT_SIGN_MSG` | No | `false` | Prefix Chatwoot agent replies sent to WhatsApp with the agent name. Example: `*Jane*` plus the delimiter and message body. |
 | `CHATWOOT_SIGN_DELIMITER` | No | `\n\n` | Delimiter inserted between the agent signature and reply body. Literal `\n` sequences are expanded to real newlines. |
-| `CHATWOOT_FORWARD_REST_SENDS` | No | `false` | Mirror successful immediate `POST /send/message` and `POST /send/file` sends to the sending device’s Chatwoot inbox. The Chatwoot event and JID filters apply. |
+| `CHATWOOT_FORWARD_REST_SENDS` | No | `false` | Mirror successful immediate REST sends (`POST /send/message`, `/send/image`, `/send/file`, `/send/video`, `/send/audio`, `/send/sticker`, `/send/location`, `/send/contact`, `/send/link`, `/send/poll`, `/send/interactive`) to the sending device’s Chatwoot inbox. The Chatwoot event and JID filters apply. |
 | `CHATWOOT_FORWARD_EDITS` | No | `true` | Mirror WhatsApp message edits into Chatwoot as private/threaded notes attached to the original message. |
 | `CHATWOOT_FORWARD_DELETES` | No | `true` | Mirror WhatsApp delete-for-everyone events into Chatwoot as private/threaded notes attached to the original message. |
 | `CHATWOOT_EVENTS` | No | - | Comma-separated events forwarded to Chatwoot, for example `message`. When unset, Chatwoot follows `WHATSAPP_WEBHOOK_EVENTS`, so a webhook limited to device events also stops messages reaching Chatwoot. `message` also lets its reactions, receipts, edits and deletes through. GOWA logs a warning at startup when `message` is filtered out. |
@@ -667,9 +667,9 @@ An exact entry matches a chat under either of its addresses, so `111222333@lid` 
 | Contacts | ✅ | vCard information preserved |
 | Polls | ✅ | Creations and edits show the options; an added option shows as `Poll option added: <name>`. Votes are not posted, since WhatsApp only updates the poll's tally; webhooks still receive them |
 
-Messages sent from your phone appear as outgoing messages in Chatwoot. By default, immediate REST text and file sends go only to WhatsApp.
+Messages sent from your phone appear as outgoing messages in Chatwoot. By default, immediate REST sends go only to WhatsApp.
 
-To mirror those REST sends, set `CHATWOOT_FORWARD_REST_SENDS=true` and restart GOWA. Each successful send goes to the sending device’s configured inbox if the Chatwoot filters allow it. Files retain their uploaded bytes, filename, and caption even with `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`.
+To mirror those REST sends, set `CHATWOOT_FORWARD_REST_SENDS=true` and restart GOWA. Each successful send goes to the sending device’s configured inbox if the Chatwoot filters allow it. Images, videos, audio, stickers and files are attached with the bytes that were sent (documents also keep their filename), and captions are kept, even with `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`. Sends without text or media, such as locations and contacts, appear as the same summary GOWA stores locally (for example `📍 <lat>, <long>`).
 
 GOWA tries to save the sent message locally before forwarding it. If both write attempts fail, GOWA still attempts delivery to Chatwoot, but an agent’s reply may arrive on WhatsApp without a quote.
 

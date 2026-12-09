@@ -28,7 +28,7 @@ var restFileUploads = make(chan struct{}, 2)
 
 type restSendMirrorKey struct{}
 
-// ContextForChatwootRESTSend opts the two REST handlers into mirroring and
+// ContextForChatwootRESTSend opts the REST send handlers into mirroring and
 // pins the sending session before the WhatsApp call. Agent replies and
 // scheduled dispatches use the same send service with their own context.
 func ContextForChatwootRESTSend(ctx context.Context, device *DeviceInstance) context.Context {
@@ -89,7 +89,7 @@ func resolveChatwootMessageRoute(ctx context.Context, deviceID string, payload m
 
 // PrepareRESTSendMirror stages an acknowledged send while REST still owns the
 // request. The writer invokes the mirror after attempting local storage.
-func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse, file []byte) func() {
+func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse, file []byte, fallback ...string) func() {
 	device, _ := ctx.Value(restSendMirrorKey{}).(*DeviceInstance)
 	if device == nil || sent.ID == "" || recipient.Server == types.BroadcastServer ||
 		recipient.Server == types.NewsletterServer || utils.IsSystemBroadcastJID(recipient.String()) {
@@ -100,10 +100,9 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 	// message text, quote and document metadata need to survive that boundary.
 	body := utils.BuildEventMessage(&events.Message{Message: msg})
 	doc := msg.GetDocumentMessage()
-	content := body.Text
-	if doc != nil {
-		content = doc.GetCaption()
-	}
+	// Local patch: every REST media type is staged as a Chatwoot attachment.
+	mediaField, media := restMirrorMedia(msg)
+	content := restMirrorBody(msg, body.Text, fallback...)
 	data := map[string]any{
 		"id": strings.Clone(sent.ID), "is_from_me": true, "timestamp": sent.Timestamp.Format(time.RFC3339),
 		"body": strings.Clone(replaceLIDMentions(ctx, device.GetClient(), content)),
@@ -141,6 +140,14 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 		}
 		path = stored.MediaPath
 		data["document"] = map[string]any{"path": path, "filename": strings.Clone(doc.GetFileName())}
+	} else if media != nil && len(file) > 0 {
+		stored, err := utils.StoreMediaBytes(config.PathStorages, media, file)
+		if err != nil {
+			logrus.Errorf("Chatwoot: cannot stage sent %s %s: %v", mediaField, data["id"], utils.MediaErrorForLog(err))
+			return nil
+		}
+		path = stored.MediaPath
+		data[mediaField] = map[string]any{"path": path}
 	}
 	return func() {
 		if destination == "" {
@@ -169,6 +176,42 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 			removeStagedRESTDocument(path)
 		}
 	}
+}
+
+// restMirrorBody returns the Chatwoot text for a REST send: the caption of a
+// media send, or the message text. Sends without either (location, contact,
+// poll) fall back to the summary the send stored locally.
+func restMirrorBody(msg *waE2E.Message, text string, fallback ...string) string {
+	switch {
+	case msg.GetDocumentMessage() != nil:
+		return msg.GetDocumentMessage().GetCaption()
+	case msg.GetImageMessage() != nil:
+		return msg.GetImageMessage().GetCaption()
+	case msg.GetVideoMessage() != nil:
+		return msg.GetVideoMessage().GetCaption()
+	case msg.GetAudioMessage() != nil, msg.GetStickerMessage() != nil:
+		return ""
+	}
+	if text == "" && len(fallback) > 0 {
+		return fallback[0]
+	}
+	return text
+}
+
+// restMirrorMedia returns the payload field and downloadable media of a
+// non-document REST send, or nil when the message carries no such media.
+func restMirrorMedia(msg *waE2E.Message) (string, whatsmeow.DownloadableMessage) {
+	switch {
+	case msg.GetImageMessage() != nil:
+		return "image", msg.GetImageMessage()
+	case msg.GetVideoMessage() != nil:
+		return "video", msg.GetVideoMessage()
+	case msg.GetAudioMessage() != nil:
+		return "audio", msg.GetAudioMessage()
+	case msg.GetStickerMessage() != nil:
+		return "sticker", msg.GetStickerMessage()
+	}
+	return "", nil
 }
 
 func bindRESTMirror(slot string) (string, error) {

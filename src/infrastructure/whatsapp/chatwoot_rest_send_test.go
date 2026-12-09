@@ -216,3 +216,57 @@ func TestRESTMirrorRebindsAfterTransientLookupFailure(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(repo.events[0].PayloadJSON), &queued))
 	require.Equal(t, restMirrorDestination(device.ID(), route), queued.Destination)
 }
+
+func TestRESTMediaMirrorStagesEverySendType(t *testing.T) {
+	oldDir, oldResolve := config.PathStorages, getChatwootClientFn
+	t.Cleanup(func() { config.PathStorages, getChatwootClientFn = oldDir, oldResolve })
+	config.PathStorages = t.TempDir()
+	device := companionInstance("support", "6281777000021", 28)
+	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
+	for range cap(restFileUploads) {
+		restFileUploads <- struct{}{}
+		t.Cleanup(func() { <-restFileUploads })
+	}
+	ctx := context.WithValue(ContextWithDevice(t.Context(), device), restSendMirrorKey{}, device)
+	recipient := types.NewJID("62822222222", types.DefaultUserServer)
+
+	for _, tc := range []struct {
+		field, body string
+		msg         *waE2E.Message
+	}{
+		{"image", "photo caption", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/png"), Caption: proto.String("photo caption")}}},
+		{"video", "clip caption", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Mimetype: proto.String("video/mp4"), Caption: proto.String("clip caption")}}},
+		{"audio", "", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{Mimetype: proto.String("audio/ogg; codecs=opus")}}},
+		{"sticker", "", &waE2E.Message{StickerMessage: &waE2E.StickerMessage{Mimetype: proto.String("image/webp")}}},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			repo := &chatwootForwardQueueTestRepo{}
+			device.SetChatStorage(repo)
+			mirror := PrepareRESTSendMirror(ctx, recipient, tc.msg, whatsmeow.SendResponse{ID: "sent-" + tc.field}, []byte(tc.field+" bytes"), "summary")
+			require.NotNil(t, mirror)
+			mirror()
+			require.Len(t, repo.events, 1)
+			var queued struct {
+				Payload map[string]any `json:"payload"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(repo.events[0].PayloadJSON), &queued))
+			require.Equal(t, tc.body, queued.Payload["body"], "media sends keep their caption, not the summary")
+			media, ok := queued.Payload[tc.field].(map[string]any)
+			require.True(t, ok, "payload carries the %s attachment", tc.field)
+			content, err := os.ReadFile(media["path"].(string))
+			require.NoError(t, err)
+			require.Equal(t, tc.field+" bytes", string(content))
+		})
+	}
+
+}
+
+func TestRESTMirrorBodyFallsBackToSendSummary(t *testing.T) {
+	location := &waE2E.Message{LocationMessage: &waE2E.LocationMessage{DegreesLatitude: proto.Float64(4.711), DegreesLongitude: proto.Float64(-74.0721)}}
+	require.Equal(t, "📍 4.711, -74.0721", restMirrorBody(location, "", "📍 4.711, -74.0721"))
+	text := &waE2E.Message{Conversation: proto.String("hello")}
+	require.Equal(t, "hello", restMirrorBody(text, "hello", "hello"))
+	uncaptioned := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
+	require.Empty(t, restMirrorBody(uncaptioned, "", "🖼️ Image"), "media keeps an empty caption instead of the placeholder")
+}

@@ -1930,8 +1930,10 @@ func removeQueuedRESTDocument(payloadJSON string) {
 		return
 	}
 	data, _ := payload["payload"].(map[string]any)
-	if path := extractMediaPath(data["document"]); path != "" {
-		removeStagedRESTDocument(path)
+	for _, field := range []string{"document", "image", "video", "audio", "sticker"} {
+		if path := extractMediaPath(data[field]); path != "" {
+			removeStagedRESTDocument(path)
+		}
 	}
 }
 
