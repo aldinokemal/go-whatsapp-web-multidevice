@@ -51,6 +51,7 @@ Before setting up the integration, ensure you have:
 | `CHATWOOT_FORWARD_DELETES` | No | `true` | Mirror WhatsApp delete-for-everyone events into Chatwoot as private/threaded notes attached to the original message. |
 | `CHATWOOT_EVENTS` | No | - | Comma-separated events forwarded to Chatwoot, for example `message`. When unset, Chatwoot follows `WHATSAPP_WEBHOOK_EVENTS`, so a webhook limited to device events also stops messages reaching Chatwoot. `message` also lets its reactions, receipts, edits and deletes through. GOWA logs a warning at startup when `message` is filtered out. |
 | `CHATWOOT_MESSAGE_READ` | No | `false` | Evolution-compatible read sync. Updates Chatwoot last-seen from WhatsApp receipts and marks WhatsApp messages read after agent replies when durable message links exist. |
+| `CHATWOOT_MESSAGE_STATUS` | No | `false` | Delivery ticks. WhatsApp delivered and read/played receipts move the linked outgoing Chatwoot message to `delivered` and `read`, so API-channel inboxes show the double and blue ticks. Covers agent replies and outgoing messages mirrored to Chatwoot. Independent of `CHATWOOT_MESSAGE_READ`. |
 | `CHATWOOT_MESSAGE_DELETE` | No | `false` | Evolution-compatible delete sync. Deletes/revokes the linked message on the opposite side when durable message links exist. Inbound customer messages are not revoked from WhatsApp because this device did not send them. |
 | `CHATWOOT_REVOKE_ON_DELETE` | No | `false` | The Chatwoot-to-WhatsApp half of `CHATWOOT_MESSAGE_DELETE` alone: a message deleted in Chatwoot is revoked on WhatsApp, and nothing deleted on WhatsApp is deleted in Chatwoot. |
 
@@ -618,6 +619,10 @@ Both are threaded onto the original message via Chatwoot's `in_reply_to_external
 ### Read sync
 
 With `CHATWOOT_MESSAGE_READ=true`, WhatsApp read receipts update Chatwoot `last_seen` for the linked conversation, and successful Chatwoot agent replies mark the latest unread inbound WhatsApp message in that chat as read. This depends on the local durable message-link table populated by live forwarding, REST history sync, and direct-DB import.
+
+### Delivery ticks
+
+With `CHATWOOT_MESSAGE_STATUS=true`, WhatsApp receipts update the status of outgoing Chatwoot messages: a delivered receipt sets `delivered` (double tick) and a read or played receipt sets `read` (blue ticks). It uses the same message-link table as read sync, so it covers agent replies and outgoing messages mirrored from the phone or REST. Chatwoot ignores downgrades, so out-of-order receipts cannot move a read message back to delivered. In groups the first recipient's receipt sets the status.
 
 ### Replies & reactions
 

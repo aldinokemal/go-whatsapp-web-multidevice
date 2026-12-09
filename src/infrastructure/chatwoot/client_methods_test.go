@@ -1478,3 +1478,25 @@ func TestEchoDedup_AccountPartitioned(t *testing.T) {
 		t.Fatalf("account B id %d must NOT be considered ours (cross-account collision)", id)
 	}
 }
+
+func TestUpdateMessageStatus_SendsPatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/accounts/1/conversations/5/messages/9" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+		if got := r.Header.Get("api-access-token"); got != "token" {
+			t.Fatalf("api token = %q, want token", got)
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["status"] != "delivered" {
+			t.Fatalf("body = %v (%v), want status delivered", body, err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	c := newTestClient(t, server.URL)
+	if err := c.UpdateMessageStatus(5, 9, "delivered"); err != nil {
+		t.Fatalf("UpdateMessageStatus: %v", err)
+	}
+}

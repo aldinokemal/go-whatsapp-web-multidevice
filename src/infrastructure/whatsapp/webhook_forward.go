@@ -705,7 +705,7 @@ func shouldForwardEventToChatwoot(eventName string) bool {
 	case "message", "message.reaction":
 		return true
 	case "message.ack":
-		return config.ChatwootMessageRead
+		return config.ChatwootMessageRead || config.ChatwootMessageStatus
 	case "message.edited":
 		return config.ChatwootForwardEdits
 	case "message.revoked", "message.deleted":
@@ -1477,6 +1477,50 @@ func chatwootRevokeAuthorized(deviceID string, linkRepo domainChatStorage.IChatS
 	return MessageAuthorMatches(msg.Sender, msg.IsFromMe, from, alias, isFromMe)
 }
 
+// chatwootStatusForReceipt maps a WhatsApp receipt on a message we sent to the
+// Chatwoot message status it implies, or "" when it implies none.
+func chatwootStatusForReceipt(receiptType string) string {
+	switch receiptType {
+	case "delivered":
+		return "delivered"
+	case string(types.ReceiptTypeRead), string(types.ReceiptTypePlayed):
+		return "read"
+	}
+	return ""
+}
+
+// syncMessageStatusToChatwoot moves the linked outgoing Chatwoot messages to
+// delivered/read so API-channel inboxes show WhatsApp's double and blue ticks.
+// It covers agent replies and outgoing messages mirrored from WhatsApp or REST.
+func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, data map[string]any) {
+	receiptType, _ := data["receipt_type"].(string)
+	status := chatwootStatusForReceipt(receiptType)
+	if status == "" || deviceID == "" || linkRepo == nil {
+		return
+	}
+	if chatwootPayloadExcluded(data) {
+		return
+	}
+	for _, messageID := range extractReceiptMessageIDs(data) {
+		link, err := linkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, messageID)
+		if err != nil {
+			logrus.Errorf("Chatwoot: Failed to lookup status link for %s: %v", messageID, err)
+			continue
+		}
+		if link == nil || link.Direction != "outgoing" || link.ChatwootMessageID == 0 || link.ChatwootConversationID == 0 {
+			continue
+		}
+		if !chatwootLinkMatchesClient(link, cw, configID) || chatwootJIDExcluded(link.WhatsAppChatJID) {
+			continue
+		}
+		if err := cw.UpdateMessageStatus(link.ChatwootConversationID, link.ChatwootMessageID, status); err != nil {
+			logrus.Warnf("Chatwoot: Failed to mark message %d as %s: %v", link.ChatwootMessageID, status, err)
+			continue
+		}
+		logrus.Debugf("Chatwoot: message %d marked as %s (wa id %s)", link.ChatwootMessageID, status, messageID)
+	}
+}
+
 func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, data map[string]any) {
 	receiptType, _ := data["receipt_type"].(string)
 	if receiptType != string(types.ReceiptTypeRead) && receiptType != string(types.ReceiptTypeReadSelf) {
@@ -1742,7 +1786,12 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 
 	switch eventName {
 	case "message.ack":
-		syncReadReceiptsToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
+		if config.ChatwootMessageStatus {
+			syncMessageStatusToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
+		}
+		if config.ChatwootMessageRead {
+			syncReadReceiptsToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
+		}
 		return nil
 	case "message.revoked", "message.deleted":
 		// The stored chat may be excluded under an address this payload does not

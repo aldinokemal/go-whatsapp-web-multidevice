@@ -195,7 +195,11 @@ var (
 	// Chatwoot last-seen from WhatsApp receipts and marks WhatsApp messages read
 	// after agent replies. Delete sync removes the linked Chatwoot/WhatsApp
 	// message when the opposite side reports deletion.
-	ChatwootMessageRead   = false
+	ChatwootMessageRead = false
+	// ChatwootMessageStatus moves outgoing Chatwoot messages through
+	// sent -> delivered -> read from WhatsApp receipts, so API-channel inboxes
+	// show the double and blue ticks.
+	ChatwootMessageStatus = false
 	ChatwootMessageDelete = false
 
 	// ChatwootRevokeOnDelete is the Chatwoot-to-WhatsApp half of

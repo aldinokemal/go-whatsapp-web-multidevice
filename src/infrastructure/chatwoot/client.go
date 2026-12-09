@@ -1045,6 +1045,35 @@ func (c *Client) DeleteMessage(conversationID, messageID int) error {
 	return nil
 }
 
+// UpdateMessageStatus sets a message's delivery status (sent, delivered, read
+// or failed). Chatwoot ignores a transition to a lower status, so receipts
+// arriving out of order cannot move a read message back to delivered.
+func (c *Client) UpdateMessageStatus(conversationID, messageID int, status string) error {
+	endpoint := fmt.Sprintf("%s/api/v1/accounts/%d/conversations/%d/messages/%d", c.BaseURL, c.AccountID, conversationID, messageID)
+	body, err := json.Marshal(map[string]string{"status": status})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPatch, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set(apiTokenHeader, c.APIToken)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		respBody, _ := io.ReadAll(resp.Body)
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Op: "update message status", Body: string(respBody)}
+	}
+	return nil
+}
+
 func (c *Client) UpdateLastSeen(conversationID int, contactInboxSourceID string) error {
 	// inbox_identifier is immutable, so resolve it once and reuse the cached
 	// value — read sync fires this per receipt and a full inbox-list GET each
