@@ -312,6 +312,11 @@ func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.C
 		if mirror != nil {
 			mirror()
 		}
+		webhookCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 30*time.Second)
+		defer cancel()
+		if err := whatsapp.ForwardSentMessage(webhookCtx, client, recipient, msg, ts); err != nil {
+			logrus.Warnf("Failed to forward sent message %s to webhook: %v", ts.ID, err)
+		}
 	}()
 
 	return ts, nil

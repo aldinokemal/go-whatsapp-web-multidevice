@@ -68,6 +68,11 @@ func getContactMutex(phone string) *sync.Mutex {
 // forwardPayloadToConfiguredWebhooks attempts to deliver the provided payload to every configured webhook URL.
 // It returns a policy lookup error or a delivery error when every attempted webhook fails.
 func forwardPayloadToConfiguredWebhooks(ctx context.Context, payload map[string]any, eventName string) error {
+	return forwardPayload(ctx, payload, eventName, true)
+}
+
+// forwardPayload delivers to the webhooks and, when toChatwoot is set, to Chatwoot.
+func forwardPayload(ctx context.Context, payload map[string]any, eventName string, toChatwoot bool) error {
 	deviceJID, _ := payload["device_id"].(string)
 	// Capture the emitting identities once: logout or re-pairing may change them during backoff.
 	device := webhookDeviceIdentity{payloadID: deviceJID}
@@ -86,7 +91,7 @@ func forwardPayloadToConfiguredWebhooks(ctx context.Context, payload map[string]
 
 	// Finish enriching the shared map before Chatwoot or either webhook leg can read it.
 	addWebhookSessionID(payload)
-	if config.ChatwootEnabled && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
+	if toChatwoot && config.ChatwootEnabled && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
 		go forwardToChatwoot(ctx, payload, eventName)
 	}
 

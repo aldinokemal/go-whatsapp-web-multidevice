@@ -272,6 +272,9 @@ func initEnvConfig() {
 	if !rootCmd.PersistentFlags().Changed("webhook-all-device-receipts") && viper.IsSet("whatsapp_webhook_all_device_receipts") {
 		config.WhatsappWebhookAllDeviceReceipts = viper.GetBool("whatsapp_webhook_all_device_receipts")
 	}
+	if !rootCmd.PersistentFlags().Changed("webhook-include-outgoing") && viper.IsSet("whatsapp_webhook_include_outgoing") {
+		config.WhatsappWebhookIncludeOutgoing = viper.GetBool("whatsapp_webhook_include_outgoing")
+	}
 	if viper.IsSet("whatsapp_webhook_device_merge_global") {
 		config.WhatsappWebhookDeviceMergeGlobal = viper.GetBool("whatsapp_webhook_device_merge_global")
 	}
@@ -582,6 +585,12 @@ func initFlags() {
 		"webhook-ignore-jids", "",
 		config.WhatsappWebhookIgnoreJids,
 		`comma-separated WhatsApp JIDs (or "@g.us"/"@s.whatsapp.net"/"@lid" wildcards) to skip when forwarding to webhooks --webhook-ignore-jids <list> | example: --webhook-ignore-jids="@g.us,628123456789@s.whatsapp.net"`,
+	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.WhatsappWebhookIncludeOutgoing,
+		"webhook-include-outgoing", "",
+		config.WhatsappWebhookIncludeOutgoing,
+		`also send messages sent through the API to the webhooks as message events with source "api" --webhook-include-outgoing <true/false> | example: --webhook-include-outgoing=true`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
 		&config.WhatsappWebhookAllDeviceReceipts,

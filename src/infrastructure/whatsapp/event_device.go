@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/sirupsen/logrus"
@@ -19,7 +20,45 @@ const (
 	EventTypeDeviceLoggedOut        = "device.logged_out"
 	EventTypeDeviceTemporaryBan     = "device.temporary_ban"
 	EventTypeDeviceReachoutTimelock = "device.reachout_timelock"
+	EventTypeDevicePaired           = "device.paired"
+	EventTypeDeviceConnected        = "device.connected"
+	EventTypeDeviceDisconnected     = "device.disconnected"
 )
+
+// Reasons sent with device.disconnected. Only connection_lost reconnects by itself.
+const (
+	disconnectConnectionLost = "connection_lost"
+	disconnectStreamReplaced = "stream_replaced"
+	disconnectConnectFailure = "connect_failure"
+	disconnectClientOutdated = "client_outdated"
+)
+
+func pairedPayload(evt *events.PairSuccess) map[string]any {
+	payload := map[string]any{"jid": evt.ID.ToNonAD().String()}
+	if !evt.LID.IsEmpty() {
+		payload["lid"] = evt.LID.ToNonAD().String()
+	}
+	if evt.Platform != "" {
+		payload["platform"] = evt.Platform
+	}
+	if evt.BusinessName != "" {
+		payload["business_name"] = evt.BusinessName
+	}
+	return payload
+}
+
+func disconnectedPayload(reason string, autoReconnect bool) map[string]any {
+	return map[string]any{"reason": reason, "auto_reconnect": autoReconnect}
+}
+
+func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
+	payload := disconnectedPayload(disconnectConnectFailure, false)
+	payload["code"] = int(evt.Reason)
+	if evt.Message != "" {
+		payload["message"] = evt.Message
+	}
+	return payload
+}
 
 // reasonText drops the "<code>: " prefix whatsmeow puts on its reason strings, since
 // the code is sent in its own field.
@@ -125,6 +164,9 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 		return slotWebhookConfig(ctx, repo, slotID)
 	}
 	webhookConfig, lookupErr := lookup(context.WithoutCancel(ctx))
+	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
+		return // no device or global webhook: connection events are frequent, skip the goroutine
+	}
 
 	go func() {
 		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

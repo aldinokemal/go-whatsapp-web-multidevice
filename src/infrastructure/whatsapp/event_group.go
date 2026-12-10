@@ -76,49 +76,153 @@ func forwardGroupInfoToWebhook(ctx context.Context, evt *events.GroupInfo, devic
 		}
 	}
 
-	if evt.Name != nil {
-		payload := createGroupNamePayload(ctx, evt, deviceID, client)
-
-		if err := forwardPayloadToConfiguredWebhooks(ctx, payload, "group.info"); err != nil {
-			logrus.Warnf("Failed to forward group name change to webhook: %v", err)
+	if body := createGroupUpdatePayload(ctx, evt, deviceID, client); body != nil {
+		if err := forwardPayloadToConfiguredWebhooks(ctx, body, "group.info"); err != nil {
+			logrus.Warnf("Failed to forward group info change to webhook: %v", err)
 		}
 	}
 
 	return nil
 }
 
-// createGroupNamePayload creates a group.info webhook payload for a group name (subject) change
-func createGroupNamePayload(ctx context.Context, evt *events.GroupInfo, deviceID string, client *whatsmeow.Client) map[string]any {
-	payload := map[string]any{
-		"chat_id": evt.JID.ToNonAD().String(),
-		"name":    evt.Name.Name,
+// createGroupUpdatePayload creates one group.info webhook payload for every setting
+// change in the notification, listed in "changes". It returns nil when the
+// notification only changed participants.
+func createGroupUpdatePayload(ctx context.Context, evt *events.GroupInfo, deviceID string, client *whatsmeow.Client) map[string]any {
+	payload := map[string]any{"chat_id": evt.JID.ToNonAD().String()}
+	var changes []string
+	if evt.Name != nil {
+		changes = append(changes, "name")
+		payload["name"] = evt.Name.Name
+		if setBy := groupNameSetBy(ctx, evt.Name, client); setBy != "" {
+			payload["name_set_by"] = setBy
+		}
 	}
-	if setBy := groupNameSetBy(ctx, evt.Name, client); setBy != "" {
-		payload["name_set_by"] = setBy
+	if evt.Topic != nil {
+		changes = append(changes, "topic")
+		payload["topic"] = evt.Topic.Topic
+		payload["topic_deleted"] = evt.Topic.TopicDeleted
+		if setBy := preferPhoneJID(ctx, evt.Topic.TopicSetByPN, evt.Topic.TopicSetBy, client); setBy != "" {
+			payload["topic_set_by"] = setBy
+		}
 	}
+	if evt.Locked != nil {
+		changes = append(changes, "locked")
+		payload["locked"] = evt.Locked.IsLocked
+	}
+	if evt.Announce != nil {
+		changes = append(changes, "announce")
+		payload["announce"] = evt.Announce.IsAnnounce
+	}
+	if evt.Ephemeral != nil {
+		changes = append(changes, "ephemeral")
+		timer := uint32(0)
+		if evt.Ephemeral.IsEphemeral {
+			timer = evt.Ephemeral.DisappearingTimer
+		}
+		payload["disappearing_timer"] = timer
+	}
+	if evt.MembershipApprovalMode != nil {
+		changes = append(changes, "join_approval")
+		payload["join_approval_required"] = evt.MembershipApprovalMode.IsJoinApprovalRequired
+	}
+	if evt.NewInviteLink != nil {
+		changes = append(changes, "invite_link")
+		payload["invite_link"] = *evt.NewInviteLink
+	}
+	if evt.Delete != nil {
+		changes = append(changes, "deleted")
+		payload["deleted"] = evt.Delete.Deleted
+		if evt.Delete.DeleteReason != "" {
+			payload["delete_reason"] = evt.Delete.DeleteReason
+		}
+	}
+	if evt.Suspended || evt.Unsuspended {
+		changes = append(changes, "suspended")
+		payload["suspended"] = evt.Suspended
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	payload["changes"] = changes
+	if evt.Sender != nil || evt.SenderPN != nil {
+		var pn, sender types.JID
+		if evt.SenderPN != nil {
+			pn = *evt.SenderPN
+		}
+		if evt.Sender != nil {
+			sender = *evt.Sender
+		}
+		if changedBy := preferPhoneJID(ctx, pn, sender, client); changedBy != "" {
+			payload["changed_by"] = changedBy
+		}
+	}
+	return groupInfoBody(payload, evt.Timestamp, deviceID)
+}
 
+// createGroupPicturePayload reports a group photo change as group.info; profile
+// photo changes of users are not forwarded.
+func createGroupPicturePayload(ctx context.Context, evt *events.Picture, deviceID string, client *whatsmeow.Client) map[string]any {
+	if evt.JID.Server != types.GroupServer {
+		return nil
+	}
+	payload := map[string]any{
+		"chat_id":         evt.JID.ToNonAD().String(),
+		"changes":         []string{"picture"},
+		"picture_removed": evt.Remove,
+	}
+	if !evt.Remove && evt.PictureID != "" {
+		payload["picture_id"] = evt.PictureID
+	}
+	if changedBy := preferPhoneJID(ctx, types.EmptyJID, evt.Author, client); changedBy != "" {
+		payload["changed_by"] = changedBy
+	}
+	return groupInfoBody(payload, evt.Timestamp, deviceID)
+}
+
+func groupInfoBody(payload map[string]any, timestamp time.Time, deviceID string) map[string]any {
 	body := map[string]any{
 		"event":     "group.info",
 		"payload":   payload,
-		"timestamp": evt.Timestamp.Format(time.RFC3339),
+		"timestamp": timestamp.Format(time.RFC3339),
 	}
 	if deviceID != "" {
 		body["device_id"] = deviceID
 	}
-
 	return body
+}
+
+// handleGroupPicture forwards a group photo change to the webhooks.
+func handleGroupPicture(ctx context.Context, evt *events.Picture, deviceID string, client *whatsmeow.Client) {
+	body := createGroupPicturePayload(ctx, evt, deviceID, client)
+	if body == nil {
+		return
+	}
+	go func() {
+		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := forwardPayloadToConfiguredWebhooks(webhookCtx, body, "group.info"); err != nil {
+			logrus.Errorf("Failed to forward group picture change to webhook: %v", err)
+		}
+	}()
+}
+
+// preferPhoneJID returns the phone number JID WhatsApp sent next to a LID, else the
+// other JID resolved from its LID when possible. Returns "" when both are empty.
+func preferPhoneJID(ctx context.Context, pn, other types.JID, client *whatsmeow.Client) string {
+	if !pn.IsEmpty() {
+		return pn.ToNonAD().String()
+	}
+	if other.IsEmpty() {
+		return ""
+	}
+	return NormalizeJIDFromLID(ctx, other, client).ToNonAD().String()
 }
 
 // groupNameSetBy returns the JID of the user who set the group name, preferring the phone
 // number JID that WhatsApp sends next to a LID. Returns "" when WhatsApp did not say who.
 func groupNameSetBy(ctx context.Context, name *types.GroupName, client *whatsmeow.Client) string {
-	if !name.NameSetByPN.IsEmpty() {
-		return name.NameSetByPN.ToNonAD().String()
-	}
-	if name.NameSetBy.IsEmpty() {
-		return ""
-	}
-	return NormalizeJIDFromLID(ctx, name.NameSetBy, client).ToNonAD().String()
+	return preferPhoneJID(ctx, name.NameSetByPN, name.NameSetBy, client)
 }
 
 // handleJoinedGroup handles the event when the connected device is added to a new group

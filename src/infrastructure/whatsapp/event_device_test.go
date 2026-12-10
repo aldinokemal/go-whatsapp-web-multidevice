@@ -9,6 +9,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -293,4 +294,59 @@ func (r deviceEventConfigRepo) GetDeviceWebhookConfig(_ context.Context, id stri
 		}
 	}
 	return nil, nil
+}
+
+func TestConnectionPayloads(t *testing.T) {
+	paired := pairedPayload(&events.PairSuccess{
+		ID:       types.NewADJID("6281234567890", 0, 12),
+		LID:      types.NewJID("123456789012345", types.HiddenUserServer),
+		Platform: "android",
+	})
+	assert.Equal(t, map[string]any{
+		"jid":      "6281234567890@s.whatsapp.net",
+		"lid":      "123456789012345@lid",
+		"platform": "android",
+	}, paired)
+
+	assert.Equal(t, map[string]any{"reason": "connection_lost", "auto_reconnect": true},
+		disconnectedPayload(disconnectConnectionLost, true))
+	assert.Equal(t, map[string]any{"reason": "connect_failure", "auto_reconnect": false, "code": 418, "message": "teapot"},
+		connectFailurePayload(&events.ConnectFailure{Reason: 418, Message: "teapot"}))
+}
+
+func TestHandlerConnectionEventsForward(t *testing.T) {
+	tests := []struct {
+		name string
+		evt  any
+		want map[string]any
+	}{
+		{"connection lost", &events.Disconnected{}, map[string]any{"reason": "connection_lost", "auto_reconnect": true}},
+		{"client outdated", &events.ClientOutdated{}, map[string]any{"reason": "client_outdated", "auto_reconnect": false}},
+		{"connect failure", &events.ConnectFailure{Reason: 418}, map[string]any{"reason": "connect_failure", "auto_reconnect": false, "code": 418}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := captureDeviceWebhooks(t)
+			inst := &DeviceInstance{id: "slot-conn", jid: "6282222222222@s.whatsapp.net", createdAt: time.Now()}
+
+			go handler(context.Background(), inst, tt.evt)
+
+			delivered := recvWebhook(t, got)
+			assert.Equal(t, EventTypeDeviceDisconnected, delivered.body["event"])
+			assert.Equal(t, "slot-conn", delivered.body["session_id"])
+			assert.Equal(t, tt.want, delivered.body["payload"])
+		})
+	}
+}
+
+func TestHandlerStreamReplacedForwardsDisconnect(t *testing.T) {
+	got := captureDeviceWebhooks(t)
+	inst := &DeviceInstance{id: "slot-replaced", jid: "6284444444444@s.whatsapp.net", createdAt: time.Now()}
+
+	go handler(context.Background(), inst, &events.StreamReplaced{})
+
+	assert.Equal(t, "DEVICE_STREAM_REPLACED", recvBroadcast(t).Code)
+	delivered := recvWebhook(t, got)
+	assert.Equal(t, EventTypeDeviceDisconnected, delivered.body["event"])
+	assert.Equal(t, map[string]any{"reason": "stream_replaced", "auto_reconnect": false}, delivered.body["payload"])
 }

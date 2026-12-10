@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"go.mau.fi/whatsmeow/types"
+
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/sirupsen/logrus"
@@ -96,4 +98,73 @@ func createCallOfferPayload(ctx context.Context, evt *events.CallOffer, deviceID
 func forwardCallOfferToWebhook(ctx context.Context, evt *events.CallOffer, deviceID string, client *whatsmeow.Client, autoRejected bool) error {
 	payload := createCallOfferPayload(ctx, evt, deviceID, client, autoRejected)
 	return forwardPayloadToConfiguredWebhooks(ctx, payload, "call.offer")
+}
+
+// Webhook events for what happens to a call after the offer.
+const (
+	EventTypeCallAccept    = "call.accept"
+	EventTypeCallReject    = "call.reject"
+	EventTypeCallTerminate = "call.terminate"
+)
+
+// createCallStatePayload creates the webhook body for a call accept, reject, or
+// terminate. "from" is the caller, matching call.offer; "by" is who acted, which is
+// this account when the call was answered or declined on another linked device.
+func createCallStatePayload(ctx context.Context, eventName string, meta types.BasicCallMeta, deviceID string, client *whatsmeow.Client) map[string]any {
+	payload := map[string]any{"call_id": meta.CallID}
+	if meta.CallCreator.Server == types.HiddenUserServer {
+		payload["from_lid"] = meta.CallCreator.ToNonAD().String()
+	}
+	payload["from"] = NormalizeJIDFromLID(ctx, meta.CallCreator, client).ToNonAD().String()
+	if !meta.From.IsEmpty() {
+		payload["by"] = NormalizeJIDFromLID(ctx, meta.From, client).ToNonAD().String()
+	}
+	if !meta.GroupJID.IsEmpty() {
+		payload["group_jid"] = meta.GroupJID.ToNonAD().String()
+	}
+	body := map[string]any{
+		"event":     eventName,
+		"timestamp": meta.Timestamp.Format(time.RFC3339),
+		"payload":   payload,
+	}
+	if deviceID != "" {
+		body["device_id"] = deviceID
+	}
+	return body
+}
+
+// handleCallState forwards a call accept, reject, or terminate to the webhooks.
+// extra holds the fields specific to the event.
+func handleCallState(ctx context.Context, eventName string, meta types.BasicCallMeta, extra map[string]any, deviceID string, client *whatsmeow.Client) {
+	logrus.Infof("Call %s from %s: %s", meta.CallID, meta.CallCreator.String(), eventName)
+	go func() {
+		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		body := createCallStatePayload(webhookCtx, eventName, meta, deviceID, client)
+		payload := body["payload"].(map[string]any)
+		for key, value := range extra {
+			payload[key] = value
+		}
+		if err := forwardPayloadToConfiguredWebhooks(webhookCtx, body, eventName); err != nil {
+			logrus.Errorf("Failed to forward %s event to webhook: %v", eventName, err)
+		}
+	}()
+}
+
+func callAcceptExtra(evt *events.CallAccept) map[string]any {
+	extra := map[string]any{}
+	if evt.RemotePlatform != "" {
+		extra["remote_platform"] = evt.RemotePlatform
+	}
+	if evt.RemoteVersion != "" {
+		extra["remote_version"] = evt.RemoteVersion
+	}
+	return extra
+}
+
+func callTerminateExtra(evt *events.CallTerminate) map[string]any {
+	if evt.Reason == "" {
+		return nil
+	}
+	return map[string]any{"reason": evt.Reason}
 }

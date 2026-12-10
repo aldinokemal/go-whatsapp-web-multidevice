@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -96,10 +97,10 @@ func TestForwardGroupInfoToWebhook_NameChange(t *testing.T) {
 	}
 }
 
-func TestCreateGroupNamePayload(t *testing.T) {
+func TestCreateGroupUpdatePayload_Name(t *testing.T) {
 	evt := groupNameEvent(types.GroupName{Name: "Renamed"})
 
-	body := createGroupNamePayload(context.Background(), evt, "628123456789@s.whatsapp.net", nil)
+	body := createGroupUpdatePayload(context.Background(), evt, "628123456789@s.whatsapp.net", nil)
 
 	if body["event"] != "group.info" {
 		t.Errorf("expected event group.info, got %v", body["event"])
@@ -204,5 +205,81 @@ func TestForwardGroupInfoToWebhook_NameChangeFollowsEventWhitelist(t *testing.T)
 				t.Fatalf("expected %d webhook(s), got %+v", tt.want, *captured)
 			}
 		})
+	}
+}
+
+func TestCreateGroupUpdatePayload_SettingsChanges(t *testing.T) {
+	sender := types.NewJID("123456789012345", types.HiddenUserServer)
+	senderPN := types.NewJID("6289685000000", types.DefaultUserServer)
+	link := "https://chat.whatsapp.com/AbCdEf"
+	evt := &events.GroupInfo{
+		JID:                    types.NewJID("120363402106000000", types.GroupServer),
+		Timestamp:              time.Date(2026, 10, 14, 9, 30, 0, 0, time.UTC),
+		Sender:                 &sender,
+		SenderPN:               &senderPN,
+		Topic:                  &types.GroupTopic{Topic: "Rules", TopicSetByPN: senderPN},
+		Locked:                 &types.GroupLocked{IsLocked: true},
+		Announce:               &types.GroupAnnounce{IsAnnounce: false},
+		Ephemeral:              &types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: 86400},
+		MembershipApprovalMode: &types.GroupMembershipApprovalMode{IsJoinApprovalRequired: true},
+		NewInviteLink:          &link,
+	}
+
+	body := createGroupUpdatePayload(context.Background(), evt, "", nil)
+	if body == nil {
+		t.Fatal("expected a group.info payload")
+	}
+	payload := body["payload"].(map[string]any)
+	want := map[string]any{
+		"chat_id":                "120363402106000000@g.us",
+		"changes":                []string{"topic", "locked", "announce", "ephemeral", "join_approval", "invite_link"},
+		"topic":                  "Rules",
+		"topic_deleted":          false,
+		"topic_set_by":           "6289685000000@s.whatsapp.net",
+		"locked":                 true,
+		"announce":               false,
+		"disappearing_timer":     uint32(86400),
+		"join_approval_required": true,
+		"invite_link":            link,
+		"changed_by":             "6289685000000@s.whatsapp.net",
+	}
+	if !reflect.DeepEqual(payload, want) {
+		t.Errorf("payload mismatch\n got: %#v\nwant: %#v", payload, want)
+	}
+
+	off := createGroupUpdatePayload(context.Background(), &events.GroupInfo{
+		JID: evt.JID, Ephemeral: &types.GroupEphemeral{IsEphemeral: false, DisappearingTimer: 604800},
+	}, "", nil)
+	if got := off["payload"].(map[string]any)["disappearing_timer"]; got != uint32(0) {
+		t.Errorf("expected timer 0 when disappearing messages are off, got %v", got)
+	}
+
+	participantsOnly := &events.GroupInfo{JID: evt.JID, Join: []types.JID{senderPN}}
+	if body := createGroupUpdatePayload(context.Background(), participantsOnly, "", nil); body != nil {
+		t.Errorf("expected no group.info for a participants-only change, got %v", body)
+	}
+}
+
+func TestCreateGroupPicturePayload(t *testing.T) {
+	group := types.NewJID("120363402106000000", types.GroupServer)
+	author := types.NewJID("6289685000000", types.DefaultUserServer)
+
+	body := createGroupPicturePayload(context.Background(), &events.Picture{JID: group, Author: author, PictureID: "1700000000"}, "", nil)
+	if body == nil || body["event"] != "group.info" {
+		t.Fatalf("expected a group.info payload, got %v", body)
+	}
+	want := map[string]any{
+		"chat_id":         "120363402106000000@g.us",
+		"changes":         []string{"picture"},
+		"picture_removed": false,
+		"picture_id":      "1700000000",
+		"changed_by":      "6289685000000@s.whatsapp.net",
+	}
+	if got := body["payload"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("payload mismatch\n got: %#v\nwant: %#v", got, want)
+	}
+
+	if body := createGroupPicturePayload(context.Background(), &events.Picture{JID: author, Author: author}, "", nil); body != nil {
+		t.Errorf("expected a user profile photo change to be skipped, got %v", body)
 	}
 }

@@ -23,7 +23,7 @@ The following events can be received via webhook:
 | `chat_presence`      | Typing and recording indicators from contacts           |
 | `presence`           | Online/offline status of subscribed contacts            |
 | `group.participants` | Group member join/leave/promote/demote events           |
-| `group.info`         | Group name (subject) changed                            |
+| `group.info`         | Group settings changed: name, description, photo, permissions, disappearing timer, join approval, invite link |
 | `group.joined`       | You were added to a group                               |
 | `label.edit`         | WhatsApp label metadata changed                         |
 | `label.association`  | Label applied to or removed from a chat                 |
@@ -32,9 +32,15 @@ The following events can be received via webhook:
 | `newsletter.message` | Live counter updates of a subscribed newsletter         |
 | `newsletter.mute`    | Newsletter mute setting changed                         |
 | `call.offer`         | Incoming call received                                  |
+| `call.accept`        | A call was answered (on any linked device)              |
+| `call.reject`        | A call was declined                                     |
+| `call.terminate`     | A call ended, including unanswered calls                |
 | `device.logged_out`  | The device was logged out, with WhatsApp's reason       |
 | `device.temporary_ban` | WhatsApp temporarily banned the account               |
 | `device.reachout_timelock` | WhatsApp restricted the account from starting new chats |
+| `device.paired`      | A QR code or pairing code was accepted                  |
+| `device.connected`   | The device connected and authenticated                  |
+| `device.disconnected` | The connection closed, with the reason              |
 
 ## Event Filtering
 
@@ -62,10 +68,10 @@ WHATSAPP_WEBHOOK_EVENTS=label.edit,label.association
 WHATSAPP_WEBHOOK_EVENTS=newsletter.joined,newsletter.left,newsletter.message,newsletter.mute
 
 # Receive call events
-WHATSAPP_WEBHOOK_EVENTS=call.offer
+WHATSAPP_WEBHOOK_EVENTS=call.offer,call.accept,call.reject,call.terminate
 
 # Receive device events
-WHATSAPP_WEBHOOK_EVENTS=device.logged_out,device.temporary_ban,device.reachout_timelock
+WHATSAPP_WEBHOOK_EVENTS=device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban,device.reachout_timelock
 
 # Receive all group and newsletter events
 WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.joined,newsletter.left,newsletter.message
@@ -198,7 +204,7 @@ All webhook payloads follow a consistent top-level structure:
 
 | **Field**    | **Type** | **Description**                                                                                                     |
 |--------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
+| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
 | `device_id`  | string   | JID of the device that received this event (e.g., `628123456789@s.whatsapp.net`)                                    |
 | `session_id` | string   | ID of the emitting slot. Device events always set this field; auto-created slots may use a WhatsApp JID. Other events may omit it when the JID cannot be mapped to a session. |
 | `payload`    | object   | Event-specific payload data                                                                                         |
@@ -236,6 +242,14 @@ sender JID. The label is resolved at webhook-build time, so a saved-contact rena
 resolution order.
 
 ## Message Events
+
+Messages sent from the phone or another linked device arrive as `message` events with `is_from_me: true`. Messages
+sent through GOWA's send endpoints are not echoed back by WhatsApp; set `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true`
+(`--webhook-include-outgoing=true`) to receive them too. They use the same `message` payload with `is_from_me: true` and
+`"source": "api"`, are filtered by `WHATSAPP_WEBHOOK_EVENTS` and the ignore-JID rules like any other message, and are
+not sent to Chatwoot, which mirrors API sends itself. Revokes, edits, and reactions made through the API are not
+included. The default is `false`. A bot that replies to every `message` event must skip `is_from_me: true` once this is
+enabled, or it will answer its own messages.
 
 ### Text Message
 
@@ -851,10 +865,44 @@ Triggered when users are demoted from admin.
 | `payload.type`    | string   | Action type: `"join"`, `"leave"`, `"promote"`, or `"demote"` |
 | `payload.jids`    | array    | Array of user JIDs affected by this action                   |
 
-### Group Name Change
+### Group Settings Change
 
-Triggered when a group's name (subject) is changed, by any participant or by this device. This event uses the
-`group.info` event type.
+Triggered when a group setting changes, by any participant or by this device. One `group.info` event carries every
+setting changed in the same WhatsApp notification; `changes` lists them and only those fields are set. Participant
+changes in the same notification are sent separately as `group.participants`.
+
+```json
+{
+  "event": "group.info",
+  "device_id": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-12-10T08:00:00Z",
+  "payload": {
+    "chat_id": "120363402106XXXXX@g.us",
+    "changes": ["announce", "ephemeral"],
+    "announce": true,
+    "disappearing_timer": 86400,
+    "changed_by": "6289685XXXXXX@s.whatsapp.net"
+  }
+}
+```
+
+| **`changes` value** | **Fields**                                    | **Meaning**                                                         |
+|---------------------|-----------------------------------------------|---------------------------------------------------------------------|
+| `name`              | `name`, `name_set_by`                         | Group name (subject)                                                |
+| `topic`             | `topic`, `topic_deleted`, `topic_set_by`      | Group description; `topic_deleted` is `true` when it was removed    |
+| `picture`           | `picture_removed`, `picture_id`               | Group photo; `picture_id` is set when a new photo was set           |
+| `locked`            | `locked`                                      | `true` when only admins can edit group info                         |
+| `announce`          | `announce`                                    | `true` when only admins can send messages                           |
+| `ephemeral`         | `disappearing_timer`                          | Disappearing messages timer in seconds; `0` when turned off         |
+| `join_approval`     | `join_approval_required`                      | `true` when admins must approve new members                         |
+| `invite_link`       | `invite_link`                                 | The invite link was reset; holds the new link                       |
+| `deleted`           | `deleted`, `delete_reason`                    | The group was deleted                                               |
+| `suspended`         | `suspended`                                   | `true` when WhatsApp suspended the group, `false` when it lifted it |
+
+`changed_by` is the JID of the user who made the change, resolved from LID to phone number when possible, and omitted
+when WhatsApp does not say. Photo changes of individual users are not forwarded.
+
+#### Group Name Change
 
 ```json
 {
@@ -877,6 +925,7 @@ Triggered when a group's name (subject) is changed, by any participant or by thi
 | `payload.chat_id`     | string   | Group identifier (e.g., `"120363402106XXXXX@g.us"`)                                       |
 | `payload.name`        | string   | The new group name                                                                        |
 | `payload.name_set_by` | string   | JID of the user who changed the name, resolved from LID to phone number when possible. Omitted when WhatsApp does not say who changed it |
+| `payload.changes`     | array    | Settings changed in this event, for example `["name"]`                                    |
 
 ## Newsletter Events
 
@@ -1043,6 +1092,39 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | `payload.remote_version`  | string   | WhatsApp version of the caller                             |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)               |
 
+### Call Accept, Reject, and Terminate
+
+After the offer, WhatsApp reports what happened to the call. `call.accept` means it was answered, `call.reject` that it
+was declined, and `call.terminate` that it ended, including a call nobody answered. When the call was answered or
+declined on another linked device of this account, `by` is this account's JID.
+
+```json
+{
+  "event": "call.terminate",
+  "device_id": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-12-10T08:01:30Z",
+  "payload": {
+    "call_id": "ABC123DEF456",
+    "from": "628987654321@s.whatsapp.net",
+    "by": "628987654321@s.whatsapp.net",
+    "reason": "timeout"
+  }
+}
+```
+
+| **Field**                 | **Type** | **Description**                                                                    |
+|---------------------------|----------|------------------------------------------------------------------------------------|
+| `payload.call_id`         | string   | The `call_id` of the matching `call.offer`                                         |
+| `payload.from`            | string   | JID of the caller, as in `call.offer`                                              |
+| `payload.from_lid`        | string   | LID of the caller when WhatsApp sent one                                           |
+| `payload.by`              | string   | JID of who answered, declined, or ended the call                                   |
+| `payload.group_jid`       | string   | Group JID if this is a group call (optional)                                       |
+| `payload.remote_platform` | string   | `call.accept` only: platform of the client that answered, when WhatsApp sends it   |
+| `payload.remote_version`  | string   | `call.accept` only: WhatsApp version of that client, when WhatsApp sends it        |
+| `payload.reason`          | string   | `call.terminate` only: WhatsApp's reason, passed through unchanged, when it sends one |
+
+These events are not stored in the chat history.
+
 ### Configuration
 
 **Environment Variable:**
@@ -1163,8 +1245,8 @@ app.post('/webhook', async (req, res) => {
 
 ## Device Events
 
-Device events report what WhatsApp tells a device about its account: a logout and its reason, a temporary ban, or a
-restriction on starting new chats. Without them a temporary ban only shows as a disconnected device, and a reach-out
+Device events report the device's connection state (paired, connected, disconnected) and what WhatsApp tells a device
+about its account: a logout and its reason, a temporary ban, or a restriction on starting new chats. Without them a temporary ban only shows as a disconnected device, and a reach-out
 timelock only shows as sends failing with error 463.
 
 The codes are WhatsApp's, forwarded unchanged; the reason texts are whatsmeow's descriptions of them. A code whatsmeow
@@ -1245,11 +1327,41 @@ reports the restriction as no longer active.
 }
 ```
 
+### Device Paired, Connected, and Disconnected
+
+`device.paired` is sent when a QR code or pairing code is accepted; `jid` is the newly paired account, and `lid`,
+`platform`, and `business_name` are set when WhatsApp sends them. `device.connected` is sent each time the device
+connects and authenticates, including after an automatic reconnect; its payload is empty.
+
+`device.disconnected` is sent when the connection closes without a logout or ban:
+
+| **`reason`**      | **`auto_reconnect`** | **Meaning**                                                                                 |
+|-------------------|----------------------|---------------------------------------------------------------------------------------------|
+| `connection_lost` | `true`               | The server closed the connection unexpectedly; GOWA reconnects and sends `device.connected` |
+| `stream_replaced` | `false`              | Another client connected with the same session; this device stays disconnected               |
+| `connect_failure` | `false`              | WhatsApp refused the connection with a code GOWA does not handle; `code` and `message` hold it |
+| `client_outdated` | `false`              | WhatsApp rejected this GOWA version; update GOWA                                             |
+
+A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ban` instead.
+
+```json
+{
+  "event": "device.disconnected",
+  "device_id": "628123456789@s.whatsapp.net",
+  "session_id": "org_2",
+  "timestamp": "2026-12-10T08:00:00Z",
+  "payload": {
+    "reason": "connection_lost",
+    "auto_reconnect": true
+  }
+}
+```
+
 ### Device Event Fields
 
 | **Field**                    | **Type** | **Description**                                                                                                     |
 |------------------------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`                      | string   | `device.logged_out`, `device.temporary_ban` or `device.reachout_timelock`                                           |
+| `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban` or `device.reachout_timelock` |
 | `device_id`                  | string   | JID of the device the event is about; omitted when the slot has no JID yet                                          |
 | `session_id`                 | string   | Slot ID: the ID registered via `POST /devices`, or a WhatsApp JID for slots gowa created; always set                |
 | `timestamp`                  | string   | RFC3339 formatted timestamp when the event was received                                                             |
@@ -1261,6 +1373,9 @@ reports the restriction as no longer active.
 | `payload.is_active`          | boolean  | Reach-out timelock: whether the restriction is in force                                                             |
 | `payload.enforcement_type`   | string   | Reach-out timelock: WhatsApp's enforcement type, passed through unchanged; omitted when empty                       |
 | `payload.ends_at`            | string   | Reach-out timelock: RFC3339 time the restriction ends; omitted when WhatsApp gave none                              |
+| `payload.jid`                | string   | Paired: JID of the paired account                                                                                   |
+| `payload.reason`             | string   | Disconnected: `connection_lost`, `stream_replaced`, `connect_failure` or `client_outdated`                          |
+| `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
 
 ## Media Messages
 

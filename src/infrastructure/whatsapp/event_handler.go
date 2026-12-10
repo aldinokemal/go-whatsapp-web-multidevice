@@ -37,6 +37,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.PairSuccess:
 		instance.ClearPasskeyState()
 		handlePairSuccess(ctx, evt)
+		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, pairedPayload(evt))
 	case *events.PairPasskeyRequest:
 		handlePairPasskeyRequest(instance, evt)
 	case *events.PairPasskeyConfirmation:
@@ -52,10 +53,20 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.Connected:
 		handleConnectionEvents(ctx, client, instance)
 		newsletterLiveUpdates.renewDevice(instance.ID())
+		forwardDeviceEvent(ctx, EventTypeDeviceConnected, instance, map[string]any{})
+	case *events.Disconnected:
+		// whatsmeow emits this only for an unexpected close it is about to retry.
+		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectConnectionLost, true))
+	case *events.ConnectFailure:
+		logrus.Warnf("[CONNECT_FAILURE] Device %s: %d %s", instance.ID(), int(evt.Reason), evt.Message)
+		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, connectFailurePayload(evt))
+	case *events.ClientOutdated:
+		logrus.Errorf("[CLIENT_OUTDATED] Device %s: WhatsApp rejected this client version; update GOWA", instance.ID())
+		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectClientOutdated, false))
 	case *events.PushNameSetting:
 		handleConnectionEvents(ctx, client, instance)
 	case *events.StreamReplaced:
-		handleStreamReplaced(instance)
+		handleStreamReplaced(ctx, instance)
 	case *events.Message:
 		handleMessage(ctx, evt, chatStorageRepo, client)
 	case *events.UndecryptableMessage:
@@ -76,6 +87,8 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		handleAppState(ctx, evt, device.JID(), client)
 	case *events.GroupInfo:
 		handleGroupInfo(ctx, evt, device.JID(), client)
+	case *events.Picture:
+		handleGroupPicture(ctx, evt, device.JID(), client)
 	case *events.JoinedGroup:
 		handleJoinedGroup(ctx, evt, device.JID(), client)
 	case *events.NewsletterJoin:
@@ -88,6 +101,12 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		handleNewsletterMuteChange(ctx, evt, device.JID(), client)
 	case *events.CallOffer:
 		handleCallOffer(ctx, evt, chatStorageRepo, device.JID(), client)
+	case *events.CallAccept:
+		handleCallState(ctx, EventTypeCallAccept, evt.BasicCallMeta, callAcceptExtra(evt), device.JID(), client)
+	case *events.CallReject:
+		handleCallState(ctx, EventTypeCallReject, evt.BasicCallMeta, nil, device.JID(), client)
+	case *events.CallTerminate:
+		handleCallState(ctx, EventTypeCallTerminate, evt.BasicCallMeta, callTerminateExtra(evt), device.JID(), client)
 	}
 
 	instance.UpdateStateFromClient()
@@ -342,9 +361,10 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 // the session storage). Only the affected device is taken offline; the process
 // and the other devices keep running. whatsmeow does not reconnect after this
 // event, so the device stays disconnected until it is reconnected explicitly.
-func handleStreamReplaced(instance *DeviceInstance) {
+func handleStreamReplaced(ctx context.Context, instance *DeviceInstance) {
 	deviceID := instance.ID()
 	logrus.Warnf("[STREAM_REPLACED] Connection for device %s was replaced by another client using the same session; disconnecting this device", deviceID)
+	forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectStreamReplaced, false))
 
 	if client := instance.GetClient(); client != nil {
 		client.Disconnect()
@@ -402,7 +422,9 @@ func handleAppState(ctx context.Context, evt *events.AppState, deviceID string, 
 func handleGroupInfo(ctx context.Context, evt *events.GroupInfo, deviceID string, client *whatsmeow.Client) {
 	// Only process events that have actual changes
 	hasChanges := len(evt.Join) > 0 || len(evt.Leave) > 0 || len(evt.Promote) > 0 || len(evt.Demote) > 0 ||
-		evt.Name != nil || evt.Topic != nil || evt.Locked != nil || evt.Announce != nil
+		evt.Name != nil || evt.Topic != nil || evt.Locked != nil || evt.Announce != nil ||
+		evt.Ephemeral != nil || evt.MembershipApprovalMode != nil || evt.NewInviteLink != nil ||
+		evt.Delete != nil || evt.Suspended || evt.Unsuspended
 
 	if !hasChanges {
 		return

@@ -194,7 +194,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
   | `presence`           | Contact online/offline changes after presence subscription |
   | `chat_presence`      | Typing and recording indicators from contacts |
   | `group.participants` | Group member join/leave/promote/demote events |
-  | `group.info`         | Group name (subject) changed                  |
+  | `group.info`         | Group settings changed (name, description, photo, permissions, disappearing timer, join approval, invite link) |
   | `group.joined`       | You were added to a group                     |
   | `label.edit`         | WhatsApp label metadata changed               |
   | `label.association`  | Label applied to or removed from a chat       |
@@ -203,9 +203,15 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
   | `newsletter.message` | Live counter updates from an active `/newsletter/live-updates` subscription |
   | `newsletter.mute`    | Newsletter mute setting changed               |
   | `call.offer`         | Incoming call received                        |
+  | `call.accept`        | A call was answered                           |
+  | `call.reject`        | A call was declined                           |
+  | `call.terminate`     | A call ended, including unanswered calls      |
   | `device.logged_out`  | The device was logged out, with the reason    |
   | `device.temporary_ban` | WhatsApp temporarily banned the account     |
   | `device.reachout_timelock` | WhatsApp restricted starting new chats  |
+  | `device.paired`      | A QR code or pairing code was accepted        |
+  | `device.connected`   | The device connected                          |
+  | `device.disconnected` | The connection closed, with the reason       |
 
   If this setting is empty, all events are forwarded.
 - **Webhook JID filtering**
@@ -300,6 +306,7 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK_EVENTS`               | Whitelist of events to forward (comma-separated, empty = all) | -                                            | `WHATSAPP_WEBHOOK_EVENTS=message,message.ack` |
 | `WHATSAPP_WEBHOOK_IGNORE_JIDS`          | JIDs/wildcards to skip when forwarding (comma-separated)      | -                                            | `WHATSAPP_WEBHOOK_IGNORE_JIDS=@g.us`          |
 | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`  | Forward all linked-device receipts; consumers must handle duplicates and out-of-order updates   | `false`                                      | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS=true`   |
+| `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`     | Also send messages sent through the API as `message` events (`is_from_me: true`, `source: "api"`) | `false` | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` |
 | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`  | Per-device webhook adds to the global URLs instead of replacing them | `false`                               | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL=true`   |
 | `WHATSAPP_ACCOUNT_VALIDATION`           | Enable account validation                                     | `true`                                       | `WHATSAPP_ACCOUNT_VALIDATION=false`           |
 | `WHATSAPP_PRESENCE_ON_CONNECT`          | Presence on connect: `available`, `unavailable`, or `none`    | `unavailable`                                | `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`    |

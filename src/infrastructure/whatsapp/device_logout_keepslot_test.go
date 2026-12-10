@@ -31,6 +31,11 @@ type keepSlotStubStorage struct {
 	deletedRecords []string
 }
 
+// GetDeviceWebhookConfig reports no per-device webhook, so device events use the global one.
+func (s *keepSlotStubStorage) GetDeviceWebhookConfig(context.Context, string) (*domainChatStorage.DeviceWebhookConfig, error) {
+	return nil, nil
+}
+
 func (s *keepSlotStubStorage) SaveDeviceRecord(rec *domainChatStorage.DeviceRecord) error {
 	cloned := *rec
 	s.savedRecords = append(s.savedRecords, &cloned)

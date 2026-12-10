@@ -55,6 +55,41 @@ func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt 
 	return forwardPayloadToConfiguredWebhooks(ctx, payload, webhookEvent.Event)
 }
 
+// ForwardSentMessage sends a message this device sent through the API to the
+// webhooks as a "message" event with is_from_me and source "api", when
+// WHATSAPP_WEBHOOK_INCLUDE_OUTGOING is on. WhatsApp does not echo these sends back
+// as events. Chatwoot is skipped: it already mirrors API sends itself.
+func ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, resp whatsmeow.SendResponse) error {
+	if !config.WhatsappWebhookIncludeOutgoing || client == nil || client.Store == nil || client.Store.ID == nil || msg == nil {
+		return nil
+	}
+	evt := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{
+				Chat:     recipient.ToNonAD(),
+				Sender:   client.Store.ID.ToNonAD(),
+				IsFromMe: true,
+				IsGroup:  recipient.Server == types.GroupServer,
+			},
+			ID:        resp.ID,
+			Timestamp: resp.Timestamp,
+			PushName:  client.Store.PushName,
+		},
+		Message: msg,
+	}
+	webhookEvent, err := createWebhookEvent(ctx, client, evt)
+	if err != nil {
+		return err
+	}
+	webhookEvent.Payload["source"] = "api"
+	body := map[string]any{
+		"event":     webhookEvent.Event,
+		"device_id": webhookEvent.DeviceID,
+		"payload":   webhookEvent.Payload,
+	}
+	return forwardPayload(ctx, body, webhookEvent.Event, false)
+}
+
 func isReactionMessage(evt *events.Message) bool {
 	if evt == nil || evt.Message == nil {
 		return false
