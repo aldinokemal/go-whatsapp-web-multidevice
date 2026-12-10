@@ -666,11 +666,14 @@ func (s *Server) renderAuthorize(c fiber.Ctx, status int, req authorizationReque
 
 // scopeOptions pre-selects the requested permissions, or all of them when the
 // client asked for none we know (MCP clients default to scopes_supported).
+// Delete and session control are never pre-selected: the user ticks them.
 func scopeOptions(requested string) []scopeOption {
 	asked := ParseScope(requested)
 	options := make([]scopeOption, len(SupportedScopes))
 	for i, scope := range SupportedScopes {
-		options[i] = scopeOption{Value: scope, Label: scopeLabels[scope], Checked: len(asked.Scopes) == 0 || asked.Allows(scope)}
+		risky := scope == ScopeDelete || scope == ScopeSession
+		checked := !risky && (len(asked.Scopes) == 0 || asked.Allows(scope))
+		options[i] = scopeOption{Value: scope, Label: scopeLabels[scope], Checked: checked}
 	}
 	return options
 }

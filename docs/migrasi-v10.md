@@ -4,6 +4,8 @@
 
 ## Perubahan bagi pengguna v9
 
+**Urutan rilis.** Server mengunduh rilis [gowa-ui](https://github.com/aldinokemal/gowa-ui) terbaru saat berjalan. Rilis gowa-ui sebelum v10 membaca `/devices` sebagai array dan grup dengan `Name` serta `Participants`, sehingga dashboard lama menampilkan daftar perangkat kosong dan grup tanpa nama pada server v10. Rilis gowa-ui v10 (yang menerima kedua format) lebih dulu, baru rilis server v10.
+
 Di v10, semua daftar memakai objek `{data, pagination}`. Ada dua jenis bawaan:
 
 - **Daftar dari database GOWA** (chat, riwayat pesan, jadwal, log panggilan) dan daftar kanal berkursor mengembalikan **25 item** saat ukuran halaman dihilangkan.
@@ -130,9 +132,11 @@ Kedua daftar perangkat memakai urutan waktu pembuatan terlama lalu ID perangkat.
 
 ## Scope MCP OAuth
 
-Token OAuth untuk `/mcp` kini membawa izin eksplisit: `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, dan `whatsapp:session`. Otorisasi kini dua langkah. Langkah pertama hanya meminta username dan password `APP_BASIC_AUTH`. Setelah login berhasil, halaman persetujuan menampilkan izin yang dapat dicabut satu per satu dan daftar perangkat terdaftar. Pengguna wajib mencentang perangkat yang boleh dipakai klien atau sengaja mencentang **All devices**, karena opsi itu tidak dicentang secara bawaan. Daftar perangkat tidak pernah tampil sebelum login. Tool tanpa aksi yang diizinkan tidak muncul di `tools/list`, dan aksi di luar izin atau perangkat di luar grant menghasilkan galat tool. Basic Auth tetap memiliki akses penuh.
+Token OAuth untuk `/mcp` kini membawa izin eksplisit: `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, dan `whatsapp:session`. Otorisasi kini dua langkah. Langkah pertama hanya meminta username dan password `APP_BASIC_AUTH`. Setelah login berhasil, halaman persetujuan menampilkan izin yang dapat dicabut satu per satu dan daftar perangkat terdaftar. Izin `whatsapp:delete` dan `whatsapp:session` tidak pernah dicentang otomatis, meskipun diminta klien. Pengguna wajib mencentang perangkat yang boleh dipakai klien atau sengaja mencentang **All devices**, karena opsi itu tidak dicentang secara bawaan. Daftar perangkat tidak pernah tampil sebelum login. Tool tanpa aksi yang diizinkan tidak muncul di `tools/list`, dan aksi di luar izin atau perangkat di luar grant menghasilkan galat tool. Basic Auth tetap memiliki akses penuh.
 
 Grant lama dengan scope `mcp` dicabut saat penyimpanan OAuth dibuka, sehingga klien seperti connector Claude perlu mengotorisasi ulang setelah upgrade. Rincian ada di [MCP OAuth](mcp-oauth.md#permissions-and-devices).
+
+GOWA v9 mengabaikan scope tersebut sehingga token v10 yang terbatas mendapat akses penuh di v9. Sebelum downgrade ke v9, cabut seluruh grant OAuth: hentikan GOWA lalu hapus database OAuth (bawaan `storages/oauth.db`).
 
 ## Cara membaca hasil
 
@@ -170,7 +174,7 @@ Perubahan server ditujukan ke branch `v10`. Repositori UI, n8n, dokumentasi publ
 | 5 · Server | Direktori, pesan kanal, pembaruan pesan kanal (3) | Verifikasi arah kelanjutan, halaman akhir, batas direktori dan field yang tersedia dari versi whatsmeow terpasang. |
 | 6 · Server | Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot (3) | Pertahankan perbedaan inventaris dan akses, uji konfigurasi dengan token tersamarkan. |
 | 7 · UI | Tampilan dan pemilih yang membaca daftar | Perangkat dan grup ke-26 dapat ditemukan; mengganti filter atau perangkat kembali ke halaman awal. Uji UI yang dapat diperbarui otomatis terhadap versi server yang didukung. |
-| 8 · n8n | Versi node dan migrasi workflow | Operasi baru membaca satu halaman secara bawaan; pilihan ambil semua meneruskan halaman sampai tuntas. Kesalahan halaman kedua tidak menghasilkan sukses parsial. Workflow yang butuh roster memakai operasi anggota atau ekspor. |
+| 8 · n8n | Versi node dan migrasi workflow | Daftar lengkap membaca seluruh item secara bawaan (Page Size 0), daftar lain satu halaman 25; pilihan ambil semua meneruskan halaman sampai tuntas. Kesalahan halaman kedua tidak menghasilkan sukses parsial. Workflow yang butuh roster memakai operasi anggota atau ekspor. |
 | 9 · Dokumentasi dan SDK | OpenAPI, dokumentasi REST/MCP, SDK Go, Node, PHP | Setiap operasi berubah memiliki contoh v9/v10, bidang yang pindah/hilang, ukuran lama/baru dan contoh halaman berikutnya. SDK kandidat dapat mendeserialisasi dan melanjutkan halaman. |
 | 10 · Verifikasi rilis | Uji lintas klien dan catatan perubahan | Matriks seluruh 18 operasi lulus pada nama utama. Panduan migrasi menyebut versi klien dan paket SDK yang benar-benar tersedia serta risiko upgrade sebelum alur lama dimigrasikan. |
 

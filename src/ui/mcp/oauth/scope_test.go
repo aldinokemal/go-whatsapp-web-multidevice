@@ -75,13 +75,17 @@ func TestConsentGrantsTickedScopesAndDevices(t *testing.T) {
 	assert.Equal(t, fiber.StatusUnauthorized, resp.StatusCode)
 	assert.NotContains(t, readPage(resp), "dev b", "a failed sign-in shows no device")
 
-	// After sign-in the consent page lists every permission (pre-ticked for an
-	// unknown request) and every device, with "All devices" unticked.
+	// After sign-in the consent page lists every permission (read, send and
+	// manage pre-ticked for an unknown request; delete and session never) and
+	// every device, with "All devices" unticked.
 	resp = postForm(t, app, "/oauth/authorize", signedIn("secret"))
 	require.Equal(t, fiber.StatusOK, resp.StatusCode)
 	page := readPage(resp)
-	for _, scope := range SupportedScopes {
+	for _, scope := range []string{ScopeRead, ScopeSend, ScopeManage} {
 		assert.Contains(t, page, `value="`+scope+`" checked`)
+	}
+	for _, scope := range []string{ScopeDelete, ScopeSession} {
+		assert.Contains(t, page, `value="`+scope+`">`, "destructive permissions are opt-in")
 	}
 	assert.Contains(t, page, `name="grant_device" value="dev b">`)
 	assert.Contains(t, page, `name="grant_device" value="dev-a">`)
@@ -204,4 +208,16 @@ func TestReopenRevokesLegacyAllAccessGrants(t *testing.T) {
 	principal, err := reopened.store.validateAccessToken(t.Context(), scoped.AccessToken, testResource, now)
 	require.NoError(t, err)
 	assert.Equal(t, ScopeRead, principal.Scope)
+}
+
+func TestScopeOptionsNeverPreselectDestructiveScopes(t *testing.T) {
+	for _, requested := range []string{"", "mcp", strings.Join(SupportedScopes, " ")} {
+		for _, option := range scopeOptions(requested) {
+			risky := option.Value == ScopeDelete || option.Value == ScopeSession
+			assert.Equal(t, !risky, option.Checked, "request %q, scope %s", requested, option.Value)
+		}
+	}
+	options := scopeOptions(ScopeRead)
+	assert.True(t, options[0].Checked)
+	assert.False(t, options[1].Checked, "unrequested send stays unticked")
 }

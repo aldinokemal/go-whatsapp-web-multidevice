@@ -107,7 +107,7 @@ Each OAuth grant carries explicit permission scopes. GOWA advertises them in `sc
 | `whatsapp:delete` | Revoke or delete messages, leave groups, remove group members |
 | `whatsapp:session` | Log in with a QR or pairing code, log out, reconnect |
 
-Authorization takes two steps. The first page asks only for an `APP_BASIC_AUTH` username and password. After they are verified, a consent page lists these permissions, pre-ticked from the client's request (all of them when the client asks for none it recognizes), and every registered device. The user unticks unneeded permissions and selects the devices the client may use, or ticks **All devices** to allow every current and future device. **All devices** is unticked by default, so a grant without a device is rejected.
+Authorization takes two steps. The first page asks only for an `APP_BASIC_AUTH` username and password. After they are verified, a consent page lists these permissions, pre-ticked from the client's request (read, send, and manage when the client asks for none it recognizes), and every registered device. `whatsapp:delete` and `whatsapp:session` are never pre-ticked, even when requested; the user ticks them deliberately. The user unticks unneeded permissions and selects the devices the client may use, or ticks **All devices** to allow every current and future device. **All devices** is unticked by default, so a grant without a device is rejected.
 
 Device IDs appear only on the consent step, never to an unauthenticated visitor. The consent step does not resend the password: a single-use consent ticket, stored hashed in the OAuth database for 5 minutes, carries the sign-in and is bound to the request's client, redirect URI, PKCE challenge, and resource. An expired, reused, or mismatched ticket returns to the sign-in step. The token response returns the granted scope string; device limits appear as `device:<path-escaped id>` entries.
 
@@ -118,6 +118,8 @@ For a token with limited scopes:
 - A call that resolves, through `device_id` or `X-Device-Id`, to a device outside the grant returns a tool error.
 
 Basic Auth on `/mcp` keeps full access to every tool and device. Grants issued before permission scopes existed carried the all-access `mcp` scope; GOWA revokes them when the OAuth store opens, so those clients must authorize again.
+
+GOWA v9 ignores these scopes and treats any valid token as full access. Before downgrading a v10 server to v9, revoke the OAuth grants (stop GOWA and delete the OAuth database, `storages/oauth.db` by default) so a restricted v10 token cannot reach every tool and device on v9.
 
 ## Security model
 
