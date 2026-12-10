@@ -181,6 +181,24 @@ func TestDownloadMediaResult(t *testing.T) {
 		require.Equal(t, svc.media, res.StructuredContent)
 	}
 
+	t.Run("relative path becomes absolute", func(t *testing.T) {
+		rel := filepath.Join("statics", "media", "download")
+		svc.media.FilePath = rel
+		svc.media.Status = "Media saved to " + rel
+		defer func() {
+			svc.media.FilePath = path
+			svc.media.Status = ""
+		}()
+		res, err := h.handleMessage(deviceCtx(), callReq(args))
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		structured, ok := res.StructuredContent.(domainMessage.DownloadMediaResponse)
+		require.True(t, ok)
+		assert.True(t, filepath.IsAbs(structured.FilePath), structured.FilePath)
+		assert.Contains(t, resultText(t, res), structured.FilePath)
+		assert.Contains(t, structured.Status, structured.FilePath)
+	})
+
 	args["return"] = "content"
 	svc.downloaded = nil
 	res, err := h.handleMessage(deviceCtx(), callReq(args))

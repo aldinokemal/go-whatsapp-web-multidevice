@@ -129,6 +129,16 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		if mode == "content" {
 			return inlineMediaResult(resp), nil
 		}
+		// DownloadMedia stores relative to the server's working directory. Return
+		// an absolute path so MCP clients with a different cwd can open the file.
+		if resp.FilePath != "" {
+			if abs, absErr := filepath.Abs(resp.FilePath); absErr == nil {
+				if resp.Status != "" {
+					resp.Status = strings.Replace(resp.Status, resp.FilePath, abs, 1)
+				}
+				resp.FilePath = abs
+			}
+		}
 		return mcpg.NewToolResultStructured(resp, fmt.Sprintf("Media saved to %s (%s)", resp.FilePath, resp.MediaType)), nil
 	default:
 		return mcpg.NewToolResultError(fmt.Sprintf("unknown message action: %s", action)), nil
