@@ -78,7 +78,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 | v9 | Web dashboard | The server downloads the latest [gowa-ui](https://github.com/aldinokemal/gowa-ui) release at startup, verifies its SHA-256 digest, caches `gowa-ui.html` under `storages/ui/`, and serves it at `/`. See [Web dashboard](#web-dashboard-gowa-ui) for `APP_UI_*` settings, pinning, and offline deployment. |
 | v10 | Lists | List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. Release [gowa-ui](https://github.com/aldinokemal/gowa-ui) v10 before the v10 server. See the [v10 migration guide](docs/migrasi-v10.md). |
 | v10 | MCP OAuth | Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices). |
-| v10 | Webhooks | `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). |
+| v10 | Webhooks | `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). Device `webhook_url` values must be `http` or `https` URLs and may list several, comma-separated. Webhook URLs are delivered in parallel, and retries follow `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` instead of stopping after 30 seconds. |
 
 ## Features
 
@@ -103,10 +103,18 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
     retried under a fresh identity. Poll retries also reuse the persisted secret. New-protocol occurrences
     interrupted by a restart resume the same way; legacy attempts with unknown outcomes are skipped or failed.
     This does not guarantee exactly-once delivery.
+- **Idempotent sends** — Add an `Idempotency-Key` header (1-255 printable ASCII characters) to an immediate REST
+  send. The key becomes the WhatsApp message id for that account, so repeating the request with the same key returns
+  the first send's `message_id` instead of sending again. GOWA remembers keys in memory for 24 hours and, with chat
+  storage on, in the message history after that or after a restart. Media is still uploaded again before the repeat
+  is answered. The header does not apply to scheduled sends or MCP tools.
 - **Newsletter channels** — Follow or unfollow channels, fetch metadata by JID or invite, query the channel directory, and download channel media.
   - Read messages with `/newsletter/messages`, refresh counters with `/newsletter/message-updates`, and manage renewable live counter subscriptions with `/newsletter/live-updates`.
   - Live subscriptions are in memory. Subscribe again after a server restart; counter events arrive as `newsletter.message` webhooks.
-- **Server metrics** — Authenticated `GET /app/metrics` reports process, memory, disk, device counts, and storage metadata without a device header. It returns JSON, not Prometheus text.
+- **Server metrics** — Authenticated `GET /app/metrics` reports process, memory, disk, device counts, and storage metadata without a device header as JSON.
+  `GET /metrics` serves the Prometheus text format with the same Basic Auth: per-device `gowa_device_connected` and
+  `gowa_device_logged_in`, `gowa_messages_sent_total` and `gowa_messages_received_total` by device,
+  `gowa_webhook_deliveries_total` by result, `gowa_webhook_attempts_total`, memory, and disk.
 - **Contact presence** — `POST /user/presence/subscribe` subscribes to a contact's online/offline updates, delivered through the `presence` webhook event. Sending your own presence remains under `/send/presence`.
 - **Avatar errors** — `GET /user/avatar` distinguishes `404 AVATAR_NOT_SET` from `403 AVATAR_HIDDEN`. Use the error code before invalidating a cached image.
 - **Send stickers** — Automatically convert images to WebP sticker format.
@@ -161,8 +169,10 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
   - `--webhook="http://yourwebhook.site/handler"`
   - Short form: `-w="http://yourwebhook.site/handler"`
   - See [Webhook Payload Documentation](./docs/webhook-payload.md) for details.
-- **Per-device webhooks** — Each device can have its own webhook URL and event filters.
+- **Per-device webhooks** — Each device can have its own webhook URLs, headers, and event filters.
   - Set via API: `PATCH /devices/:device_id/webhook` with `{"webhook_url": "https://device-webhook.site/handler"}`.
+    `webhook_url` takes one URL or a comma-separated list. `webhook_headers` (an object such as
+    `{"Authorization": "Bearer abc"}`) is sent to the device's URLs only. `PATCH` replaces the whole configuration.
   - Get via API: `GET /devices/:device_id/webhook`.
   - When a device has a custom webhook, events for that device are sent to the device-specific URL.
   - When no device webhook is set, events fall back to the global webhook (`--webhook`).
@@ -171,6 +181,16 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
     device webhook an addition instead of a replacement: the global `--webhook` URLs still receive the
     device's events (signed with the global secret, filtered by `WHATSAPP_WEBHOOK_EVENTS`) while the
     device URL keeps its own secret and event filter.
+- **Webhook delivery** — Each URL is delivered in parallel and retried with exponential backoff
+  (`WHATSAPP_WEBHOOK_MAX_ATTEMPTS`, `WHATSAPP_WEBHOOK_RETRY_DELAY`, `WHATSAPP_WEBHOOK_TIMEOUT`). Requests carry
+  `X-Webhook-Request-Id` (stable across retries), `X-Webhook-Attempt`, and a timestamped
+  `X-Webhook-Signature-256` next to `X-Hub-Signature-256`. `WHATSAPP_WEBHOOK_HEADERS` adds headers to the global URLs.
+  See [Webhook Payload Documentation](./docs/webhook-payload.md#delivery-headers).
+- **Per-device proxy** — `PUT /devices/:device_id/proxy` with `{"proxy_url": "socks5://user:pass@host:1080"}` routes one
+  device's WhatsApp connection and media through its own proxy (`socks5`, `http`, or `https`); an empty `proxy_url`
+  returns it to `WHATSAPP_PROXY`. A connected device reconnects to apply the change. `POST /devices` also accepts
+  `proxy_url`. `POST /devices/:device_id/proxy/check` tests whether WhatsApp Web is reachable through the device's proxy,
+  or through a `proxy_url` in the body, and reports the latency. Responses mask proxy credentials.
 - **Outgoing messages in webhooks** — Messages sent from the phone already arrive as `message` events with
   `is_from_me: true`. To also receive messages sent through GOWA's send endpoints, set
   `--webhook-include-outgoing=true` or `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` (default `false`). They carry
@@ -260,7 +280,8 @@ only fills variables not already set in the process environment.
 
 Explicit flags win for MCP OAuth settings, `--allow-unauthenticated`,
 `--trusted-origins`, `--chatwoot-webhook-allow-unsigned`,
-`--webhook-all-device-receipts`, `--webhook-include-outgoing`, and `--timezone`. Configure each option in one place to avoid
+`--webhook-all-device-receipts`, `--webhook-include-outgoing`, `--webhook-max-attempts`, `--webhook-retry-delay`,
+`--webhook-timeout`, `--webhook-headers`, and `--timezone`. Configure each option in one place to avoid
 conflicting values. For example, `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY=true`
 overrides `--webhook-insecure-skip-verify=false`.
 
@@ -315,12 +336,16 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`  | Forward all linked-device receipts; consumers must handle duplicates and out-of-order updates   | `false`                                      | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS=true`   |
 | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`     | Also send messages sent through the API as `message` events (`is_from_me: true`, `source: "api"`) | `false` | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` |
 | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`  | Per-device webhook adds to the global URLs instead of replacing them | `false`                               | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL=true`   |
+| `WHATSAPP_WEBHOOK_HEADERS`              | Extra headers for the global webhook URLs (`Name: value`, comma-separated) | -                                       | `WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"` |
+| `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`         | Delivery attempts per webhook URL, the first included (1-20)  | `5`                                          | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8`             |
+| `WHATSAPP_WEBHOOK_RETRY_DELAY`          | Wait before the first retry; doubles after each failure, capped at 1m | `1s`                                 | `WHATSAPP_WEBHOOK_RETRY_DELAY=5s`             |
+| `WHATSAPP_WEBHOOK_TIMEOUT`              | HTTP timeout of one webhook attempt                           | `10s`                                        | `WHATSAPP_WEBHOOK_TIMEOUT=15s`                |
 | `WHATSAPP_ACCOUNT_VALIDATION`           | Enable account validation                                     | `true`                                       | `WHATSAPP_ACCOUNT_VALIDATION=false`           |
 | `WHATSAPP_PRESENCE_ON_CONNECT`          | Presence on connect: `available`, `unavailable`, or `none`    | `unavailable`                                | `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`    |
 | `WHATSAPP_FULL_HISTORY_SYNC`            | Pair as Desktop and ask the phone for the FULL history (new pairings only) | `false`                                      | `WHATSAPP_FULL_HISTORY_SYNC=true`             |
 | `WHATSAPP_FULL_HISTORY_DAYS`            | Days of history requested when full history sync is on        | `3650`                                       | `WHATSAPP_FULL_HISTORY_DAYS=365`              |
 | `WHATSAPP_FULL_HISTORY_SIZE_MB`         | Size limit (MB) requested when full history sync is on        | `10240`                                      | `WHATSAPP_FULL_HISTORY_SIZE_MB=2048`          |
-| `WHATSAPP_PROXY`                        | Outbound proxy for the WhatsApp WebSocket (SOCKS5/HTTP/HTTPS) | -                                            | `WHATSAPP_PROXY=socks5://user:pass@host:1080` |
+| `WHATSAPP_PROXY`                        | Outbound proxy for the WhatsApp WebSocket (SOCKS5/HTTP/HTTPS); a device's own proxy wins | -                    | `WHATSAPP_PROXY=socks5://user:pass@host:1080` |
 | `WHATSAPP_PRESENCE_PULSE_ENABLED`       | Enable daily available/unavailable presence pulse             | `true`                                       | `WHATSAPP_PRESENCE_PULSE_ENABLED=false`       |
 | `WHATSAPP_PRESENCE_PULSE_INTERVAL`      | Interval between presence pulses                              | `24h`                                        | `WHATSAPP_PRESENCE_PULSE_INTERVAL=24h`        |
 | `WHATSAPP_PRESENCE_PULSE_DURATION`      | Duration to stay available during each pulse                  | `5m`                                         | `WHATSAPP_PRESENCE_PULSE_DURATION=5m`         |
@@ -735,6 +760,7 @@ You may also fork or modify the source code.
 | Status   | Operation                              | Method | URL                                 |
 |----------|----------------------------------------|--------|-------------------------------------|
 | ✅       | Server Metrics                         | GET    | /app/metrics                        |
+| ✅       | Prometheus Metrics                     | GET    | /metrics                            |
 | ✅       | Subscribe Contact Presence             | POST   | /user/presence/subscribe             |
 | Experimental | Send Buttons, Location Request, Carousel | POST | /send/interactive                   |
 | ✅       | Health Check                           | GET    | /health                             |
@@ -749,6 +775,9 @@ You may also fork or modify the source code.
 | ✅       | Get Device Status                      | GET    | /devices/:device_id/status          |
 | ✅       | Get Device Webhook                     | GET    | /devices/:device_id/webhook         |
 | ✅       | Set Device Webhook                     | PATCH  | /devices/:device_id/webhook         |
+| ✅       | Get Device Proxy                       | GET    | /devices/:device_id/proxy           |
+| ✅       | Set Device Proxy                       | PUT    | /devices/:device_id/proxy           |
+| ✅       | Check Device Proxy                     | POST   | /devices/:device_id/proxy/check     |
 | ✅       | Log In with QR Code                    | GET    | /app/login                          |
 | ✅       | Log In with Pairing Code               | GET    | /app/login-with-code                |
 | ✅       | Passkey Pairing Status                 | GET    | /app/passkey                        |

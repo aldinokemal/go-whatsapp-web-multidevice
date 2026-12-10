@@ -149,6 +149,34 @@ All webhook requests include an HMAC SHA256 signature for security verification:
 - **Algorithm**: HMAC SHA256
 - **Secret**: set `WHATSAPP_WEBHOOK_SECRET` or `--webhook-secret` to a private value. The old published default `secret` is not a signing key. When the secret is unset, the process generates a random key that changes on restart and logs a warning.
 
+### Delivery Headers
+
+Every request also carries:
+
+| Header | Value |
+|--------|-------|
+| `X-Webhook-Request-Id` | A UUID for the delivery. It stays the same across retries of that delivery, so a receiver can drop one it already processed. |
+| `X-Webhook-Attempt` | `1` for the first try, then `2`, `3`, ... |
+| `X-Webhook-Timestamp` | Unix seconds when this attempt was sent. |
+| `X-Webhook-Signature-256` | `sha256=` + HMAC SHA256 of `<X-Webhook-Timestamp>.<raw body>` with the same secret. |
+
+`X-Hub-Signature-256` covers the body alone, so a captured request still verifies when it is replayed later. To reject replays, verify `X-Webhook-Signature-256` and refuse a timestamp older than a few minutes:
+
+```javascript
+function verifyFreshWebhook(rawBody, headers, secret, maxAgeSeconds = 300) {
+    const timestamp = headers['x-webhook-timestamp'];
+    if (Math.abs(Date.now() / 1000 - Number(timestamp)) > maxAgeSeconds) return false;
+    const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
+    const received = (headers['x-webhook-signature-256'] || '').replace('sha256=', '');
+    return received.length === expected.length &&
+        crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(received, 'hex'));
+}
+```
+
+### Custom Headers
+
+`WHATSAPP_WEBHOOK_HEADERS` (`--webhook-headers`) adds headers to the global `WHATSAPP_WEBHOOK` URLs, as comma-separated `Name: value` entries, for example `Authorization: Bearer abc,X-Tenant: 42`. A device webhook takes its own `webhook_headers` object (`POST /devices` or `PATCH /devices/{device_id}/webhook`). Global headers are never sent to a device's URLs and device headers are never sent to the global URLs, because they usually hold a receiver's credentials. GOWA refuses names it sets itself: `Content-Type`, `Content-Length`, `Host`, `Transfer-Encoding`, `Connection`, `X-Hub-Signature-256` and any `X-Webhook-*` header.
+
 ### Verification Example (Node.js)
 
 ```javascript
@@ -2299,15 +2327,19 @@ app.listen(3001, () => {
 
 ### Error Handling
 
-The webhook system includes retry logic with exponential backoff:
+A delivery that fails (network error or a non-2xx status) is retried with exponential backoff:
 
-- **Timeout**: 10 seconds per request
-- **Max Attempts**: 5 retries
-- **Backoff**: Exponential (1s, 2s, 4s, 8s, 16s)
+| Setting | Default | Environment / flag |
+|---------|---------|--------------------|
+| Attempts per URL, the first included (1-20) | `5` | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` / `--webhook-max-attempts` |
+| Wait before the first retry; doubles after each failure, capped at 1 minute | `1s` | `WHATSAPP_WEBHOOK_RETRY_DELAY` / `--webhook-retry-delay` |
+| HTTP timeout of one attempt | `10s` | `WHATSAPP_WEBHOOK_TIMEOUT` / `--webhook-timeout` |
+
+With the defaults an unreachable URL is tried at 0s, 1s, 3s, 7s and 15s. Each URL is delivered in parallel with the others, so a slow receiver does not delay the rest. Retries are kept in memory: events still being retried when GOWA stops are lost.
 
 Ensure your webhook endpoint:
 
-- Responds within 10 seconds
+- Responds within the webhook timeout (10 seconds by default)
 - Returns HTTP 2xx status for successful processing
 - Handles duplicate events gracefully
 - Validates signatures for security
@@ -2325,6 +2357,12 @@ WHATSAPP_WEBHOOK=https://app1.com/webhook,https://app2.com/webhook
 
 # Webhook secret for HMAC verification
 WHATSAPP_WEBHOOK_SECRET=your-super-secret-key
+
+# Extra headers for the global URLs, and retry settings
+WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"
+WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8
+WHATSAPP_WEBHOOK_RETRY_DELAY=5s
+WHATSAPP_WEBHOOK_TIMEOUT=15s
 ```
 
 ### Command Line Flags

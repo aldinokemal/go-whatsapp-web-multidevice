@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
@@ -61,6 +62,10 @@ func (s *serviceDevice) GetDevice(_ context.Context, deviceID string) (*domainDe
 func (s *serviceDevice) AddDevice(ctx context.Context, deviceID string, webhook *chatstorage.DeviceWebhookConfig) (*domainDevice.Device, error) {
 	if s.manager == nil {
 		return nil, fmt.Errorf("device manager not initialized")
+	}
+
+	if err := validations.ValidateDeviceWebhookConfig(webhook); err != nil {
+		return nil, err
 	}
 
 	inst, err := s.manager.CreateDevice(ctx, deviceID)
@@ -298,6 +303,10 @@ func (s *serviceDevice) SetDeviceWebhookConfig(ctx context.Context, deviceID str
 		return pkgError.ErrDeviceNotFound
 	}
 
+	if err := validations.ValidateDeviceWebhookConfig(config); err != nil {
+		return err
+	}
+
 	storage := s.manager.GetStorage()
 	if storage == nil {
 		return fmt.Errorf("storage not available")
@@ -378,4 +387,90 @@ func deriveState(inst *whatsapp.DeviceInstance) domainDevice.DeviceState {
 	}
 
 	return state
+}
+
+// SetDeviceProxy stores the device's proxy and applies it.
+func (s *serviceDevice) SetDeviceProxy(ctx context.Context, deviceID string, proxyURL string) (domainDevice.ProxySettings, error) {
+	proxyURL = strings.TrimSpace(proxyURL)
+	if err := validations.ValidateProxyURL(proxyURL); err != nil {
+		return domainDevice.ProxySettings{}, err
+	}
+	storage, err := s.deviceStorage(deviceID)
+	if err != nil {
+		return domainDevice.ProxySettings{}, err
+	}
+	if err := storage.SetDeviceProxyURL(deviceID, proxyURL); err != nil {
+		return domainDevice.ProxySettings{}, fmt.Errorf("failed to set device proxy: %w", err)
+	}
+	reconnected, err := s.manager.ApplyDeviceProxy(deviceID)
+	if err != nil {
+		return domainDevice.ProxySettings{}, fmt.Errorf("device proxy saved but the reconnect failed: %w", err)
+	}
+	settings, err := s.GetDeviceProxy(ctx, deviceID)
+	settings.Reconnected = reconnected
+	return settings, err
+}
+
+// GetDeviceProxy returns the device's proxy settings, masked.
+func (s *serviceDevice) GetDeviceProxy(_ context.Context, deviceID string) (domainDevice.ProxySettings, error) {
+	storage, err := s.deviceStorage(deviceID)
+	if err != nil {
+		return domainDevice.ProxySettings{}, err
+	}
+	own, err := storage.GetDeviceProxyURL(deviceID)
+	if err != nil {
+		return domainDevice.ProxySettings{}, fmt.Errorf("failed to get device proxy: %w", err)
+	}
+	effective := own
+	if effective == "" {
+		effective = config.WhatsappProxy
+	}
+	return domainDevice.ProxySettings{
+		DeviceID:          deviceID,
+		ProxyURL:          whatsapp.RedactProxyURL(own),
+		EffectiveProxyURL: whatsapp.RedactProxyURL(effective),
+	}, nil
+}
+
+// CheckDeviceProxy reaches WhatsApp Web through the given or effective proxy.
+func (s *serviceDevice) CheckDeviceProxy(ctx context.Context, deviceID string, proxyURL string) (domainDevice.ProxyCheck, error) {
+	proxyURL = strings.TrimSpace(proxyURL)
+	if err := validations.ValidateProxyURL(proxyURL); err != nil {
+		return domainDevice.ProxyCheck{}, err
+	}
+	storage, err := s.deviceStorage(deviceID)
+	if err != nil {
+		return domainDevice.ProxyCheck{}, err
+	}
+	if proxyURL == "" {
+		if proxyURL, err = storage.GetDeviceProxyURL(deviceID); err != nil {
+			return domainDevice.ProxyCheck{}, fmt.Errorf("failed to get device proxy: %w", err)
+		}
+		if proxyURL == "" {
+			proxyURL = config.WhatsappProxy
+		}
+	}
+	result := whatsapp.CheckProxy(ctx, proxyURL)
+	return domainDevice.ProxyCheck{
+		ProxyURL:   whatsapp.RedactProxyURL(proxyURL),
+		Reachable:  result.Reachable,
+		StatusCode: result.StatusCode,
+		LatencyMS:  result.LatencyMS,
+		Error:      result.Error,
+	}, nil
+}
+
+// deviceStorage resolves a registered device's storage.
+func (s *serviceDevice) deviceStorage(deviceID string) (chatstorage.IChatStorageRepository, error) {
+	if s.manager == nil {
+		return nil, fmt.Errorf("device manager not initialized")
+	}
+	if _, ok := s.manager.GetDevice(deviceID); !ok {
+		return nil, pkgError.ErrDeviceNotFound
+	}
+	storage := s.manager.GetStorage()
+	if storage == nil {
+		return nil, fmt.Errorf("storage not available")
+	}
+	return storage, nil
 }

@@ -29,4 +29,33 @@ type IDeviceUsecase interface {
 	SetDeviceWebhookConfig(ctx context.Context, deviceID string, config *chatstorage.DeviceWebhookConfig) error
 	// GetDeviceWebhookConfig retrieves the complete webhook configuration for a specific device.
 	GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*chatstorage.DeviceWebhookConfig, error)
+	// SetDeviceProxy stores the device's outbound proxy ("" falls back to
+	// WHATSAPP_PROXY) and reconnects a connected device to apply it.
+	SetDeviceProxy(ctx context.Context, deviceID string, proxyURL string) (ProxySettings, error)
+	// GetDeviceProxy returns the device's proxy settings with credentials masked.
+	GetDeviceProxy(ctx context.Context, deviceID string) (ProxySettings, error)
+	// CheckDeviceProxy tests whether WhatsApp Web is reachable through proxyURL,
+	// or through the device's effective proxy when proxyURL is empty.
+	CheckDeviceProxy(ctx context.Context, deviceID string, proxyURL string) (ProxyCheck, error)
+}
+
+// ProxySettings describes a device's proxy. URLs are masked: credentials never
+// leave the server once stored.
+type ProxySettings struct {
+	DeviceID string `json:"device_id"`
+	// ProxyURL is the device's own proxy; empty means it uses the global one.
+	ProxyURL string `json:"proxy_url"`
+	// EffectiveProxyURL is what the connection uses: ProxyURL, else WHATSAPP_PROXY, else "" (direct).
+	EffectiveProxyURL string `json:"effective_proxy_url"`
+	// Reconnected is true when a connected device was reconnected to apply a change.
+	Reconnected bool `json:"reconnected"`
+}
+
+// ProxyCheck is the result of reaching WhatsApp Web through a proxy.
+type ProxyCheck struct {
+	ProxyURL   string `json:"proxy_url"`
+	Reachable  bool   `json:"reachable"`
+	StatusCode int    `json:"status_code,omitempty"`
+	LatencyMS  int64  `json:"latency_ms"`
+	Error      string `json:"error,omitempty"`
 }

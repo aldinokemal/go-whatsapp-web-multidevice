@@ -138,6 +138,13 @@ Grant lama dengan scope `mcp` dicabut saat penyimpanan OAuth dibuka, sehingga kl
 
 GOWA v9 mengabaikan scope tersebut sehingga token v10 yang terbatas mendapat akses penuh di v9. Sebelum downgrade ke v9, cabut seluruh grant OAuth: hentikan GOWA lalu hapus database OAuth (bawaan `storages/oauth.db`).
 
+## Webhook dan perangkat
+
+- `webhook_url` perangkat (`POST /devices`, `PATCH /devices/{device_id}/webhook`) kini harus berupa URL `http` atau `https` dan boleh berisi beberapa URL yang dipisah koma. Nilai lain ditolak dengan `VALIDATION_ERROR`. `webhook_headers` baru dikirim hanya ke URL perangkat; header global `WHATSAPP_WEBHOOK_HEADERS` hanya ke URL global. `PATCH` tetap mengganti seluruh konfigurasi, jadi kirim ulang `webhook_headers` bila ingin mempertahankannya.
+- Setiap URL webhook dikirim paralel. Retry mengikuti `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`, `WHATSAPP_WEBHOOK_RETRY_DELAY`, dan `WHATSAPP_WEBHOOK_TIMEOUT` (bawaan 5 kali, 1s berlipat, 10s), tidak lagi berhenti setelah 30 detik. Penerima kini melihat `X-Webhook-Request-Id`, `X-Webhook-Attempt`, `X-Webhook-Timestamp`, dan `X-Webhook-Signature-256` di samping `X-Hub-Signature-256` yang tidak berubah.
+- Proxy per perangkat (`PUT /devices/{device_id}/proxy`) mengalahkan `WHATSAPP_PROXY`. Kolom ini baru di v10; setelah downgrade ke v9 perangkat kembali memakai `WHATSAPP_PROXY`.
+- Header `Idempotency-Key` pada endpoint kirim REST mencegah pesan ganda saat permintaan diulang. Server v9 mengabaikan header itu, jadi klien jangan mengandalkannya sebelum server v10 terpasang.
+
 ## Cara membaca hasil
 
 REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangkat, hak akses, filter, serta keadaan data yang sama, daftar item, bidang, urutan, dan metadata halaman harus sama. Untuk daftar offset, REST meletakkan objek halaman di `results` dan MCP di `structuredContent`. Berikut contoh isi objek untuk satu grup.

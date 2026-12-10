@@ -193,6 +193,10 @@ type IChatStorageRepository interface {
 	SetDeviceWebhookConfig(deviceID string, config *DeviceWebhookConfig) error
 	// GetDeviceWebhookConfig retrieves the full webhook configuration for a device.
 	GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*DeviceWebhookConfig, error)
+	// SetDeviceProxyURL stores the device's outbound proxy; empty uses WHATSAPP_PROXY.
+	SetDeviceProxyURL(deviceID, proxyURL string) error
+	// GetDeviceProxyURL returns the device's own proxy, or "" when it has none.
+	GetDeviceProxyURL(deviceID string) (string, error)
 
 	// Schema operations
 	InitializeSchema() error

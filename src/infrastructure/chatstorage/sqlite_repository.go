@@ -2163,7 +2163,7 @@ func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.
 	}
 
 	rows, err := r.db.Query(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), created_at, updated_at
+		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, ''), created_at, updated_at
 		FROM devices
 		WHERE jid = ? OR ad_jid = ?
 		LIMIT 2
@@ -2176,6 +2176,7 @@ func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.
 	var records []*domainChatStorage.DeviceRecord
 	for rows.Next() {
 		rec := &domainChatStorage.DeviceRecord{}
+		var headers string
 		if err := rows.Scan(
 			&rec.DeviceID,
 			&rec.DisplayName,
@@ -2185,9 +2186,13 @@ func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.
 			&rec.WebhookSecret,
 			&rec.WebhookEvents,
 			&rec.WebhookInsecureSkipVerify,
+			&headers,
 			&rec.CreatedAt,
 			&rec.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		if rec.WebhookHeaders, err = decodeWebhookHeaders(headers); err != nil {
 			return nil, err
 		}
 		records = append(records, rec)
@@ -2277,12 +2282,20 @@ func (r *SQLiteRepository) SetDeviceWebhookConfig(deviceID string, config *domai
 	if config.WebhookURL != nil && *config.WebhookURL != "" {
 		webhookURL = config.WebhookURL
 	}
+	headers := ""
+	if len(config.WebhookHeaders) > 0 {
+		encoded, err := json.Marshal(config.WebhookHeaders)
+		if err != nil {
+			return err
+		}
+		headers = string(encoded)
+	}
 
 	result, err := r.db.Exec(`
 		UPDATE devices
-		SET webhook_url = ?, webhook_secret = ?, webhook_events = ?, webhook_insecure_skip_verify = ?, updated_at = ?
+		SET webhook_url = ?, webhook_secret = ?, webhook_events = ?, webhook_insecure_skip_verify = ?, webhook_headers = ?, updated_at = ?
 		WHERE device_id = ?
-	`, webhookURL, config.WebhookSecret, config.WebhookEvents, config.WebhookInsecureSkipVerify, time.Now(), deviceID)
+	`, webhookURL, config.WebhookSecret, config.WebhookEvents, config.WebhookInsecureSkipVerify, headers, time.Now(), deviceID)
 	if err != nil {
 		return err
 	}
@@ -2304,10 +2317,11 @@ func (r *SQLiteRepository) GetDeviceWebhookConfig(ctx context.Context, deviceID 
 	}
 	var config domainChatStorage.DeviceWebhookConfig
 	var webhookURL *string
+	var headers string
 	err := r.db.QueryRowContext(ctx, `
-		SELECT webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE)
+		SELECT webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, '')
 		FROM devices WHERE device_id = ? LIMIT 1
-	`, deviceID).Scan(&webhookURL, &config.WebhookSecret, &config.WebhookEvents, &config.WebhookInsecureSkipVerify)
+	`, deviceID).Scan(&webhookURL, &config.WebhookSecret, &config.WebhookEvents, &config.WebhookInsecureSkipVerify, &headers)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -2315,7 +2329,55 @@ func (r *SQLiteRepository) GetDeviceWebhookConfig(ctx context.Context, deviceID 
 		return nil, err
 	}
 	config.WebhookURL = webhookURL
+	if config.WebhookHeaders, err = decodeWebhookHeaders(headers); err != nil {
+		return nil, err
+	}
 	return &config, nil
+}
+
+// decodeWebhookHeaders reads the JSON object stored in devices.webhook_headers.
+func decodeWebhookHeaders(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var headers map[string]string
+	if err := json.Unmarshal([]byte(raw), &headers); err != nil {
+		return nil, fmt.Errorf("decode device webhook headers: %w", err)
+	}
+	return headers, nil
+}
+
+// SetDeviceProxyURL stores the device's outbound proxy; empty clears it.
+func (r *SQLiteRepository) SetDeviceProxyURL(deviceID, proxyURL string) error {
+	if strings.TrimSpace(deviceID) == "" {
+		return fmt.Errorf("device id is required")
+	}
+	result, err := r.db.Exec(`UPDATE devices SET proxy_url = ?, updated_at = ? WHERE device_id = ?`, proxyURL, time.Now(), deviceID)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// GetDeviceProxyURL returns the device's own proxy, or "" when it has none or
+// the device is not registered.
+func (r *SQLiteRepository) GetDeviceProxyURL(deviceID string) (string, error) {
+	if strings.TrimSpace(deviceID) == "" {
+		return "", fmt.Errorf("device id is required")
+	}
+	var proxyURL string
+	err := r.db.QueryRow(`SELECT COALESCE(proxy_url, '') FROM devices WHERE device_id = ? LIMIT 1`, deviceID).Scan(&proxyURL)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return proxyURL, err
 }
 
 // GetChatNameWithPushName determines the appropriate name for a chat with pushname support
@@ -3593,5 +3655,11 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 56: Normalize writes from older instances sharing this database.
 		legacyMessageTimestampTriggers,
+
+		// Migration 57: Per-device custom webhook headers (JSON object)
+		`ALTER TABLE devices ADD COLUMN webhook_headers TEXT DEFAULT ''`,
+
+		// Migration 58: Per-device outbound proxy for the WhatsApp connection
+		`ALTER TABLE devices ADD COLUMN proxy_url TEXT DEFAULT ''`,
 	}
 }

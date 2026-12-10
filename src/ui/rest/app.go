@@ -7,6 +7,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sysmetrics"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
@@ -37,6 +38,53 @@ func InitRestApp(app fiber.Router, service domainApp.IAppUsecase) App {
 func InitRestAppInfo(app fiber.Router) {
 	app.Get("/app/info", AppInfo)
 	app.Get("/app/metrics", AppMetrics)
+	app.Get("/metrics", PrometheusMetrics)
+}
+
+// PrometheusMetrics serves the instance and per-device state in the Prometheus
+// text format, for scraping with the same Basic Auth as the rest of the API.
+func PrometheusMetrics(c fiber.Ctx) error {
+	gauges := []metrics.Gauge{{Name: "gowa_info", Help: "GOWA version.", Labels: []string{"version", config.AppVersion}, Value: 1}}
+	if dm := whatsapp.GetDeviceManager(); dm != nil {
+		for _, device := range dm.ListDevices() {
+			labels := []string{"device_id", device.ID()}
+			gauges = append(gauges,
+				metrics.Gauge{Name: "gowa_device_logged_in", Help: "1 when the device is paired with WhatsApp.", Labels: labels, Value: boolGauge(device.IsLoggedIn())},
+				metrics.Gauge{Name: "gowa_device_connected", Help: "1 when the device's WhatsApp connection is open.", Labels: labels, Value: boolGauge(device.IsConnected())},
+			)
+		}
+	}
+	// Same folders as /app/metrics: the folder walk is cached for both.
+	snapshot := sysmetrics.Collect(metricsFolders(), config.PathStorages)
+	for label, folder := range snapshot.Folders {
+		gauges = append(gauges, metrics.Gauge{Name: "gowa_folder_bytes", Help: "Disk used by a GOWA data folder.", Labels: []string{"folder", label}, Value: float64(folder.Bytes)})
+	}
+	gauges = append(gauges,
+		metrics.Gauge{Name: "process_start_time_seconds", Help: "Start time of the GOWA process since the Unix epoch.", Value: float64(snapshot.StartedAt.Unix())},
+		metrics.Gauge{Name: "go_goroutines", Help: "Goroutines that currently exist.", Value: float64(snapshot.Memory.Goroutines)},
+	)
+	if snapshot.Memory.ProcessRSSBytes != nil {
+		gauges = append(gauges, metrics.Gauge{Name: "process_resident_memory_bytes", Help: "Resident memory of the GOWA process.", Value: float64(*snapshot.Memory.ProcessRSSBytes)})
+	}
+	if snapshot.Filesystem.FreeBytes != nil {
+		gauges = append(gauges, metrics.Gauge{Name: "gowa_storage_free_bytes", Help: "Free space on the storages volume.", Value: float64(*snapshot.Filesystem.FreeBytes)})
+	}
+
+	var body strings.Builder
+	metrics.Write(&body, gauges)
+	c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
+	return c.SendString(body.String())
+}
+
+func metricsFolders() map[string]string {
+	return map[string]string{"media": config.PathMedia, "storages": config.PathStorages}
+}
+
+func boolGauge(v bool) float64 {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 // AppMetrics reports the health of the instance itself — memory of the process and of
@@ -44,10 +92,7 @@ func InitRestAppInfo(app fiber.Router) {
 // many devices are registered, logged in and connected — so a panel can show whether
 // the server needs attention before a phone stops receiving messages.
 func AppMetrics(c fiber.Ctx) error {
-	snapshot := sysmetrics.Collect(map[string]string{
-		"media":    config.PathMedia,
-		"storages": config.PathStorages,
-	}, config.PathStorages)
+	snapshot := sysmetrics.Collect(metricsFolders(), config.PathStorages)
 
 	devices := map[string]int{"total": 0, "logged_in": 0, "connected": 0}
 	if dm := whatsapp.GetDeviceManager(); dm != nil {

@@ -27,6 +27,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	_ "github.com/lib/pq"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -130,6 +131,57 @@ func loadTimezoneConfig(cmd *cobra.Command) error {
 	return nil
 }
 
+// loadWebhookDeliveryConfig applies the webhook retry, timeout and header
+// settings from the environment unless the matching flag was passed, then
+// validates the result.
+func loadWebhookDeliveryConfig(cmd *cobra.Command) error {
+	flags := cmd.PersistentFlags()
+	if raw := viper.GetString("whatsapp_webhook_max_attempts"); raw != "" && !flags.Changed("webhook-max-attempts") {
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_WEBHOOK_MAX_ATTEMPTS must be a whole number, got %q", raw)
+		}
+		config.WhatsappWebhookMaxAttempts = n
+	}
+	for _, setting := range []struct {
+		env, flag string
+		target    *time.Duration
+	}{
+		{"whatsapp_webhook_retry_delay", "webhook-retry-delay", &config.WhatsappWebhookRetryDelay},
+		{"whatsapp_webhook_timeout", "webhook-timeout", &config.WhatsappWebhookTimeout},
+	} {
+		if raw := viper.GetString(setting.env); raw != "" && !flags.Changed(setting.flag) {
+			d, err := time.ParseDuration(strings.TrimSpace(raw))
+			if err != nil {
+				return fmt.Errorf("%s must be a duration such as 2s or 1m, got %q", strings.ToUpper(setting.env), raw)
+			}
+			*setting.target = d
+		}
+	}
+	if config.WhatsappWebhookMaxAttempts < 1 || config.WhatsappWebhookMaxAttempts > 20 {
+		return fmt.Errorf("webhook max attempts must be between 1 and 20, got %d", config.WhatsappWebhookMaxAttempts)
+	}
+	if config.WhatsappWebhookRetryDelay < 0 {
+		return fmt.Errorf("webhook retry delay cannot be negative")
+	}
+	if config.WhatsappWebhookTimeout <= 0 {
+		return fmt.Errorf("webhook timeout must be greater than zero")
+	}
+
+	if raw := viper.GetString("whatsapp_webhook_headers"); raw != "" && !flags.Changed("webhook-headers") {
+		webhookHeaderEntries = strings.Split(raw, ",")
+	}
+	headers, err := validations.ParseWebhookHeaders(webhookHeaderEntries)
+	if err != nil {
+		return fmt.Errorf("WHATSAPP_WEBHOOK_HEADERS or --webhook-headers: %w", err)
+	}
+	config.WhatsappWebhookHeaders = headers
+	return nil
+}
+
+// webhookHeaderEntries holds the raw "Name: value" entries before parsing.
+var webhookHeaderEntries []string
+
 // positiveUint32Setting parses a whole-number setting of at least 1.
 func positiveUint32Setting(name, raw string) (uint32, error) {
 	n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 32)
@@ -171,6 +223,9 @@ func initEnvConfig() {
 		logrus.Fatal(err)
 	}
 	if err := loadTimezoneConfig(rootCmd); err != nil {
+		logrus.Fatal(err)
+	}
+	if err := loadWebhookDeliveryConfig(rootCmd); err != nil {
 		logrus.Fatal(err)
 	}
 	if envBasicAuth := viper.GetString("app_basic_auth"); envBasicAuth != "" {
@@ -591,6 +646,30 @@ func initFlags() {
 		"webhook-include-outgoing", "",
 		config.WhatsappWebhookIncludeOutgoing,
 		`also send messages sent through the API to the webhooks as message events with source "api" --webhook-include-outgoing <true/false> | example: --webhook-include-outgoing=true`,
+	)
+	rootCmd.PersistentFlags().IntVarP(
+		&config.WhatsappWebhookMaxAttempts,
+		"webhook-max-attempts", "",
+		config.WhatsappWebhookMaxAttempts,
+		`delivery attempts per webhook URL, the first included (1-20) --webhook-max-attempts <int> | example: --webhook-max-attempts=8`,
+	)
+	rootCmd.PersistentFlags().DurationVarP(
+		&config.WhatsappWebhookRetryDelay,
+		"webhook-retry-delay", "",
+		config.WhatsappWebhookRetryDelay,
+		`wait before the first webhook retry; doubles after each failure, capped at 1m --webhook-retry-delay <duration> | example: --webhook-retry-delay=5s`,
+	)
+	rootCmd.PersistentFlags().DurationVarP(
+		&config.WhatsappWebhookTimeout,
+		"webhook-timeout", "",
+		config.WhatsappWebhookTimeout,
+		`HTTP timeout of one webhook attempt --webhook-timeout <duration> | example: --webhook-timeout=15s`,
+	)
+	rootCmd.PersistentFlags().StringSliceVarP(
+		&webhookHeaderEntries,
+		"webhook-headers", "",
+		nil,
+		`extra headers for the global --webhook URLs, as "Name: value" entries --webhook-headers <string> | example: --webhook-headers="Authorization: Bearer abc"`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
 		&config.WhatsappWebhookAllDeviceReceipts,

@@ -161,6 +161,7 @@ func restServer(_ *cobra.Command, _ []string) {
 	// unchanged. Non-browser clients that send no Origin or Referer are still
 	// accepted.
 	app.Use(middleware.BrowserOriginGuard())
+	app.Use(middleware.IdempotencyKey())
 
 	// Create base path group or use app directly
 	var apiGroup fiber.Router = app

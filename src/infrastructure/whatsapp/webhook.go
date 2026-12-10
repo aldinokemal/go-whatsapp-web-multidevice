@@ -7,25 +7,59 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 )
+
+// maxWebhookRetryDelay caps the doubling wait between attempts.
+const maxWebhookRetryDelay = time.Minute
+
+// webhookRetryDelays returns the wait before each retry: the configured first
+// delay, doubling, capped at maxWebhookRetryDelay.
+func webhookRetryDelays() []time.Duration {
+	attempts := max(config.WhatsappWebhookMaxAttempts, 1)
+	delays := make([]time.Duration, 0, attempts-1)
+	delay := config.WhatsappWebhookRetryDelay
+	for range attempts - 1 {
+		delays = append(delays, min(delay, maxWebhookRetryDelay))
+		delay *= 2
+	}
+	return delays
+}
+
+// webhookDeliveryBudget is the longest one URL can take: every attempt timing
+// out plus every retry wait. Deliveries run on this budget rather than the
+// event handler's, so raising the retry settings takes effect.
+func webhookDeliveryBudget() time.Duration {
+	budget := time.Duration(max(config.WhatsappWebhookMaxAttempts, 1)) * config.WhatsappWebhookTimeout
+	for _, delay := range webhookRetryDelays() {
+		budget += delay
+	}
+	return budget
+}
 
 func submitWebhook(ctx context.Context, payload map[string]any, url string, webhookConfig *chatstorage.DeviceWebhookConfig) error {
 	// Device TLS is resolved separately from the signing secret. A nil device
 	// config keeps the global bypass; an explicit device flag, including false,
 	// replaces it. Secret selection is unchanged.
 	webhookSecret := config.WhatsappWebhookSecret
+	// Custom headers often carry the receiver's credentials, so global headers
+	// go to global URLs only and device headers to the device's URLs only.
+	headers := config.WhatsappWebhookHeaders
 
 	if webhookConfig != nil {
 		if webhookConfig.WebhookSecret != "" {
 			webhookSecret = webhookConfig.WebhookSecret
 		}
+		headers = webhookConfig.WebhookHeaders
 	}
 
 	client := newWebhookHTTPClient(webhookConfig)
@@ -51,12 +85,18 @@ func submitWebhook(ctx context.Context, payload map[string]any, url string, webh
 		return pkgError.WebhookError(fmt.Sprintf("error when create signature %v", err))
 	}
 
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Hub-Signature-256", fmt.Sprintf("sha256=%s", signature))
+	// The request id stays the same across retries so a receiver can drop a
+	// delivery it already processed.
+	req.Header.Set("X-Webhook-Request-Id", uuid.NewString())
 
+	delays := webhookRetryDelays()
+	maxAttempts := len(delays) + 1
 	var attempt int
-	var maxAttempts = 5
-	var sleepDuration = 1 * time.Second
 
 	for attempt = 0; attempt < maxAttempts; attempt++ {
 		// Rewind the body for each attempt. GetBody returns a fresh reader while
@@ -66,32 +106,48 @@ func submitWebhook(ctx context.Context, payload map[string]any, url string, webh
 			return pkgError.WebhookError(fmt.Sprintf("error when rewind body %v", err))
 		}
 		req.Body = body
+		setWebhookTimestampSignature(req, postBody, secretKey, time.Now())
+		req.Header.Set("X-Webhook-Attempt", strconv.Itoa(attempt+1))
+		metrics.Inc(metrics.WebhookAttempts)
 
 		resp, err := client.Do(req)
 		if err == nil {
-			defer resp.Body.Close()
+			resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				logrus.Infof("Successfully submitted webhook on attempt %d", attempt+1)
+				metrics.Inc(metrics.WebhookDeliveries, "result", "success")
 				return nil
 			}
 			err = fmt.Errorf("webhook returned status %d", resp.StatusCode)
 		}
 		logrus.Warnf("Attempt %d to submit webhook failed: %v", attempt+1, err)
 		if attempt < maxAttempts-1 {
-			// Wait on the caller's context, not the wall clock. A plain Sleep here
-			// spends the full 1+2+4+8s of backoff even once the deadline has passed,
-			// so a single unreachable endpoint could overrun the caller's budget and
-			// starve whatever the caller still had to do.
+			// Wait on the context, not the wall clock, so a cancelled delivery
+			// stops instead of sleeping through the remaining backoff.
 			select {
 			case <-ctx.Done():
+				metrics.Inc(metrics.WebhookDeliveries, "result", "failure")
 				return pkgError.WebhookError(fmt.Sprintf("error when submit webhook after %d attempts: %v", attempt+1, ctx.Err()))
-			case <-time.After(sleepDuration):
+			case <-time.After(delays[attempt]):
 			}
-			sleepDuration *= 2
 		}
 	}
 
+	metrics.Inc(metrics.WebhookDeliveries, "result", "failure")
 	return pkgError.WebhookError(fmt.Sprintf("error when submit webhook after %d attempts: %v", attempt, err))
+}
+
+// setWebhookTimestampSignature signs "<timestamp>.<body>" so a receiver can
+// reject a captured request replayed later: it checks the signature and that
+// X-Webhook-Timestamp is recent. X-Hub-Signature-256 covers the body alone.
+func setWebhookTimestampSignature(req *http.Request, body, secret []byte, now time.Time) {
+	timestamp := strconv.FormatInt(now.Unix(), 10)
+	signature, err := utils.GetMessageDigestOrSignature(append([]byte(timestamp+"."), body...), secret)
+	if err != nil {
+		return
+	}
+	req.Header.Set("X-Webhook-Timestamp", timestamp)
+	req.Header.Set("X-Webhook-Signature-256", "sha256="+signature)
 }
 
 // effectiveWebhookInsecureSkipVerify chooses the TLS bypass for one delivery.
@@ -117,7 +173,7 @@ func webhookTLSConfig(webhookConfig *chatstorage.DeviceWebhookConfig) *tls.Confi
 
 func newWebhookHTTPClient(webhookConfig *chatstorage.DeviceWebhookConfig) *http.Client {
 	return &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout: config.WhatsappWebhookTimeout,
 		Transport: &http.Transport{
 			TLSClientConfig: webhookTLSConfig(webhookConfig),
 		},

@@ -1,0 +1,176 @@
+package whatsapp
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+)
+
+// setWebhookDeliveryConfig sets the delivery settings for one test.
+func setWebhookDeliveryConfig(t *testing.T, attempts int, delay time.Duration, headers map[string]string) {
+	t.Helper()
+	oldAttempts, oldDelay, oldHeaders, oldSecret := config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookRetryDelay, config.WhatsappWebhookHeaders, config.WhatsappWebhookSecret
+	config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookRetryDelay, config.WhatsappWebhookHeaders = attempts, delay, headers
+	config.WhatsappWebhookSecret = "global-secret"
+	t.Cleanup(func() {
+		config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookRetryDelay, config.WhatsappWebhookHeaders = oldAttempts, oldDelay, oldHeaders
+		config.WhatsappWebhookSecret = oldSecret
+	})
+}
+
+type headerCapture struct {
+	mu      sync.Mutex
+	headers []http.Header
+	bodies  []string
+}
+
+func startHeaderServer(t *testing.T, statuses ...int) (*httptest.Server, *headerCapture) {
+	t.Helper()
+	capture := &headerCapture{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		capture.mu.Lock()
+		idx := len(capture.headers)
+		capture.headers = append(capture.headers, r.Header.Clone())
+		capture.bodies = append(capture.bodies, string(body))
+		capture.mu.Unlock()
+		status := statuses[len(statuses)-1]
+		if idx < len(statuses) {
+			status = statuses[idx]
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, capture
+}
+
+func hmacHex(secret, msg string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(msg))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func TestSubmitWebhookDeliveryHeaders(t *testing.T) {
+	setWebhookDeliveryConfig(t, 3, time.Millisecond, map[string]string{"Authorization": "Bearer global"})
+	srv, capture := startHeaderServer(t, http.StatusBadGateway, http.StatusOK)
+
+	if err := submitWebhook(context.Background(), map[string]any{"event": "message"}, srv.URL, nil); err != nil {
+		t.Fatalf("submitWebhook: %v", err)
+	}
+	if len(capture.headers) != 2 {
+		t.Fatalf("requests = %d, want 2", len(capture.headers))
+	}
+	first, second := capture.headers[0], capture.headers[1]
+	if first.Get("Authorization") != "Bearer global" {
+		t.Errorf("global header missing: %v", first)
+	}
+	if id := first.Get("X-Webhook-Request-Id"); id == "" || id != second.Get("X-Webhook-Request-Id") {
+		t.Errorf("request id must be set and stable across retries: %q vs %q", id, second.Get("X-Webhook-Request-Id"))
+	}
+	if first.Get("X-Webhook-Attempt") != "1" || second.Get("X-Webhook-Attempt") != "2" {
+		t.Errorf("attempt headers = %q, %q", first.Get("X-Webhook-Attempt"), second.Get("X-Webhook-Attempt"))
+	}
+	ts := second.Get("X-Webhook-Timestamp")
+	if want := "sha256=" + hmacHex("global-secret", ts+"."+capture.bodies[1]); second.Get("X-Webhook-Signature-256") != want {
+		t.Errorf("timestamp signature = %q, want %q", second.Get("X-Webhook-Signature-256"), want)
+	}
+	if want := "sha256=" + hmacHex("global-secret", capture.bodies[1]); second.Get("X-Hub-Signature-256") != want {
+		t.Errorf("body signature = %q, want %q", second.Get("X-Hub-Signature-256"), want)
+	}
+}
+
+func TestSubmitWebhookDeviceHeadersReplaceGlobal(t *testing.T) {
+	setWebhookDeliveryConfig(t, 1, time.Millisecond, map[string]string{"Authorization": "Bearer global"})
+	srv, capture := startHeaderServer(t, http.StatusOK)
+
+	device := &chatstorage.DeviceWebhookConfig{WebhookHeaders: map[string]string{"X-Tenant": "a"}}
+	if err := submitWebhook(context.Background(), map[string]any{"event": "message"}, srv.URL, device); err != nil {
+		t.Fatalf("submitWebhook: %v", err)
+	}
+	got := capture.headers[0]
+	if got.Get("X-Tenant") != "a" || got.Get("Authorization") != "" {
+		t.Fatalf("device URL must get only device headers, got %v", got)
+	}
+}
+
+func TestSubmitWebhookHonoursMaxAttempts(t *testing.T) {
+	setWebhookDeliveryConfig(t, 2, time.Millisecond, nil)
+	srv, capture := startHeaderServer(t, http.StatusInternalServerError)
+
+	if err := submitWebhook(context.Background(), map[string]any{"event": "message"}, srv.URL, nil); err == nil {
+		t.Fatal("expected an error after every attempt failed")
+	}
+	if len(capture.headers) != 2 {
+		t.Fatalf("attempts = %d, want 2", len(capture.headers))
+	}
+}
+
+func TestWebhookRetryDelaysDoubleAndCap(t *testing.T) {
+	setWebhookDeliveryConfig(t, 5, 40*time.Second, nil)
+	got := webhookRetryDelays()
+	want := []time.Duration{40 * time.Second, time.Minute, time.Minute, time.Minute}
+	if len(got) != len(want) {
+		t.Fatalf("delays = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("delays = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestGetWebhookURLsFromConfigSplitsList(t *testing.T) {
+	raw := " https://a.example.com , ,https://b.example.com,https://a.example.com"
+	got := getWebhookURLsFromConfig(&chatstorage.DeviceWebhookConfig{WebhookURL: &raw})
+	if len(got) != 2 || got[0] != "https://a.example.com" || got[1] != "https://b.example.com" {
+		t.Fatalf("urls = %v", got)
+	}
+	empty := " , "
+	if webhookConfigFromRecord(&chatstorage.DeviceRecord{DeviceID: "d", WebhookURL: &empty}) != nil {
+		t.Fatal("a device webhook without URLs must not replace the global webhook")
+	}
+}
+
+func TestForwardToWebhooksDeliversInParallel(t *testing.T) {
+	setWebhookDeliveryConfig(t, 1, time.Millisecond, nil)
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(slow.Close)
+	fast, capture := startHeaderServer(t, http.StatusOK)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- forwardToWebhooks(context.Background(), map[string]any{"event": "message"}, "message", []string{slow.URL, fast.URL}, nil)
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		capture.mu.Lock()
+		n := len(capture.headers)
+		capture.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("the fast URL waited for the slow one")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("forwardToWebhooks: %v", err)
+	}
+}

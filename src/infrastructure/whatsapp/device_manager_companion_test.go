@@ -517,3 +517,6 @@ func TestSyncKeysDevice_DistinguishesSiblingCompanions(t *testing.T) {
 	assertStoreHasDevice(t, devices, adA.String())
 	assertStoreHasDevice(t, devices, adB.String())
 }
+
+// GetDeviceProxyURL reports no device proxy.
+func (*registryStubStorage) GetDeviceProxyURL(string) (string, error) { return "", nil }

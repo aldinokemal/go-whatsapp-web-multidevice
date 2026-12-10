@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -56,8 +57,11 @@ func TestForwardPayloadToConfiguredWebhooks_PartialFailure(t *testing.T) {
 
 	originalSubmit := submitWebhookFn
 	var attempts []string
+	var attemptsMu sync.Mutex // URLs are delivered in parallel
 	submitWebhookFn = func(_ context.Context, _ map[string]any, url string, _ *chatstorage.DeviceWebhookConfig) error {
+		attemptsMu.Lock()
 		attempts = append(attempts, url)
+		attemptsMu.Unlock()
 		if strings.Contains(url, "fail") {
 			return errors.New("boom")
 		}

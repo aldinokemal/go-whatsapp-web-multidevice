@@ -276,7 +276,7 @@ func siblingCompanionCount(bareJID string) int {
 }
 
 func webhookConfigFromRecord(record *domainChatStorage.DeviceRecord) *domainChatStorage.DeviceWebhookConfig {
-	if record == nil || record.WebhookURL == nil || *record.WebhookURL == "" {
+	if record == nil || len(getWebhookURLsFromConfig(&domainChatStorage.DeviceWebhookConfig{WebhookURL: record.WebhookURL})) == 0 {
 		return nil
 	}
 	logrus.Debugf("Using device-specific webhook config for %s", record.DeviceID)
@@ -285,15 +285,23 @@ func webhookConfigFromRecord(record *domainChatStorage.DeviceRecord) *domainChat
 		WebhookSecret:             record.WebhookSecret,
 		WebhookEvents:             record.WebhookEvents,
 		WebhookInsecureSkipVerify: record.WebhookInsecureSkipVerify,
+		WebhookHeaders:            record.WebhookHeaders,
 	}
 }
 
-// getWebhookURLsFromConfig extracts webhook URLs from the config.
+// getWebhookURLsFromConfig extracts the device's webhook URLs. webhook_url
+// holds one URL or a comma-separated list, like WHATSAPP_WEBHOOK.
 func getWebhookURLsFromConfig(config *domainChatStorage.DeviceWebhookConfig) []string {
-	if config == nil || config.WebhookURL == nil || *config.WebhookURL == "" {
+	if config == nil || config.WebhookURL == nil {
 		return nil
 	}
-	return []string{*config.WebhookURL}
+	var urls []string
+	for _, url := range strings.Split(*config.WebhookURL, ",") {
+		if url = strings.TrimSpace(url); url != "" && !slices.Contains(urls, url) {
+			urls = append(urls, url)
+		}
+	}
+	return urls
 }
 
 // globalWebhookURLsExcluding returns the global WHATSAPP_WEBHOOK targets minus any
@@ -393,8 +401,10 @@ func sessionIDForJID(jid string) string {
 }
 
 // forwardToWebhooks delivers the payload to each URL in the webhookURLs slice.
-// It logs successes and failures, returning an error only if all deliveries fail.
-// Partial failures (some succeed, some fail) are logged but do not cause a return error.
+// URLs are delivered in parallel so a slow or failing receiver does not hold up
+// the others, each on webhookDeliveryBudget detached from the event handler's
+// deadline. It logs successes and failures, returning an error only if all
+// deliveries fail. Partial failures are logged but do not cause a return error.
 func forwardToWebhooks(ctx context.Context, payload map[string]any, eventName string, webhookURLs []string, webhookConfig *domainChatStorage.DeviceWebhookConfig) error {
 	total := len(webhookURLs)
 	logrus.Infof("Forwarding %s to %d configured webhook(s)", eventName, total)
@@ -403,14 +413,26 @@ func forwardToWebhooks(ctx context.Context, payload map[string]any, eventName st
 		return nil
 	}
 
-	var (
-		failed    []string
-		successes int
-	)
-	for _, url := range webhookURLs {
-		if err := submitWebhookFn(ctx, payload, url, webhookConfig); err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", url, err))
-			logrus.Warnf("Failed forwarding %s to %s: %v", eventName, url, err)
+	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryBudget())
+	defer cancel()
+
+	errs := make([]error, total)
+	var wg sync.WaitGroup
+	for i, url := range webhookURLs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = submitWebhookFn(deliveryCtx, payload, url, webhookConfig)
+		}()
+	}
+	wg.Wait()
+
+	var failed []string
+	successes := 0
+	for i, err := range errs {
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", webhookURLs[i], err))
+			logrus.Warnf("Failed forwarding %s to %s: %v", eventName, webhookURLs[i], err)
 			continue
 		}
 		successes++

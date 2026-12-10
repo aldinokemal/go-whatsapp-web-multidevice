@@ -408,6 +408,29 @@ paths:
                             properties:
                               total_bytes: { type: integer, format: int64, nullable: true }
                               free_bytes: { type: integer, format: int64, nullable: true }
+  /metrics:
+    get:
+      operationId: prometheusMetrics
+      tags:
+        - app
+      summary: Prometheus metrics
+      description: |
+        Instance and per-device metrics in the Prometheus text exposition format, behind the same Basic Auth as the
+        API. Includes `gowa_device_connected` and `gowa_device_logged_in` per `device_id`,
+        `gowa_messages_sent_total` and `gowa_messages_received_total` per `device_id`,
+        `gowa_webhook_deliveries_total` per `result`, `gowa_webhook_attempts_total`,
+        `gowa_send_idempotent_replays_total`, folder and disk usage, and process memory. Counters reset on restart.
+      responses:
+        '200':
+          description: OK
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: |
+                  # HELP gowa_device_connected 1 when the device's WhatsApp connection is open.
+                  # TYPE gowa_device_connected gauge
+                  gowa_device_connected{device_id="my-device"} 1
   /app/info:
     get:
       operationId: appInfo
@@ -526,7 +549,7 @@ paths:
                   example: 'my-custom-device-id'
                 webhook_url:
                   type: string
-                  description: Optional device-specific webhook URL. If set, events for this device will be sent here instead of the global webhook.
+                  description: Optional device-specific webhook URL, or several http(s) URLs separated by commas. If set, events for this device will be sent here instead of the global webhook.
                   example: 'https://device-webhook.example.com/handler'
                 webhook_secret:
                   type: string
@@ -540,6 +563,17 @@ paths:
                   type: boolean
                   description: Optional. Skip TLS certificate verification when delivering to the device-specific webhook.
                   example: false
+                webhook_headers:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Extra headers sent to this device's webhook URLs only. Content-Type, Content-Length, Host, Transfer-Encoding, Connection, X-Hub-Signature-256 and X-Webhook-* are refused.
+                  example:
+                    Authorization: Bearer tenant-token
+                proxy_url:
+                  type: string
+                  description: Optional outbound proxy for this device's WhatsApp connection (socks5, http or https). Empty uses WHATSAPP_PROXY. The response masks credentials.
+                  example: 'socks5://user:pass@proxy.example.com:1080'
       responses:
         '200':
           description: OK
@@ -815,6 +849,152 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /devices/{device_id}/proxy:
+    get:
+      operationId: getDeviceProxy
+      tags:
+        - device
+      summary: Get device proxy
+      description: The device's own proxy and the proxy its connection uses. Credentials are masked.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: integer, example: 200 }
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: Device proxy retrieved }
+                  results:
+                    $ref: '#/components/schemas/DeviceProxySettings'
+        '404':
+          description: Device not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+    put:
+      operationId: setDeviceProxy
+      tags:
+        - device
+      summary: Set device proxy
+      description: |
+        Route this device's WhatsApp websocket and media through its own proxy. An empty `proxy_url` returns
+        the device to `WHATSAPP_PROXY`. A connected device reconnects to apply the change (`reconnected: true`);
+        otherwise the proxy applies at the next login.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - proxy_url
+              properties:
+                proxy_url:
+                  type: string
+                  description: socks5, http or https proxy URL; empty string to use WHATSAPP_PROXY.
+                  example: 'socks5://user:pass@proxy.example.com:1080'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: integer, example: 200 }
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: Device proxy updated }
+                  results:
+                    $ref: '#/components/schemas/DeviceProxySettings'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Device not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+  /devices/{device_id}/proxy/check:
+    post:
+      operationId: checkDeviceProxy
+      tags:
+        - device
+      summary: Check device proxy
+      description: |
+        Open an HTTPS request to WhatsApp Web through `proxy_url`, or through the device's current proxy when the
+        body is empty, and report whether it answered and how long it took. The result is `200` either way; read
+        `reachable`.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                proxy_url:
+                  type: string
+                  description: Proxy to test instead of the device's current one.
+                  example: 'socks5://user:pass@proxy.example.com:1080'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: integer, example: 200 }
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: Proxy reaches WhatsApp }
+                  results:
+                    type: object
+                    properties:
+                      proxy_url: { type: string, description: Tested proxy with credentials masked; empty for a direct connection, example: 'socks5://***@proxy.example.com:1080' }
+                      reachable: { type: boolean, example: true }
+                      status_code: { type: integer, description: HTTP status WhatsApp Web answered with, example: 200 }
+                      latency_ms: { type: integer, format: int64, example: 412 }
+                      error: { type: string, description: Why the check failed, example: 'dial tcp 10.0.0.5:1080: connect: connection refused' }
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Device not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
   /devices/{device_id}/webhook:
     get:
       operationId: getDeviceWebhook
@@ -869,6 +1049,13 @@ paths:
                         type: boolean
                         description: Whether TLS verification is skipped for this device webhook
                         example: false
+                      webhook_headers:
+                        type: object
+                        additionalProperties:
+                          type: string
+                        description: Extra headers sent to this device's webhook URLs only. Content-Type, Content-Length, Host, Transfer-Encoding, Connection, X-Hub-Signature-256 and X-Webhook-* are refused.
+                        example:
+                          Authorization: Bearer tenant-token
         '404':
           description: Device not found
           content:
@@ -908,7 +1095,7 @@ paths:
               properties:
                 webhook_url:
                   type: string
-                  description: Custom webhook URL to use for this device. Set to empty string to clear.
+                  description: Custom webhook URL for this device, or several http(s) URLs separated by commas. Set to empty string to clear. PATCH replaces the whole configuration, headers included.
                   example: 'https://example.com/webhook'
                 webhook_secret:
                   type: string
@@ -922,6 +1109,13 @@ paths:
                   type: boolean
                   description: Optional. Skip TLS certificate verification for this device webhook.
                   example: false
+                webhook_headers:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Extra headers sent to this device's webhook URLs only. Content-Type, Content-Length, Host, Transfer-Encoding, Connection, X-Hub-Signature-256 and X-Webhook-* are refused.
+                  example:
+                    Authorization: Bearer tenant-token
               required:
                 - webhook_url
       responses:
@@ -964,6 +1158,13 @@ paths:
                         type: boolean
                         description: Whether TLS verification is skipped for this device webhook
                         example: false
+                      webhook_headers:
+                        type: object
+                        additionalProperties:
+                          type: string
+                        description: Extra headers sent to this device's webhook URLs only. Content-Type, Content-Length, Host, Transfer-Encoding, Connection, X-Hub-Signature-256 and X-Webhook-* are refused.
+                        example:
+                          Authorization: Bearer tenant-token
         '400':
           description: Bad Request
           content:
@@ -1568,6 +1769,7 @@ paths:
       summary: Send Message
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -1635,6 +1837,7 @@ paths:
       summary: Send Image
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1723,6 +1926,7 @@ paths:
       summary: Send Audio
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1786,6 +1990,7 @@ paths:
       summary: Send File
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1863,6 +2068,7 @@ paths:
         must be 512×512 pixels, under 500 KiB and at most 10 seconds long.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1922,6 +2128,7 @@ paths:
       summary: Send Video
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -2014,6 +2221,7 @@ paths:
       summary: Send Contact
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -2069,6 +2277,7 @@ paths:
       summary: Send Link
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -2124,6 +2333,7 @@ paths:
       summary: Send Location
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -2179,6 +2389,7 @@ paths:
       summary: Send Poll / Vote
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -5316,6 +5527,7 @@ paths:
         Provide either buttons or cards. Overall HTTP body limits also apply.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -5352,6 +5564,19 @@ paths:
 
 components:
   parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Makes an immediate send safe to repeat. The key (1-255 printable ASCII characters) becomes the WhatsApp
+        message id for the sending account, so a repeat with the same key returns the first send's `message_id`
+        without sending again. Remembered in memory for 24 hours and, with chat storage on, in the message history.
+        Ignored for scheduled sends.
+      schema:
+        type: string
+        maxLength: 255
+      example: order-1042-confirmation
     PageLimit:
       name: limit
       in: query
@@ -5411,6 +5636,22 @@ components:
       type: http
       scheme: basic
   schemas:
+    DeviceProxySettings:
+      type: object
+      properties:
+        device_id: { type: string, example: my-device }
+        proxy_url:
+          type: string
+          description: The device's own proxy with credentials masked; empty when it uses the global proxy.
+          example: 'socks5://***@proxy.example.com:1080'
+        effective_proxy_url:
+          type: string
+          description: What the connection uses, the device proxy, else WHATSAPP_PROXY, else empty (direct). Credentials masked.
+          example: 'socks5://***@proxy.example.com:1080'
+        reconnected:
+          type: boolean
+          description: True when a connected device was reconnected to apply a change.
+          example: false
     OffsetPagination:
       type: object
       required: [limit, offset, total]

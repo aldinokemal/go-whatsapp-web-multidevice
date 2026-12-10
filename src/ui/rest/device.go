@@ -7,6 +7,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -30,6 +31,9 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 	app.Get("/devices/:device_id/status", rest.Status)
 	app.Patch("/devices/:device_id/webhook", rest.UpdateDeviceWebhook)
 	app.Get("/devices/:device_id/webhook", rest.GetDeviceWebhook)
+	app.Get("/devices/:device_id/proxy", rest.GetDeviceProxy)
+	app.Put("/devices/:device_id/proxy", rest.SetDeviceProxy)
+	app.Post("/devices/:device_id/proxy/check", rest.CheckDeviceProxy)
 
 	return rest
 }
@@ -61,11 +65,13 @@ func (handler *Device) GetDevice(c fiber.Ctx) error {
 
 func (handler *Device) AddDevice(c fiber.Ctx) error {
 	var req struct {
-		DeviceID                  string `json:"device_id"`
-		WebhookURL                string `json:"webhook_url"`
-		WebhookSecret             string `json:"webhook_secret"`
-		WebhookEvents             string `json:"webhook_events"`
-		WebhookInsecureSkipVerify bool   `json:"webhook_insecure_skip_verify"`
+		DeviceID                  string            `json:"device_id"`
+		WebhookURL                string            `json:"webhook_url"`
+		WebhookSecret             string            `json:"webhook_secret"`
+		WebhookEvents             string            `json:"webhook_events"`
+		WebhookInsecureSkipVerify bool              `json:"webhook_insecure_skip_verify"`
+		WebhookHeaders            map[string]string `json:"webhook_headers"`
+		ProxyURL                  string            `json:"proxy_url"`
 	}
 
 	if err := c.Bind().Body(&req); err != nil {
@@ -78,17 +84,27 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 	}
 
 	var webhook *chatstorage.DeviceWebhookConfig
-	if req.WebhookURL != "" || req.WebhookSecret != "" || req.WebhookEvents != "" || req.WebhookInsecureSkipVerify {
+	if req.WebhookURL != "" || req.WebhookSecret != "" || req.WebhookEvents != "" || req.WebhookInsecureSkipVerify || len(req.WebhookHeaders) > 0 {
 		webhook = &chatstorage.DeviceWebhookConfig{
 			WebhookURL:                &req.WebhookURL,
 			WebhookSecret:             req.WebhookSecret,
 			WebhookEvents:             req.WebhookEvents,
 			WebhookInsecureSkipVerify: req.WebhookInsecureSkipVerify,
+			WebhookHeaders:            req.WebhookHeaders,
 		}
 	}
+	// Reject a bad proxy before the device exists.
+	utils.PanicIfNeeded(validations.ValidateProxyURL(req.ProxyURL))
 
 	device, err := handler.Service.AddDevice(c.Context(), req.DeviceID, webhook)
 	utils.PanicIfNeeded(err)
+
+	proxyURL := ""
+	if req.ProxyURL != "" {
+		settings, err := handler.Service.SetDeviceProxy(c.Context(), device.ID, req.ProxyURL)
+		utils.PanicIfNeeded(err)
+		proxyURL = settings.ProxyURL
+	}
 
 	result := map[string]any{
 		"id":           device.ID,
@@ -102,6 +118,10 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 		result["webhook_secret"] = req.WebhookSecret
 		result["webhook_events"] = req.WebhookEvents
 		result["webhook_insecure_skip_verify"] = req.WebhookInsecureSkipVerify
+		result["webhook_headers"] = req.WebhookHeaders
+	}
+	if proxyURL != "" {
+		result["proxy_url"] = proxyURL
 	}
 
 	return c.JSON(utils.ResponseData{
@@ -205,10 +225,11 @@ func (handler *Device) Status(c fiber.Ctx) error {
 func (handler *Device) UpdateDeviceWebhook(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
 	var req struct {
-		WebhookURL                *string `json:"webhook_url"`
-		WebhookSecret             string  `json:"webhook_secret"`
-		WebhookEvents             string  `json:"webhook_events"`
-		WebhookInsecureSkipVerify bool    `json:"webhook_insecure_skip_verify"`
+		WebhookURL                *string           `json:"webhook_url"`
+		WebhookSecret             string            `json:"webhook_secret"`
+		WebhookEvents             string            `json:"webhook_events"`
+		WebhookInsecureSkipVerify bool              `json:"webhook_insecure_skip_verify"`
+		WebhookHeaders            map[string]string `json:"webhook_headers"`
 	}
 
 	if err := c.Bind().Body(&req); err != nil {
@@ -234,6 +255,7 @@ func (handler *Device) UpdateDeviceWebhook(c fiber.Ctx) error {
 		WebhookSecret:             req.WebhookSecret,
 		WebhookEvents:             req.WebhookEvents,
 		WebhookInsecureSkipVerify: req.WebhookInsecureSkipVerify,
+		WebhookHeaders:            req.WebhookHeaders,
 	}
 
 	err := handler.Service.SetDeviceWebhookConfig(c.Context(), deviceID, config)
@@ -249,6 +271,7 @@ func (handler *Device) UpdateDeviceWebhook(c fiber.Ctx) error {
 			"webhook_secret":               req.WebhookSecret,
 			"webhook_events":               req.WebhookEvents,
 			"webhook_insecure_skip_verify": req.WebhookInsecureSkipVerify,
+			"webhook_headers":              req.WebhookHeaders,
 		},
 	})
 }
@@ -289,6 +312,57 @@ func (handler *Device) GetDeviceWebhook(c fiber.Ctx) error {
 				}
 				return false
 			}(),
+			"webhook_headers": func() map[string]string {
+				if config != nil {
+					return config.WebhookHeaders
+				}
+				return nil
+			}(),
 		},
 	})
+}
+
+// GetDeviceProxy handles GET /devices/:device_id/proxy.
+func (handler *Device) GetDeviceProxy(c fiber.Ctx) error {
+	settings, err := handler.Service.GetDeviceProxy(c.Context(), pathDeviceID(c))
+	utils.PanicIfNeeded(err)
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Device proxy retrieved", Results: settings})
+}
+
+// SetDeviceProxy handles PUT /devices/:device_id/proxy. An empty proxy_url
+// returns the device to WHATSAPP_PROXY.
+func (handler *Device) SetDeviceProxy(c fiber.Ctx) error {
+	var req struct {
+		ProxyURL *string `json:"proxy_url"`
+	}
+	if err := c.Bind().Body(&req); err != nil || req.ProxyURL == nil {
+		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
+			Status:  400,
+			Code:    "BAD_REQUEST",
+			Message: "proxy_url is required; send an empty string to use the global proxy",
+		})
+	}
+	settings, err := handler.Service.SetDeviceProxy(c.Context(), pathDeviceID(c), *req.ProxyURL)
+	utils.PanicIfNeeded(err)
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Device proxy updated", Results: settings})
+}
+
+// CheckDeviceProxy handles POST /devices/:device_id/proxy/check. Without a
+// body it checks the device's current proxy.
+func (handler *Device) CheckDeviceProxy(c fiber.Ctx) error {
+	var req struct {
+		ProxyURL string `json:"proxy_url"`
+	}
+	if len(c.Body()) > 0 {
+		if err := c.Bind().Body(&req); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: 400, Code: "BAD_REQUEST", Message: "Invalid request body"})
+		}
+	}
+	result, err := handler.Service.CheckDeviceProxy(c.Context(), pathDeviceID(c), req.ProxyURL)
+	utils.PanicIfNeeded(err)
+	message := "Proxy reaches WhatsApp"
+	if !result.Reachable {
+		message = "Proxy cannot reach WhatsApp"
+	}
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: message, Results: result})
 }

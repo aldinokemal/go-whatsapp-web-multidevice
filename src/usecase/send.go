@@ -25,6 +25,7 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/disintegration/imaging"
@@ -287,10 +288,21 @@ func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeo
 
 func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	sender := sentMessageDevice(ctx, client)
+	// An Idempotency-Key pins the message id; a repeat returns the first send.
+	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, client)
+	if err != nil {
+		return whatsmeow.SendResponse{}, err
+	}
+	if replayed {
+		return prior, nil
+	}
 	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
 	if err != nil {
+		finish(nil)
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
+	finish(&ts)
+	metrics.Inc(metrics.MessagesSent, "device_id", sender.ID())
 
 	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
 

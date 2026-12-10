@@ -50,6 +50,26 @@ func SendMessageIDFromContext(ctx context.Context) string {
 	return id
 }
 
+type idempotencyKeyContextKey struct{}
+
+// ContextWithIdempotencyKey carries a client's Idempotency-Key to the send
+// path, which turns it into a stable message id. Empty leaves ctx unchanged.
+func ContextWithIdempotencyKey(ctx context.Context, key string) context.Context {
+	if ctx == nil || key == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, idempotencyKeyContextKey{}, key)
+}
+
+// IdempotencyKeyFromContext returns the key set by ContextWithIdempotencyKey.
+func IdempotencyKeyFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	key, _ := ctx.Value(idempotencyKeyContextKey{}).(string)
+	return key
+}
+
 // ClientFromContext returns the client stored in the device context.
 // If a device was explicitly set in context but has no client (not logged in), returns nil.
 // Only falls back to global client when no device was set in context (backward compatibility).

@@ -21,6 +21,13 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   since `handleLoggedOut` forwards
   just before `TriggerLoggedOut` clears the JID; delivery starts before the bounded
   websocket broadcast.
+- Webhook delivery: `forwardToWebhooks` delivers URLs in parallel on
+  `webhookDeliveryBudget`, detached from the event handler's deadline; retry and
+  header settings live in `config`. Global headers go only to global URLs, device
+  headers only to device URLs. Test stubs of `submitWebhookFn` must be goroutine-safe.
+- Proxy: `applyClientProxy` uses the device's stored `proxy_url`, else
+  `WHATSAPP_PROXY`. whatsmeow reads it on `Connect`, so a change reconnects a
+  connected client (`DeviceManager.ApplyDeviceProxy`).
 - Chatwoot retries: `StartChatwootForwardRetryWorker` uses durable chat-storage jobs
   keyed by device, event name, and WhatsApp message ID. Initialize the client registry
   before the retry worker; preserve device routing when replaying queued events.

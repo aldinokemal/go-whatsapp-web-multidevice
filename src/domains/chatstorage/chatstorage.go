@@ -176,14 +176,15 @@ type MediaInfo struct {
 // one specific whatsmeow session. ADJID is empty until the first connect after
 // pairing (the :NN suffix is only known once the socket authenticates).
 type DeviceRecord struct {
-	DeviceID                  string    `db:"device_id"`
-	DisplayName               string    `db:"display_name"`
-	JID                       string    `db:"jid"`
-	ADJID                     string    `db:"ad_jid"`
-	WebhookURL                *string   `db:"webhook_url"`
-	WebhookSecret             string    `db:"webhook_secret"`
-	WebhookEvents             string    `db:"webhook_events"`
-	WebhookInsecureSkipVerify bool      `db:"webhook_insecure_skip_verify"`
+	DeviceID                  string  `db:"device_id"`
+	DisplayName               string  `db:"display_name"`
+	JID                       string  `db:"jid"`
+	ADJID                     string  `db:"ad_jid"`
+	WebhookURL                *string `db:"webhook_url"`
+	WebhookSecret             string  `db:"webhook_secret"`
+	WebhookEvents             string  `db:"webhook_events"`
+	WebhookInsecureSkipVerify bool    `db:"webhook_insecure_skip_verify"`
+	WebhookHeaders            map[string]string
 	CreatedAt                 time.Time `db:"created_at"`
 	UpdatedAt                 time.Time `db:"updated_at"`
 }
@@ -194,6 +195,8 @@ type DeviceWebhookConfig struct {
 	WebhookSecret             string  `json:"webhook_secret,omitempty"`
 	WebhookEvents             string  `json:"webhook_events,omitempty"`
 	WebhookInsecureSkipVerify bool    `json:"webhook_insecure_skip_verify,omitempty"`
+	// WebhookHeaders are sent to the device's own webhook URLs only.
+	WebhookHeaders map[string]string `json:"webhook_headers,omitempty"`
 }
 
 // MessageFilter represents query filters for messages

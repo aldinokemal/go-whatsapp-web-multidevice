@@ -163,3 +163,6 @@ func TestHistorySyncChatNameLookupIsDeviceScoped(t *testing.T) {
 		t.Fatalf("scoped lookups = %v, want one for device B", repo.scopedDeviceIDs)
 	}
 }
+
+// GetDeviceProxyURL reports no device proxy, as for an unregistered slot.
+func (*scopeRepo) GetDeviceProxyURL(string) (string, error) { return "", nil }

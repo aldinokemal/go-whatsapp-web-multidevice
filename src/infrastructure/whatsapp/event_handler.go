@@ -10,6 +10,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
@@ -68,6 +69,9 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.StreamReplaced:
 		handleStreamReplaced(ctx, instance)
 	case *events.Message:
+		if !evt.Info.IsFromMe {
+			metrics.Inc(metrics.MessagesReceived, "device_id", instance.ID())
+		}
 		handleMessage(ctx, evt, chatStorageRepo, client)
 	case *events.UndecryptableMessage:
 		handleUndecryptableMessage(evt)

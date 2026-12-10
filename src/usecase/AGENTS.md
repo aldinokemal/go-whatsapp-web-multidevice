@@ -15,6 +15,9 @@ the matching domain interface; keep Fiber/MCP response types in the adapters.
 - `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
   Async sent-message persistence retains device context while detaching cancellation.
+  `sendAndStore` also applies an `Idempotency-Key` from the context
+  (`send_idempotency.go`): the key derives the message id per account, concurrent
+  repeats wait on one send, and a repeat is answered from memory or chat storage.
 - `schedule.go` owns `ScheduleService` (durable worker, pause/resume/cancel) and
   `scheduledSendService`, a decorator over `ISendUsecase`. A new send method whose
   request embeds `ScheduleOptions` must branch on `IsScheduled()` and get
