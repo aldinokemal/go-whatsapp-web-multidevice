@@ -86,6 +86,6 @@ func TestFetchDevicesStillReturnsEverySessionSlot(t *testing.T) {
 
 	page, err := service.ListSessionDevices(t.Context(), pagination.Request{Offset: 25})
 	require.NoError(t, err)
-	require.Equal(t, pagination.Metadata{Limit: 25, Offset: 25, Total: 26}, page.Pagination)
+	require.Equal(t, pagination.Metadata{Limit: 0, Offset: 25, Total: 26}, page.Pagination)
 	require.Equal(t, full[25:], page.Data)
 }

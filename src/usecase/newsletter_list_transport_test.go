@@ -101,15 +101,15 @@ func TestNewsletterListsAcrossTransports(t *testing.T) {
 					first = 25
 				}
 				total := 26 - first
-				var defaultPage map[string]any
-				for _, params := range []map[string]any{nil, {"limit": 25}, {"offset": 25}, {"offset": 26}} {
+				all := readListPage(t, app, device, tc.path, tc.tool, tc.action, nil)
+				require.Equal(t, map[string]any{"limit": float64(0), "offset": float64(0), "total": float64(total)}, all["pagination"])
+				require.Len(t, all["data"], total)
+				for _, source := range sources {
+					source.requests = nil
+				}
+				for _, params := range []map[string]any{{"limit": 25}, {"limit": 25, "offset": 25}, {"limit": 25, "offset": 26}} {
 					offset, _ := params["offset"].(int)
 					page := readListPage(t, app, device, tc.path, tc.tool, tc.action, params)
-					if params == nil {
-						defaultPage = page
-					} else if offset == 0 {
-						require.Equal(t, defaultPage, page)
-					}
 					require.Equal(t, map[string]any{"limit": float64(25), "offset": float64(offset), "total": float64(total)}, page["pagination"])
 					rows, ok := page["data"].([]any)
 					require.True(t, ok, "expected a JSON array")

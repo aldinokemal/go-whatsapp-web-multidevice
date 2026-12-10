@@ -159,8 +159,8 @@ func (controller *User) UserMyListGroups(c fiber.Ctx) error {
 
 	response, err := controller.Service.MyListGroups(ctx, domainUser.MyListGroupsRequest{
 		Search: c.Query("search"),
-		Limit:  pageQueryInt(c, "limit"),
-		Offset: pageQueryInt(c, "offset"),
+		Limit:  queryInt(c, "limit"),
+		Offset: queryInt(c, "offset"),
 	})
 	utils.PanicIfNeeded(err)
 

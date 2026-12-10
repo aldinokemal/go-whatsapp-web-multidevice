@@ -4,7 +4,12 @@
 
 ## Perubahan bagi pengguna v9
 
-Di v10, rute REST dan tindakan MCP yang sudah dikenal akan mengembalikan maksimal **25 item pada halaman pertama** saat ukuran halaman dihilangkan. Ini berlaku juga untuk daftar perangkat dan daftar anggota grup. Sebelas operasi yang di v9 mengembalikan seluruh koleksi akan mengembalikan satu halaman. Klien yang membutuhkan seluruh koleksi harus membaca halaman berikutnya. Workflow yang menganggap HTTP 200 berarti semua data telah diambil dapat menghasilkan laporan yang terpotong.
+Di v10, semua daftar memakai objek `{data, pagination}`. Ada dua jenis bawaan:
+
+- **Daftar dari database GOWA** (chat, riwayat pesan, jadwal, log panggilan) dan daftar kanal berkursor mengembalikan **25 item** saat ukuran halaman dihilangkan.
+- **Sebelas daftar yang di v9 mengembalikan seluruh koleksi** (grup, anggota grup, permintaan bergabung, kontak, kontak terperinci, daftar blokir, kanal yang diikuti, langganan pembaruan kanal, kedua daftar perangkat, konfigurasi Chatwoot) tetap mengembalikan **seluruh item** saat `limit` dihilangkan atau bernilai `0`. Kirim `limit` 1–100 untuk membaca per halaman. WhatsApp mengirim data ini sekaligus, sehingga paginasi hanya membatasi ukuran respons.
+
+Klien v9 yang membaca daftar lengkap cukup berpindah dari `results` ke `results.data`; isi baris berubah hanya pada ringkasan grup dan anggota grup.
 
 Rute dan tindakan utama langsung memakai kontrak v10. Versi server menjadi batas kompatibilitas; alias sementara seperti `/page` dan `_page` tidak diperlukan. Pertahankan instalasi pada v9 sampai klien siap atau uji kandidat v10 pada lingkungan terpisah. Perilaku ekspor eksplisit seperti CSV anggota grup tetap mencakup seluruh hasil.
 
@@ -14,10 +19,10 @@ Rute dan tindakan utama langsung memakai kontrak v10. Versi server menjadi batas
 | Riwayat pesan chat | 50 per halaman | 25. Kirim `limit=50` bila klien memerlukan ukuran lama. |
 | Direktori kanal | 20 per halaman, kursor | 25, tetap gunakan `cursor` dan `next_cursor`. Ukuran eksplisit maksimum 50. |
 | Pesan kanal, pembaruan pesan kanal | 50 per halaman, penanda ID | 25. Kirim `count=50` untuk ukuran lama. Pertahankan arah `before` atau `after` dan filter `since`. |
-| Grup yang diikuti, anggota grup, permintaan bergabung | Daftar lengkap; daftar grup menyertakan roster | Daftar berpaginasi yang terpisah. Ringkasan grup berisi `jid`, `name`, `participant_count`, dan `created_at`. |
-| Kontak, kontak terperinci, daftar blokir | Daftar lengkap | 25 per halaman. Identitas PN/LID yang terbukti berpasangan digabung sebelum menghitung total dan mengambil halaman. |
-| Kanal yang diikuti, langganan pembaruan kanal aktif | Daftar lengkap | 25 per halaman dalam perangkat yang dipilih. |
-| Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot | Daftar lengkap | 25 per halaman dalam kewenangan operasi masing-masing. |
+| Grup yang diikuti, anggota grup, permintaan bergabung | Daftar lengkap; daftar grup menyertakan roster | Tetap lengkap secara bawaan, dalam daftar terpisah. Ringkasan grup berisi `jid`, `name`, `participant_count`, dan `created_at`. |
+| Kontak, kontak terperinci, daftar blokir | Daftar lengkap | Tetap lengkap secara bawaan. Identitas PN/LID yang terbukti berpasangan digabung sebelum menghitung total dan mengambil halaman. |
+| Kanal yang diikuti, langganan pembaruan kanal aktif | Daftar lengkap | Tetap lengkap secara bawaan dalam perangkat yang dipilih. |
+| Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot | Daftar lengkap | Tetap lengkap secara bawaan dalam kewenangan operasi masing-masing. |
 
 ## Migrasi tahap pertama
 
@@ -46,12 +51,12 @@ Kedua hasil berisi 25 chat dengan `pagination` bernilai `{"limit":25,"offset":0,
 | `/group/participants` | `whatsapp_group`, tindakan `participants` | Baca anggota dari `data` (sebelumnya `participants`). Objek halaman masih menyertakan `group_id` dan `name`. |
 | `/group/participant-requests` | `whatsapp_group`, tindakan `join_requests` | Hasil yang sebelumnya berbentuk larik langsung kini berbentuk objek dengan `data` dan `pagination`. |
 
-Ketiganya memakai bawaan `limit=25` dan `offset=0`. Pada daftar grup, `search` mencocokkan sebagian nama atau JID tanpa membedakan huruf besar dan kecil. Untuk melanjutkan pencarian, pertahankan perangkat serta nilai `search` pada setiap halaman. Untuk daftar anggota atau permintaan bergabung, pertahankan `group_id` dan perangkat.
+Ketiganya mengembalikan seluruh item saat `limit` dihilangkan atau `0`; kirim `limit` 1–100 untuk membaca per halaman. Pada daftar grup, `search` mencocokkan sebagian nama atau JID tanpa membedakan huruf besar dan kecil. Untuk melanjutkan pencarian, pertahankan perangkat serta nilai `search` pada setiap halaman. Untuk daftar anggota atau permintaan bergabung, pertahankan `group_id` dan perangkat.
 
-Jika workflow lama membaca `Participants` di setiap grup, pilih `jid` grup lalu panggil daftar anggota. Pada grup dengan 26 anggota, halaman pertama melalui `GET /group/participants?group_id=120363000000000000@g.us` memuat 25 anggota, lalu `offset=25` mengembalikan anggota terakhir. Permintaan MCP yang setara untuk halaman kedua memakai argumen berikut.
+Jika workflow lama membaca `Participants` di setiap grup, pilih `jid` grup lalu panggil daftar anggota. Pada grup dengan 26 anggota, `GET /group/participants?group_id=120363000000000000@g.us` memuat ke-26 anggota. Dengan `limit=25`, halaman pertama memuat 25 anggota, lalu `limit=25&offset=25` mengembalikan anggota terakhir. Permintaan MCP yang setara untuk halaman kedua memakai argumen berikut.
 
 ```json
-{"name":"whatsapp_group","arguments":{"action":"participants","group_id":"120363000000000000@g.us","offset":25}}
+{"name":"whatsapp_group","arguments":{"action":"participants","group_id":"120363000000000000@g.us","limit":25,"offset":25}}
 ```
 
 Untuk mengunduh seluruh daftar anggota dalam satu berkas, gunakan `GET /group/participants/export?group_id=120363000000000000@g.us`. Endpoint ini menghasilkan CSV lengkap, termasuk ketika jumlah anggota melebihi batas halaman JSON sebesar 100.
@@ -64,12 +69,12 @@ Untuk mengunduh seluruh daftar anggota dalam satu berkas, gunakan `GET /group/pa
 | `/user/my/contacts/detailed` | `whatsapp_user`, tindakan `my_contacts_detailed` | Kontak perorangan dengan `jid`, serta `lid`, `full_name`, `first_name`, `push_name`, dan `business_name` bila tersedia. |
 | `/user/my/blocklist` | Hanya REST | `lid`, `pn` bila tersedia, dan `active` yang bernilai `true` atau `null` (status tidak diketahui). |
 
-Ketiga operasi tetap menyediakan baris dalam `data` dan menambahkan `pagination`. Gunakan `limit` 1–100 dan `offset` mulai dari 0. Daftar diurutkan menurut JID. Untuk kontak, PN adalah JID nomor telepon dan LID adalah identitas lokal WhatsApp. Jika penyimpanan identitas perangkat mengaitkan dua entri tersebut, GOWA menampilkan satu kontak dengan JID nomor telepon. Kontak yang hanya mempunyai LID tetap menggunakan LID. Nama atau deretan angka yang sama tidak cukup untuk menyatukan kontak. Pada daftar terperinci, nilai dari entri PN diprioritaskan untuk setiap jenis nama. Jika bidang itu kosong, GOWA mengisinya dari bidang yang sama pada entri LID yang terhubung. Jika pembacaan pemetaan yang diperlukan gagal, permintaan mengembalikan galat agar klien dapat mencoba kembali. Pemetaan yang belum tersedia membiarkan kedua identitas terpisah.
+Ketiga operasi tetap menyediakan baris dalam `data` dan menambahkan `pagination`. Tanpa `limit` (atau `limit=0`) seluruh baris dikembalikan; gunakan `limit` 1–100 dan `offset` mulai dari 0 untuk membaca per halaman. Daftar diurutkan menurut JID. Untuk kontak, PN adalah JID nomor telepon dan LID adalah identitas lokal WhatsApp. Jika penyimpanan identitas perangkat mengaitkan dua entri tersebut, GOWA menampilkan satu kontak dengan JID nomor telepon. Kontak yang hanya mempunyai LID tetap menggunakan LID. Nama atau deretan angka yang sama tidak cukup untuk menyatukan kontak. Pada daftar terperinci, nilai dari entri PN diprioritaskan untuk setiap jenis nama. Jika bidang itu kosong, GOWA mengisinya dari bidang yang sama pada entri LID yang terhubung. Jika pembacaan pemetaan yang diperlukan gagal, permintaan mengembalikan galat agar klien dapat mencoba kembali. Pemetaan yang belum tersedia membiarkan kedua identitas terpisah.
 
-Contohnya, 27 entri kontak perorangan dengan tepat satu pasangan PN/LID menghasilkan 26 kontak. Halaman awal berisi 25 kontak dan `pagination.total` bernilai 26. Ambil kontak terakhir dengan `GET /user/my/contacts/detailed?offset=25` atau kirim parameter berikut ke MCP pada perangkat yang sama.
+Contohnya, 27 entri kontak perorangan dengan tepat satu pasangan PN/LID menghasilkan 26 kontak, dan `pagination.total` bernilai 26. Tanpa `limit`, ke-26 kontak dikembalikan. Dengan `limit=25`, ambil kontak terakhir melalui `GET /user/my/contacts/detailed?limit=25&offset=25` atau kirim parameter berikut ke MCP pada perangkat yang sama.
 
 ```json
-{"name":"whatsapp_user","arguments":{"action":"my_contacts_detailed","offset":25}}
+{"name":"whatsapp_user","arguments":{"action":"my_contacts_detailed","limit":25,"offset":25}}
 ```
 
 Pada daftar blokir, GOWA menyatukan entri PN dengan entri LID jika WhatsApp memberikan hubungan aktif yang tidak ambigu. Bidang `lid` dapat berisi JID nomor telepon jika itu identitas entri dari WhatsApp. Untuk mengecek keberadaan seseorang setelah operasi blokir, baca halaman berikutnya bila diperlukan. Perubahan paginasi hanya berlaku untuk pembacaan daftar; `POST /user/block` dan `POST /user/unblock` tetap mengembalikan entri yang dikirim WhatsApp untuk perintah tersebut.
@@ -81,13 +86,13 @@ Pada daftar blokir, GOWA menyatukan entri PN dengan entri LID jika WhatsApp memb
 | `/user/my/newsletters` | `whatsapp_user`, tindakan `my_newsletters` | Kanal yang diikuti perangkat, dengan metadata seperti `id` dan `thread_metadata.subscribers_count`. |
 | `/newsletter/live-updates` | `whatsapp_newsletter`, tindakan `live_updates_list` | Langganan yang didaftarkan perangkat agar GOWA memperbarui izin penerimaan pembaruan kanal. |
 
-Kedua daftar diurutkan menurut JID kanal. Satu permintaan mengambil 25 entri secara bawaan, dengan `limit` 1–100 dan `offset` mulai dari 0. Klien v9 yang mengandalkan seluruh daftar dalam satu respons perlu melanjutkan pembacaan sampai akhir. Gunakan perangkat yang sama di setiap halaman. Dengan 26 kanal yang diikuti, kanal terakhir tersedia melalui `GET /user/my/newsletters?offset=25` atau permintaan MCP berikut.
+Kedua daftar diurutkan menurut JID kanal. Tanpa `limit` (atau `limit=0`) seluruh entri dikembalikan seperti di v9; gunakan `limit` 1–100 dan `offset` mulai dari 0 untuk membaca per halaman pada perangkat yang sama. Dengan 26 kanal yang diikuti dan `limit=25`, kanal terakhir tersedia melalui `GET /user/my/newsletters?limit=25&offset=25` atau permintaan MCP berikut.
 
 ```json
-{"name":"whatsapp_user","arguments":{"action":"my_newsletters","offset":25}}
+{"name":"whatsapp_user","arguments":{"action":"my_newsletters","limit":25,"offset":25}}
 ```
 
-GOWA mengambil daftar kanal dari WhatsApp, memilih halaman, lalu meminta detail hanya untuk kanal di halaman tersebut yang jumlah pelanggannya belum tersedia atau bernilai nol. Jika permintaan detail gagal, klien tetap menerima metadata kanal dari daftar awal.
+GOWA mengambil daftar kanal dari WhatsApp, memilih baris yang diminta, lalu meminta detail hanya untuk kanal di baris tersebut yang jumlah pelanggannya belum tersedia atau bernilai nol. Jika permintaan detail gagal, klien tetap menerima metadata kanal dari daftar awal.
 
 Untuk langganan pembaruan, `pagination.total` menghitung semua langganan yang masih terdaftar untuk perpanjangan pada perangkat yang dipilih. Langganan tetap terhitung saat GOWA mencoba kembali perpanjangan, termasuk setelah izin sebelumnya kedaluwarsa. Periksa `expires_at` dan `last_error` untuk melihat keadaan izin tersebut.
 
@@ -113,7 +118,7 @@ Pada daftar pesan dan pembaruan, penanda menunjukkan posisi untuk permintaan ber
 
 ## Migrasi tahap keenam
 
-Ketiga operasi berikut tersedia melalui REST dan mengikuti autentikasi API yang dikonfigurasi di server. Pada v9, seluruh baris berada langsung di `results`. Di v10, baca `results.data` dan `results.pagination`. Ukuran bawaan adalah 25 baris, maksimum 100, dengan offset awal 0.
+Ketiga operasi berikut tersedia melalui REST dan mengikuti autentikasi API yang dikonfigurasi di server. Pada v9, seluruh baris berada langsung di `results`. Di v10, baca `results.data` dan `results.pagination`. Tanpa `limit` (atau `limit=0`) seluruh baris dikembalikan; `limit` eksplisit maksimum 100, dengan offset awal 0.
 
 | Rute GET | Cakupan dan isi baris |
 |---|---|
@@ -121,7 +126,7 @@ Ketiga operasi berikut tersedia melalui REST dan mengikuti autentikasi API yang 
 | `/devices` | Rute administrasi ini dapat dipanggil tanpa memilih perangkat. Hasil memuat inventaris slot dari pengelola perangkat yang sama dengan `id`, `state`, dan `created_at`; `jid`, `phone_number`, dan `display_name` muncul bila tersedia. |
 | `/chatwoot/configs` | Saat `CHATWOOT_ENABLED=true`, rute administrasi ini mengembalikan konfigurasi per perangkat yang tersimpan tanpa perlu memilih perangkat. Token API tetap tersamarkan pada setiap halaman. Bidang `webhook_secret_set` menunjukkan apakah rahasia webhook telah diisi. |
 
-Kedua daftar perangkat memakai urutan waktu pembuatan terlama lalu ID perangkat. Pada `/app/devices`, pilihan perangkat berlaku untuk mengakses rute; total tetap menghitung seluruh slot. Konfigurasi Chatwoot diurutkan berdasarkan `device_id`. Untuk 26 slot, `GET /devices` mengembalikan 25 baris dengan `total=26`, lalu `GET /devices?offset=25` mengembalikan satu baris. Untuk mengambil semua slot melalui `/app/devices`, pertahankan pilihan perangkat saat berpindah halaman.
+Kedua daftar perangkat memakai urutan waktu pembuatan terlama lalu ID perangkat. Pada `/app/devices`, pilihan perangkat berlaku untuk mengakses rute; total tetap menghitung seluruh slot. Konfigurasi Chatwoot diurutkan berdasarkan `device_id`. Untuk 26 slot, `GET /devices` mengembalikan ke-26 baris dengan `total=26`. Dengan `limit=25`, halaman pertama berisi 25 baris, lalu `GET /devices?limit=25&offset=25` mengembalikan satu baris. Untuk mengambil semua slot melalui `/app/devices`, pertahankan pilihan perangkat saat berpindah halaman.
 
 ## Cara membaca hasil
 
@@ -137,13 +142,13 @@ REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangk
       "created_at": "2026-01-15T08:00:00Z"
     }
   ],
-  "pagination": { "limit": 25, "offset": 0, "total": 1 }
+  "pagination": { "limit": 0, "offset": 0, "total": 1 }
 }
 ```
 
 - **Offset.** Terapkan scope dan filter sebelum menghitung total. Mulai dari 0. Tambahkan jumlah item yang diterima untuk offset berikutnya; berhenti pada halaman kosong atau ketika offset berikutnya mencapai total. Gunakan pengurutan deterministik dengan ID unik sebagai pembeda. Data yang berubah di tengah pembacaan dapat memengaruhi halaman berikutnya.
 - **Kursor dan ID.** Teruskan kursor asli atau penanda ID yang sah sambil mempertahankan filter dan perangkat. Pembaruan kanal tetap membutuhkan `after`. Gunakan aturan akhir per operasi pada bagian migrasi tahap kelima. Total hanya tersedia jika disediakan oleh sumber.
-- **Ukuran.** Default 25, rentang umum 1–100, maksimum direktori 50. Bedakan parameter yang dihilangkan dari nol eksplisit. Tolak ukuran salah tipe, nol, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
+- **Ukuran.** Daftar dari database dan kanal berkursor: default 25, rentang 1–100, maksimum direktori 50; nol eksplisit ditolak. Sebelas daftar yang dahulu lengkap: tanpa `limit` atau `limit=0` berarti seluruh item, rentang eksplisit 1–100, dan `pagination.limit` bernilai 0 saat tidak dibatasi. Tolak ukuran salah tipe, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
 - **Biaya upstream.** Pada revisi whatsmeow `f9f3b1a41006`, `Client.GetJoinedGroups` meminta peserta dalam satu kueri grup. GOWA mengambil halaman dari hasil kueri itu dan hanya mengirim ringkasan grup ke klien.
 
 ## Pembagian pekerjaan

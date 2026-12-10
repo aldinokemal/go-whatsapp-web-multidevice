@@ -103,9 +103,10 @@ func readListPage(t *testing.T, app *fiber.App, device, path, tool, action strin
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(mcpBody, &response))
 	if action == "my_groups" && device == "office" && len(filters) == 0 {
+		// The default returns all 450 summaries; rosters must stay out, so each row stays small.
 		t.Logf("450 joined groups with 126 members each: default REST body %d bytes, MCP JSON-RPC body %d bytes", len(restBody), len(mcpBody))
-		require.Less(t, len(restBody), 16*1024)
-		require.Less(t, len(mcpBody), 32*1024)
+		require.Less(t, len(restBody), 450*160)
+		require.Less(t, len(mcpBody), 2*450*160)
 	}
 	require.False(t, response.Result.IsError, "%v", response.Result.Content)
 	require.Len(t, response.Result.Content, 1)
@@ -190,7 +191,7 @@ func TestGroupListsAcrossTransports(t *testing.T) {
 			}
 			offsets = append(offsets, tc.total)
 			for _, off := range offsets {
-				filters := map[string]any{}
+				filters := map[string]any{"limit": 25}
 				if off > 0 {
 					filters["offset"] = off
 				}
@@ -221,7 +222,9 @@ func TestGroupListsAcrossTransports(t *testing.T) {
 					}
 				}
 				if off == 0 {
-					require.Equal(t, page, tc.read(t, app, "office", map[string]any{"limit": 25}))
+					all := tc.read(t, app, "office", map[string]any{})
+					require.Equal(t, map[string]any{"limit": float64(0), "offset": float64(0), "total": float64(tc.total)}, all["pagination"])
+					require.Len(t, all["data"], tc.total)
 				}
 			}
 			if tc.action == "my_groups" {

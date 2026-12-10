@@ -16,16 +16,16 @@ func listLimit(limit *int) *validation.FieldRules {
 	return validation.Field(limit, validation.Min(1), validation.Max(100))
 }
 
-// ValidatePage applies the same bounds and defaults as the database-backed lists.
+// ValidatePage checks lists that are fetched whole and sliced in memory.
+// A zero limit (omitted or explicit) returns every item from offset onwards.
 func ValidatePage(limit *int, offset int) error {
 	page := pagination.Request{Limit: *limit, Offset: offset}
 	err := validation.ValidateStruct(&page,
-		listLimit(&page.Limit),
+		validation.Field(&page.Limit, validation.Min(0), validation.Max(100)),
 		validation.Field(&page.Offset, validation.Min(0)),
 	)
 	if err != nil {
 		return pkgError.ValidationError(err.Error())
 	}
-	*limit = page.Limit
 	return nil
 }

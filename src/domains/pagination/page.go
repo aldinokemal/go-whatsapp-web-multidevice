@@ -18,10 +18,14 @@ type Page[T any] struct {
 }
 
 // Slice takes a page of already filtered, ordered items using validated bounds.
+// A zero limit takes every item from offset onwards.
 func Slice[T any](items []T, limit, offset int) Page[T] {
 	total := len(items)
 	start := min(offset, total)
-	end := start + min(limit, total-start)
+	end := total
+	if limit > 0 {
+		end = start + min(limit, total-start)
+	}
 	data := items[start:end]
 	if data == nil {
 		data = []T{}

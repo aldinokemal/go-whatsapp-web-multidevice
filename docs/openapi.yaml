@@ -263,7 +263,7 @@ paths:
         oldest first, then by device ID.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -483,11 +483,11 @@ paths:
         - device
       summary: List registered devices
       description: |
-        Returns a page of registered slots and their connection state, including slots
+        Returns registered slots and their connection state, including slots
         that have never been paired. This management route requires no device selector.
         Slots are ordered by creation time, oldest first, then by device ID.
       parameters:
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -1257,10 +1257,10 @@ paths:
         - user
       summary: List joined groups
       description: |
-        Read a page of group summaries for the selected account. Groups are ordered by
+        Read group summaries for the selected account. Groups are ordered by
         case-insensitive name, then JID. Use GET /group/participants to read the members
         of one group. WhatsApp returns the joined groups in a single upstream query;
-        GOWA filters and pages those results.
+        GOWA filters those results and returns all of them unless `limit` is set.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: search
@@ -1268,7 +1268,7 @@ paths:
           description: Case-insensitive substring of the group name or JID.
           schema:
             type: string
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -1298,11 +1298,11 @@ paths:
       summary: List followed newsletters
       description: |
         Returns newsletters followed by the selected device, ordered by channel JID.
-        GOWA selects the page before requesting missing subscriber counts. If a
+        GOWA selects the requested rows before requesting missing subscriber counts. If a
         detail lookup fails, the response keeps the count from the original list.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -1335,7 +1335,7 @@ paths:
         contact before pagination. Use the detailed listing for separate name fields.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -1370,7 +1370,7 @@ paths:
         in its own field; fields with blank values are omitted.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -1398,13 +1398,13 @@ paths:
         - user
       summary: Get the account's block list
       description: |
-        Returns one page from the selected account's blocklist, ordered by the
+        Returns the selected account's blocklist, ordered by the
         normalized entry JID (lid). A separate phone JID is folded into its LID
         entry only when WhatsApp supplies an unambiguous active link. Unlinked
         entries stay separate. Pagination applies after deduplication.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -3750,7 +3750,7 @@ paths:
       tags:
         - group
       summary: List group participants
-      description: Read a page of members ordered by participant JID.
+      description: Read members ordered by participant JID. All members are returned unless `limit` is set.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: group_id
@@ -3760,7 +3760,7 @@ paths:
             type: string
           example: '120363024512399999@g.us'
           description: The group ID to fetch participants for
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -4021,7 +4021,7 @@ paths:
       tags:
         - group
       summary: List pending requests to join a group
-      description: Read a page of pending requests ordered by requester JID.
+      description: Read pending requests ordered by requester JID. All requests are returned unless `limit` is set.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: group_id
@@ -4031,7 +4031,7 @@ paths:
             type: string
           example: '120363024512399999@g.us'
           description: The group ID to get participant requests for
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -4769,7 +4769,7 @@ paths:
         even if its previous grant has expired. The total counts these registrations.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -5118,7 +5118,7 @@ paths:
         no device selector. Each row includes a masked API token and a boolean indicating
         whether a per-device webhook secret is set.
       parameters:
-        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
@@ -5357,6 +5357,15 @@ components:
         minimum: 1
         maximum: 100
         default: 25
+    WholeListLimit:
+      name: limit
+      in: query
+      description: Maximum number of matching items to return. Omit it or send 0 to return every item from `offset` onwards.
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 100
+        default: 0
     PageOffset:
       name: offset
       in: query
@@ -5403,8 +5412,9 @@ components:
       properties:
         limit:
           type: integer
-          minimum: 1
+          minimum: 0
           maximum: 100
+          description: Page size applied to this response. 0 means the list was returned without a page limit.
           example: 25
         offset:
           type: integer

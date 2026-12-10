@@ -79,13 +79,15 @@ func TestContactListsAcrossTransports(t *testing.T) {
 					first, total, mapped = 25, 1, 25
 				}
 				for _, offset := range []int{0, 25, 26} {
-					params := map[string]any{}
+					params := map[string]any{"limit": 25}
 					if offset != 0 {
 						params["offset"] = offset
 					}
 					page := readListPage(t, app, name, tc.path, tc.tool, tc.action, params)
 					if offset == 0 {
-						require.Equal(t, page, readListPage(t, app, name, tc.path, tc.tool, tc.action, map[string]any{"limit": 25}))
+						all := readListPage(t, app, name, tc.path, tc.tool, tc.action, map[string]any{})
+						require.Equal(t, map[string]any{"limit": float64(0), "offset": float64(0), "total": float64(total)}, all["pagination"])
+						require.Len(t, all["data"], total)
 					}
 					require.Equal(t, map[string]any{"limit": float64(25), "offset": float64(offset), "total": float64(total)}, page["pagination"])
 					want := []any{}

@@ -188,7 +188,8 @@ func TestMcpChatSchemaDeclaresLimitBounds(t *testing.T) {
 	require.True(t, ok)
 	limit, ok := props["limit"].(map[string]any)
 	require.True(t, ok)
-	assert.EqualValues(t, 1, limit["minimum"])
+	// 0 is valid for list_contacts (all rows); list_chats/get_messages raise it to 1 in allOf.
+	assert.EqualValues(t, 0, limit["minimum"])
 	assert.EqualValues(t, 100, limit["maximum"])
 	offset, ok := props["offset"].(map[string]any)
 	require.True(t, ok)

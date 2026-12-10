@@ -143,7 +143,7 @@ func TestDetailedContactsEmptyStoreReturnsEmptySlice(t *testing.T) {
 	require.NoError(t, err)
 	raw, err := json.Marshal(response)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"data":[],"pagination":{"limit":25,"offset":0,"total":0}}`, string(raw))
+	assert.JSONEq(t, `{"data":[],"pagination":{"limit":0,"offset":0,"total":0}}`, string(raw))
 }
 
 func TestDetailedContactsPropagatesLIDStoreErrors(t *testing.T) {

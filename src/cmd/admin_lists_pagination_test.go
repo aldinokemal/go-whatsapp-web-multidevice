@@ -106,13 +106,17 @@ func TestAdminListsPagination(t *testing.T) {
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			read(t, tc.path, tc.selector, false, http.StatusUnauthorized)
-			read(t, tc.path+"?limit=0", tc.selector, true, http.StatusBadRequest)
-			first := read(t, tc.path, tc.selector, true, http.StatusOK)
-			last := read(t, tc.path+"?offset=25", tc.selector, true, http.StatusOK)
+			read(t, tc.path+"?limit=101", tc.selector, true, http.StatusBadRequest)
+			all := read(t, tc.path, tc.selector, true, http.StatusOK)
+			explicitAll := read(t, tc.path+"?limit=0", tc.selector, true, http.StatusOK)
+			first := read(t, tc.path+"?limit=25", tc.selector, true, http.StatusOK)
+			last := read(t, tc.path+"?limit=25&offset=25", tc.selector, true, http.StatusOK)
 			empty := read(t, tc.path+"?offset=26", tc.selector, true, http.StatusOK)
+			checkListPage(t, all, tc.key, tc.ids, 0, 0, 26)
+			checkListPage(t, explicitAll, tc.key, tc.ids, 0, 0, 26)
 			checkListPage(t, first, tc.key, tc.ids[:25], 25, 0, 26)
 			checkListPage(t, last, tc.key, tc.ids[25:], 25, 25, 26)
-			checkListPage(t, empty, tc.key, nil, 25, 26, 26)
+			checkListPage(t, empty, tc.key, nil, 0, 26, 26)
 			require.Equal(t, first, read(t, tc.path+"?limit=25", tc.selector, true, http.StatusOK))
 			firstRow := first["data"].([]any)[0].(map[string]any)
 			lastRow := last["data"].([]any)[0].(map[string]any)
@@ -120,7 +124,7 @@ func TestAdminListsPagination(t *testing.T) {
 			case "/app/devices":
 				require.Equal(t, map[string]any{"device": "page", "jid": "", "name": ""}, firstRow)
 				require.Equal(t, map[string]any{"device": "slot-00", "jid": "44100025@s.whatsapp.net", "name": "slot-00"}, lastRow)
-				require.Equal(t, first, read(t, tc.path+"?device_id=slot-00", "", true, http.StatusOK))
+				require.Equal(t, all, read(t, tc.path+"?device_id=slot-00", "", true, http.StatusOK))
 				read(t, tc.path, "", true, http.StatusBadRequest)
 				read(t, tc.path, "missing", true, http.StatusNotFound)
 			case "/devices":
@@ -129,7 +133,7 @@ func TestAdminListsPagination(t *testing.T) {
 				require.NotContains(t, firstRow, "jid")
 				require.Equal(t, "44100025@s.whatsapp.net", lastRow["jid"])
 				require.Equal(t, "slot-00", lastRow["display_name"])
-				require.Equal(t, first, read(t, tc.path, "missing", true, http.StatusOK))
+				require.Equal(t, all, read(t, tc.path, "missing", true, http.StatusOK))
 			case "/chatwoot/configs":
 				for _, entry := range first["data"].([]any) {
 					row := entry.(map[string]any)
@@ -140,7 +144,7 @@ func TestAdminListsPagination(t *testing.T) {
 				require.Equal(t, "****", lastRow["api_token"])
 				require.Equal(t, false, lastRow["webhook_secret_set"])
 				require.NotContains(t, lastRow, "webhook_secret")
-				require.Equal(t, first, read(t, tc.path, "missing", true, http.StatusOK))
+				require.Equal(t, all, read(t, tc.path, "missing", true, http.StatusOK))
 			}
 		})
 	}

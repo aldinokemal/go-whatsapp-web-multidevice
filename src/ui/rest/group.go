@@ -128,8 +128,8 @@ func (controller *Group) ListParticipants(c fiber.Ctx) error {
 
 	request := domainGroup.GetGroupParticipantsRequest{
 		GroupID: groupID,
-		Limit:   pageQueryInt(c, "limit"),
-		Offset:  pageQueryInt(c, "offset"),
+		Limit:   queryInt(c, "limit"),
+		Offset:  queryInt(c, "offset"),
 	}
 	result, err := controller.Service.GetGroupParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)
@@ -243,8 +243,8 @@ func (controller *Group) ListParticipantRequests(c fiber.Ctx) error {
 
 	request := domainGroup.GetGroupRequestParticipantsRequest{
 		GroupID: groupID,
-		Limit:   pageQueryInt(c, "limit"),
-		Offset:  pageQueryInt(c, "offset"),
+		Limit:   queryInt(c, "limit"),
+		Offset:  queryInt(c, "offset"),
 	}
 	result, err := controller.Service.GetGroupRequestParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
 	utils.PanicIfNeeded(err)

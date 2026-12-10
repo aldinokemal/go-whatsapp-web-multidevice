@@ -253,7 +253,7 @@ func TestChatwootConfigListEndpoint(t *testing.T) {
 		Results pagination.Page[map[string]any]
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &envelope))
-	require.Equal(t, pagination.Metadata{Limit: 25, Offset: 0, Total: 1}, envelope.Results.Pagination)
+	require.Equal(t, pagination.Metadata{Limit: 0, Offset: 0, Total: 1}, envelope.Results.Pagination)
 	require.Len(t, envelope.Results.Data, 1)
 	config := envelope.Results.Data[0]
 	require.Equal(t, "dev", config["device_id"])

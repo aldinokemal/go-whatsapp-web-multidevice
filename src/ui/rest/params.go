@@ -24,12 +24,12 @@ func pathDeviceID(c fiber.Ctx) string {
 	return decoded
 }
 
+// pageRequest reads limit/offset for lists that return everything when limit is omitted or 0.
 func pageRequest(c fiber.Ctx) pagination.Request {
-	return pagination.Request{Limit: pageQueryInt(c, "limit"), Offset: pageQueryInt(c, "offset")}
+	return pagination.Request{Limit: queryInt(c, "limit"), Offset: queryInt(c, "offset")}
 }
 
-// pageQueryInt preserves zero as the domain default only when a page size is omitted.
-func pageQueryInt(c fiber.Ctx, key string) int {
+func queryInt(c fiber.Ctx, key string) int {
 	if !c.Request().URI().QueryArgs().Has(key) {
 		return 0
 	}
@@ -37,7 +37,13 @@ func pageQueryInt(c fiber.Ctx, key string) int {
 	if err != nil {
 		panic(pkgError.ValidationError(key + ": must be an integer."))
 	}
-	if (key == "limit" || key == "count") && n == 0 {
+	return n
+}
+
+// pageQueryInt preserves zero as the domain default only when a page size is omitted.
+func pageQueryInt(c fiber.Ctx, key string) int {
+	n := queryInt(c, key)
+	if (key == "limit" || key == "count") && n == 0 && c.Request().URI().QueryArgs().Has(key) {
 		panic(pkgError.ValidationError(key + ": must be no less than 1."))
 	}
 	return n

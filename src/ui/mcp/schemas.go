@@ -118,7 +118,7 @@ const chatSchema = `{
     "action": {"type": "string", "enum": ["list_chats","list_contacts","get_messages","archive","pin","read","set_disappearing","request_history"], "description": "Chat/contact query or chat setting. request_history asks the phone for older messages, anchored at the oldest stored message; they arrive asynchronously via history sync"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "chat_jid": {"type": "string", "description": "get_messages/archive/pin/read/set_disappearing/request_history: chat JID (e.g. 628@s.whatsapp.net or group@g.us)"},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "list_chats/list_contacts/get_messages: maximum rows per page"},
+    "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "list_chats/get_messages: rows per page, 1-100 (default 25). list_contacts: rows per page; omit or 0 returns all contacts"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "list_chats/list_contacts/get_messages: rows to skip"},
     "search": {"type": "string", "description": "list_chats: filter by chat name; get_messages: full-text search"},
     "has_media": {"type": "boolean", "description": "list_chats: only chats containing media"},
@@ -134,6 +134,7 @@ const chatSchema = `{
   },
   "allOf": [
     {"if": {"properties": {"action": {"const": "get_messages"}}}, "then": {"required": ["chat_jid"]}},
+    {"if": {"properties": {"action": {"enum": ["list_chats", "get_messages"]}}}, "then": {"properties": {"limit": {"minimum": 1}}}},
     {"if": {"properties": {"action": {"const": "archive"}}},      "then": {"required": ["chat_jid", "archived"]}},
     {"if": {"properties": {"action": {"const": "pin"}}},          "then": {"required": ["chat_jid", "pinned"]}},
     {"if": {"properties": {"action": {"const": "read"}}},         "then": {"required": ["chat_jid", "read"]}},
@@ -148,7 +149,7 @@ const groupSchema = `{
   "properties": {
     "action": {"type": "string", "enum": ["create","join_with_link","info_from_link","leave","info","participants","add_participants","remove_participants","promote","demote","invite_link","set_name","set_topic","set_settings","set_photo","remove_photo","join_requests","manage_join_requests"], "description": "Group operation. info_from_link previews a group from its invite link without joining"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "participants / join_requests: maximum rows per page"},
+    "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "participants / join_requests: rows per page; omit or 0 returns all"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "participants / join_requests: rows to skip"},
     "group_id": {"type": "string", "description": "Group JID or numeric ID (all actions except create/join_with_link/info_from_link)"},
     "title": {"type": "string", "description": "create: group subject"},
@@ -200,7 +201,7 @@ const newsletterSchema = `{
     "search_text": {"type": "string", "description": "directory: search channels by name"},
     "country_codes": {"type": "array", "items": {"type": "string", "minLength": 2, "maxLength": 2}, "description": "directory: ISO country codes, e.g. [\"BR\"]; required unless search_text is set"},
     "categories": {"type": "array", "items": {"type": "string", "enum": ["BUSINESS","ENTERTAINMENT","LIFESTYLE","NEWS","ORGANIZATIONS","PEOPLE","SPORTS"]}, "description": "directory: category filter"},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "directory: page size (max 50); live_updates_list: page size (max 100)"},
+    "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "directory: page size 1-50 (default 25); live_updates_list: rows per page, omit or 0 returns all"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "live_updates_list: rows to skip"},
     "cursor": {"type": "string", "description": "directory: next_cursor from the previous page"},
     "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "messages/message_updates: maximum rows per page"},
@@ -212,7 +213,7 @@ const newsletterSchema = `{
     {"if": {"properties": {"action": {"enum": ["follow","unfollow","messages","message_updates","live_updates_subscribe","live_updates_unsubscribe"]}}}, "then": {"required": ["newsletter_id"]}},
     {"if": {"properties": {"action": {"const": "info"}}}, "then": {"oneOf": [{"required": ["newsletter_id"]}, {"required": ["invite"]}]}},
     {"if": {"properties": {"action": {"const": "message_updates"}}}, "then": {"required": ["after"]}},
-    {"if": {"properties": {"action": {"not": {"const": "live_updates_list"}}}}, "then": {"properties": {"limit": {"maximum": 50}}}},
+    {"if": {"properties": {"action": {"not": {"const": "live_updates_list"}}}}, "then": {"properties": {"limit": {"minimum": 1, "maximum": 50}}}},
     {"if": {"properties": {"action": {"const": "directory"}}}, "then": {"anyOf": [{"required": ["search_text"], "properties": {"search_text": {"minLength": 1}}}, {"required": ["country_codes"], "properties": {"country_codes": {"minItems": 1}}}]}}
   ]
 }`
@@ -224,7 +225,7 @@ const userSchema = `{
     "action": {"type": "string", "enum": ["info","check","business_profile","avatar","subscribe_presence","set_push_name","my_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. my_* reads this account's own data."},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "search": {"type": "string", "description": "my_groups: match a substring of the group name or JID (case-insensitive)"},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "my_groups/my_newsletters/my_contacts_detailed: maximum rows per page"},
+    "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "my_groups/my_newsletters/my_contacts_detailed: rows per page; omit or 0 returns all"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "my_groups/my_newsletters/my_contacts_detailed: rows to skip"},
     "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. avatar also accepts a group JID."},
     "is_preview": {"type": "boolean", "description": "avatar: return the low-resolution preview (default false)"},

@@ -837,8 +837,8 @@ You may also fork or modify the source code.
 
 **Notes:**
 
-- List My Groups returns 25 summaries per page by default (maximum 100). GOWA filters and pages the
-  groups returned by WhatsApp for the selected device. Use the participant list for individual members
+- List My Groups returns every group summary by default; send `limit` (1-100) and `offset` to read it in
+  pages. GOWA filters the groups returned by WhatsApp for the selected device. Use the participant list for individual members
   or the CSV export for the complete roster. [v10 migration guide](docs/migrasi-v10.md)
 - `/health` is public and always registered at the root path, even when `APP_BASE_PATH` is set.
 - Chatwoot routes are registered only when `CHATWOOT_ENABLED=true`.

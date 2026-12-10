@@ -68,12 +68,16 @@ func TestMyBlocklistDeduplicatesBeforePaging(t *testing.T) {
 	service := serviceUser{getBlocklist: func(context.Context) (*types.Blocklist, error) {
 		return list, nil
 	}}
-	first, err := service.MyBlocklist(t.Context(), pagination.Request{})
+	all, err := service.MyBlocklist(t.Context(), pagination.Request{})
+	require.NoError(t, err)
+	require.Len(t, all.Data, 26)
+	require.Equal(t, pagination.Metadata{Limit: 0, Total: 26}, all.Pagination)
+	first, err := service.MyBlocklist(t.Context(), pagination.Request{Limit: 25})
 	require.NoError(t, err)
 	require.Len(t, first.Data, 25)
 	require.Equal(t, pagination.Metadata{Limit: 25, Total: 26}, first.Pagination)
 	require.Equal(t, domainUser.BlocklistItem{LID: lid.String(), PN: phone.String(), Active: new(true)}, first.Data[24])
-	last, err := service.MyBlocklist(t.Context(), pagination.Request{Offset: 25})
+	last, err := service.MyBlocklist(t.Context(), pagination.Request{Limit: 25, Offset: 25})
 	require.NoError(t, err)
 	require.Equal(t, []domainUser.BlocklistItem{{LID: "026@lid"}}, last.Data)
 	slices.Reverse(list.Items)

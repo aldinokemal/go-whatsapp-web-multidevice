@@ -34,7 +34,7 @@ func TestMyListGroupsSummaries(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, fetches)
 	require.Equal(t, 2, page.Pagination.Total)
-	require.Equal(t, 25, page.Pagination.Limit)
+	require.Equal(t, 0, page.Pagination.Limit)
 	require.Equal(t, []domainUser.GroupSummary{
 		{JID: "001@g.us", Name: "project", ParticipantCount: 1, CreatedAt: created},
 		{JID: "002@g.us", Name: "PROJECT", ParticipantCount: 3, CreatedAt: created},

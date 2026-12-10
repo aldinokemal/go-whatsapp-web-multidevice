@@ -20,8 +20,19 @@ func TestListQueryRejectsMalformedPagination(t *testing.T) {
 	InitRestGroup(app, nil)
 	InitRestNewsletter(app, nil)
 
-	for _, path := range []string{"/chats", "/chat/123/messages", "/call/logs", "/send/schedules", "/user/my/groups", "/user/my/contacts", "/user/my/contacts/detailed", "/user/my/blocklist", "/group/participants", "/group/participant-requests", "/user/my/newsletters", "/newsletter/live-updates"} {
-		for _, query := range []string{"limit=0", "limit=", "limit=not-an-int", "limit=1.2", "offset=", "offset=abc", "offset=99999999999999999999"} {
+	databasePaths := []string{"/chats", "/chat/123/messages", "/call/logs", "/send/schedules"}
+	// These lists return everything for limit=0, so only the database-backed ones reject it.
+	wholeListPaths := []string{"/user/my/groups", "/user/my/contacts", "/user/my/contacts/detailed", "/user/my/blocklist", "/group/participants", "/group/participant-requests", "/user/my/newsletters", "/newsletter/live-updates"}
+	malformed := []string{"limit=", "limit=not-an-int", "limit=1.2", "offset=", "offset=abc", "offset=99999999999999999999"}
+	cases := map[string][]string{}
+	for _, path := range databasePaths {
+		cases[path] = append([]string{"limit=0"}, malformed...)
+	}
+	for _, path := range wholeListPaths {
+		cases[path] = malformed
+	}
+	for path, queries := range cases {
+		for _, query := range queries {
 			t.Run(path+"?"+query, func(t *testing.T) {
 				resp, err := app.Test(httptest.NewRequest("GET", path+"?group_id=123@g.us&"+query, nil))
 				require.NoError(t, err)
