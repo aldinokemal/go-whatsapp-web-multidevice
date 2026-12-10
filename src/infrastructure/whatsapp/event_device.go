@@ -10,6 +10,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -49,6 +50,12 @@ func pairedPayload(evt *events.PairSuccess) map[string]any {
 
 func disconnectedPayload(reason string, autoReconnect bool) map[string]any {
 	return map[string]any{"reason": reason, "auto_reconnect": autoReconnect}
+}
+
+// reconnectsByItself mirrors whatsmeow's autoReconnect, which retries an unexpected
+// close only for a paired client with auto-reconnect on.
+func reconnectsByItself(client *whatsmeow.Client) bool {
+	return client != nil && client.EnableAutoReconnect && client.Store != nil && client.Store.ID != nil
 }
 
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {

@@ -55,8 +55,8 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		newsletterLiveUpdates.renewDevice(instance.ID())
 		forwardDeviceEvent(ctx, EventTypeDeviceConnected, instance, map[string]any{})
 	case *events.Disconnected:
-		// whatsmeow emits this only for an unexpected close it is about to retry.
-		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectConnectionLost, true))
+		// whatsmeow emits this for an unexpected close; it retries only a paired client.
+		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectConnectionLost, reconnectsByItself(client)))
 	case *events.ConnectFailure:
 		logrus.Warnf("[CONNECT_FAILURE] Device %s: %d %s", instance.ID(), int(evt.Reason), evt.Message)
 		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, connectFailurePayload(evt))

@@ -9,6 +9,8 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -321,6 +323,7 @@ func TestHandlerConnectionEventsForward(t *testing.T) {
 		want map[string]any
 	}{
 		{"connection lost", &events.Disconnected{}, map[string]any{"reason": "connection_lost", "auto_reconnect": true}},
+		{"connection lost before pairing", &events.Disconnected{}, map[string]any{"reason": "connection_lost", "auto_reconnect": false}},
 		{"client outdated", &events.ClientOutdated{}, map[string]any{"reason": "client_outdated", "auto_reconnect": false}},
 		{"connect failure", &events.ConnectFailure{Reason: 418}, map[string]any{"reason": "connect_failure", "auto_reconnect": false, "code": 418}},
 	}
@@ -328,6 +331,11 @@ func TestHandlerConnectionEventsForward(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := captureDeviceWebhooks(t)
 			inst := &DeviceInstance{id: "slot-conn", jid: "6282222222222@s.whatsapp.net", createdAt: time.Now()}
+			if tt.want["auto_reconnect"] == true {
+				// whatsmeow retries only a paired client with auto-reconnect on.
+				jid := types.NewJID("6282222222222", types.DefaultUserServer)
+				inst.client = &whatsmeow.Client{EnableAutoReconnect: true, Store: &store.Device{ID: &jid}}
+			}
 
 			go handler(context.Background(), inst, tt.evt)
 

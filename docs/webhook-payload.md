@@ -1337,7 +1337,7 @@ connects and authenticates, including after an automatic reconnect; its payload 
 
 | **`reason`**      | **`auto_reconnect`** | **Meaning**                                                                                 |
 |-------------------|----------------------|---------------------------------------------------------------------------------------------|
-| `connection_lost` | `true`               | The server closed the connection unexpectedly; GOWA reconnects and sends `device.connected` |
+| `connection_lost` | `true`               | The server closed the connection unexpectedly; GOWA reconnects and sends `device.connected`. A slot that is not paired yet reports `false` and stays disconnected |
 | `stream_replaced` | `false`              | Another client connected with the same session; this device stays disconnected               |
 | `connect_failure` | `false`              | WhatsApp refused the connection with a code GOWA does not handle; `code` and `message` hold it |
 | `client_outdated` | `false`              | WhatsApp rejected this GOWA version; update GOWA                                             |
