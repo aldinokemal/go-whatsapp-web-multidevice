@@ -35,7 +35,7 @@ Rute dan tindakan utama langsung memakai kontrak v10. Versi server menjadi batas
 | `/send/schedules` | `whatsapp_schedule`, tindakan `list` | Bawaan tetap 25. Pertahankan filter status, jenis pesan, dan pencarian saat mengambil halaman berikutnya. |
 | `/call/logs` | Hanya REST | Bawaan tetap 25. Pertahankan perangkat dan filter `chat_jid` saat berpindah halaman. |
 
-Keempat operasi memakai `limit` 1–100 dan `offset` mulai dari 0. Hilangkan kedua parameter untuk halaman awal. Klien v9 yang mengirim `limit=0` untuk memperoleh nilai bawaan harus menghilangkan parameter itu di v10. Perangkat dan filter menentukan jumlah kecocokan di `pagination.total`.
+Keempat operasi memakai `limit` 1–100 dan `offset` mulai dari 0. Hilangkan kedua parameter untuk halaman awal. Klien v9 yang mengirim `limit=0` untuk memperoleh nilai bawaan harus menghilangkan parameter itu di v10. Parameter kosong atau salah tipe kini ditolak dengan HTTP 400: `limit=` dan `offset=` di semua daftar, serta filter boolean chat `archived=`, `has_media=`, `media_only=`, dan `is_from_me=`. Di v9 nilai kosong itu diabaikan; di v10 hilangkan parameternya, jangan kirim kosong. Perangkat dan filter menentukan jumlah kecocokan di `pagination.total`.
 
 Contoh berikut memakai perangkat yang sama dengan 26 chat dalam arsip. Ambil halaman pertama dengan `GET /chats?archived=true` atau panggil alat MCP melalui `tools/call` dengan parameter berikut.
 
