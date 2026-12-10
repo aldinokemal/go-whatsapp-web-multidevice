@@ -187,6 +187,9 @@ func initEnvConfig() {
 	if viper.GetString("mcp_enabled") != "" {
 		config.McpEnabled = viper.GetBool("mcp_enabled")
 	}
+	if envMcpSendFileDirs := viper.GetString("mcp_send_file_dirs"); envMcpSendFileDirs != "" && !rootCmd.PersistentFlags().Changed("mcp-send-file-dirs") {
+		config.McpSendFileDirs = splitComma(envMcpSendFileDirs)
+	}
 	if viper.GetString("app_ui_auto_update") != "" {
 		config.AppUIAutoUpdate = viper.GetBool("app_ui_auto_update")
 	}
@@ -500,6 +503,12 @@ func initFlags() {
 		"mcp-enabled", "",
 		config.McpEnabled,
 		`serve the MCP endpoint at /mcp --mcp-enabled <bool>`,
+	)
+	rootCmd.PersistentFlags().StringSliceVar(
+		&config.McpSendFileDirs,
+		"mcp-send-file-dirs",
+		config.McpSendFileDirs,
+		`directories an MCP client may send files from via whatsapp_send file_path (comma-separated); empty disables file_path --mcp-send-file-dirs <dir>[,<dir>...]`,
 	)
 
 	// Database flags

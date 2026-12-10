@@ -6,8 +6,11 @@ import (
 	"errors"
 	"io"
 	"mime/multipart"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
@@ -602,6 +605,129 @@ func TestHandleSendInlineContent(t *testing.T) {
 			assert.Nil(t, svc.lastFile)
 		})
 	}
+}
+
+// TestHandleSendFilePath mutates config.McpSendFileDirs, so it stays serial
+// (no t.Parallel) and restores the global after itself.
+func TestHandleSendFilePath(t *testing.T) {
+	allowed := t.TempDir()
+	reportPath := filepath.Join(allowed, "report.pdf")
+	require.NoError(t, os.WriteFile(reportPath, []byte("%PDF-1.4 hello"), 0o600))
+	photoPath := filepath.Join(allowed, "photo.png")
+	require.NoError(t, os.WriteFile(photoPath, pngBytes, 0o600))
+	outsidePath := filepath.Join(t.TempDir(), "secret.pdf")
+	require.NoError(t, os.WriteFile(outsidePath, []byte("%PDF-1.4 secret"), 0o600))
+
+	setDirs := func(t *testing.T, dirs []string) {
+		t.Helper()
+		orig := config.McpSendFileDirs
+		config.McpSendFileDirs = dirs
+		t.Cleanup(func() { config.McpSendFileDirs = orig })
+	}
+
+	t.Run("document from file_path", func(t *testing.T) {
+		setDirs(t, []string{allowed})
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "document", "phone": "628", "caption": "report",
+			"file_path": reportPath,
+		}))
+		require.NoError(t, err)
+		require.False(t, res.IsError, resultText(t, res))
+		require.NotNil(t, svc.lastFile)
+		assert.Nil(t, svc.lastFile.FileURL)
+		require.NotNil(t, svc.lastFile.File)
+		assert.Equal(t, "report.pdf", svc.lastFile.File.Filename)
+		assert.Equal(t, "application/pdf", svc.lastFile.File.Header.Get("Content-Type"))
+		assert.Equal(t, []byte("%PDF-1.4 hello"), uploadBytes(t, svc.lastFile.File))
+		assert.Equal(t, "report", svc.lastFile.Caption)
+	})
+
+	t.Run("image from file_path with filename override", func(t *testing.T) {
+		setDirs(t, []string{allowed})
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "image", "phone": "628",
+			"file_path": photoPath, "filename": "holiday.png",
+		}))
+		require.NoError(t, err)
+		require.False(t, res.IsError, resultText(t, res))
+		require.NotNil(t, svc.lastImage.Image)
+		assert.Nil(t, svc.lastImage.ImageURL)
+		assert.Equal(t, "holiday.png", svc.lastImage.Image.Filename)
+		assert.Equal(t, "image/png", svc.lastImage.Image.Header.Get("Content-Type"))
+		assert.Equal(t, pngBytes, uploadBytes(t, svc.lastImage.Image))
+	})
+
+	t.Run("disabled without MCP_SEND_FILE_DIRS", func(t *testing.T) {
+		setDirs(t, nil)
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "document", "phone": "628", "file_path": reportPath,
+		}))
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Contains(t, resultText(t, res), "MCP_SEND_FILE_DIRS")
+		assert.Nil(t, svc.lastFile)
+	})
+
+	t.Run("outside the allowed directories", func(t *testing.T) {
+		setDirs(t, []string{allowed})
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "document", "phone": "628", "file_path": outsidePath,
+		}))
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Contains(t, resultText(t, res), "outside MCP_SEND_FILE_DIRS")
+		assert.Nil(t, svc.lastFile)
+	})
+
+	t.Run("missing file inside the allowed directory", func(t *testing.T) {
+		setDirs(t, []string{allowed})
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "document", "phone": "628",
+			"file_path": filepath.Join(allowed, "nope.pdf"),
+		}))
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Nil(t, svc.lastFile)
+	})
+
+	t.Run("both file_path and file_url", func(t *testing.T) {
+		setDirs(t, []string{allowed})
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "document", "phone": "628",
+			"file_path": reportPath, "file_url": "http://x/a.pdf",
+		}))
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Nil(t, svc.lastFile)
+	})
+
+	t.Run("larger than the size limit", func(t *testing.T) {
+		setDirs(t, []string{allowed})
+		orig := config.WhatsappSettingMaxFileSize
+		config.WhatsappSettingMaxFileSize = 4
+		t.Cleanup(func() { config.WhatsappSettingMaxFileSize = orig })
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "document", "phone": "628", "file_path": reportPath,
+		}))
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Contains(t, resultText(t, res), "larger than")
+		assert.Nil(t, svc.lastFile)
+	})
 }
 
 func TestInlineAudioMIME(t *testing.T) {

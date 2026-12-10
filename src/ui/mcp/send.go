@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -248,29 +250,56 @@ func mediaSource(request mcpg.CallToolRequest, field string) (*string, *multipar
 		return nil, nil, nil, nil
 	}
 	urlKey := field + "_url"
+	urlValue := request.GetString(urlKey, "")
 	content := request.GetString("content_base64", "")
-	if content == "" {
-		value := request.GetString(urlKey, "")
-		return &value, nil, nil, nil
+	filePath := strings.TrimSpace(request.GetString("file_path", ""))
+	sources := 0
+	for _, present := range []bool{urlValue != "", content != "", filePath != ""} {
+		if present {
+			sources++
+		}
 	}
-	if request.GetString(urlKey, "") != "" {
-		return nil, nil, nil, fmt.Errorf("use either %s or content_base64, not both", urlKey)
+	if sources > 1 {
+		return nil, nil, nil, fmt.Errorf("use only one media source: %s, content_base64 or file_path", urlKey)
+	}
+	if content == "" && filePath == "" {
+		return &urlValue, nil, nil, nil
+	}
+	if filePath != "" {
+		return mediaFromFilePath(request, field, filePath, maxSize)
 	}
 
 	data, err := decodeInlineContent(content, maxSize)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	// The usecase joins the name to its media folder, so keep only the base name.
-	filename := filepath.Base(strings.ReplaceAll(strings.TrimSpace(request.GetString("filename", "")), "\\", "/"))
-	if filename == "." || filename == ".." || filename == "/" {
-		filename = field
-	}
+	filename := mediaFilename(request.GetString("filename", ""), field)
 	contentType, err := inlineContentType(request.GetString("mime_type", ""), filename, field, data)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	// SendImage uses the filename extension to encode the thumbnail and compressed image.
+	filename = imageFilename(field, filename, contentType)
+	upload, cleanup, err := utils.NewMultipartFile(field, filename, contentType, bytes.NewReader(data))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to read content_base64: %w", err)
+	}
+	return nil, upload, cleanup, nil
+}
+
+// mediaFilename returns the base name an explicit filename argument carries,
+// or field when it names nothing usable. The usecase joins the name to its
+// media folder, so keep only the base name.
+func mediaFilename(explicit, field string) string {
+	filename := filepath.Base(strings.ReplaceAll(strings.TrimSpace(explicit), "\\", "/"))
+	if filename == "." || filename == ".." || filename == "/" || filename == "" {
+		return field
+	}
+	return filename
+}
+
+// imageFilename appends the extension SendImage needs to encode the
+// thumbnail and compressed image when the chosen name lacks one.
+func imageFilename(field, filename, contentType string) string {
 	ext := strings.ToLower(filepath.Ext(filename))
 	if field == "image" && ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
 		switch contentType {
@@ -280,9 +309,92 @@ func mediaSource(request mcpg.CallToolRequest, field string) (*string, *multipar
 			filename += ".png"
 		}
 	}
-	upload, cleanup, err := utils.NewMultipartFile(field, filename, contentType, bytes.NewReader(data))
+	return filename
+}
+
+// mediaFromFilePath reads a file from this server's filesystem: the simplest
+// source for an MCP client sharing the host (e.g. a local PDF needs neither
+// base64 through the request nor a public URL for the server to fetch). Only
+// regular files inside MCP_SEND_FILE_DIRS are readable; the list is empty by
+// default, which disables file_path entirely.
+func mediaFromFilePath(request mcpg.CallToolRequest, field, filePath string, maxSize int64) (*string, *multipart.FileHeader, func(), error) {
+	if len(config.McpSendFileDirs) == 0 {
+		return nil, nil, nil, fmt.Errorf("file_path is disabled: set MCP_SEND_FILE_DIRS on the server to the directories MCP clients may send files from")
+	}
+	absPath, err := filepath.Abs(filePath)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to read content_base64: %w", err)
+		return nil, nil, nil, fmt.Errorf("file_path: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = resolved
+	}
+	allowed := false
+	for _, dir := range config.McpSendFileDirs {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(absDir); err == nil {
+			absDir = resolved
+		}
+		rel, err := filepath.Rel(absDir, absPath)
+		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil, nil, nil, fmt.Errorf("file_path %q is outside MCP_SEND_FILE_DIRS", filePath)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("file_path: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, nil, fmt.Errorf("file_path %q is not a regular file", filePath)
+	}
+	if info.Size() == 0 {
+		return nil, nil, nil, fmt.Errorf("file_path %q is empty", filePath)
+	}
+	if info.Size() > maxSize {
+		return nil, nil, nil, fmt.Errorf("file_path %q is larger than the %d byte limit", filePath, maxSize)
+	}
+
+	filename := filepath.Base(absPath)
+	if explicit := strings.TrimSpace(request.GetString("filename", "")); explicit != "" {
+		filename = mediaFilename(explicit, filepath.Base(absPath))
+	}
+
+	file, err := os.Open(absPath)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("file_path: %w", err)
+	}
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(file, head)
+	contentType, err := inlineContentType(request.GetString("mime_type", ""), filename, field, head[:n])
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, nil, err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		_ = file.Close()
+		return nil, nil, nil, fmt.Errorf("file_path: %w", err)
+	}
+	filename = imageFilename(field, filename, contentType)
+	// NewMultipartFile consumes src synchronously (its pipe writer closes only
+	// after the copy), so the source file can close once it returns.
+	upload, cleanup, err := utils.NewMultipartFile(field, filename, contentType, file)
+	_ = file.Close()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to read file_path: %w", err)
+	}
+	if upload.Size > maxSize {
+		cleanup()
+		return nil, nil, nil, fmt.Errorf("file_path %q is larger than the %d byte limit", filePath, maxSize)
 	}
 	return nil, upload, cleanup, nil
 }

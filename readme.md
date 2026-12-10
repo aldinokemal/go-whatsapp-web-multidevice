@@ -275,6 +275,7 @@ To use environment variables:
 | `APP_UI_GITHUB_TOKEN`                   | Optional GitHub token for a higher API rate limit             | -                                            | `APP_UI_GITHUB_TOKEN=github_pat_xxx`          |
 | `APP_UI_ASSET_SHA256`                   | Optional SHA-256 pin for the dashboard asset                  | -                                            | `APP_UI_ASSET_SHA256=<hex-digest>`            |
 | `MCP_ENABLED`                           | Serve the streamable HTTP MCP endpoint at `/mcp`              | `true`                                       | `MCP_ENABLED=false`                           |
+| `MCP_SEND_FILE_DIRS`                    | Comma-separated directories on the server filesystem that MCP clients may send from with `whatsapp_send`'s `file_path` (empty disables `file_path`). Only for clients sharing the server's filesystem, typically loopback | -                                            | `MCP_SEND_FILE_DIRS=/srv/files,/home/me/Documents` |
 | `MCP_OAUTH_ENABLED`                     | Enable OAuth 2.1 authentication for MCP                       | `false`                                      | `MCP_OAUTH_ENABLED=true`                      |
 | `MCP_OAUTH_ISSUER_URL`                  | Public HTTPS OAuth issuer URL                                 | -                                            | `MCP_OAUTH_ISSUER_URL=https://gowa.example.com` |
 | `MCP_OAUTH_RESOURCE_URL`                | Optional canonical public MCP URL                             | Derived from issuer and base path            | `MCP_OAUTH_RESOURCE_URL=https://gowa.example.com/mcp` |
@@ -469,6 +470,28 @@ the media type and size, or a lower bound when the transfer stops early.
 
 #### Uploading a private document
 
+When the MCP client and the GOWA server share a filesystem (the usual loopback setup), the simplest source
+for a local file is `file_path`: an absolute or server-relative path on the **server's** disk. No Base64
+encoding and no public URL are needed, and the whole request stays small regardless of file size. Filename
+and MIME type are derived from the file (`filename`/`mime_type` arguments override them):
+
+```json
+{
+  "type": "document",
+  "phone": "12025550123",
+  "file_path": "/home/me/Documents/report.pdf",
+  "caption": "Quarterly report"
+}
+```
+
+`file_path` is available for `image`, `video`, `audio`, `document`, and `sticker`, and exactly one media
+source (`*_url`, `content_base64`, or `file_path`) may be supplied per call. Only regular files inside
+`MCP_SEND_FILE_DIRS` on the server are readable (symlinks are resolved before the check), and the list is
+empty by default, which disables `file_path` entirely; set `MCP_SEND_FILE_DIRS` (comma-separated) or
+`--mcp-send-file-dirs` to the directories clients may send from. The same size limits and per-type format
+checks as the other sources apply (documents accept general file types such as PDF, ZIP, or Office files,
+up to the configured 50,000,000-byte document limit).
+
 From a connected MCP client, call `whatsapp_send` with a local file's bytes in `content_base64`.
 Use the configured Basic Auth credentials or MCP OAuth token for the connection. These example
 tool arguments send a text attachment containing `Hello!` and a newline. Replace the example
@@ -494,8 +517,9 @@ source. The existing URL policy blocks private and loopback addresses by default
 The MCP HTTP endpoint accepts up to 4 MiB (4,194,304 bytes) for the entire JSON request.
 Base64 takes four characters per three file bytes, so an inline file must be smaller than
 3 MiB, with room left for the tool arguments and JSON envelope. A reverse proxy may impose
-a smaller limit. For larger private documents, use a multipart `file` upload to
-`POST /send/file`, which accepts documents up to 50,000,000 bytes.
+a smaller limit. For larger private documents, use `file_path` when the client shares the server's
+filesystem (above), or a multipart `file` upload to `POST /send/file`, which accepts documents up to
+50,000,000 bytes.
 
 #### Device selection
 

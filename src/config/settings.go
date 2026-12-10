@@ -46,6 +46,13 @@ var (
 	// MCP (Model Context Protocol) endpoint, served at {AppBasePath}/mcp on
 	// the REST server. Streamable HTTP transport; inherits basic auth.
 	McpEnabled = true
+	// McpSendFileDirs lists the directories an MCP client may send from with
+	// whatsapp_send's file_path argument (a path on this server's filesystem,
+	// e.g. a local PDF). Empty disables file_path; clients then use file_url
+	// or content_base64 as before. Set via MCP_SEND_FILE_DIRS (comma-separated)
+	// or --mcp-send-file-dirs. Only intended for MCP clients sharing the
+	// server's filesystem (typically loopback).
+	McpSendFileDirs []string
 
 	PathQrCode    = "statics/qrcode"
 	PathSendItems = "statics/senditems"
