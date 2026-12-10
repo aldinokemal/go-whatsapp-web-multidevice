@@ -128,6 +128,12 @@ Ketiga operasi berikut tersedia melalui REST dan mengikuti autentikasi API yang 
 
 Kedua daftar perangkat memakai urutan waktu pembuatan terlama lalu ID perangkat. Pada `/app/devices`, pilihan perangkat berlaku untuk mengakses rute; total tetap menghitung seluruh slot. Konfigurasi Chatwoot diurutkan berdasarkan `device_id`. Untuk 26 slot, `GET /devices` mengembalikan ke-26 baris dengan `total=26`. Dengan `limit=25`, halaman pertama berisi 25 baris, lalu `GET /devices?limit=25&offset=25` mengembalikan satu baris. Untuk mengambil semua slot melalui `/app/devices`, pertahankan pilihan perangkat saat berpindah halaman.
 
+## Scope MCP OAuth
+
+Token OAuth untuk `/mcp` kini membawa izin eksplisit: `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, dan `whatsapp:session`. Otorisasi kini dua langkah. Langkah pertama hanya meminta username dan password `APP_BASIC_AUTH`. Setelah login berhasil, halaman persetujuan menampilkan izin yang dapat dicabut satu per satu dan daftar perangkat terdaftar. Pengguna wajib mencentang perangkat yang boleh dipakai klien atau sengaja mencentang **All devices**, karena opsi itu tidak dicentang secara bawaan. Daftar perangkat tidak pernah tampil sebelum login. Tool tanpa aksi yang diizinkan tidak muncul di `tools/list`, dan aksi di luar izin atau perangkat di luar grant menghasilkan galat tool. Basic Auth tetap memiliki akses penuh.
+
+Grant lama dengan scope `mcp` dicabut saat penyimpanan OAuth dibuka, sehingga klien seperti connector Claude perlu mengotorisasi ulang setelah upgrade. Rincian ada di [MCP OAuth](mcp-oauth.md#permissions-and-devices).
+
 ## Cara membaca hasil
 
 REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangkat, hak akses, filter, serta keadaan data yang sama, daftar item, bidang, urutan, dan metadata halaman harus sama. Untuk daftar offset, REST meletakkan objek halaman di `results` dan MCP di `structuredContent`. Berikut contoh isi objek untuk satu grup.

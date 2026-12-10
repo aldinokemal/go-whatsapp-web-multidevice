@@ -113,7 +113,7 @@ func TestStoreGrantsRequireMatchingResourceAndAccount(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidGrant)
 	code, err = store.issueAuthorizationCode(ctx, AuthorizationGrant{
 		ClientID: client.ID, Subject: "user", RedirectURI: testRedirect,
-		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: defaultScope,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: ScopeRead,
 	}, now, codeTTL)
 	require.NoError(t, err)
 	_, err = store.exchangeAuthorizationCode(ctx, CodeExchange{

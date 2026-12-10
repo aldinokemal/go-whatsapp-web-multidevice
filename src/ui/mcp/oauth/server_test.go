@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -60,7 +61,7 @@ func TestNewWithCustomValidatorPreservesExistingGrant(t *testing.T) {
 	sum := sha256.Sum256([]byte(verifier))
 	code, err := srv.store.issueAuthorizationCode(ctx, AuthorizationGrant{
 		ClientID: client.ID, Subject: "fixture-a", RedirectURI: testRedirect, Resource: testResource,
-		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Scope: defaultScope,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Scope: ScopeRead,
 	}, now, codeTTL)
 	require.NoError(t, err)
 	require.NoError(t, srv.Close())
@@ -105,7 +106,7 @@ func TestRestartRevokesRemovedAccountGrants(t *testing.T) {
 		t.Helper()
 		code, err := srv.store.issueAuthorizationCode(ctx, AuthorizationGrant{
 			ClientID: client.ID, Subject: subject, RedirectURI: testRedirect,
-			CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: defaultScope,
+			CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: ScopeRead,
 		}, now, codeTTL)
 		require.NoError(t, err)
 		return CodeExchange{ClientID: client.ID, Code: code, RedirectURI: testRedirect, CodeVerifier: verifier}
@@ -254,10 +255,9 @@ func TestAuthorizationCodeFlowBearerAndBasicFallback(t *testing.T) {
 	loginForm := authorizeQuery
 	loginForm.Set("username", "user")
 	loginForm.Set("password", "secret")
-	loginReq := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(loginForm.Encode()))
-	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err = app.Test(loginReq)
-	require.NoError(t, err)
+	loginForm["grant_scope"] = []string{ScopeRead, ScopeSend}
+	loginForm.Set("all_devices", "1")
+	resp = authorizeWithConsent(t, app, loginForm)
 	require.Equal(t, fiber.StatusFound, resp.StatusCode)
 
 	callback, err := url.Parse(resp.Header.Get("Location"))
@@ -272,12 +272,20 @@ func TestAuthorizationCodeFlowBearerAndBasicFallback(t *testing.T) {
 	require.NotEmpty(t, tokens.RefreshToken)
 	assert.Equal(t, "Bearer", tokens.TokenType)
 	assert.Positive(t, tokens.ExpiresIn)
+	assert.Equal(t, "whatsapp:read whatsapp:send", tokens.Scope)
 
 	protected := app.Group("", srv.MCPAuthMiddleware(func(username, password string) bool {
 		return username == "user" && password == "secret"
 	}))
 	protected.Post("/mcp", adaptor.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "user", MCPSubject(r.Context()))
+		grant, ok := MCPGrant(r.Context())
+		if r.Header.Get("Authorization") != "" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			assert.True(t, ok)
+			assert.Equal(t, Grant{Scopes: []string{ScopeRead, ScopeSend}}, grant)
+		} else {
+			assert.False(t, ok, "Basic Auth keeps full access")
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})))
 
@@ -409,8 +417,10 @@ func authorizeTestClient(t *testing.T, app *fiber.App, clientID string) (string,
 		"state":                 {"state-123"},
 		"username":              {"user"},
 		"password":              {"secret"},
+		"grant_scope":           SupportedScopes,
+		"all_devices":           {"1"},
 	}
-	resp := postForm(t, app, "/oauth/authorize", form)
+	resp := authorizeWithConsent(t, app, form)
 	require.Equal(t, fiber.StatusFound, resp.StatusCode)
 	callback, err := url.Parse(resp.Header.Get("Location"))
 	require.NoError(t, err)
@@ -434,6 +444,42 @@ func exchangeTestCode(t *testing.T, app *fiber.App, clientID, code, verifier, re
 	var payload tokenResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
 	return payload
+}
+
+var consentTokenPattern = regexp.MustCompile(`name="consent_token" value="([^"]+)"`)
+
+// signIn submits the credentials step and returns the consent page's ticket.
+func signIn(t *testing.T, app *fiber.App, form url.Values) string {
+	t.Helper()
+	resp := postForm(t, app, "/oauth/authorize", form)
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+	page, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	match := consentTokenPattern.FindSubmatch(page)
+	require.NotNil(t, match, "consent page: %s", page)
+	return string(match[1])
+}
+
+// authorizeWithConsent signs in, then submits the same form's grants on the
+// consent step. A sign-in that does not reach the consent step is returned as is.
+func authorizeWithConsent(t *testing.T, app *fiber.App, form url.Values) *http.Response {
+	t.Helper()
+	resp := postForm(t, app, "/oauth/authorize", form)
+	if resp.StatusCode != fiber.StatusOK {
+		return resp
+	}
+	page, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	match := consentTokenPattern.FindSubmatch(page)
+	require.NotNil(t, match, "consent page: %s", page)
+	consent := url.Values{}
+	for key, values := range form {
+		if key != "username" && key != "password" {
+			consent[key] = values
+		}
+	}
+	consent.Set("consent_token", string(match[1]))
+	return postForm(t, app, "/oauth/authorize", consent)
 }
 
 func postForm(t *testing.T, app *fiber.App, path string, form url.Values) *http.Response {

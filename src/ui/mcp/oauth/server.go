@@ -21,7 +21,6 @@ import (
 
 const (
 	defaultStorageURI    = "file:storages/oauth.db"
-	defaultScope         = "mcp"
 	codeTTL              = 5 * time.Minute
 	accessTokenTTL       = time.Hour
 	refreshTokenTTL      = 30 * 24 * time.Hour
@@ -36,7 +35,14 @@ type Server struct {
 	resource           *url.URL
 	store              *store
 	validateCredential CredentialValidator
+	deviceIDs          func() []string
 	now                func() time.Time
+}
+
+type scopeOption struct {
+	Value   string
+	Label   string
+	Checked bool
 }
 
 type dynamicRegistrationRequest struct {
@@ -57,6 +63,7 @@ type authorizationRequest struct {
 	Resource            string `form:"resource"`
 	Scope               string `form:"scope"`
 	State               string `form:"state"`
+	ConsentToken        string `form:"consent_token"`
 	Username            string `form:"username"`
 	Password            string `form:"password"`
 }
@@ -84,24 +91,13 @@ type authorizePageData struct {
 	Resource            string
 	Scope               string
 	State               string
+	ConsentToken        string
+	Scopes              []scopeOption
+	Devices             []string
 	Error               string
 }
 
-var authorizeTemplate = template.Must(template.New("oauth-authorize").Parse(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Authorize {{.ClientName}}</title>
-  <style>body{font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem}label{display:block;margin-top:1rem}input{box-sizing:border-box;width:100%;padding:.65rem}button{margin-top:1.25rem;padding:.7rem 1rem}.error{color:#a00}</style>
-</head>
-<body>
-  <h1>Authorize {{.ClientName}}</h1>
-  <p>Sign in with an existing GOWA Basic Auth account to allow this MCP client to access WhatsApp through GOWA.</p>
-  {{if .LocalRedirect}}<p>After authorization, you'll return to <strong>{{.ClientName}}</strong> on this device (<strong>{{.RedirectTarget}}</strong>).</p>
-  {{else}}<p>After authorization, you'll continue to <strong>{{.RedirectTarget}}</strong>.</p>{{end}}
-  {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
-  <form method="post" action="{{.AuthorizePath}}">
+var authorizeTemplate = template.Must(template.New("oauth-authorize").Parse(`{{define "params"}}
     <input type="hidden" name="response_type" value="{{.ResponseType}}">
     <input type="hidden" name="client_id" value="{{.ClientID}}">
     <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
@@ -110,9 +106,38 @@ var authorizeTemplate = template.Must(template.New("oauth-authorize").Parse(`<!d
     <input type="hidden" name="resource" value="{{.Resource}}">
     <input type="hidden" name="scope" value="{{.Scope}}">
     <input type="hidden" name="state" value="{{.State}}">
+{{end}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Authorize {{.ClientName}}</title>
+  <style>body{font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem}label{display:block;margin-top:1rem}input{box-sizing:border-box;width:100%;padding:.65rem}label.check input{width:auto;padding:0}fieldset{margin-top:1rem}.hint{font-size:.85rem;color:#555}button{margin-top:1.25rem;padding:.7rem 1rem}.error{color:#a00}</style>
+</head>
+<body>
+  <h1>Authorize {{.ClientName}}</h1>
+  {{if .LocalRedirect}}<p>After authorization, you'll return to <strong>{{.ClientName}}</strong> on this device (<strong>{{.RedirectTarget}}</strong>).</p>
+  {{else}}<p>After authorization, you'll continue to <strong>{{.RedirectTarget}}</strong>.</p>{{end}}
+  {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+  <form method="post" action="{{.AuthorizePath}}">
+    {{template "params" .}}
+  {{if .ConsentToken}}
+    <input type="hidden" name="consent_token" value="{{.ConsentToken}}">
+    <p>Choose what this MCP client may do through GOWA.</p>
+    <fieldset><legend>Permissions</legend>
+    {{range .Scopes}}<label class="check"><input type="checkbox" name="grant_scope" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Label}} <code>{{.Value}}</code></label>
+    {{end}}</fieldset>
+    <fieldset><legend>Devices</legend>
+    {{range .Devices}}<label class="check"><input type="checkbox" name="grant_device" value="{{.}}"> {{.}}</label>
+    {{end}}<label class="check"><input type="checkbox" name="all_devices" value="1"> All devices, including ones added later</label>
+    <p class="hint">Select the devices this client may use, or tick "All devices" to allow every device.</p></fieldset>
+    <button type="submit">Authorize</button>
+  {{else}}
+    <p>Sign in with an existing GOWA Basic Auth account. You'll choose permissions and devices next.</p>
     <label>Username<input name="username" autocomplete="username" required></label>
     <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
-    <button type="submit">Authorize</button>
+    <button type="submit">Continue</button>
+  {{end}}
   </form>
 </body>
 </html>`))
@@ -151,6 +176,7 @@ func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 		resource:           resource,
 		store:              store,
 		validateCredential: validateCredential,
+		deviceIDs:          cfg.DeviceIDs,
 		now:                func() time.Time { return time.Now().UTC() },
 	}, nil
 }
@@ -259,6 +285,7 @@ func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 				return s.mcpUnauthorized(c, basic != nil, true)
 			}
 			c.Locals(mcpSubjectKey{}, principal.Subject)
+			c.Locals(mcpGrantKey{}, ParseScope(principal.Scope))
 			c.Locals("oauth_subject", principal.Subject)
 			c.Locals("oauth_client_id", principal.ClientID)
 			return c.Next()
@@ -289,7 +316,7 @@ func (s *Server) authorizationServerMetadata(c fiber.Ctx) error {
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 		"token_endpoint_auth_methods_supported":          []string{"none"},
 		"code_challenge_methods_supported":               []string{"S256"},
-		"scopes_supported":                               []string{defaultScope},
+		"scopes_supported":                               SupportedScopes,
 		"authorization_response_iss_parameter_supported": true,
 	})
 }
@@ -300,7 +327,7 @@ func (s *Server) protectedResourceMetadata(c fiber.Ctx) error {
 		"resource":                 s.resource.String(),
 		"authorization_servers":    []string{s.issuer.String()},
 		"bearer_methods_supported": []string{"header"},
-		"scopes_supported":         []string{defaultScope},
+		"scopes_supported":         SupportedScopes,
 		"resource_name":            "GOWA MCP",
 	})
 }
@@ -421,16 +448,48 @@ func (s *Server) authorizePOST(c fiber.Ctx) error {
 	if !valid {
 		return nil
 	}
+	if req.ConsentToken != "" {
+		return s.authorizeConsent(c, req, client)
+	}
 	if !s.validateCredential(req.Username, req.Password) {
 		return s.renderAuthorize(c, fiber.StatusUnauthorized, req, client, "Invalid username or password.")
 	}
+	token, err := s.store.issueConsent(c.Context(), consentTicket{
+		ClientID: req.ClientID, Subject: req.Username, RedirectURI: req.RedirectURI,
+		CodeChallenge: req.CodeChallenge, Resource: req.Resource,
+	}, s.now())
+	if err != nil {
+		return oauthError(c, fiber.StatusInternalServerError, "server_error", "could not start consent")
+	}
+	req.ConsentToken = token
+	return s.renderAuthorize(c, fiber.StatusOK, req, client, "")
+}
+
+// authorizeConsent is the second step: the signed-in user picked permissions and devices.
+func (s *Server) authorizeConsent(c fiber.Ctx, req authorizationRequest, client Client) error {
+	token := req.ConsentToken
+	expired := func() error {
+		req.ConsentToken = ""
+		return s.renderAuthorize(c, fiber.StatusBadRequest, req, client, "This authorization page expired. Sign in again.")
+	}
+	ticket, err := s.store.consent(c.Context(), token, s.now())
+	if err != nil || !ticket.matches(req) {
+		return expired()
+	}
+	grant, grantErr := s.grantFromForm(c)
+	if grantErr != "" {
+		return s.renderAuthorize(c, fiber.StatusBadRequest, req, client, grantErr)
+	}
+	if err := s.store.consumeConsent(c.Context(), token); err != nil {
+		return expired()
+	}
 	code, err := s.store.issueAuthorizationCode(c.Context(), AuthorizationGrant{
 		ClientID:      req.ClientID,
-		Subject:       req.Username,
+		Subject:       ticket.Subject,
 		RedirectURI:   req.RedirectURI,
 		CodeChallenge: req.CodeChallenge,
 		Resource:      req.Resource,
-		Scope:         req.Scope,
+		Scope:         grant.String(),
 	}, s.now(), codeTTL)
 	if err != nil {
 		return oauthError(c, fiber.StatusInternalServerError, "server_error", "could not issue authorization code")
@@ -526,13 +585,50 @@ func (s *Server) validateAuthorizationRequest(c fiber.Ctx, req *authorizationReq
 	if req.Resource != s.resource.String() {
 		return Client{}, false, s.authorizationError(c, *req, "invalid_target", "resource does not match this MCP server")
 	}
-	if req.Scope == "" {
-		req.Scope = defaultScope
-	}
-	if req.Scope != defaultScope {
-		return Client{}, false, s.authorizationError(c, *req, "invalid_scope", "only the mcp scope is supported")
-	}
+	// The requested scope only pre-selects the consent form; the user decides
+	// the granted scopes and devices (RFC 6749 section 3.3).
 	return client, true, nil
+}
+
+// grantFromForm reads the permissions and devices ticked on the consent page.
+func (s *Server) grantFromForm(c fiber.Ctx) (Grant, string) {
+	args := c.Request().PostArgs()
+	var grant Grant
+	for _, raw := range args.PeekMulti("grant_scope") {
+		if scope := string(raw); slices.Contains(SupportedScopes, scope) && !grant.Allows(scope) {
+			grant.Scopes = append(grant.Scopes, scope)
+		}
+	}
+	if len(grant.Scopes) == 0 {
+		return Grant{}, "Select at least one permission."
+	}
+	if string(args.Peek("all_devices")) == "1" {
+		return grant, ""
+	}
+	known := s.knownDeviceIDs()
+	grant.Devices = []string{}
+	for _, raw := range args.PeekMulti("grant_device") {
+		id := string(raw)
+		if !slices.Contains(known, id) {
+			return Grant{}, "A selected device no longer exists. Select the devices again."
+		}
+		if !slices.Contains(grant.Devices, id) {
+			grant.Devices = append(grant.Devices, id)
+		}
+	}
+	if len(grant.Devices) == 0 {
+		return Grant{}, "Select at least one device, or allow all devices."
+	}
+	return grant, ""
+}
+
+func (s *Server) knownDeviceIDs() []string {
+	if s.deviceIDs == nil {
+		return nil
+	}
+	ids := s.deviceIDs()
+	slices.Sort(ids)
+	return ids
 }
 
 func (s *Server) renderAuthorize(c fiber.Ctx, status int, req authorizationRequest, client Client, pageError string) error {
@@ -543,6 +639,11 @@ func (s *Server) renderAuthorize(c fiber.Ctx, status int, req authorizationReque
 	c.Type("html", "utf-8")
 	c.Status(status)
 	redirectTarget, localRedirect := redirectDisplay(req.RedirectURI)
+	// Device IDs appear only on the consent step, which needs a verified sign-in.
+	var devices []string
+	if req.ConsentToken != "" {
+		devices = s.knownDeviceIDs()
+	}
 	return authorizeTemplate.Execute(c, authorizePageData{
 		ClientName:          client.Name,
 		RedirectTarget:      redirectTarget,
@@ -556,8 +657,22 @@ func (s *Server) renderAuthorize(c fiber.Ctx, status int, req authorizationReque
 		Resource:            req.Resource,
 		Scope:               req.Scope,
 		State:               req.State,
+		ConsentToken:        req.ConsentToken,
+		Scopes:              scopeOptions(req.Scope),
+		Devices:             devices,
 		Error:               pageError,
 	})
+}
+
+// scopeOptions pre-selects the requested permissions, or all of them when the
+// client asked for none we know (MCP clients default to scopes_supported).
+func scopeOptions(requested string) []scopeOption {
+	asked := ParseScope(requested)
+	options := make([]scopeOption, len(SupportedScopes))
+	for i, scope := range SupportedScopes {
+		options[i] = scopeOption{Value: scope, Label: scopeLabels[scope], Checked: len(asked.Scopes) == 0 || asked.Allows(scope)}
+	}
+	return options
 }
 
 func authorizationPageCSP(redirectURI string) string {
@@ -580,7 +695,7 @@ func redirectOrigin(raw string) string {
 }
 
 func (s *Server) mcpUnauthorized(c fiber.Ctx, advertiseBasic, invalidBearer bool) error {
-	challenge := fmt.Sprintf(`Bearer resource_metadata="%s", scope="%s"`, s.protectedResourceMetadataURL(), defaultScope)
+	challenge := fmt.Sprintf(`Bearer resource_metadata="%s", scope="%s"`, s.protectedResourceMetadataURL(), strings.Join(SupportedScopes, " "))
 	if invalidBearer {
 		challenge += `, error="invalid_token"`
 	}

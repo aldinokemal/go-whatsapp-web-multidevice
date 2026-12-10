@@ -116,12 +116,12 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 			for subject := range all {
 				_, err = db.Exec(`INSERT INTO oauth_authorization_codes
 					(code_hash, client_id, subject, redirect_uri, code_challenge, resource, scope, expires_at, created_at)
-					VALUES (?, 'shared', ?, '', '', '', 'mcp', 4102444800, 0)`, subject, subject)
+					VALUES (?, 'shared', ?, '', '', '', 'whatsapp:read', 4102444800, 0)`, subject, subject)
 				require.NoError(t, err)
 				for _, kind := range []string{"access", "refresh"} {
 					_, err = db.Exec(`INSERT INTO oauth_tokens
 						(token_hash, token_type, family_id, client_id, subject, resource, scope, expires_at, created_at)
-						VALUES (?1 || ?2, ?2, ?1, 'shared', ?1, '', 'mcp', 4102444800, 0)`, subject, kind)
+						VALUES (?1 || ?2, ?2, ?1, 'shared', ?1, '', 'whatsapp:read', 4102444800, 0)`, subject, kind)
 					require.NoError(t, err)
 				}
 			}

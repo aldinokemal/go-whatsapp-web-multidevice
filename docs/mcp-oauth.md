@@ -95,6 +95,30 @@ TLS termination at the reverse proxy is fine; `MCP_OAUTH_ISSUER_URL` and `MCP_OA
 
 The authorization form validates the same Basic Auth credentials as the rest of GOWA. Internet-facing deployments should apply per-IP failed-login rate limiting and logging at the reverse proxy for `<issuer>/oauth/authorize`, just as they should for the normal Basic Auth surface.
 
+## Permissions and devices
+
+Each OAuth grant carries explicit permission scopes. GOWA advertises them in `scopes_supported` and in the `scope` parameter of the MCP `401` challenge:
+
+| Scope | Allows |
+| --- | --- |
+| `whatsapp:read` | Read chats, messages, contacts, groups, channels, schedules, connection status, and download media |
+| `whatsapp:send` | Every `whatsapp_send` type (including scheduled sends), message reactions and edits |
+| `whatsapp:manage` | Chat settings (archive, pin, read, disappearing timer, history requests), message read/played/star/pin flags, group and channel management, push name, presence subscription, and pausing, resuming, or cancelling schedules |
+| `whatsapp:delete` | Revoke or delete messages, leave groups, remove group members |
+| `whatsapp:session` | Log in with a QR or pairing code, log out, reconnect |
+
+Authorization takes two steps. The first page asks only for an `APP_BASIC_AUTH` username and password. After they are verified, a consent page lists these permissions, pre-ticked from the client's request (all of them when the client asks for none it recognizes), and every registered device. The user unticks unneeded permissions and selects the devices the client may use, or ticks **All devices** to allow every current and future device. **All devices** is unticked by default, so a grant without a device is rejected.
+
+Device IDs appear only on the consent step, never to an unauthenticated visitor. The consent step does not resend the password: a single-use consent ticket, stored hashed in the OAuth database for 5 minutes, carries the sign-in and is bound to the request's client, redirect URI, PKCE challenge, and resource. An expired, reused, or mismatched ticket returns to the sign-in step. The token response returns the granted scope string; device limits appear as `device:<path-escaped id>` entries.
+
+For a token with limited scopes:
+
+- `tools/list` omits tools that have no permitted action. A listed tool still documents all its actions.
+- A call to an action outside the grant returns a tool error naming the required scope, for example `insufficient scope: whatsapp_message revoke requires whatsapp:delete`. Re-authorize the client with that permission to use it.
+- A call that resolves, through `device_id` or `X-Device-Id`, to a device outside the grant returns a tool error.
+
+Basic Auth on `/mcp` keeps full access to every tool and device. Grants issued before permission scopes existed carried the all-access `mcp` scope; GOWA revokes them when the OAuth store opens, so those clients must authorize again.
+
 ## Security model
 
 The implementation intentionally uses opaque tokens rather than JWTs:
@@ -134,4 +158,4 @@ curl https://gowa.example.com/.well-known/oauth-protected-resource/mcp
 curl https://gowa.example.com/.well-known/oauth-authorization-server
 ```
 
-The authorization-server metadata advertises authorization-code and refresh-token grants, PKCE `S256`, and the DCR registration endpoint.
+The authorization-server metadata advertises authorization-code and refresh-token grants, PKCE `S256`, the DCR registration endpoint, and the permission scopes.

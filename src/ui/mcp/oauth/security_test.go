@@ -81,13 +81,14 @@ func TestAuthorizationReturnsSafeValidationErrorsToClient(t *testing.T) {
 		"scope":                 {"admin"},
 		"state":                 {"state-123"},
 	}
+	query.Set("response_type", "token")
 	resp, err := app.Test(httptest.NewRequest("GET", "/oauth/authorize?"+query.Encode(), nil))
 	require.NoError(t, err)
 	require.Equal(t, fiber.StatusFound, resp.StatusCode)
 	callback, err := url.Parse(resp.Header.Get("Location"))
 	require.NoError(t, err)
 	assert.Equal(t, testRedirect, callback.Scheme+"://"+callback.Host+callback.Path)
-	assert.Equal(t, "invalid_scope", callback.Query().Get("error"))
+	assert.Equal(t, "unsupported_response_type", callback.Query().Get("error"))
 	assert.Equal(t, "state-123", callback.Query().Get("state"))
 	assert.Equal(t, testIssuer, callback.Query().Get("iss"))
 	assert.Empty(t, callback.Query().Get("code"))
@@ -219,6 +220,8 @@ func TestNativeLoopbackRedirectAllowsEphemeralPort(t *testing.T) {
 		"scope":                 {"mcp"},
 		"username":              {"user"},
 		"password":              {"secret"},
+		"grant_scope":           SupportedScopes,
+		"all_devices":           {"1"},
 	}
 	form.Set("redirect_uri", "http://127.0.0.1:53100/other")
 	resp = postForm(t, app, "/oauth/authorize", form)
@@ -226,7 +229,7 @@ func TestNativeLoopbackRedirectAllowsEphemeralPort(t *testing.T) {
 	assertOAuthError(t, resp, "invalid_request")
 
 	form.Set("redirect_uri", requestedRedirect)
-	resp = postForm(t, app, "/oauth/authorize", form)
+	resp = authorizeWithConsent(t, app, form)
 	require.Equal(t, fiber.StatusFound, resp.StatusCode)
 	callback, err := url.Parse(resp.Header.Get("Location"))
 	require.NoError(t, err)

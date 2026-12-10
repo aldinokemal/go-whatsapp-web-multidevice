@@ -76,6 +76,17 @@ CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family_live ON oauth_tokens(family_id, revoked_at, expires_at);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires_at ON oauth_tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_client_id ON oauth_tokens(client_id);
+CREATE TABLE IF NOT EXISTS oauth_consents (
+    consent_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    code_challenge TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_consents_expires_at ON oauth_consents(expires_at);
 `
 
 func storageURIOrDefault(uri string) string {
@@ -120,6 +131,14 @@ func openStore(uri string) (*store, error) {
 	if _, err := db.ExecContext(ctx, oauthSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize oauth storage: %w", err)
+	}
+	// Grants issued before permission scopes carry the all-access "mcp" scope.
+	// Revoke them so every client re-authorizes with explicit scopes.
+	for _, table := range []string{"oauth_authorization_codes", "oauth_tokens"} {
+		if _, err := db.ExecContext(ctx, "DELETE FROM "+table+" WHERE scope = ?", legacyScope); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("revoke legacy oauth grants: %w", err)
+		}
 	}
 	return &store{
 		db:                        db,
@@ -509,6 +528,9 @@ WHERE family_id = ? AND revoked_at IS NULL`, now.Unix(), familyID); err != nil {
 // lifetime after it expires. Expired refresh tokens that were never consumed
 // are not ancestors and are deleted with the other expired rows.
 func cleanupExpiredTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_consents WHERE expires_at <= ?`, now.Unix()); err != nil {
+		return fmt.Errorf("delete expired consents: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_authorization_codes WHERE expires_at <= ?`, now.Unix()); err != nil {
 		return fmt.Errorf("delete expired authorization codes: %w", err)
 	}

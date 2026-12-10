@@ -1,0 +1,45 @@
+package mcp
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Every registered tool action must map to a real scope, and the table must
+// not keep actions the schemas no longer offer.
+func TestEveryToolActionHasAScope(t *testing.T) {
+	tools := NewServer(Deps{}, nil).ListTools()
+	require.Len(t, toolScopes, len(tools))
+	for name, tool := range tools {
+		mapped, ok := toolScopes[name]
+		require.True(t, ok, "tool %s has no scope entry", name)
+		for _, scope := range mapped {
+			assert.Contains(t, oauth.SupportedScopes, scope, "tool %s", name)
+		}
+		if _, whole := mapped[""]; whole {
+			continue
+		}
+		var schema struct {
+			Properties struct {
+				Action struct {
+					Enum []string `json:"enum"`
+				} `json:"action"`
+			} `json:"properties"`
+		}
+		require.NoError(t, json.Unmarshal(tool.Tool.RawInputSchema, &schema), name)
+		actions := schema.Properties.Action.Enum
+		require.NotEmpty(t, actions, "tool %s has no action enum; map it with a \"\" key", name)
+		for _, action := range actions {
+			assert.Contains(t, mapped, action, "tool %s action %s has no scope", name, action)
+		}
+		for action := range mapped {
+			assert.True(t, slices.Contains(actions, action), "tool %s maps stale action %s", name, action)
+		}
+	}
+	assert.Equal(t, "unmapped:whatsapp_chat/nope", requiredScope("whatsapp_chat", "nope"), "unmapped actions fail closed")
+}

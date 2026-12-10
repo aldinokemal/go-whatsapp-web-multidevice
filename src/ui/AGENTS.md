@@ -27,6 +27,9 @@ usecases. REST and MCP share the `rest` process and device manager.
   The consolidated `whatsapp_send`, `whatsapp_schedule`, `whatsapp_message`,
   `whatsapp_chat`, `whatsapp_group`, `whatsapp_app`, and `whatsapp_user` tools dispatch on `type` or `action`.
   MCP send arguments cover a subset of REST DTOs; validate types and preserve result formats.
+- Map every new tool action to an OAuth scope in `mcp/scopes.go`;
+  `TestEveryToolActionHasAScope` fails for unmapped or stale actions, and an
+  unmapped action is denied to OAuth tokens.
 - Resolve device-bound calls with `resolveDeviceContext` in `mcp/device.go`:
   explicit `device_id` overrides the device injected by `mcp/route.go` from
   `X-Device-Id`. An empty header may resolve the default/only device at the HTTP

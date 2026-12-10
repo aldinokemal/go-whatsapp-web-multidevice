@@ -99,6 +99,7 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basic
 		ResourceURL: resourceURL,
 		StorageURI:  config.McpOAuthDBURI,
 		Usernames:   usernames,
+		DeviceIDs:   deviceIDs(dm),
 	}, accounts.validate)
 	if err != nil {
 		return nil, false, err
@@ -130,4 +131,19 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basic
 // REST/UI routes registered later and replaces their normal Basic challenge.
 func useMcpOAuthMiddleware(router fiber.Router, auth fiber.Handler) {
 	router.Use("/mcp", auth)
+}
+
+// deviceIDs offers the registered device slots on the OAuth consent page.
+func deviceIDs(dm *whatsapp.DeviceManager) func() []string {
+	if dm == nil {
+		return nil
+	}
+	return func() []string {
+		devices := dm.ListDevices()
+		ids := make([]string, 0, len(devices))
+		for _, device := range devices {
+			ids = append(ids, device.ID())
+		}
+		return ids
+	}
 }

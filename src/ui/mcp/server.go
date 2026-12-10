@@ -35,6 +35,9 @@ func NewServer(deps Deps, resolver deviceResolver) *server.MCPServer {
 		// layer, before any handler runs (SEP-1303). Without this,
 		// inputValidator stays nil and the conditionals are advisory only.
 		server.WithInputSchemaValidation(),
+		// OAuth tokens only see and call what their scopes grant (see scopes.go).
+		server.WithToolFilter(scopeToolFilter),
+		server.WithToolHandlerMiddleware(scopeMiddleware),
 	)
 	InitMcpSend(deps.Send, resolver).AddSendTools(s)
 	InitMcpSchedule(deps.Schedule, resolver).AddScheduleTools(s)
