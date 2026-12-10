@@ -76,13 +76,16 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 | v8 | Webhooks | Payloads include a top-level `device_id` identifying the device that received the event. |
 | v9 | MCP | Run `./whatsapp rest` for both REST and MCP. MCP is available at `/mcp`. See the [MCP migration guide](#mcp-server-model-context-protocol). |
 | v9 | Web dashboard | The server downloads the latest [gowa-ui](https://github.com/aldinokemal/gowa-ui) release at startup, verifies its SHA-256 digest, caches `gowa-ui.html` under `storages/ui/`, and serves it at `/`. See [Web dashboard](#web-dashboard-gowa-ui) for `APP_UI_*` settings, pinning, and offline deployment. |
+| v10 | Lists | List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. Release [gowa-ui](https://github.com/aldinokemal/gowa-ui) v10 before the v10 server. See the [v10 migration guide](docs/migrasi-v10.md). |
+| v10 | MCP OAuth | Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices). |
+| v10 | Webhooks | `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). |
 
 ## Features
 
 - Send WhatsApp messages through the HTTP API. See [docs/openapi.yaml](./docs/openapi.yaml) for details.
 - **MCP (Model Context Protocol) server support** — Integrate with AI agents and tools using a standardized protocol.
-- **Optional MCP OAuth 2.1** — Connect remote MCP clients that cannot supply a Basic Auth header. See
-  [MCP OAuth](./docs/mcp-oauth.md).
+- **Optional MCP OAuth 2.1** — Connect remote MCP clients that cannot supply a Basic Auth header. On the consent
+  page you choose the permissions and devices each client may use. See [MCP OAuth](./docs/mcp-oauth.md).
 - Mention users in message text and image, video, or file captions:
   - `@phoneNumber`
   - Example: `Hello @628974812XXXX, @628974812XXXX`
@@ -168,6 +171,10 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
     device webhook an addition instead of a replacement: the global `--webhook` URLs still receive the
     device's events (signed with the global secret, filtered by `WHATSAPP_WEBHOOK_EVENTS`) while the
     device URL keeps its own secret and event filter.
+- **Outgoing messages in webhooks** — Messages sent from the phone already arrive as `message` events with
+  `is_from_me: true`. To also receive messages sent through GOWA's send endpoints, set
+  `--webhook-include-outgoing=true` or `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` (default `false`). They carry
+  `"source": "api"`. Skip `is_from_me: true` in bots that reply to every message.
 - **Webhook signatures** — Webhook requests include an HMAC-SHA-256 signature in the `X-Hub-Signature-256`
   header. Set a private key with `--webhook-secret` or `WHATSAPP_WEBHOOK_SECRET`. The old published
   default `secret` is not used. If no secret is configured, the process generates a random key and
@@ -253,7 +260,7 @@ only fills variables not already set in the process environment.
 
 Explicit flags win for MCP OAuth settings, `--allow-unauthenticated`,
 `--trusted-origins`, `--chatwoot-webhook-allow-unsigned`,
-`--webhook-all-device-receipts`, and `--timezone`. Configure each option in one place to avoid
+`--webhook-all-device-receipts`, `--webhook-include-outgoing`, and `--timezone`. Configure each option in one place to avoid
 conflicting values. For example, `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY=true`
 overrides `--webhook-insecure-skip-verify=false`.
 
