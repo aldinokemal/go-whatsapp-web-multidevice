@@ -86,10 +86,11 @@ func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
 	)
 
 	handler := adaptor.HTTPHandler(httpServer)
-	// POST carries JSON-RPC calls; DELETE is part of the streamable-HTTP
-	// session lifecycle. GET is intentionally not mounted: with streaming
-	// disabled mcp-go would just 405 it, so Fiber's own 404 for an
-	// unmounted method is equivalent and keeps the route surface narrow.
+	// POST carries JSON-RPC calls, DELETE is part of the streamable-HTTP
+	// session lifecycle, and GET must be mounted so mcp-go returns 405 Method
+	// Not Allowed (per Streamable HTTP spec when streaming is disabled)
+	// instead of falling through to headerDeviceGroup's DeviceMiddleware.
+	router.Get("/mcp", handler)
 	router.Post("/mcp", handler)
 	router.Delete("/mcp", handler)
 }

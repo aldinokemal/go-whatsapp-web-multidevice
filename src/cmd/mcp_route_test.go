@@ -17,6 +17,7 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
@@ -114,8 +115,8 @@ func TestMcpEndpointRequiresBasicAuth(t *testing.T) {
 // TestMcpEndpointGetDoesNotHang guards C1: a GET on /mcp must not reach
 // mcp-go's standalone SSE notification stream, which blocks forever behind
 // the fasthttp adaptor (ctx.Done() only fires on server shutdown, never on
-// client disconnect). Only POST and DELETE are mounted, so GET must come
-// back as a client error without app.Test's default timeout ever tripping.
+// client disconnect). Mounting GET with WithDisableStreaming(true) makes
+// mcp-go return 405 Method Not Allowed without app.Test's timeout tripping.
 func TestMcpEndpointGetDoesNotHang(t *testing.T) {
 	app := newMcpTestApp(false)
 
@@ -125,8 +126,30 @@ func TestMcpEndpointGetDoesNotHang(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	assert.True(t, resp.StatusCode == fiber.StatusNotFound || resp.StatusCode == fiber.StatusMethodNotAllowed,
-		"GET /mcp returned %d, want 404 or 405", resp.StatusCode)
+	assert.Equal(t, fiber.StatusMethodNotAllowed, resp.StatusCode,
+		"GET /mcp returned %d, want 405", resp.StatusCode)
+}
+
+// TestMcpEndpointGetDoesNotFallThroughToDeviceMiddleware guards against GET /mcp
+// falling through into the trailing apiGroup.Group("", DeviceMiddleware(dm))
+// catch-all in restServer and returning 400 DEVICE_ID_REQUIRED instead of 405
+// Method Not Allowed. Strict MCP Streamable HTTP clients treat 405 as
+// "SSE disabled" and fail on 400.
+func TestMcpEndpointGetDoesNotFallThroughToDeviceMiddleware(t *testing.T) {
+	dm := whatsapp.NewDeviceManager(nil, nil, nil)
+	app := fiber.New()
+	apiGroup := app.Group("")
+	uimcp.Register(apiGroup, dm, uimcp.Deps{})
+	headerDeviceGroup := apiGroup.Group("", middleware.DeviceMiddleware(dm))
+	headerDeviceGroup.Get("/app/devices", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+
+	req := httptest.NewRequest("GET", "/mcp", nil)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, fiber.StatusMethodNotAllowed, resp.StatusCode)
 }
 
 // TestMcpToolCallRejectsInvalidArgumentsViaSchema guards I1: with
