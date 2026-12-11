@@ -117,6 +117,8 @@ func AppInfo(c fiber.Ctx) error {
 			"max_image_size":   config.WhatsappSettingMaxImageSize,
 			"chatwoot_enabled": config.ChatwootEnabled,
 			"scheduled_sends":  true,
+			"device_proxy":     true,
+			"webhook_headers":  true,
 		},
 	})
 }

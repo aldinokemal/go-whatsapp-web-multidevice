@@ -30,7 +30,7 @@ func webhookRetryDelays() []time.Duration {
 	delay := config.WhatsappWebhookRetryDelay
 	for range attempts - 1 {
 		delays = append(delays, min(delay, maxWebhookRetryDelay))
-		delay *= 2
+		delay = min(delay*2, maxWebhookRetryDelay) // doubling a long delay must not overflow
 	}
 	return delays
 }

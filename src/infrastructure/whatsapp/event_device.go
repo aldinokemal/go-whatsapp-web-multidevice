@@ -190,7 +190,8 @@ func slotWebhookConfig(ctx context.Context, repo domainChatStorage.IChatStorageR
 	if err != nil {
 		return nil, err
 	}
-	if webhookConfig == nil || webhookConfig.WebhookURL == nil || *webhookConfig.WebhookURL == "" {
+	// A list of only separators has no URL: treat it as unset so the device's headers never reach global URLs.
+	if len(getWebhookURLsFromConfig(webhookConfig)) == 0 {
 		return nil, nil
 	}
 	return webhookConfig, nil

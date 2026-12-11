@@ -174,3 +174,28 @@ func TestForwardToWebhooksDeliversInParallel(t *testing.T) {
 		t.Fatalf("forwardToWebhooks: %v", err)
 	}
 }
+
+func TestWebhookRetryDelaysDoNotOverflow(t *testing.T) {
+	setWebhookDeliveryConfig(t, 20, 24*time.Hour, nil)
+	for i, delay := range webhookRetryDelays() {
+		if delay != time.Minute {
+			t.Fatalf("delay %d = %v, want the 1m cap", i, delay)
+		}
+	}
+}
+
+type separatorOnlyWebhookRepo struct{ keepSlotStubStorage }
+
+func (*separatorOnlyWebhookRepo) GetDeviceWebhookConfig(context.Context, string) (*chatstorage.DeviceWebhookConfig, error) {
+	url := " , "
+	return &chatstorage.DeviceWebhookConfig{WebhookURL: &url, WebhookHeaders: map[string]string{"Authorization": "Bearer device"}}, nil
+}
+
+// A device URL list of only separators must not count as a device webhook, or the
+// device's headers would be sent to the global URLs.
+func TestSlotWebhookConfigIgnoresSeparatorOnlyURLs(t *testing.T) {
+	cfg, err := slotWebhookConfig(context.Background(), &separatorOnlyWebhookRepo{}, "org_2")
+	if err != nil || cfg != nil {
+		t.Fatalf("expected no device webhook, got %v, %v", cfg, err)
+	}
+}

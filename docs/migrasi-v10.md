@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Branch `v10` mencakup 18 dari 18 operasi daftar pada server. Tahap keenam menambahkan kedua daftar perangkat dan konfigurasi Chatwoot. Migrasi klien, verifikasi versi UI, n8n, dan SDK, serta rilis v10 masih merupakan tahap berikutnya.
+**Status:** Branch `v10` mencakup 17 dari 17 operasi daftar pada server. Tahap keenam menambahkan daftar perangkat dan konfigurasi Chatwoot. Migrasi klien, verifikasi versi UI, n8n, dan SDK, serta rilis v10 masih merupakan tahap berikutnya.
 
 ## Perubahan bagi pengguna v9
 
@@ -9,7 +9,7 @@
 Di v10, semua daftar memakai objek `{data, pagination}`. Ada dua jenis bawaan:
 
 - **Daftar dari database GOWA** (chat, riwayat pesan, jadwal, log panggilan) dan daftar kanal berkursor mengembalikan **25 item** saat ukuran halaman dihilangkan.
-- **Sebelas daftar yang di v9 mengembalikan seluruh koleksi** (grup, anggota grup, permintaan bergabung, kontak, kontak terperinci, daftar blokir, kanal yang diikuti, langganan pembaruan kanal, kedua daftar perangkat, konfigurasi Chatwoot) tetap mengembalikan **seluruh item** saat `limit` dihilangkan atau bernilai `0`. Kirim `limit` 1–100 untuk membaca per halaman. WhatsApp mengirim data ini sekaligus, sehingga paginasi hanya membatasi ukuran respons.
+- **Sepuluh daftar yang di v9 mengembalikan seluruh koleksi** (grup, anggota grup, permintaan bergabung, kontak, kontak terperinci, daftar blokir, kanal yang diikuti, langganan pembaruan kanal, daftar perangkat, konfigurasi Chatwoot) tetap mengembalikan **seluruh item** saat `limit` dihilangkan atau bernilai `0`. Kirim `limit` 1–100 untuk membaca per halaman. WhatsApp mengirim data ini sekaligus, sehingga paginasi hanya membatasi ukuran respons.
 
 Klien v9 yang membaca daftar lengkap cukup berpindah dari `results` ke `results.data`; isi baris berubah hanya pada ringkasan grup dan anggota grup.
 
@@ -190,7 +190,7 @@ REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangk
 
 - **Offset.** Terapkan scope dan filter sebelum menghitung total. Mulai dari 0. Tambahkan jumlah item yang diterima untuk offset berikutnya; berhenti pada halaman kosong atau ketika offset berikutnya mencapai total. Gunakan pengurutan deterministik dengan ID unik sebagai pembeda. Data yang berubah di tengah pembacaan dapat memengaruhi halaman berikutnya.
 - **Kursor dan ID.** Teruskan kursor asli atau penanda ID yang sah sambil mempertahankan filter dan perangkat. Pembaruan kanal tetap membutuhkan `after`. Gunakan aturan akhir per operasi pada bagian migrasi tahap kelima. Total hanya tersedia jika disediakan oleh sumber.
-- **Ukuran.** Daftar dari database dan kanal berkursor: default 25, rentang 1–100, maksimum direktori 50; nol eksplisit ditolak. Sebelas daftar yang dahulu lengkap: tanpa `limit` atau `limit=0` berarti seluruh item, rentang eksplisit 1–100, dan `pagination.limit` bernilai 0 saat tidak dibatasi. Tolak ukuran salah tipe, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
+- **Ukuran.** Daftar dari database dan kanal berkursor: default 25, rentang 1–100, maksimum direktori 50; nol eksplisit ditolak. Sepuluh daftar yang dahulu lengkap: tanpa `limit` atau `limit=0` berarti seluruh item, rentang eksplisit 1–100, dan `pagination.limit` bernilai 0 saat tidak dibatasi. Tolak ukuran salah tipe, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
 - **Biaya upstream.** Pada revisi whatsmeow `f9f3b1a41006`, `Client.GetJoinedGroups` meminta peserta dalam satu kueri grup. GOWA mengambil halaman dari hasil kueri itu dan hanya mengirim ringkasan grup ke klien.
 
 ## Pembagian pekerjaan
@@ -208,7 +208,7 @@ Perubahan server ditujukan ke branch `v10`. Repositori UI, n8n, dokumentasi publ
 | 7 · UI | Tampilan dan pemilih yang membaca daftar | Perangkat dan grup ke-26 dapat ditemukan; mengganti filter atau perangkat kembali ke halaman awal. Uji UI yang dapat diperbarui otomatis terhadap versi server yang didukung. |
 | 8 · n8n | Versi node dan migrasi workflow | Daftar lengkap membaca seluruh item secara bawaan (Page Size 0), daftar lain satu halaman 25; pilihan ambil semua meneruskan halaman sampai tuntas. Kesalahan halaman kedua tidak menghasilkan sukses parsial. Workflow yang butuh roster memakai operasi anggota atau ekspor. |
 | 9 · Dokumentasi dan SDK | OpenAPI, dokumentasi REST/MCP, SDK Go, Node, PHP | Setiap operasi berubah memiliki contoh v9/v10, bidang yang pindah/hilang, ukuran lama/baru dan contoh halaman berikutnya. SDK kandidat dapat mendeserialisasi dan melanjutkan halaman. |
-| 10 · Verifikasi rilis | Uji lintas klien dan catatan perubahan | Matriks seluruh 18 operasi lulus pada nama utama. Panduan migrasi menyebut versi klien dan paket SDK yang benar-benar tersedia serta risiko upgrade sebelum alur lama dimigrasikan. |
+| 10 · Verifikasi rilis | Uji lintas klien dan catatan perubahan | Matriks seluruh 17 operasi lulus pada nama utama. Panduan migrasi menyebut versi klien dan paket SDK yang benar-benar tersedia serta risiko upgrade sebelum alur lama dimigrasikan. |
 
 Pada tiap PR server, ubah DTO, use case, adapter yang tersedia, OpenAPI dan skema MCP bersama-sama. Rangkaian PR 1–6 langsung menerapkan perilaku akhir di branch v10. PR 10 memverifikasi dan mendokumentasikan hasilnya.
 

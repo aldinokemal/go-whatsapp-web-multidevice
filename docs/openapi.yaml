@@ -216,6 +216,12 @@ paths:
                       scheduled_sends:
                         type: boolean
                         description: Whether send endpoints accept schedule fields and the /send/schedules routes exist
+                      device_proxy:
+                        type: boolean
+                        description: Whether devices accept their own proxy (proxy_url on POST /devices and the /devices/{device_id}/proxy routes). Absent before v10.
+                      webhook_headers:
+                        type: boolean
+                        description: Whether device webhooks accept webhook_headers and several comma-separated URLs. Absent before v10.
         '500':
           description: Internal Server Error
           content:
@@ -5397,9 +5403,9 @@ components:
       in: header
       required: false
       description: |
-        Makes an immediate send safe to repeat. The key (1-255 printable ASCII characters) becomes the WhatsApp
-        message id for the sending account, so a repeat with the same key returns the first send's `message_id`
-        without sending again. Remembered in memory for 24 hours and, with chat storage on, in the message history.
+        Makes an immediate send safe to repeat. GOWA derives the WhatsApp message id from the key (1-255 printable
+        ASCII characters) and the sending account, so a repeat with the same key returns the first send's `message_id`
+        without sending again. The id is not the key itself. Remembered in memory for 24 hours and, with chat storage on, in the message history.
         Ignored for scheduled sends.
       schema:
         type: string

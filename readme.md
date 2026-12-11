@@ -107,8 +107,8 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
     interrupted by a restart resume the same way; legacy attempts with unknown outcomes are skipped or failed.
     This does not guarantee exactly-once delivery.
 - **Idempotent sends** — Add an `Idempotency-Key` header (1-255 printable ASCII characters) to an immediate REST
-  send. The key becomes the WhatsApp message id for that account, so repeating the request with the same key returns
-  the first send's `message_id` instead of sending again. GOWA remembers keys in memory for 24 hours and, with chat
+  send. GOWA derives the WhatsApp message id from the key and the sending account, so repeating the request with the
+  same key returns the first send's `message_id` instead of sending again. GOWA remembers keys in memory for 24 hours and, with chat
   storage on, in the message history after that or after a restart. Media is still uploaded again before the repeat
   is answered. The header does not apply to scheduled sends or MCP tools.
 - **Newsletter channels** — Follow or unfollow channels, fetch metadata by JID or invite, query the channel directory, and download channel media.

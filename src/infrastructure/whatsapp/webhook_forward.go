@@ -90,6 +90,10 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	}
 
 	// Finish enriching the shared map before Chatwoot or either webhook leg can read it.
+	// The emitting slot is exact; the JID lookup cannot tell sibling slots on one number apart.
+	if _, set := payload["device_id"]; !set && device.slotID != "" {
+		payload["device_id"] = device.slotID
+	}
 	addWebhookDeviceID(payload)
 	if toChatwoot && config.ChatwootEnabled && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
 		go forwardToChatwoot(ctx, payload, eventName)

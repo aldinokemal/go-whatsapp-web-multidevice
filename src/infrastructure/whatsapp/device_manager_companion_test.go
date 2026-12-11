@@ -2,10 +2,12 @@ package whatsapp
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -520,3 +522,33 @@ func TestSyncKeysDevice_DistinguishesSiblingCompanions(t *testing.T) {
 
 // GetDeviceProxyURL reports no device proxy.
 func (*registryStubStorage) GetDeviceProxyURL(string) (string, error) { return "", nil }
+
+type proxyLookupStorage struct {
+	registryStubStorage
+	asked []string
+}
+
+func (s *proxyLookupStorage) GetDeviceProxyURL(deviceID string) (string, error) {
+	s.asked = append(s.asked, deviceID)
+	return "", nil
+}
+
+// The stored session is created under its JID at startup; once the registry hands it
+// to its slot, the slot's own proxy must be looked up before the client connects.
+func TestLoadFromRegistry_AppliesSlotProxyToAdoptedSession(t *testing.T) {
+	container := newTestSQLStore(t)
+	storage := &proxyLookupStorage{}
+	manager := NewDeviceManager(container, nil, storage)
+	ad := types.NewADJID("6281777000095", types.WhatsAppDomain, 12)
+	client := whatsmeow.NewClient(newTestStoreDevice(container, ad, ""), nil)
+	manager.EnsureDefault(NewDeviceInstance(ad.String(), client, nil))
+
+	manager.loadFromRegistry([]*domainChatStorage.DeviceRecord{{DeviceID: "org_2", JID: ad.ToNonAD().String(), ADJID: ad.String()}})
+
+	if owner := manager.eventOwner(client); owner == nil || owner.ID() != "org_2" {
+		t.Fatalf("expected the session to move into slot org_2, got %v", owner)
+	}
+	if !slices.Contains(storage.asked, "org_2") {
+		t.Fatalf("expected the proxy of slot org_2 to be looked up, asked %v", storage.asked)
+	}
+}

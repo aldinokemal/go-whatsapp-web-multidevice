@@ -846,3 +846,23 @@ func TestForwardPayloadInjectsDeviceID(t *testing.T) {
 		t.Fatalf("expected forwarded payload device_id=org_2, got %v", captured["device_id"])
 	}
 }
+
+// Sibling slots share the bare number, so the JID lookup alone could name either;
+// the emitting slot from the context must win.
+func TestForwardPayloadDeviceIDPrefersEmittingSlot(t *testing.T) {
+	got := captureDeviceWebhooks(t)
+	deviceIDForJIDFn = func(string) string { return "sales" }
+
+	bare := "6281200000001@s.whatsapp.net"
+	support := &DeviceInstance{id: "support", jid: bare, adJID: "6281200000001:13@s.whatsapp.net"}
+	ctx := ContextWithDevice(context.Background(), support)
+	payload := map[string]any{"event": EventTypeMessage, "device_jid": bare, "payload": map[string]any{}}
+	if err := forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeMessage); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	delivered := recvWebhook(t, got)
+	if delivered.body["device_id"] != "support" || delivered.body["device_jid"] != bare {
+		t.Fatalf("expected device_id=support and device_jid=%s, got %v / %v", bare, delivered.body["device_id"], delivered.body["device_jid"])
+	}
+}
