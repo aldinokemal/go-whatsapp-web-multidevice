@@ -29,7 +29,7 @@ func createGroupInfoPayload(ctx context.Context, evt *events.GroupInfo, actionTy
 	body["payload"] = payload
 
 	// Add metadata for webhook processing
-	body["event"] = "group.participants"
+	body["event"] = EventTypeGroupParticipants
 	body["timestamp"] = evt.Timestamp.Format(time.RFC3339)
 	if deviceID != "" {
 		body["device_id"] = deviceID
@@ -70,14 +70,14 @@ func forwardGroupInfoToWebhook(ctx context.Context, evt *events.GroupInfo, devic
 		if len(action.jids) > 0 {
 			payload := createGroupInfoPayload(ctx, evt, action.actionType, action.jids, deviceID, client)
 
-			if err := forwardPayloadToConfiguredWebhooks(ctx, payload, "group.participants"); err != nil {
+			if err := forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeGroupParticipants); err != nil {
 				logrus.Warnf("Failed to forward group %s event to webhook: %v", action.actionType, err)
 			}
 		}
 	}
 
 	if body := createGroupUpdatePayload(ctx, evt, deviceID, client); body != nil {
-		if err := forwardPayloadToConfiguredWebhooks(ctx, body, "group.info"); err != nil {
+		if err := forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeGroupInfo); err != nil {
 			logrus.Warnf("Failed to forward group info change to webhook: %v", err)
 		}
 	}
@@ -182,7 +182,7 @@ func createGroupPicturePayload(ctx context.Context, evt *events.Picture, deviceI
 
 func groupInfoBody(payload map[string]any, timestamp time.Time, deviceID string) map[string]any {
 	body := map[string]any{
-		"event":     "group.info",
+		"event":     EventTypeGroupInfo,
 		"payload":   payload,
 		"timestamp": timestamp.Format(time.RFC3339),
 	}
@@ -201,7 +201,7 @@ func handleGroupPicture(ctx context.Context, evt *events.Picture, deviceID strin
 	go func() {
 		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if err := forwardPayloadToConfiguredWebhooks(webhookCtx, body, "group.info"); err != nil {
+		if err := forwardPayloadToConfiguredWebhooks(webhookCtx, body, EventTypeGroupInfo); err != nil {
 			logrus.Errorf("Failed to forward group picture change to webhook: %v", err)
 		}
 	}()
@@ -260,7 +260,7 @@ func forwardJoinedGroupToWebhook(ctx context.Context, evt *events.JoinedGroup, d
 	}
 
 	body := map[string]any{
-		"event":     "group.joined",
+		"event":     EventTypeGroupJoined,
 		"payload":   payload,
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
@@ -268,5 +268,5 @@ func forwardJoinedGroupToWebhook(ctx context.Context, evt *events.JoinedGroup, d
 		body["device_id"] = deviceID
 	}
 
-	return forwardPayloadToConfiguredWebhooks(ctx, body, "group.joined")
+	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeGroupJoined)
 }

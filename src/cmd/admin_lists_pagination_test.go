@@ -68,7 +68,6 @@ func TestAdminListsPagination(t *testing.T) {
 	rest.InitRestDevice(app, usecase.NewDeviceService(dm, session))
 	chatwoot := rest.NewChatwootHandler(session, nil, nil, dm, repo)
 	app.Get("/chatwoot/configs", chatwoot.ListChatwootConfigs)
-	rest.InitRestApp(app.Group("", middleware.DeviceMiddleware(dm)), session)
 
 	read := func(t *testing.T, path, selected string, authenticated bool, status int) map[string]any {
 		t.Helper()
@@ -100,7 +99,6 @@ func TestAdminListsPagination(t *testing.T) {
 		path, selector, key string
 		ids                 []string
 	}{
-		{"/app/devices", "page", "device", slots},
 		{"/devices", "", "id", slots},
 		{"/chatwoot/configs", "", "device_id", configs},
 	} {
@@ -121,12 +119,6 @@ func TestAdminListsPagination(t *testing.T) {
 			firstRow := first["data"].([]any)[0].(map[string]any)
 			lastRow := last["data"].([]any)[0].(map[string]any)
 			switch tc.path {
-			case "/app/devices":
-				require.Equal(t, map[string]any{"device": "page", "jid": "", "name": ""}, firstRow)
-				require.Equal(t, map[string]any{"device": "slot-00", "jid": "44100025@s.whatsapp.net", "name": "slot-00"}, lastRow)
-				require.Equal(t, all, read(t, tc.path+"?device_id=slot-00", "", true, http.StatusOK))
-				read(t, tc.path, "", true, http.StatusBadRequest)
-				read(t, tc.path, "missing", true, http.StatusNotFound)
 			case "/devices":
 				require.Equal(t, "disconnected", firstRow["state"])
 				require.Contains(t, firstRow, "created_at")
@@ -149,6 +141,11 @@ func TestAdminListsPagination(t *testing.T) {
 		})
 	}
 
+	// /devices is the only device inventory and lifecycle API.
+	read(t, "/app/devices", "page", true, http.StatusNotFound)
+	status := read(t, "/devices/slot-00/status", "", true, http.StatusOK)
+	require.Equal(t, "slot-00", status["device_id"])
+	require.Equal(t, "44100025@s.whatsapp.net", status["jid"])
 	pageDevice := read(t, "/devices/page", "", true, http.StatusOK)
 	require.Equal(t, "page", pageDevice["id"])
 	all, err := session.FetchDevices(t.Context())

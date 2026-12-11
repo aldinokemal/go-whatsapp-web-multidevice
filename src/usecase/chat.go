@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"strings"
 	"time"
 
@@ -92,15 +93,13 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		chatInfos = append(chatInfos, chatInfo)
 	}
 
-	// Create pagination response
-	pagination := domainChat.PaginationResponse{
+	response.Pagination = pagination.Metadata{
 		Limit:  request.Limit,
 		Offset: request.Offset,
 		Total:  int(totalCount),
 	}
 
 	response.Data = chatInfos
-	response.Pagination = pagination
 
 	logrus.WithFields(logrus.Fields{
 		"total_chats": len(chatInfos),
@@ -138,7 +137,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		// hard failure instead of an empty list. Treat it as "no messages
 		// yet" and return a valid empty response instead.
 		response.Data = make([]domainChat.MessageInfo, 0)
-		response.Pagination = domainChat.PaginationResponse{
+		response.Pagination = pagination.Metadata{
 			Limit:  request.Limit,
 			Offset: request.Offset,
 			Total:  0,
@@ -245,15 +244,13 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		Archived:            chat.Archived,
 	}
 
-	// Create pagination response
-	pagination := domainChat.PaginationResponse{
+	response.Pagination = pagination.Metadata{
 		Limit:  request.Limit,
 		Offset: request.Offset,
 		Total:  int(totalCount),
 	}
 
 	response.Data = messageInfos
-	response.Pagination = pagination
 	response.ChatInfo = chatInfo
 
 	logrus.WithFields(logrus.Fields{

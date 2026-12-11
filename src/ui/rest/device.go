@@ -2,6 +2,7 @@ package rest
 
 import (
 	"fmt"
+	"go.mau.fi/whatsmeow/types"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -29,6 +30,9 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 	app.Post("/devices/:device_id/logout", rest.LogoutDevice)
 	app.Post("/devices/:device_id/reconnect", rest.ReconnectDevice)
 	app.Get("/devices/:device_id/status", rest.Status)
+	app.Get("/devices/:device_id/passkey", rest.PasskeyChallenge)
+	app.Post("/devices/:device_id/passkey/response", rest.PasskeyResponse)
+	app.Post("/devices/:device_id/passkey/confirm", rest.PasskeyConfirm)
 	app.Patch("/devices/:device_id/webhook", rest.UpdateDeviceWebhook)
 	app.Get("/devices/:device_id/webhook", rest.GetDeviceWebhook)
 	app.Get("/devices/:device_id/proxy", rest.GetDeviceProxy)
@@ -187,7 +191,7 @@ func (handler *Device) LogoutDevice(c fiber.Ctx) error {
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Logout requested",
-		Results: nil,
+		Results: map[string]any{"device_id": deviceID},
 	})
 }
 
@@ -200,7 +204,7 @@ func (handler *Device) ReconnectDevice(c fiber.Ctx) error {
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Reconnect requested",
-		Results: nil,
+		Results: map[string]any{"device_id": deviceID},
 	})
 }
 
@@ -208,6 +212,10 @@ func (handler *Device) Status(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
 	isConnected, isLoggedIn, err := handler.Service.GetStatus(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
+	jid := ""
+	if device, err := handler.Service.GetDevice(c.Context(), deviceID); err == nil && device != nil {
+		jid = device.JID
+	}
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
@@ -217,7 +225,55 @@ func (handler *Device) Status(c fiber.Ctx) error {
 			"device_id":    deviceID,
 			"is_connected": isConnected,
 			"is_logged_in": isLoggedIn,
+			"jid":          jid,
 		},
+	})
+}
+
+func (handler *Device) PasskeyChallenge(c fiber.Ctx) error {
+	deviceID := pathDeviceID(c)
+	response, err := handler.Service.PasskeyChallenge(c.Context(), deviceID)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Passkey pairing status",
+		Results: map[string]any{
+			"device_id":       deviceID,
+			"status":          response.Status,
+			"challenge":       response.Challenge,
+			"code":            response.Code,
+			"skip_handoff_ux": response.SkipHandoffUX,
+		},
+	})
+}
+
+func (handler *Device) PasskeyResponse(c fiber.Ctx) error {
+	deviceID := pathDeviceID(c)
+	var assertion types.WebAuthnResponse
+	if err := c.Bind().Body(&assertion); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid WebAuthn assertion payload: "+err.Error())
+	}
+	utils.PanicIfNeeded(handler.Service.PasskeyResponse(c.Context(), deviceID, &assertion))
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Passkey response sent",
+		Results: map[string]any{"device_id": deviceID},
+	})
+}
+
+func (handler *Device) PasskeyConfirm(c fiber.Ctx) error {
+	deviceID := pathDeviceID(c)
+	utils.PanicIfNeeded(handler.Service.PasskeyConfirm(c.Context(), deviceID))
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Passkey pairing confirmed",
+		Results: map[string]any{"device_id": deviceID},
 	})
 }
 

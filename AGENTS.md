@@ -45,8 +45,13 @@ enabled; both transports share the same device manager and usecases.
 - Chatwoot routing, live sync, and history: [Chatwoot infrastructure](src/infrastructure/chatwoot/AGENTS.md).
   Setup or routing-mode changes: [configuration](docs/chatwoot.md).
   Direct Postgres changes: [scoped guide](src/infrastructure/chatwoot/pgimport/AGENTS.md).
-- Embedded browser UI: `src/views/components/` and `src/views/index.html`. These are
-  plain Vue 3 modules loaded from CDN, with Fomantic UI and `[[`, `]]` delimiters.
+- Dashboard: the separate gowa-ui repository, released as one HTML file that the
+  server downloads and serves at `/`. Its contract is `/app/info`, `X-Device-Id`, and
+  WebSocket query authentication.
+- Route families: `/app` holds server routes only (`/app/info`, `/app/metrics`);
+  device lifecycle lives under `/devices/:device_id/...`; everything else is device
+  scoped through `X-Device-Id`. API responses use snake_case fields, never raw
+  whatsmeow structs. Webhook event names are the `EventType*` constants.
 - Startup and configuration: `src/cmd/root.go`, `src/cmd/rest.go`,
   `src/cmd/helpers.go`, `src/config/settings.go`, and `src/.env.example`. Configuration
   and service wiring use package globals; flags override env/Viper and `.env` defaults.

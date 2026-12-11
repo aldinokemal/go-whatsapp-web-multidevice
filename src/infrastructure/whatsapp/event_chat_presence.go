@@ -61,7 +61,7 @@ func createChatPresencePayload(ctx context.Context, evt *events.ChatPresence, de
 	payload["is_group"] = evt.IsGroup
 
 	// Wrap in body structure
-	body["event"] = "chat_presence"
+	body["event"] = EventTypeChatPresence
 	body["timestamp"] = time.Now().Format(time.RFC3339)
 	if deviceID != "" {
 		body["device_id"] = deviceID
@@ -74,5 +74,5 @@ func createChatPresencePayload(ctx context.Context, evt *events.ChatPresence, de
 // forwardChatPresenceToWebhook forwards chat presence events to the configured webhook URLs.
 func forwardChatPresenceToWebhook(ctx context.Context, evt *events.ChatPresence, deviceID string, client *whatsmeow.Client) error {
 	payload := createChatPresencePayload(ctx, evt, deviceID, client)
-	return forwardPayloadToConfiguredWebhooks(ctx, payload, "chat_presence")
+	return forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeChatPresence)
 }

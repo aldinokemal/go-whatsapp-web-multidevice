@@ -79,6 +79,8 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 | v10 | Lists | List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. Release [gowa-ui](https://github.com/aldinokemal/gowa-ui) v10 before the v10 server. See the [v10 migration guide](docs/migrasi-v10.md). |
 | v10 | MCP OAuth | Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices). |
 | v10 | Webhooks | `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). Device `webhook_url` values must be `http` or `https` URLs and may list several, comma-separated. Webhook URLs are delivered in parallel, and retries follow `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` instead of stopping after 30 seconds. |
+| v10 | Device API | `/devices/:device_id/...` is the only device lifecycle API. `GET /app/login`, `/app/login-with-code`, `/app/logout`, `/app/reconnect`, `/app/status`, and `/app/devices` are removed: use `GET /devices/:device_id/login`, `POST /devices/:device_id/login/code`, `POST /devices/:device_id/logout`, `POST /devices/:device_id/reconnect`, `GET /devices/:device_id/status`, and `GET /devices`. Passkey pairing moves from `/app/passkey` to `/devices/:device_id/passkey`. `/app` keeps only server routes (`/app/info`, `/app/metrics`). |
+| v10 | Response shapes | `GET /group/info` returns snake_case fields (`jid`, `name`, `owner_jid`, `is_locked`, `participant_count`, `admin_count`, ...) instead of whatsmeow's PascalCase struct, the same in REST and MCP, and no longer embeds the member roster (use `/group/participants`). `GET /user/info` device entries use `user`, `agent`, `device`, `server`, `ad`. Every webhook carries `timestamp` at the top level, including `message` events. |
 
 ## Features
 
@@ -773,20 +775,14 @@ You may also fork or modify the source code.
 | ✅       | Logout Device                          | POST   | /devices/:device_id/logout          |
 | ✅       | Reconnect Device                       | POST   | /devices/:device_id/reconnect       |
 | ✅       | Get Device Status                      | GET    | /devices/:device_id/status          |
+| ✅       | Passkey Pairing Status                 | GET    | /devices/:device_id/passkey         |
+| ✅       | Passkey Pairing Response               | POST   | /devices/:device_id/passkey/response |
+| ✅       | Confirm Passkey Pairing                | POST   | /devices/:device_id/passkey/confirm |
 | ✅       | Get Device Webhook                     | GET    | /devices/:device_id/webhook         |
 | ✅       | Set Device Webhook                     | PATCH  | /devices/:device_id/webhook         |
 | ✅       | Get Device Proxy                       | GET    | /devices/:device_id/proxy           |
 | ✅       | Set Device Proxy                       | PUT    | /devices/:device_id/proxy           |
 | ✅       | Check Device Proxy                     | POST   | /devices/:device_id/proxy/check     |
-| ✅       | Log In with QR Code                    | GET    | /app/login                          |
-| ✅       | Log In with Pairing Code               | GET    | /app/login-with-code                |
-| ✅       | Passkey Pairing Status                 | GET    | /app/passkey                        |
-| ✅       | Passkey Pairing Response               | POST   | /app/passkey/response               |
-| ✅       | Confirm Passkey Pairing                | POST   | /app/passkey/confirm                |
-| ✅       | Logout                                 | GET    | /app/logout                         |
-| ✅       | Reconnect                              | GET    | /app/reconnect                      |
-| ✅       | Devices                                | GET    | /app/devices                        |
-| ✅       | Connection Status                      | GET    | /app/status                         |
 | ✅       | App Info (version, limits)             | GET    | /app/info                           |
 | ✅       | User Info                              | GET    | /user/info                          |
 | ✅       | User Avatar                            | GET    | /user/avatar                        |

@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"go.mau.fi/whatsmeow/types"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -146,6 +147,27 @@ func (s *serviceDevice) LoginDeviceWithCode(ctx context.Context, deviceID string
 		return "", fmt.Errorf("app usecase not initialized")
 	}
 	return s.app.LoginWithCode(ctx, deviceID, phone)
+}
+
+func (s *serviceDevice) PasskeyChallenge(ctx context.Context, deviceID string) (domainApp.PasskeyChallengeResponse, error) {
+	if s.app == nil {
+		return domainApp.PasskeyChallengeResponse{}, fmt.Errorf("app usecase not initialized")
+	}
+	return s.app.PasskeyChallenge(ctx, deviceID)
+}
+
+func (s *serviceDevice) PasskeyResponse(ctx context.Context, deviceID string, assertion *types.WebAuthnResponse) error {
+	if s.app == nil {
+		return fmt.Errorf("app usecase not initialized")
+	}
+	return s.app.PasskeyResponse(ctx, deviceID, assertion)
+}
+
+func (s *serviceDevice) PasskeyConfirm(ctx context.Context, deviceID string) error {
+	if s.app == nil {
+		return fmt.Errorf("app usecase not initialized")
+	}
+	return s.app.PasskeyConfirm(ctx, deviceID)
 }
 
 func (s *serviceDevice) LogoutDevice(ctx context.Context, deviceID string) error {

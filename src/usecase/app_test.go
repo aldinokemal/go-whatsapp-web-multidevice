@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -84,8 +83,4 @@ func TestFetchDevicesStillReturnsEverySessionSlot(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, full, 26)
 
-	page, err := service.ListSessionDevices(t.Context(), pagination.Request{Offset: 25})
-	require.NoError(t, err)
-	require.Equal(t, pagination.Metadata{Limit: 0, Offset: 25, Total: 26}, page.Pagination)
-	require.Equal(t, full[25:], page.Data)
 }

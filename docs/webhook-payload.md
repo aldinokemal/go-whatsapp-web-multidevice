@@ -222,6 +222,7 @@ All webhook payloads follow a consistent top-level structure:
   "event": "message",
   "device_id": "628123456789@s.whatsapp.net",
   "session_id": "org_2",
+  "timestamp": "2026-12-10T08:00:00Z",
   "payload": {
     // Event-specific fields
   }
@@ -235,6 +236,7 @@ All webhook payloads follow a consistent top-level structure:
 | `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
 | `device_id`  | string   | JID of the device that received this event (e.g., `628123456789@s.whatsapp.net`)                                    |
 | `session_id` | string   | ID of the emitting slot. Device events always set this field; auto-created slots may use a WhatsApp JID. Other events may omit it when the JID cannot be mapped to a session. |
+| `timestamp`  | string   | RFC 3339 time of the event. Every event sets it; `message` events also keep their copy in `payload.timestamp`.      |
 | `payload`    | object   | Event-specific payload data                                                                                         |
 
 ### Common Payload Fields

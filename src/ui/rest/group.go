@@ -446,7 +446,7 @@ func (controller *Group) GroupInfo(c fiber.Ctx) error {
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Success get group info",
-		Results: response.Data,
+		Results: response,
 	})
 }
 

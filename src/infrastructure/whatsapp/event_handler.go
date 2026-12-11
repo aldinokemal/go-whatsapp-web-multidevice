@@ -229,7 +229,7 @@ func handlePairPasskeyRequest(instance *DeviceInstance, evt *events.PairPasskeyR
 	instance.SetPasskeyChallenge(evt.PublicKey)
 	websocket.Broadcast <- websocket.BroadcastMessage{
 		Code:    "PASSKEY_REQUEST",
-		Message: "Passkey pairing requested; submit the WebAuthn assertion via POST /app/passkey/response",
+		Message: "Passkey pairing requested; submit the WebAuthn assertion via POST /devices/{device_id}/passkey/response",
 		Result: map[string]any{
 			"device_id": instance.ID(),
 			"challenge": evt.PublicKey,
@@ -239,7 +239,7 @@ func handlePairPasskeyRequest(instance *DeviceInstance, evt *events.PairPasskeyR
 
 func handlePairPasskeyConfirmation(instance *DeviceInstance, evt *events.PairPasskeyConfirmation) {
 	instance.SetPasskeyConfirmation(evt.Code, evt.SkipHandoffUX)
-	message := fmt.Sprintf("Passkey pairing code %s: verify it matches the code on your phone, then confirm via POST /app/passkey/confirm", evt.Code)
+	message := fmt.Sprintf("Passkey pairing code %s: verify it matches the code on your phone, then confirm via POST /devices/{device_id}/passkey/confirm", evt.Code)
 	if evt.SkipHandoffUX {
 		message = "Passkey pairing verified, finishing automatically"
 	}

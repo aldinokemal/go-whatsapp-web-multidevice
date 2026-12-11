@@ -183,11 +183,7 @@ func TestHandleGroupDispatch(t *testing.T) {
 
 	t.Run("info", func(t *testing.T) {
 		svc, h := newHandler()
-		svc.infoResp = domainGroup.GroupInfoResponse{
-			Data: map[string]any{
-				"Name": "Secret Group",
-			},
-		}
+		svc.infoResp = domainGroup.GroupInfoResponse{JID: "123@g.us", Name: "Secret Group", AdminCount: 2}
 		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "info", "group_id": "123@g.us"}))
 		require.NoError(t, err)
 		require.NotNil(t, svc.infoReq)
@@ -195,7 +191,8 @@ func TestHandleGroupDispatch(t *testing.T) {
 		require.NotEmpty(t, res.Content)
 		text, ok := mcpg.AsTextContent(res.Content[0])
 		require.True(t, ok)
-		assert.Contains(t, text.Text, "Secret Group")
+		assert.Contains(t, text.Text, `"name":"Secret Group"`)
+		assert.Contains(t, text.Text, `"admin_count":2`)
 		assert.NotNil(t, res.StructuredContent)
 	})
 

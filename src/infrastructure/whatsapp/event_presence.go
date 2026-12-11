@@ -60,7 +60,7 @@ func createPresencePayload(ctx context.Context, evt *events.Presence, deviceID s
 	}
 
 	// Wrap in body structure
-	body["event"] = "presence"
+	body["event"] = EventTypePresence
 	body["timestamp"] = time.Now().Format(time.RFC3339)
 	if deviceID != "" {
 		body["device_id"] = deviceID
@@ -73,5 +73,5 @@ func createPresencePayload(ctx context.Context, evt *events.Presence, deviceID s
 // forwardPresenceToWebhook forwards presence events to the configured webhook URLs.
 func forwardPresenceToWebhook(ctx context.Context, evt *events.Presence, deviceID string, client *whatsmeow.Client) error {
 	payload := createPresencePayload(ctx, evt, deviceID, client)
-	return forwardPayloadToConfiguredWebhooks(ctx, payload, "presence")
+	return forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypePresence)
 }

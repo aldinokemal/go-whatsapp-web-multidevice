@@ -120,15 +120,38 @@ Pada daftar pesan dan pembaruan, penanda menunjukkan posisi untuk permintaan ber
 
 ## Migrasi tahap keenam
 
-Ketiga operasi berikut tersedia melalui REST dan mengikuti autentikasi API yang dikonfigurasi di server. Pada v9, seluruh baris berada langsung di `results`. Di v10, baca `results.data` dan `results.pagination`. Tanpa `limit` (atau `limit=0`) seluruh baris dikembalikan; `limit` eksplisit maksimum 100, dengan offset awal 0.
+Kedua operasi berikut tersedia melalui REST dan mengikuti autentikasi API yang dikonfigurasi di server. Pada v9, seluruh baris berada langsung di `results`. Di v10, baca `results.data` dan `results.pagination`. Tanpa `limit` (atau `limit=0`) seluruh baris dikembalikan; `limit` eksplisit maksimum 100, dengan offset awal 0.
 
 | Rute GET | Cakupan dan isi baris |
 |---|---|
-| `/app/devices` | Middleware harus dapat memilih perangkat melalui `X-Device-Id`, parameter kueri `device_id`, atau satu-satunya slot yang ada. Setelah itu hasil memuat ringkasan semua slot yang dikenal, termasuk slot terputus atau belum dipasangkan. Setiap baris memuat `device`, `name`, dan `jid`. |
 | `/devices` | Rute administrasi ini dapat dipanggil tanpa memilih perangkat. Hasil memuat inventaris slot dari pengelola perangkat yang sama dengan `id`, `state`, dan `created_at`; `jid`, `phone_number`, dan `display_name` muncul bila tersedia. |
 | `/chatwoot/configs` | Saat `CHATWOOT_ENABLED=true`, rute administrasi ini mengembalikan konfigurasi per perangkat yang tersimpan tanpa perlu memilih perangkat. Token API tetap tersamarkan pada setiap halaman. Bidang `webhook_secret_set` menunjukkan apakah rahasia webhook telah diisi. |
 
-Kedua daftar perangkat memakai urutan waktu pembuatan terlama lalu ID perangkat. Pada `/app/devices`, pilihan perangkat berlaku untuk mengakses rute; total tetap menghitung seluruh slot. Konfigurasi Chatwoot diurutkan berdasarkan `device_id`. Untuk 26 slot, `GET /devices` mengembalikan ke-26 baris dengan `total=26`. Dengan `limit=25`, halaman pertama berisi 25 baris, lalu `GET /devices?limit=25&offset=25` mengembalikan satu baris. Untuk mengambil semua slot melalui `/app/devices`, pertahankan pilihan perangkat saat berpindah halaman.
+Daftar perangkat memakai urutan waktu pembuatan terlama lalu ID perangkat. Konfigurasi Chatwoot diurutkan berdasarkan `device_id`. Untuk 26 slot, `GET /devices` mengembalikan ke-26 baris dengan `total=26`. Dengan `limit=25`, halaman pertama berisi 25 baris, lalu `GET /devices?limit=25&offset=25` mengembalikan satu baris.
+
+## Rute perangkat dan bentuk respons
+
+v10 memakai satu API siklus perangkat, yaitu `/devices/{device_id}/...`, dengan perangkat dipilih dari path. Rute `/app` yang memilih perangkat lewat header dihapus tanpa alias:
+
+| Rute v9 (dihapus) | Pengganti di v10 |
+|---|---|
+| `GET /app/login` | `GET /devices/{device_id}/login` |
+| `GET /app/login-with-code?phone=` | `POST /devices/{device_id}/login/code?phone=` |
+| `GET /app/logout` | `POST /devices/{device_id}/logout` |
+| `GET /app/reconnect` | `POST /devices/{device_id}/reconnect` |
+| `GET /app/status` | `GET /devices/{device_id}/status` (kini juga memuat `jid`) |
+| `GET /app/devices` | `GET /devices` |
+| `GET /app/passkey` | `GET /devices/{device_id}/passkey` |
+| `POST /app/passkey/response` | `POST /devices/{device_id}/passkey/response` |
+| `POST /app/passkey/confirm` | `POST /devices/{device_id}/passkey/confirm` |
+
+`/app` kini hanya berisi rute server: `/app/info` dan `/app/metrics`. Logout dan reconnect memakai POST, dan hasilnya memuat `device_id` seperti rute perangkat lain.
+
+`GET /group/info` (dan tindakan MCP `whatsapp_group` `info`) kini mengembalikan bidang snake_case yang sama dengan daftar grup dan pratinjau tautan undangan: `jid`, `name`, `topic`, `owner_jid`, `owner_pn`, `created_at`, `participant_count`, `admin_count`, `is_locked`, `is_announce`, `is_ephemeral`, `disappearing_timer`, `is_join_approval_required`, `member_add_mode`, `addressing_mode`, `is_parent`, `linked_parent_jid`, `is_default_sub_group`, dan `is_suspended`. REST dan MCP kini memakai bentuk yang sama; sebelumnya MCP membungkusnya dalam `data`. Daftar anggota tidak lagi disertakan; baca dari `GET /group/participants`.
+
+Setiap entri `devices` pada `GET /user/info` kini memakai `user`, `agent`, `device`, `server`, dan `ad` (huruf kecil), bukan `User`, `Agent`, `Device`, `Server`, dan `AD`.
+
+Setiap webhook kini memuat `timestamp` di tingkat atas, termasuk event `message`, `message.reaction`, `message.revoked`, `message.edited`, dan `message.deleted`. Event pesan tetap menyimpan salinannya di `payload.timestamp`.
 
 ## Scope MCP OAuth
 

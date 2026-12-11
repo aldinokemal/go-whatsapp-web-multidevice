@@ -511,9 +511,8 @@ func (service serviceGroup) GroupInfo(ctx context.Context, request domainGroup.G
 		return response, err
 	}
 
-	// Map the response
 	if groupInfo != nil {
-		response.Data = *groupInfo
+		response = groupInfoResponse(groupInfo)
 	}
 
 	return response, nil
@@ -662,4 +661,49 @@ func verifiedNameFromUserInfo(info types.UserInfo) string {
 		return info.VerifiedName.Details.GetVerifiedName()
 	}
 	return ""
+}
+
+func groupInfoResponse(info *types.GroupInfo) domainGroup.GroupInfoResponse {
+	admins := 0
+	for _, participant := range info.Participants {
+		if participant.IsAdmin || participant.IsSuperAdmin {
+			admins++
+		}
+	}
+	count := info.ParticipantCount
+	if count <= 0 {
+		count = len(info.Participants)
+	}
+	jidString := func(jid types.JID) string {
+		if jid.IsEmpty() {
+			return ""
+		}
+		return jid.ToNonAD().String()
+	}
+	return domainGroup.GroupInfoResponse{
+		JID:                    jidString(info.JID),
+		Name:                   info.Name,
+		NameSetAt:              info.NameSetAt,
+		Topic:                  info.Topic,
+		TopicSetAt:             info.TopicSetAt,
+		TopicDeleted:           info.TopicDeleted,
+		OwnerJID:               jidString(info.OwnerJID),
+		OwnerPN:                jidString(info.OwnerPN),
+		CreatedAt:              info.GroupCreated,
+		CreatorCountryCode:     info.CreatorCountryCode,
+		ParticipantCount:       count,
+		AdminCount:             admins,
+		IsLocked:               info.IsLocked,
+		IsAnnounce:             info.IsAnnounce,
+		IsEphemeral:            info.IsEphemeral,
+		DisappearingTimer:      info.DisappearingTimer,
+		IsIncognito:            info.IsIncognito,
+		IsJoinApprovalRequired: info.IsJoinApprovalRequired,
+		MemberAddMode:          string(info.MemberAddMode),
+		AddressingMode:         string(info.AddressingMode),
+		IsParent:               info.IsParent,
+		LinkedParentJID:        jidString(info.LinkedParentJID),
+		IsDefaultSubGroup:      info.IsDefaultSubGroup,
+		IsSuspended:            info.Suspended,
+	}
 }

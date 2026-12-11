@@ -729,13 +729,13 @@ func buildChatwootMessageContent(data map[string]any, isGroup bool, fromName str
 
 func shouldForwardEventToChatwoot(eventName string) bool {
 	switch eventName {
-	case "message", "message.reaction":
+	case EventTypeMessage, EventTypeMessageReaction:
 		return true
-	case "message.ack":
+	case EventTypeMessageAck:
 		return config.ChatwootMessageRead
-	case "message.edited":
+	case EventTypeMessageEdited:
 		return config.ChatwootForwardEdits
-	case "message.revoked", "message.deleted":
+	case EventTypeMessageRevoked, EventTypeMessageDeleted:
 		// Either feature needs the event: ChatwootForwardDeletes posts a
 		// tombstone note, ChatwootMessageDelete hard-deletes the linked Chatwoot
 		// message. They are independent and gated separately downstream.
@@ -763,7 +763,7 @@ func isEventWhitelistedForChatwoot(eventName string) bool {
 	// base "message" event is whitelisted, so operators don't have to enumerate
 	// every sub-event to get them mirrored to Chatwoot.
 	switch eventName {
-	case "message.reaction", "message.ack", "message.edited", "message.revoked", "message.deleted":
+	case EventTypeMessageReaction, EventTypeMessageAck, EventTypeMessageEdited, EventTypeMessageRevoked, EventTypeMessageDeleted:
 		return eventInList(events, "message")
 	}
 	return false
@@ -1213,11 +1213,11 @@ func extractReceiptMessageIDs(data map[string]any) []string {
 
 func deleteTargetMessageID(eventName string, data map[string]any) string {
 	switch eventName {
-	case "message.revoked":
+	case EventTypeMessageRevoked:
 		if id, _ := data["revoked_message_id"].(string); id != "" {
 			return id
 		}
-	case "message.deleted":
+	case EventTypeMessageDeleted:
 		if id, _ := data["deleted_message_id"].(string); id != "" {
 			return id
 		}
@@ -1588,7 +1588,7 @@ func deleteLinkedChatwootMessage(cw *chatwoot.Client, deviceID string, linkRepo 
 		logrus.Debugf("Chatwoot: skipping linked delete for excluded chat %s", link.WhatsAppChatJID)
 		return false
 	}
-	if eventName == "message.revoked" && !chatwootRevokeAuthorized(deviceID, linkRepo, data, link, targetID) {
+	if eventName == EventTypeMessageRevoked && !chatwootRevokeAuthorized(deviceID, linkRepo, data, link, targetID) {
 		logrus.Warnf("Chatwoot: not deleting linked message %s; revoke is not authorized", targetID)
 		return false
 	}
@@ -1660,7 +1660,7 @@ func truncateChatwootForwardError(err error) string {
 // receipt.
 func isRetryableChatwootForwardEvent(eventName string) bool {
 	switch eventName {
-	case "message", "message.edited", "message.revoked", "message.deleted", "message.reaction":
+	case EventTypeMessage, EventTypeMessageEdited, EventTypeMessageRevoked, EventTypeMessageDeleted, EventTypeMessageReaction:
 		return true
 	default:
 		return false
@@ -1683,7 +1683,7 @@ func enqueueChatwootForwardRetry(linkRepo domainChatStorage.IChatStorageReposito
 	// Edit and revoke decisions live in memory. Queue this one with the event,
 	// on a copy so the live map is not changed. It follows the live rule, so this
 	// account's own event without a recorded decision stays authorized.
-	if eventName == "message.edited" || eventName == "message.revoked" {
+	if eventName == EventTypeMessageEdited || eventName == EventTypeMessageRevoked {
 		data, _ := payload["payload"].(map[string]any)
 		authorized := !chatwootEventDenied(deviceID, data)
 		payload = maps.Clone(payload)
@@ -1748,7 +1748,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 
 	// An unauthorized edit or revoke is a storage no-op. Do not post the
 	// "Edited" or "This message was deleted" note, and do not hard-delete.
-	if (eventName == "message.edited" || eventName == "message.revoked") && chatwootEventDenied(deviceID, data) {
+	if (eventName == EventTypeMessageEdited || eventName == EventTypeMessageRevoked) && chatwootEventDenied(deviceID, data) {
 		logrus.Warnf("Chatwoot: skipping %s; sender is not the author", eventName)
 		return nil
 	}
@@ -1768,10 +1768,10 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 	}
 
 	switch eventName {
-	case "message.ack":
+	case EventTypeMessageAck:
 		syncReadReceiptsToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
 		return nil
-	case "message.revoked", "message.deleted":
+	case EventTypeMessageRevoked, EventTypeMessageDeleted:
 		// The stored chat may be excluded under an address this payload does not
 		// carry (LID vs phone). Then skip both the hard delete and the tombstone.
 		if targetID := deleteTargetMessageID(eventName, data); targetID != "" && linkRepo != nil {
@@ -1810,7 +1810,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 		reply       *chatwootReplyTarget // resolved against the conversation in syncMessageToChatwoot
 	)
 	switch eventName {
-	case "message.reaction":
+	case EventTypeMessageReaction:
 		content = buildReactionChatwootContent(data, info.FromName)
 		if id, _ := data["id"].(string); id != "" {
 			msgOpts.SourceID = "WAID:" + id
@@ -1819,7 +1819,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 			msgOpts.ContentAttributes = map[string]any{"in_reply_to_external_id": "WAID:" + rid}
 			reply = resolveChatwootReplyTarget(cw, resolved.ConfigID, deviceID, linkRepo, rid, "")
 		}
-	case "message.edited", "message.revoked", "message.deleted":
+	case EventTypeMessageEdited, EventTypeMessageRevoked, EventTypeMessageDeleted:
 		var threadID string
 		content, threadID = buildEditDeleteChatwootContent(eventName, data, info.IsGroup, info.FromName)
 		if content == "" {
@@ -1843,7 +1843,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 	info.IsFromMe = chatwootMessageTypeFromPayload(data) == "outgoing"
 
 	// Sync to Chatwoot
-	if eventName == "message" && deviceID != "" && linkRepo != nil {
+	if eventName == EventTypeMessage && deviceID != "" && linkRepo != nil {
 		if waMessageID, _ := data["id"].(string); waMessageID != "" {
 			existing, err := linkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID)
 			if err != nil {
@@ -1875,7 +1875,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 	if err != nil {
 		return err
 	}
-	if eventName == "message" && linkRepo != nil {
+	if eventName == EventTypeMessage && linkRepo != nil {
 		if link := buildChatwootForwardMessageLink(deviceID, resolved.ConfigID, cw.AccountID, data, msgOpts, result); link != nil {
 			if err := linkRepo.UpsertChatwootMessageLink(link); err != nil {
 				logrus.Errorf("Chatwoot: Failed to store message link for %s: %v", link.WhatsAppMessageID, err)
@@ -1931,14 +1931,14 @@ func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageReposit
 		return fmt.Errorf("chatwoot retry: device %s is not available: %w", event.DeviceID, err)
 	}
 	ctx = ContextWithDevice(ctx, instance)
-	if event.EventName == "message.edited" || event.EventName == "message.revoked" {
+	if event.EventName == EventTypeMessageEdited || event.EventName == EventTypeMessageRevoked {
 		// The in-memory decision may be gone after a restart or its TTL. Restore
 		// the one queued with the event; a queued edit or revoke without one is denied.
 		authorized, _ := payload[queuedAuthorizationKey].(bool)
 		data, _ := payload["payload"].(map[string]any)
 		eventID, _ := data["id"].(string)
 		NoteMessageEventAuthorization(event.DeviceID, eventID, authorized)
-		if event.EventName == "message.revoked" {
+		if event.EventName == EventTypeMessageRevoked {
 			chatJID, _ := data["chat_id"].(string)
 			NoteMessageRevokeAuthorization(event.DeviceID, chatJID, deleteTargetMessageID(event.EventName, data), authorized)
 		}
@@ -2012,7 +2012,7 @@ func StartChatwootForwardRetryWorker(repo domainChatStorage.IChatStorageReposito
 // message id. Returns ("", "") when there is nothing to render.
 func buildEditDeleteChatwootContent(eventName string, data map[string]any, isGroup bool, fromName string) (content, threadID string) {
 	switch eventName {
-	case "message.edited":
+	case EventTypeMessageEdited:
 		threadID, _ = data["original_message_id"].(string)
 		body, _ := data["body"].(string)
 		body = utils.WhatsAppToChatwootMarkdown(strings.TrimSpace(body))
@@ -2023,10 +2023,10 @@ func buildEditDeleteChatwootContent(eventName string, data map[string]any, isGro
 			return "✏️ _(message edited)_", threadID
 		}
 		return "✏️ **Edited:** " + body, threadID
-	case "message.revoked":
+	case EventTypeMessageRevoked:
 		threadID, _ = data["revoked_message_id"].(string)
 		return "🗑️ _This message was deleted._", threadID
-	case "message.deleted":
+	case EventTypeMessageDeleted:
 		threadID, _ = data["deleted_message_id"].(string)
 		return "🗑️ _This message was deleted._", threadID
 	}

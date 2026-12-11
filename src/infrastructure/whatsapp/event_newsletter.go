@@ -75,7 +75,7 @@ func forwardNewsletterJoinToWebhook(ctx context.Context, evt *events.NewsletterJ
 	}
 
 	body := map[string]any{
-		"event":     "newsletter.joined",
+		"event":     EventTypeNewsletterJoined,
 		"payload":   payload,
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
@@ -83,7 +83,7 @@ func forwardNewsletterJoinToWebhook(ctx context.Context, evt *events.NewsletterJ
 		body["device_id"] = deviceID
 	}
 
-	return forwardPayloadToConfiguredWebhooks(ctx, body, "newsletter.joined")
+	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeNewsletterJoined)
 }
 
 func forwardNewsletterLeaveToWebhook(ctx context.Context, evt *events.NewsletterLeave, deviceID string) error {
@@ -93,7 +93,7 @@ func forwardNewsletterLeaveToWebhook(ctx context.Context, evt *events.Newsletter
 	}
 
 	body := map[string]any{
-		"event":     "newsletter.left",
+		"event":     EventTypeNewsletterLeft,
 		"payload":   payload,
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
@@ -101,11 +101,11 @@ func forwardNewsletterLeaveToWebhook(ctx context.Context, evt *events.Newsletter
 		body["device_id"] = deviceID
 	}
 
-	return forwardPayloadToConfiguredWebhooks(ctx, body, "newsletter.left")
+	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeNewsletterLeft)
 }
 
 func forwardNewsletterLiveUpdateToWebhook(ctx context.Context, evt *events.NewsletterLiveUpdate, deviceID string) error {
-	return forwardPayloadToConfiguredWebhooks(ctx, newsletterLiveUpdateBody(evt, deviceID), "newsletter.message")
+	return forwardPayloadToConfiguredWebhooks(ctx, newsletterLiveUpdateBody(evt, deviceID), EventTypeNewsletterMessage)
 }
 
 func newsletterLiveUpdateBody(evt *events.NewsletterLiveUpdate, deviceID string) map[string]any {
@@ -144,7 +144,7 @@ func newsletterLiveUpdateBody(evt *events.NewsletterLiveUpdate, deviceID string)
 	}
 
 	body := map[string]any{
-		"event":     "newsletter.message",
+		"event":     EventTypeNewsletterMessage,
 		"payload":   payload,
 		"timestamp": evt.Time.Format(time.RFC3339),
 	}
@@ -161,7 +161,7 @@ func forwardNewsletterMuteChangeToWebhook(ctx context.Context, evt *events.Newsl
 	}
 
 	body := map[string]any{
-		"event":     "newsletter.mute",
+		"event":     EventTypeNewsletterMute,
 		"payload":   payload,
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
@@ -169,5 +169,5 @@ func forwardNewsletterMuteChangeToWebhook(ctx context.Context, evt *events.Newsl
 		body["device_id"] = deviceID
 	}
 
-	return forwardPayloadToConfiguredWebhooks(ctx, body, "newsletter.mute")
+	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeNewsletterMute)
 }

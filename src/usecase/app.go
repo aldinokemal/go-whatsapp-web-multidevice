@@ -11,7 +11,6 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
@@ -127,7 +126,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 					return
 				}
 			} else if evt.Event == whatsmeow.QRChannelEventPasskeyRequest || evt.Event == whatsmeow.QRChannelEventPasskeyResponse {
-				// Passkey events are broadcast by the global event handler and served via /app/passkey endpoints.
+				// Passkey events are broadcast by the global event handler and served via /devices/{device_id}/passkey endpoints.
 				logrus.Infof("[LOGIN][%s] passkey pairing event: %s", deviceID, evt.Event)
 			} else {
 				logrus.Errorf("[LOGIN][%s] error when get qrCode %s %v", deviceID, evt.Event, evt.Error)
@@ -382,23 +381,6 @@ func (service *serviceApp) FirstDevice(ctx context.Context) (response domainApp.
 		return response, fmt.Errorf("no devices available")
 	}
 	return devices[0], nil
-}
-
-func (service *serviceApp) ListSessionDevices(_ context.Context, request pagination.Request) (pagination.Page[domainApp.DevicesResponse], error) {
-	var result pagination.Page[domainApp.DevicesResponse]
-	if err := validations.ValidatePage(&request.Limit, request.Offset); err != nil {
-		return result, err
-	}
-	if service.deviceManager == nil {
-		return result, fmt.Errorf("device manager not initialized")
-	}
-	page := pagination.Slice(service.deviceManager.ListDevices(), request.Limit, request.Offset)
-	result.Pagination = page.Pagination
-	result.Data = make([]domainApp.DevicesResponse, 0, len(page.Data))
-	for _, inst := range page.Data {
-		result.Data = append(result.Data, sessionDevice(inst))
-	}
-	return result, nil
 }
 
 // FetchDevices supplies the complete inventory to reconnect and websocket callers.

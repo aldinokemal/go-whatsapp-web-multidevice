@@ -35,6 +35,7 @@ func TestForwardSentMessage(t *testing.T) {
 	require.NoError(t, ForwardSentMessage(context.Background(), client, mentionPhone, msg, resp))
 	delivered := recvWebhook(t, got)
 	assert.Equal(t, "message", delivered.body["event"])
+	assert.Equal(t, "2026-12-10T08:00:00Z", delivered.body["timestamp"], "timestamp sits at the top level like every other event")
 	payload := delivered.body["payload"].(map[string]any)
 	assert.Equal(t, "3EB0API", payload["id"])
 	assert.Equal(t, true, payload["is_from_me"])

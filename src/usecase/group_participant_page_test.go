@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -70,4 +71,27 @@ func TestGroupParticipantPagesEnrichOnlySelectedIdentities(t *testing.T) {
 	require.Equal(t, 3, requests.Pagination.Total)
 	require.Equal(t, 4, contacts.reads)
 	require.Equal(t, 2, requestReads)
+}
+
+func TestGroupInfoResponseUsesSnakeCaseSummary(t *testing.T) {
+	owner := types.NewJID("6281", types.DefaultUserServer)
+	info := &types.GroupInfo{
+		JID:          types.NewJID("120363", types.GroupServer),
+		OwnerJID:     owner,
+		GroupName:    types.GroupName{Name: "Team"},
+		GroupLocked:  types.GroupLocked{IsLocked: true},
+		Participants: []types.GroupParticipant{{JID: owner, IsSuperAdmin: true}, {JID: types.NewJID("6282", types.DefaultUserServer), IsAdmin: true}, {JID: types.NewJID("6283", types.DefaultUserServer)}},
+	}
+	got := groupInfoResponse(info)
+	require.Equal(t, "120363@g.us", got.JID)
+	require.Equal(t, "6281@s.whatsapp.net", got.OwnerJID)
+	require.Empty(t, got.OwnerPN)
+	require.Equal(t, 3, got.ParticipantCount)
+	require.Equal(t, 2, got.AdminCount)
+	require.True(t, got.IsLocked)
+
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"is_locked":true`)
+	require.NotContains(t, string(raw), "Participants")
 }

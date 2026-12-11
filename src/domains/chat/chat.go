@@ -1,5 +1,7 @@
 package chat
 
+import "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+
 // Request and Response structures for chat operations
 
 type ListChatsRequest struct {
@@ -11,8 +13,8 @@ type ListChatsRequest struct {
 }
 
 type ListChatsResponse struct {
-	Data       []ChatInfo         `json:"data"`
-	Pagination PaginationResponse `json:"pagination"`
+	Data       []ChatInfo          `json:"data"`
+	Pagination pagination.Metadata `json:"pagination"`
 }
 
 type GetChatMessagesRequest struct {
@@ -27,9 +29,9 @@ type GetChatMessagesRequest struct {
 }
 
 type GetChatMessagesResponse struct {
-	Data       []MessageInfo      `json:"data"`
-	Pagination PaginationResponse `json:"pagination"`
-	ChatInfo   ChatInfo           `json:"chat_info"`
+	Data       []MessageInfo       `json:"data"`
+	Pagination pagination.Metadata `json:"pagination"`
+	ChatInfo   ChatInfo            `json:"chat_info"`
 }
 
 // Pin Chat operations
@@ -75,12 +77,6 @@ type MessageInfo struct {
 	FileLength       uint64 `json:"file_length"`
 	CreatedAt        string `json:"created_at"`
 	UpdatedAt        string `json:"updated_at"`
-}
-
-type PaginationResponse struct {
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-	Total  int `json:"total"`
 }
 
 // Disappearing Messages operations

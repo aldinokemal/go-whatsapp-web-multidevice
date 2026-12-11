@@ -66,281 +66,6 @@ paths:
               schema:
                 type: string
                 example: Service Unavailable
-  /app/login:
-    get:
-      operationId: appLogin
-      tags:
-        - app
-      summary: Login to whatsapp server
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LoginResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/login-with-code:
-    get:
-      operationId: appLoginWithCode
-      tags:
-        - app
-      summary: Login with pairing code
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-        - name: phone
-          in: query
-          schema:
-            type: string
-          example: '628912344551'
-          description: Your phone number
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LoginWithCodeResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/passkey:
-    get:
-      operationId: appPasskeyStatus
-      tags:
-        - app
-      summary: Get pending passkey pairing state
-      description: >
-        Passkey pairing is initiated from the phone during QR login. When the phone requests it,
-        the server sends a WebAuthn challenge which is stored here (also broadcast over the
-        websocket as PASSKEY_REQUEST) until a response is submitted.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PasskeyStatusResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/passkey/response:
-    post:
-      operationId: appPasskeyResponse
-      tags:
-        - app
-      summary: Submit the WebAuthn assertion for passkey pairing
-      description: >
-        Send the WebAuthn assertion produced for the pending challenge (see GET /app/passkey).
-        The assertion must be produced by an authenticator holding the WhatsApp account's passkey,
-        against WhatsApp's relying-party ID; the payload format matches PublicKeyCredential.toJSON().
-        If the assertion is submitted within the 5-minute handoff window, pairing is confirmed
-        automatically; otherwise a confirmation code is issued (PASSKEY_CONFIRMATION websocket event)
-        and must be confirmed via POST /app/passkey/confirm.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WebAuthnAssertion'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GenericResponse'
-        '400':
-          description: Bad Request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorBadRequest'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/passkey/confirm:
-    post:
-      operationId: appPasskeyConfirm
-      tags:
-        - app
-      summary: Confirm the passkey pairing code
-      description: >
-        Confirms that the pairing code from the PASSKEY_CONFIRMATION event was shown to the user
-        and matches the code displayed on the phone. Only needed when skip_handoff_ux is false.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GenericResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/logout:
-    get:
-      operationId: appLogout
-      tags:
-        - app
-      summary: Logout the active device (keeps the device slot)
-      description: >-
-        Logs the active device out of WhatsApp and clears its session. The device
-        slot (id and display name) is kept, so it stays listed (disconnected) and
-        can be re-paired under the same id. Use DELETE /devices/{device_id} to remove the slot.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GenericResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/reconnect:
-    get:
-      operationId: appReconnect
-      tags:
-        - app
-      summary: Reconnecting to whatsapp server
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GenericResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/devices:
-    get:
-      operationId: appDevices
-      tags:
-        - app
-      summary: List device session summaries
-      description: |
-        Returns session summaries for the slots known to the device manager, including
-        disconnected and unpaired slots. To select a device for this route, supply
-        X-Device-Id (or device_id in the query), or omit it when exactly one slot exists.
-        The selected slot does not narrow the list. Slots are ordered by creation time,
-        oldest first, then by device ID.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-        - $ref: '#/components/parameters/WholeListLimit'
-        - $ref: '#/components/parameters/PageOffset'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeviceResponse'
-        '400':
-          description: Invalid pagination parameters or a device selector is required
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorBadRequest'
-        '404':
-          description: The supplied device selector is unknown
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/status:
-    get:
-      operationId: appStatus
-      tags:
-        - app
-      summary: Get connection status
-      description: Check whether the WhatsApp client is connected and logged in
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  status:
-                    type: integer
-                    example: 200
-                  code:
-                    type: string
-                    example: SUCCESS
-                  message:
-                    type: string
-                    example: Connection status retrieved
-                  results:
-                    type: object
-                    properties:
-                      is_connected:
-                        type: boolean
-                        description: Whether the device is connected to WhatsApp servers
-                      is_logged_in:
-                        type: boolean
-                        description: Whether the device is logged in to WhatsApp
-                      device_id:
-                        type: string
-                        description: Session ID registered via POST /devices
-                        example: 'org_2'
-                      jid:
-                        type: string
-                        description: WhatsApp JID of the logged-in account (empty until login)
-                        example: '6289685028129@s.whatsapp.net'
-        '400':
-          description: Bad Request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorBadRequest'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
   /app/metrics:
     get:
       operationId: appMetrics
@@ -671,8 +396,7 @@ paths:
       summary: Login a device with QR code
       description: >-
         Start QR pairing for a specific device slot and return a link to the QR
-        image to scan. Equivalent to `GET /app/login` with
-        `X-Device-Id: <device_id>`, with the device taken from the path instead.
+        image to scan.
       parameters:
         - name: device_id
           in: path
@@ -708,8 +432,7 @@ paths:
       summary: Login a device with pairing code
       description: >-
         Start pairing-code login for a specific device slot and return the code to
-        enter on the phone. Equivalent to `GET /app/login-with-code` with
-        `X-Device-Id: <device_id>`, with the device taken from the path instead.
+        enter on the phone.
       parameters:
         - name: device_id
           in: path
@@ -842,6 +565,111 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /devices/{device_id}/passkey:
+    get:
+      operationId: devicePasskeyStatus
+      tags:
+        - device
+      summary: Get pending passkey pairing state
+      description: >
+        Passkey pairing is initiated from the phone during QR login. When the phone requests it,
+        the server sends a WebAuthn challenge which is stored here (also broadcast over the
+        websocket as PASSKEY_REQUEST) until a response is submitted.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasskeyStatusResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /devices/{device_id}/passkey/response:
+    post:
+      operationId: devicePasskeyResponse
+      tags:
+        - device
+      summary: Submit the WebAuthn assertion for passkey pairing
+      description: >
+        Send the WebAuthn assertion produced for the pending challenge (see GET /devices/{device_id}/passkey).
+        The assertion must be produced by an authenticator holding the WhatsApp account's passkey,
+        against WhatsApp's relying-party ID; the payload format matches PublicKeyCredential.toJSON().
+        If the assertion is submitted within the 5-minute handoff window, pairing is confirmed
+        automatically; otherwise a confirmation code is issued (PASSKEY_CONFIRMATION websocket event)
+        and must be confirmed via POST /devices/{device_id}/passkey/confirm.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebAuthnAssertion'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /devices/{device_id}/passkey/confirm:
+    post:
+      operationId: devicePasskeyConfirm
+      tags:
+        - device
+      summary: Confirm the passkey pairing code
+      description: >
+        Confirms that the pairing code from the PASSKEY_CONFIRMATION event was shown to the user
+        and matches the code displayed on the phone. Only needed when skip_handoff_ux is false.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
         '500':
           description: Internal Server Error
           content:
@@ -5962,21 +5790,23 @@ components:
               items:
                 type: object
                 properties:
-                  User:
+                  user:
                     type: string
-                    example: 6289685021291
-                  Agent:
+                    example: '6289685021291'
+                  agent:
                     type: integer
                     example: 0
-                  Device:
+                  device:
                     type: string
+                    description: Platform name of the linked device
                     example: UNKNOWN
-                  Server:
+                  server:
                     type: string
                     example: s.whatsapp.net
-                  AD:
-                    type: boolean
-                    example: true
+                  ad:
+                    type: string
+                    description: Full device JID
+                    example: '6289685021291:12@s.whatsapp.net'
     UserAvatarResponse:
       type: object
       properties:
@@ -6220,38 +6050,6 @@ components:
                 $ref: '#/components/schemas/Schedule'
             pagination:
               $ref: '#/components/schemas/OffsetPagination'
-    DeviceResponse:
-      type: object
-      properties:
-        code:
-          type: string
-          example: SUCCESS
-        message:
-          type: string
-          example: Fetch device success
-        results:
-          type: object
-          required: [data, pagination]
-          properties:
-            data:
-              type: array
-              items:
-                type: object
-                properties:
-                  name:
-                    type: string
-                    example: 'Aldino Kemal'
-                  device:
-                    type: string
-                    description: Session ID registered via POST /devices (stable across restarts)
-                    example: 'org_2'
-                  jid:
-                    type: string
-                    description: WhatsApp JID of the logged-in account (empty until login)
-                    example: '628960561XXX@s.whatsapp.net'
-            pagination:
-              $ref: '#/components/schemas/OffsetPagination'
-
     # Device Management Schemas (v8)
     DeviceListResponse:
       type: object
@@ -6358,6 +6156,10 @@ components:
             is_logged_in:
               type: boolean
               example: true
+            jid:
+              type: string
+              description: WhatsApp JID of the paired account; empty until the device is paired
+              example: '6289685028129@s.whatsapp.net'
     DeviceLoginResponse:
       type: object
       properties:
@@ -6427,39 +6229,6 @@ components:
           format: date-time
           example: '2024-01-01T00:00:00Z'
 
-    LoginWithCodeResponse:
-      type: object
-      properties:
-        code:
-          type: string
-          example: SUCCESS
-        message:
-          type: string
-          example: Success
-        results:
-          type: object
-          properties:
-            pair_code:
-              type: string
-              example: ABCD-1234
-    LoginResponse:
-      type: object
-      properties:
-        code:
-          type: string
-          example: SUCCESS
-        message:
-          type: string
-          example: Success
-        results:
-          type: object
-          properties:
-            qr_duration:
-              type: integer
-              example: 30
-            qr_link:
-              type: string
-              example: 'http://localhost:3000/statics/images/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
     PasskeyStatusResponse:
       type: object
       properties:
@@ -7634,8 +7403,35 @@ components:
           example: Success get group info
         results:
           type: object
-          description: Group information object (structure may vary)
-          additionalProperties: true
+          description: >-
+            Group summary and settings. Members are not included; read them from
+            GET /group/participants.
+          required: [jid, name, participant_count, admin_count, created_at]
+          properties:
+            jid: {type: string, example: '120363025982934543@g.us'}
+            name: {type: string, example: 'Team'}
+            name_set_at: {type: string, format: date-time}
+            topic: {type: string, example: 'Weekly planning'}
+            topic_set_at: {type: string, format: date-time}
+            topic_deleted: {type: boolean}
+            owner_jid: {type: string, example: '6289685028129@s.whatsapp.net'}
+            owner_pn: {type: string, description: Owner phone JID when WhatsApp sends it next to a LID owner}
+            created_at: {type: string, format: date-time}
+            creator_country_code: {type: string, example: 'ID'}
+            participant_count: {type: integer, minimum: 0, example: 26}
+            admin_count: {type: integer, minimum: 0, example: 2}
+            is_locked: {type: boolean, description: Only admins can edit group info}
+            is_announce: {type: boolean, description: Only admins can send messages}
+            is_ephemeral: {type: boolean}
+            disappearing_timer: {type: integer, minimum: 0, description: Disappearing messages timer in seconds}
+            is_incognito: {type: boolean}
+            is_join_approval_required: {type: boolean}
+            member_add_mode: {type: string, example: 'admin_add'}
+            addressing_mode: {type: string, example: 'lid'}
+            is_parent: {type: boolean, description: The group is a community}
+            linked_parent_jid: {type: string, description: Community this group belongs to}
+            is_default_sub_group: {type: boolean}
+            is_suspended: {type: boolean}
 
     GetGroupInviteLinkResponse:
       type: object

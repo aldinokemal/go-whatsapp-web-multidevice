@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"go.mau.fi/whatsmeow/types"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -21,6 +22,10 @@ type IDeviceUsecase interface {
 	LogoutDevice(ctx context.Context, deviceID string) error
 	ReconnectDevice(ctx context.Context, deviceID string) error
 	GetStatus(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
+	// PasskeyChallenge, PasskeyResponse, and PasskeyConfirm drive passkey pairing.
+	PasskeyChallenge(ctx context.Context, deviceID string) (app.PasskeyChallengeResponse, error)
+	PasskeyResponse(ctx context.Context, deviceID string, assertion *types.WebAuthnResponse) error
+	PasskeyConfirm(ctx context.Context, deviceID string) error
 	// SetDeviceWebhook sets the webhook URL for a specific device.
 	SetDeviceWebhook(ctx context.Context, deviceID string, webhookURL string) error
 	// GetDeviceWebhook retrieves the webhook URL for a specific device.

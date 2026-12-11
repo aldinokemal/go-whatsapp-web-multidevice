@@ -14,18 +14,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// Webhook events for the account restrictions WhatsApp reports to a device. Without
-// them a temporary ban only shows as a disconnected device, and a reach-out timelock
-// only shows as failed sends.
-const (
-	EventTypeDeviceLoggedOut        = "device.logged_out"
-	EventTypeDeviceTemporaryBan     = "device.temporary_ban"
-	EventTypeDeviceReachoutTimelock = "device.reachout_timelock"
-	EventTypeDevicePaired           = "device.paired"
-	EventTypeDeviceConnected        = "device.connected"
-	EventTypeDeviceDisconnected     = "device.disconnected"
-)
-
 // Reasons sent with device.disconnected. Only connection_lost reconnects by itself.
 const (
 	disconnectConnectionLost = "connection_lost"

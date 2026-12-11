@@ -59,8 +59,6 @@ func stateChangingRequest(c fiber.Ctx) bool {
 func mutatingGET(c fiber.Ctx) bool {
 	p := canonicalRequestPath(c.Path(), config.AppBasePath)
 	switch p {
-	case "/app/login", "/app/login-with-code", "/app/logout", "/app/reconnect":
-		return true
 	case "/group/invite-link":
 		return inviteLinkReset(c)
 	default:

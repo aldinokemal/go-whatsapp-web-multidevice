@@ -14,11 +14,11 @@ type InfoRequest struct {
 }
 
 type InfoResponseDataDevice struct {
-	User   string
-	Agent  uint8
-	Device string
-	Server string
-	AD     string
+	User   string `json:"user"`
+	Agent  uint8  `json:"agent"`
+	Device string `json:"device"`
+	Server string `json:"server"`
+	AD     string `json:"ad"`
 }
 
 type InfoResponseData struct {

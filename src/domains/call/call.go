@@ -1,6 +1,10 @@
 package call
 
-import "context"
+import (
+	"context"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+)
 
 type ICallUsecase interface {
 	RejectCall(ctx context.Context, callerJID string, callID string) error
@@ -19,8 +23,8 @@ type ListCallLogsRequest struct {
 }
 
 type ListCallLogsResponse struct {
-	Data       []CallLogInfo      `json:"data"`
-	Pagination PaginationResponse `json:"pagination"`
+	Data       []CallLogInfo       `json:"data"`
+	Pagination pagination.Metadata `json:"pagination"`
 }
 
 type CallLogInfo struct {
@@ -39,10 +43,4 @@ type CallMetadata struct {
 	RemotePlatform string `json:"remote_platform,omitempty"`
 	RemoteVersion  string `json:"remote_version,omitempty"`
 	GroupJID       string `json:"group_jid,omitempty"`
-}
-
-type PaginationResponse struct {
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-	Total  int `json:"total"`
 }

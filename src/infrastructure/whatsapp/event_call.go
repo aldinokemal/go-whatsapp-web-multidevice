@@ -84,7 +84,7 @@ func createCallOfferPayload(ctx context.Context, evt *events.CallOffer, deviceID
 	}
 
 	// Wrap in body structure
-	body["event"] = "call.offer"
+	body["event"] = EventTypeCallOffer
 	body["timestamp"] = evt.Timestamp.Format(time.RFC3339)
 	if deviceID != "" {
 		body["device_id"] = deviceID
@@ -97,15 +97,8 @@ func createCallOfferPayload(ctx context.Context, evt *events.CallOffer, deviceID
 // forwardCallOfferToWebhook forwards incoming call events to the configured webhook URLs
 func forwardCallOfferToWebhook(ctx context.Context, evt *events.CallOffer, deviceID string, client *whatsmeow.Client, autoRejected bool) error {
 	payload := createCallOfferPayload(ctx, evt, deviceID, client, autoRejected)
-	return forwardPayloadToConfiguredWebhooks(ctx, payload, "call.offer")
+	return forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeCallOffer)
 }
-
-// Webhook events for what happens to a call after the offer.
-const (
-	EventTypeCallAccept    = "call.accept"
-	EventTypeCallReject    = "call.reject"
-	EventTypeCallTerminate = "call.terminate"
-)
 
 // createCallStatePayload creates the webhook body for a call accept, reject, or
 // terminate. "from" is the caller, matching call.offer; "by" is who acted, which is

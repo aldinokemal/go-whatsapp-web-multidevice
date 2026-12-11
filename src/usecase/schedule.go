@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -226,7 +227,7 @@ func (s *ScheduleService) List(ctx context.Context, filter domainSend.ScheduleFi
 		Offset:      filter.Offset,
 	}
 	response := domainSend.ScheduleListResponse{
-		Pagination: domainSend.PaginationResponse{Limit: filter.Limit, Offset: filter.Offset},
+		Pagination: pagination.Metadata{Limit: filter.Limit, Offset: filter.Offset},
 	}
 	total, err := s.repo.CountScheduledSends(scope)
 	if err != nil {

@@ -11,11 +11,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-const (
-	eventTypeLabelEdit        = "label.edit"
-	eventTypeLabelAssociation = "label.association"
-)
-
 func isLabelAppState(evt *events.AppState) bool {
 	if evt == nil || len(evt.Index) == 0 {
 		return false
@@ -58,7 +53,7 @@ func buildLabelAppStatePayload(ctx context.Context, evt *events.AppState, client
 		payload := map[string]any{"label_id": evt.Index[1]}
 		addLabelEditActionFields(payload, evt.LabelEditAction)
 
-		return eventTypeLabelEdit, payload
+		return EventTypeLabelEdit, payload
 	case appstate.IndexLabelAssociationChat:
 		if len(evt.Index) < 3 || evt.LabelAssociationAction == nil {
 			return "", nil
@@ -70,7 +65,7 @@ func buildLabelAppStatePayload(ctx context.Context, evt *events.AppState, client
 		}
 		addLabelChatFields(ctx, client, payload, evt.Index[2])
 
-		return eventTypeLabelAssociation, payload
+		return EventTypeLabelAssociation, payload
 	default:
 		return "", nil
 	}

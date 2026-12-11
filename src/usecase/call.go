@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"strings"
 	"time"
 
@@ -99,7 +100,7 @@ func (service serviceCall) ListCallLogs(ctx context.Context, request domainCall.
 	}
 
 	response.Data = callLogs
-	response.Pagination = domainCall.PaginationResponse{
+	response.Pagination = pagination.Metadata{
 		Limit:  request.Limit,
 		Offset: request.Offset,
 		Total:  int(total),

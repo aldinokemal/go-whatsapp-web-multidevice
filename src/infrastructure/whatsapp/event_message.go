@@ -18,14 +18,6 @@ import (
 
 var reMention = regexp.MustCompile(`\B@\w+`)
 
-// Event types for webhook payload
-const (
-	EventTypeMessage         = "message"
-	EventTypeMessageReaction = "message.reaction"
-	EventTypeMessageRevoked  = "message.revoked"
-	EventTypeMessageEdited   = "message.edited"
-)
-
 // WebhookEvent is the top-level structure for webhook payloads
 type WebhookEvent struct {
 	Event    string         `json:"event"`
@@ -46,13 +38,7 @@ func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt 
 		return err
 	}
 
-	payload := map[string]any{
-		"event":     webhookEvent.Event,
-		"device_id": webhookEvent.DeviceID,
-		"payload":   webhookEvent.Payload,
-	}
-
-	return forwardPayloadToConfiguredWebhooks(ctx, payload, webhookEvent.Event)
+	return forwardPayloadToConfiguredWebhooks(ctx, webhookEvent.body(), webhookEvent.Event)
 }
 
 // ForwardSentMessage sends a message this device sent through the API to the
@@ -82,12 +68,18 @@ func ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient
 		return err
 	}
 	webhookEvent.Payload["source"] = "api"
-	body := map[string]any{
-		"event":     webhookEvent.Event,
-		"device_id": webhookEvent.DeviceID,
-		"payload":   webhookEvent.Payload,
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, false)
+}
+
+// body wraps the event in the webhook envelope; timestamp sits at the top level
+// as in every other event, next to the copy inside the payload.
+func (e *WebhookEvent) body() map[string]any {
+	return map[string]any{
+		"event":     e.Event,
+		"device_id": e.DeviceID,
+		"timestamp": e.Payload["timestamp"],
+		"payload":   e.Payload,
 	}
-	return forwardPayload(ctx, body, webhookEvent.Event, false)
 }
 
 func isReactionMessage(evt *events.Message) bool {
