@@ -705,7 +705,7 @@ func shouldForwardEventToChatwoot(eventName string) bool {
 	case "message", "message.reaction":
 		return true
 	case "message.ack":
-		return config.ChatwootMessageRead
+		return config.ChatwootMessageRead || config.ChatwootMessageStatus
 	case "message.edited":
 		return config.ChatwootForwardEdits
 	case "message.revoked", "message.deleted":
@@ -1742,7 +1742,12 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 
 	switch eventName {
 	case "message.ack":
-		syncReadReceiptsToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
+		if config.ChatwootMessageStatus {
+			syncMessageStatusToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
+		}
+		if config.ChatwootMessageRead {
+			syncReadReceiptsToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
+		}
 		return nil
 	case "message.revoked", "message.deleted":
 		// The stored chat may be excluded under an address this payload does not
@@ -1852,6 +1857,8 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 		if link := buildChatwootForwardMessageLink(deviceID, resolved.ConfigID, cw.AccountID, data, msgOpts, result); link != nil {
 			if err := linkRepo.UpsertChatwootMessageLink(link); err != nil {
 				logrus.Errorf("Chatwoot: Failed to store message link for %s: %v", link.WhatsAppMessageID, err)
+			} else {
+				ApplyPendingChatwootStatus(link, cw, resolved.ConfigID)
 			}
 		}
 	}
@@ -1930,8 +1937,17 @@ func removeQueuedRESTDocument(payloadJSON string) {
 		return
 	}
 	data, _ := payload["payload"].(map[string]any)
-	if path := extractMediaPath(data["document"]); path != "" {
-		removeStagedRESTDocument(path)
+	for _, field := range []string{"document", "image", "video", "audio", "sticker"} {
+		if path := extractMediaPath(data[field]); path != "" {
+			removeStagedRESTDocument(path)
+		}
+	}
+	if paths, ok := data["interactive_media"].([]any); ok {
+		for _, v := range paths {
+			if path, ok := v.(string); ok && path != "" {
+				removeStagedRESTDocument(path)
+			}
+		}
 	}
 }
 

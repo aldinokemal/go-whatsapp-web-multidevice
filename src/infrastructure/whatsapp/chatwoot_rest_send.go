@@ -17,6 +17,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 const restSendSlotKey = "rest_send_slot"
@@ -28,7 +29,7 @@ var restFileUploads = make(chan struct{}, 2)
 
 type restSendMirrorKey struct{}
 
-// ContextForChatwootRESTSend opts the two REST handlers into mirroring and
+// ContextForChatwootRESTSend opts the REST send handlers into mirroring and
 // pins the sending session before the WhatsApp call. Agent replies and
 // scheduled dispatches use the same send service with their own context.
 func ContextForChatwootRESTSend(ctx context.Context, device *DeviceInstance) context.Context {
@@ -89,7 +90,7 @@ func resolveChatwootMessageRoute(ctx context.Context, deviceID string, payload m
 
 // PrepareRESTSendMirror stages an acknowledged send while REST still owns the
 // request. The writer invokes the mirror after attempting local storage.
-func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse, file []byte) func() {
+func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse, file []byte, fallback ...string) func() {
 	device, _ := ctx.Value(restSendMirrorKey{}).(*DeviceInstance)
 	if device == nil || sent.ID == "" || recipient.Server == types.BroadcastServer ||
 		recipient.Server == types.NewsletterServer || utils.IsSystemBroadcastJID(recipient.String()) {
@@ -100,13 +101,17 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 	// message text, quote and document metadata need to survive that boundary.
 	body := utils.BuildEventMessage(&events.Message{Message: msg})
 	doc := msg.GetDocumentMessage()
-	content := body.Text
-	if doc != nil {
-		content = doc.GetCaption()
-	}
+	// Image, video, audio and sticker sends are staged as Chatwoot attachments.
+	mediaField, media := restMirrorMedia(msg)
+	content := restMirrorBody(msg, body.Text, fallback...)
 	data := map[string]any{
 		"id": strings.Clone(sent.ID), "is_from_me": true, "timestamp": sent.Timestamp.Format(time.RFC3339),
 		"body": strings.Clone(replaceLIDMentions(ctx, device.GetClient(), content)),
+	}
+	// A poll carries its options in the structured payload, which Chatwoot
+	// renders as the question plus one line per option.
+	if poll := restMirrorPoll(msg, recipient, sent.ID); poll != nil {
+		data["poll"] = poll
 	}
 	if body.RepliedId != "" {
 		data["replied_to_id"] = strings.Clone(body.RepliedId)
@@ -130,7 +135,12 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 		"event": EventTypeMessage, "device_id": device.JID(), "payload": data,
 		restSendSlotKey: device.ID(), restSendDestinationKey: destination,
 	}
-	var path string
+	var paths []string
+	removeStaged := func() {
+		for _, path := range paths {
+			removeStagedRESTDocument(path)
+		}
+	}
 	if doc != nil {
 		// Stage before returning to REST. Neither a slow POST nor a queued
 		// delivery should retain the request's uploaded bytes.
@@ -139,36 +149,120 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 			logrus.Errorf("Chatwoot: cannot stage sent document %s: %v", data["id"], utils.MediaErrorForLog(err))
 			return nil
 		}
-		path = stored.MediaPath
-		data["document"] = map[string]any{"path": path, "filename": strings.Clone(doc.GetFileName())}
+		paths = append(paths, stored.MediaPath)
+		data["document"] = map[string]any{"path": stored.MediaPath, "filename": strings.Clone(doc.GetFileName())}
+	} else if media != nil && len(file) > 0 {
+		stored, err := utils.StoreMediaBytes(config.PathStorages, media, file)
+		if err != nil {
+			logrus.Errorf("Chatwoot: cannot stage sent %s %s: %v", mediaField, data["id"], utils.MediaErrorForLog(err))
+			return nil
+		}
+		paths = append(paths, stored.MediaPath)
+		data[mediaField] = map[string]any{"path": stored.MediaPath}
+	}
+	// Interactive carousels carry one image per card; Chatwoot gets each one.
+	if images := restMirrorCardImages(ctx); len(images) > 0 {
+		cardPaths := make([]string, 0, len(images))
+		for _, image := range images {
+			stored, err := utils.StoreMediaBytes(config.PathStorages, &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg")}, image)
+			if err != nil {
+				logrus.Errorf("Chatwoot: cannot stage sent card image %s: %v", data["id"], utils.MediaErrorForLog(err))
+				continue
+			}
+			cardPaths = append(cardPaths, stored.MediaPath)
+		}
+		if len(cardPaths) > 0 {
+			paths = append(paths, cardPaths...)
+			data["interactive_media"] = cardPaths
+		}
 	}
 	return func() {
 		if destination == "" {
 			if destination, _ = bindRESTMirror(device.ID()); destination == "" {
-				if path != "" {
-					removeStagedRESTDocument(path)
-				}
+				removeStaged()
 				return
 			}
 			payload[restSendDestinationKey] = destination
 		}
-		if path != "" {
+		if len(paths) > 0 {
 			select {
 			case restFileUploads <- struct{}{}:
 				defer func() { <-restFileUploads }()
 			default:
 				if !enqueueChatwootForwardRetry(device.GetChatStorage(), device.JID(), EventTypeMessage, payload, errors.New("REST file uploads busy")) {
-					removeStagedRESTDocument(path)
+					removeStaged()
 				}
 				return
 			}
 		}
 		ctx, cancel := context.WithTimeout(ContextWithDevice(context.Background(), device), 30*time.Second)
 		defer cancel()
-		if queued := forwardToChatwoot(ctx, payload, EventTypeMessage); !queued && path != "" {
-			removeStagedRESTDocument(path)
+		if queued := forwardToChatwoot(ctx, payload, EventTypeMessage); !queued {
+			removeStaged()
 		}
 	}
+}
+
+type restMirrorCardImagesKey struct{}
+
+// ContextWithRESTMirrorCardImages hands the JPEG bytes of an interactive
+// message's card images to the REST mirror, which stages them as attachments.
+func ContextWithRESTMirrorCardImages(ctx context.Context, images [][]byte) context.Context {
+	if len(images) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, restMirrorCardImagesKey{}, images)
+}
+
+func restMirrorCardImages(ctx context.Context) [][]byte {
+	images, _ := ctx.Value(restMirrorCardImagesKey{}).([][]byte)
+	return images
+}
+
+// restMirrorBody returns the Chatwoot text for a REST send: the caption of a
+// media send, or the message text. Sends without either (location, contact,
+// poll) fall back to the summary the send stored locally.
+func restMirrorBody(msg *waE2E.Message, text string, fallback ...string) string {
+	switch {
+	case msg.GetDocumentMessage() != nil:
+		return msg.GetDocumentMessage().GetCaption()
+	case msg.GetImageMessage() != nil:
+		return msg.GetImageMessage().GetCaption()
+	case msg.GetVideoMessage() != nil:
+		return msg.GetVideoMessage().GetCaption()
+	case msg.GetAudioMessage() != nil, msg.GetStickerMessage() != nil:
+		return ""
+	}
+	if text == "" && len(fallback) > 0 {
+		return fallback[0]
+	}
+	return text
+}
+
+// restMirrorPoll returns the structured creation payload of a poll send, or
+// nil for any other message.
+func restMirrorPoll(msg *waE2E.Message, recipient types.JID, messageID string) *webhookPollPayload {
+	poll, version := utils.ExtractPollCreationMessage(msg)
+	if poll == nil {
+		return nil
+	}
+	return webhookPollFromDefinition("creation", pollDefinitionFromCreation("", recipient.String(), messageID, version, poll))
+}
+
+// restMirrorMedia returns the payload field and downloadable media of a
+// non-document REST send, or nil when the message carries no such media.
+func restMirrorMedia(msg *waE2E.Message) (string, whatsmeow.DownloadableMessage) {
+	switch {
+	case msg.GetImageMessage() != nil:
+		return "image", msg.GetImageMessage()
+	case msg.GetVideoMessage() != nil:
+		return "video", msg.GetVideoMessage()
+	case msg.GetAudioMessage() != nil:
+		return "audio", msg.GetAudioMessage()
+	case msg.GetStickerMessage() != nil:
+		return "sticker", msg.GetStickerMessage()
+	}
+	return "", nil
 }
 
 func bindRESTMirror(slot string) (string, error) {

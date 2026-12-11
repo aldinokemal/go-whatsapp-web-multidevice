@@ -292,7 +292,7 @@ func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.C
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
 
-	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
+	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file, content)
 
 	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
 	// also report a chat update error after saving the message for quotes.
@@ -628,7 +628,7 @@ func (service serviceSend) SendImage(ctx context.Context, request domainSend.Ima
 	if request.Caption != "" {
 		caption = request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploadedImage.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, caption, dataWaImage, whatsmeow.SendRequestExtra{MediaHandle: uploadedImage.Handle})
 	if err != nil {
 		return response, err
 	}
@@ -1208,7 +1208,7 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 	if request.Caption != "" {
 		caption = "🎥 " + request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploaded.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, caption, video.data, whatsmeow.SendRequestExtra{MediaHandle: uploaded.Handle})
 	if err != nil {
 		return response, err
 	}
@@ -1634,7 +1634,7 @@ func (service serviceSend) SendAudio(ctx context.Context, request domainSend.Aud
 
 	content := "🎵 Audio"
 
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, whatsmeow.SendRequestExtra{MediaHandle: audioUploaded.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, content, audioBytes, whatsmeow.SendRequestExtra{MediaHandle: audioUploaded.Handle})
 	if err != nil {
 		return response, err
 	}
@@ -1930,7 +1930,7 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 		content := "🎨 Animated Sticker"
 
 		// Send the animated sticker message
-		ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
+		ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, content, stickerBytes, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
 		if err != nil {
 			return response, err
 		}
@@ -2087,7 +2087,7 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 	content := "🎨 Sticker"
 
 	// Send the sticker message
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, content, stickerBytes, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
 	if err != nil {
 		return response, err
 	}

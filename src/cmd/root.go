@@ -391,6 +391,9 @@ func initEnvConfig() {
 	if viper.IsSet("chatwoot_message_read") {
 		config.ChatwootMessageRead = viper.GetBool("chatwoot_message_read")
 	}
+	if !rootCmd.PersistentFlags().Changed("chatwoot-message-status") && viper.IsSet("chatwoot_message_status") {
+		config.ChatwootMessageStatus = viper.GetBool("chatwoot_message_status")
+	}
 	if viper.IsSet("chatwoot_message_delete") {
 		config.ChatwootMessageDelete = viper.GetBool("chatwoot_message_delete")
 	}
@@ -770,6 +773,12 @@ func initFlags() {
 		"chatwoot-message-read", "",
 		config.ChatwootMessageRead,
 		`sync read state between WhatsApp and Chatwoot for linked messages --chatwoot-message-read <true/false> | example: --chatwoot-message-read=true`,
+	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.ChatwootMessageStatus,
+		"chatwoot-message-status", "",
+		config.ChatwootMessageStatus,
+		`mark outgoing Chatwoot messages delivered/read from WhatsApp receipts (double and blue ticks) --chatwoot-message-status <true/false> | example: --chatwoot-message-status=true`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
 		&config.ChatwootMessageDelete,

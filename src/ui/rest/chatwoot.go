@@ -823,7 +823,7 @@ func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, 
 	if inboxID == 0 {
 		inboxID = payload.Conversation.InboxID
 	}
-	if err := h.ChatStorageRepo.UpsertChatwootMessageLink(&domainChatStorage.ChatwootMessageLink{
+	link := &domainChatStorage.ChatwootMessageLink{
 		DeviceID:                     deviceID,
 		WhatsAppMessageID:            waMessageID,
 		WhatsAppChatJID:              chatJID,
@@ -837,9 +837,41 @@ func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, 
 		CreatedAt:                    time.Now(),
 		ChatwootConfigID:             route.ConfigID,
 		ChatwootAccountID:            route.AccountID,
-	}); err != nil {
-		logrus.Errorf("Chatwoot Webhook: Failed to store outbound message link for Chatwoot %d / WhatsApp %s: %v", payload.ID, waMessageID, err)
 	}
+	if err := h.ChatStorageRepo.UpsertChatwootMessageLink(link); err != nil {
+		logrus.Errorf("Chatwoot Webhook: Failed to store outbound message link for Chatwoot %d / WhatsApp %s: %v", payload.ID, waMessageID, err)
+		return
+	}
+	// A delivered receipt can arrive before the link exists; apply it now with
+	// the client of the route that stored the link.
+	if config.ChatwootMessageStatus {
+		if cw := h.chatwootClientForRoute(route, deviceID, payload); cw != nil {
+			whatsapp.ApplyPendingChatwootStatus(link, cw, route.ConfigID)
+		}
+	}
+}
+
+// chatwootClientForRoute returns the Chatwoot client of route's config: the
+// device's own client when it is that config, otherwise the one resolved from
+// the payload's account and inbox. It returns nil when neither belongs to the
+// route, so a pending status is never sent to another config's server.
+func (h *ChatwootHandler) chatwootClientForRoute(route chatwootWebhookRoute, deviceID string, payload chatwoot.WebhookPayload) *chatwoot.Client {
+	belongs := func(rc *chatwoot.ResolvedConfig) bool {
+		return rc != nil && rc.Client != nil && rc.ConfigID == route.ConfigID &&
+			(route.AccountID == 0 || rc.Client.AccountID == route.AccountID)
+	}
+	if rc := h.resolveChatwootForDevice(deviceID); belongs(rc) {
+		return rc.Client
+	}
+	if reg := chatwoot.GetClientRegistry(); reg != nil {
+		if rc, err := reg.ResolveByInbox(payload.Account.ID, payload.Conversation.InboxID); err == nil && belongs(rc) {
+			return rc.Client
+		}
+	}
+	if route.ConfigID == 0 && h.legacyChatwootMode() {
+		return chatwoot.NewClient()
+	}
+	return nil
 }
 
 func (h *ChatwootHandler) markLatestInboundAsRead(c fiber.Ctx, deviceID, chatJID string) {

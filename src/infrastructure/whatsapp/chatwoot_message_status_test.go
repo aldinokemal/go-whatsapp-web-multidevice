@@ -1,0 +1,184 @@
+package whatsapp
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
+	"github.com/stretchr/testify/require"
+)
+
+// statusTestServer is a Chatwoot stub that records each status PATCH.
+func statusTestServer(t *testing.T) (*chatwoot.Client, *[]statusCall) {
+	t.Helper()
+	calls := &[]statusCall{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPatch, r.Method)
+		var body map[string]string
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		*calls = append(*calls, statusCall{r.URL.Path, body["status"]})
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	return &chatwoot.Client{BaseURL: srv.URL, APIToken: "t", AccountID: 1, InboxID: 2, HTTPClient: srv.Client()}, calls
+}
+
+type statusCall struct {
+	path, status string
+}
+
+func statusesOf(calls []statusCall) []string {
+	out := []string{}
+	for _, c := range calls {
+		out = append(out, c.status)
+	}
+	return out
+}
+
+// statusTestLink is outgoing message m1 linked to Chatwoot message 8 under config 3.
+func statusTestLink(direction string) *chatstorage.ChatwootMessageLink {
+	return &chatstorage.ChatwootMessageLink{
+		DeviceID: "dev", WhatsAppMessageID: "m1", WhatsAppChatJID: "628123@s.whatsapp.net",
+		ChatwootMessageID: 8, ChatwootConversationID: 9, Direction: direction,
+		ChatwootConfigID: 3, ChatwootAccountID: 1,
+	}
+}
+
+func statusTestReceipt(kind string) map[string]any {
+	return map[string]any{"receipt_type": kind, "ids": []string{"m1"}, "chat_id": "628123@s.whatsapp.net"}
+}
+
+func TestChatwootStatusForReceipt(t *testing.T) {
+	require.Equal(t, "delivered", chatwootStatusForReceipt("delivered"))
+	require.Equal(t, "read", chatwootStatusForReceipt("read"))
+	require.Equal(t, "read", chatwootStatusForReceipt("played"))
+	require.Empty(t, chatwootStatusForReceipt("read-self"))
+	require.Empty(t, chatwootStatusForReceipt("sender"))
+}
+
+func TestSyncMessageStatusToChatwoot(t *testing.T) {
+	origIgnore := config.ChatwootIgnoreJids
+	t.Cleanup(func() { config.ChatwootIgnoreJids = origIgnore })
+	config.ChatwootIgnoreJids = nil
+
+	cw, recorded := statusTestServer(t)
+	link := func(direction string) *authzLinkRepo { return &authzLinkRepo{link: statusTestLink(direction)} }
+	receipt := statusTestReceipt
+
+	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 3, receipt("delivered"))
+	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 3, receipt("read"))
+	require.Equal(t, []statusCall{
+		{"/api/v1/accounts/1/conversations/9/messages/8", "delivered"},
+		{"/api/v1/accounts/1/conversations/9/messages/8", "read"},
+	}, *recorded)
+
+	*recorded = nil
+	syncMessageStatusToChatwoot(cw, "dev", link("incoming"), 3, receipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 4, receipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 3, receipt("read-self"))
+	config.ChatwootIgnoreJids = []string{"628123@s.whatsapp.net"}
+	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 3, receipt("read"))
+	require.Empty(t, *recorded, "incoming, other-config, self and excluded receipts must not change Chatwoot")
+}
+
+func resetPendingChatwootStatuses(t *testing.T) {
+	t.Helper()
+	origNow, origStatus, origIgnore := pendingChatwootNow, config.ChatwootMessageStatus, config.ChatwootIgnoreJids
+	pendingChatwootStatusMu.Lock()
+	pendingChatwootStatuses = make(map[string]pendingChatwootStatus)
+	pendingChatwootStatusMu.Unlock()
+	t.Cleanup(func() {
+		pendingChatwootNow, config.ChatwootMessageStatus, config.ChatwootIgnoreJids = origNow, origStatus, origIgnore
+		pendingChatwootStatusMu.Lock()
+		pendingChatwootStatuses = make(map[string]pendingChatwootStatus)
+		pendingChatwootStatusMu.Unlock()
+	})
+	config.ChatwootMessageStatus = true
+	config.ChatwootIgnoreJids = nil
+}
+
+func TestReceiptBeforeLinkIsAppliedWhenLinkIsStored(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	cw, recorded := statusTestServer(t)
+	noLinkYet := &authzLinkRepo{}
+	receipt := statusTestReceipt
+	link := statusTestLink("outgoing")
+
+	// read then a late delivered: the higher status wins and is applied once.
+	syncMessageStatusToChatwoot(cw, "dev", noLinkYet, 3, receipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", noLinkYet, 3, receipt("delivered"))
+	require.Empty(t, *recorded, "nothing to patch before the link exists")
+	ApplyPendingChatwootStatus(link, cw, 3)
+	require.Equal(t, []statusCall{{"/api/v1/accounts/1/conversations/9/messages/8", "read"}}, *recorded)
+	ApplyPendingChatwootStatus(link, cw, 3)
+	require.Equal(t, []string{"read"}, statusesOf(*recorded), "a pending status is applied only once")
+
+	// An expired entry is dropped.
+	*recorded = nil
+	start := time.Now()
+	pendingChatwootNow = func() time.Time { return start }
+	syncMessageStatusToChatwoot(cw, "dev", noLinkYet, 3, receipt("delivered"))
+	pendingChatwootNow = func() time.Time { return start.Add(pendingChatwootStatusTTL + time.Second) }
+	ApplyPendingChatwootStatus(link, cw, 3)
+	require.Empty(t, *recorded)
+
+	// The client that stores the link is the one used, and it must still match
+	// the link's config.
+	pendingChatwootNow = time.Now
+	syncMessageStatusToChatwoot(cw, "dev", noLinkYet, 3, receipt("delivered"))
+	ApplyPendingChatwootStatus(link, cw, 4)
+	require.Empty(t, *recorded, "a client of another config must not patch this link")
+}
+
+// raceLinkRepo reports no link on the first lookup and the link afterwards,
+// as when the link is stored between the lookup and the buffer insert.
+type raceLinkRepo struct {
+	authzLinkRepo
+	lookups int
+}
+
+func (r *raceLinkRepo) GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID string) (*chatstorage.ChatwootMessageLink, error) {
+	r.lookups++
+	if r.lookups == 1 {
+		return nil, nil
+	}
+	return r.authzLinkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID)
+}
+
+func TestReceiptIsAppliedWhenLinkIsStoredDuringLookup(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	cw, recorded := statusTestServer(t)
+	repo := &raceLinkRepo{authzLinkRepo: authzLinkRepo{link: statusTestLink("outgoing")}}
+	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("delivered"))
+	require.Equal(t, []string{"delivered"}, statusesOf(*recorded))
+	_, pending := takePendingChatwootStatus("dev", "m1")
+	require.False(t, pending, "the applied receipt must not stay buffered")
+}
+
+func TestPendingChatwootStatusRequiresFlag(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	cw, recorded := statusTestServer(t)
+	rememberPendingChatwootStatus("dev", "m1", "delivered")
+	config.ChatwootMessageStatus = false
+	ApplyPendingChatwootStatus(statusTestLink("outgoing"), cw, 3)
+	require.Empty(t, *recorded)
+}
+
+func TestPendingChatwootStatusIsBounded(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	for i := range pendingChatwootStatusMax + 10 {
+		rememberPendingChatwootStatus("dev", fmt.Sprintf("m%d", i), "delivered")
+	}
+	// A full buffer still lets an existing entry move from delivered to read.
+	rememberPendingChatwootStatus("dev", "m0", "read")
+	pendingChatwootStatusMu.Lock()
+	defer pendingChatwootStatusMu.Unlock()
+	require.Len(t, pendingChatwootStatuses, pendingChatwootStatusMax)
+	require.Equal(t, "read", pendingChatwootStatuses[pendingChatwootStatusKey("dev", "m0")].status)
+}

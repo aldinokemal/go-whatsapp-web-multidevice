@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -812,4 +813,32 @@ func TestChatwootReplyValidatesTheDeliveredPhone(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A pending status is applied only with a client of the route's config: the
+// device's own client when it matches, else the payload inbox's, else none.
+func TestChatwootClientForRouteMatchesTheRouteConfig(t *testing.T) {
+	configs := &routeAuthRepo{configs: []*domainChatStorage.ChatwootDeviceConfig{
+		{ID: 11, DeviceID: "slot-a", ChatwootURL: "https://a.invalid", APIToken: "a", AccountID: 3, InboxID: 5, Enabled: true},
+		{ID: 12, DeviceID: "slot-b", ChatwootURL: "https://b.invalid", APIToken: "b", AccountID: 3, InboxID: 6, Enabled: true},
+	}}
+	chatwoot.InitClientRegistry(configs)
+	t.Cleanup(func() { chatwoot.InitClientRegistry(nil) })
+	h := &ChatwootHandler{}
+	payload := func(inbox int) chatwoot.WebhookPayload {
+		var p chatwoot.WebhookPayload
+		p.Account.ID, p.Conversation.InboxID = 3, inbox
+		return p
+	}
+
+	cw := h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 11, AccountID: 3}, "slot-a", payload(5))
+	require.NotNil(t, cw)
+	require.Equal(t, "https://a.invalid", cw.BaseURL, "the device's own client is used when it is the route's config")
+
+	cw = h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 12, AccountID: 3}, "slot-a", payload(6))
+	require.NotNil(t, cw)
+	require.Equal(t, "https://b.invalid", cw.BaseURL, "the payload inbox's client is used when the device is another config")
+
+	require.Nil(t, h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 13, AccountID: 3}, "slot-a", payload(5)),
+		"no client of another config is returned")
 }

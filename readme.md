@@ -333,11 +333,12 @@ To use environment variables:
 | `CHATWOOT_IGNORE_JIDS`                  | JIDs or wildcards to exclude from Chatwoot forwarding          | -                                            | `CHATWOOT_IGNORE_JIDS=@g.us,628123@s.whatsapp.net` |
 | `CHATWOOT_SIGN_MSG`                     | Prefix Chatwoot agent replies with the agent name             | `false`                                      | `CHATWOOT_SIGN_MSG=true`                      |
 | `CHATWOOT_SIGN_DELIMITER`               | Delimiter between Chatwoot agent signature and message body   | `\n\n`                                       | `CHATWOOT_SIGN_DELIMITER=" - "`               |
-| `CHATWOOT_FORWARD_REST_SENDS`           | Mirror immediate REST text and file sends to the sending device’s Chatwoot inbox | `false`                     | `CHATWOOT_FORWARD_REST_SENDS=true`            |
+| `CHATWOOT_FORWARD_REST_SENDS`           | Mirror immediate REST sends (text, media, files, location, contact…) to the sending device’s Chatwoot inbox | `false`                     | `CHATWOOT_FORWARD_REST_SENDS=true`            |
 | `CHATWOOT_FORWARD_EDITS`                | Mirror WhatsApp edits into Chatwoot threaded notes            | `true`                                       | `CHATWOOT_FORWARD_EDITS=false`                |
 | `CHATWOOT_FORWARD_DELETES`              | Mirror WhatsApp delete-for-everyone events into Chatwoot notes | `true`                                      | `CHATWOOT_FORWARD_DELETES=false`              |
 | `CHATWOOT_EVENTS`                       | Events forwarded to Chatwoot (empty = follow `WHATSAPP_WEBHOOK_EVENTS`) | -                                   | `CHATWOOT_EVENTS=message`                     |
 | `CHATWOOT_MESSAGE_READ`                 | Sync read state for linked WhatsApp/Chatwoot messages         | `false`                                      | `CHATWOOT_MESSAGE_READ=true`                  |
+| `CHATWOOT_MESSAGE_STATUS`               | Mark outgoing Chatwoot messages delivered/read from WhatsApp receipts | `false`                              | `CHATWOOT_MESSAGE_STATUS=true`                |
 | `CHATWOOT_MESSAGE_DELETE`               | Delete linked opposite-side messages when deletion is reported | `false`                                     | `CHATWOOT_MESSAGE_DELETE=true`                |
 | `CHATWOOT_REVOKE_ON_DELETE`             | Revoke on WhatsApp the messages deleted in Chatwoot only      | `false`                                      | `CHATWOOT_REVOKE_ON_DELETE=true`              |
 

@@ -1,6 +1,8 @@
 package rest
 
 import (
+	"context"
+
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -9,6 +11,18 @@ import (
 
 type Send struct {
 	Service domainSend.ISendUsecase
+}
+
+// restSendContext scopes a REST send to the request's device and opts it into
+// the Chatwoot REST-send mirror.
+func restSendContext(c fiber.Ctx) context.Context {
+	return whatsapp.ContextForChatwootRESTSend(c.Context(), getDeviceFromCtx(c))
+}
+
+// sendResult writes the standard success envelope for a send result.
+func sendResult(c fiber.Ctx, response domainSend.GenericResponse, err error) error {
+	utils.PanicIfNeeded(err)
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: response.Status, Results: response})
 }
 
 func InitRestSend(app fiber.Router, service domainSend.ISendUsecase) Send {
@@ -34,9 +48,8 @@ func (controller *Send) SendInteractive(c fiber.Ctx) error {
 	var request domainSend.InteractiveRequest
 	utils.PanicIfNeeded(c.Bind().Body(&request))
 	utils.SanitizePhone(&request.Phone)
-	response, err := controller.Service.SendInteractive(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: response.Status, Results: response})
+	response, err := controller.Service.SendInteractive(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendText(c fiber.Ctx) error {
@@ -46,15 +59,8 @@ func (controller *Send) SendText(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendText(whatsapp.ContextForChatwootRESTSend(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendText(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendImage(c fiber.Ctx) error {
@@ -71,15 +77,8 @@ func (controller *Send) SendImage(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendImage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendImage(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendFile(c fiber.Ctx) error {
@@ -95,15 +94,8 @@ func (controller *Send) SendFile(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendFile(whatsapp.ContextForChatwootRESTSend(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendFile(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendVideo(c fiber.Ctx) error {
@@ -118,15 +110,8 @@ func (controller *Send) SendVideo(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendVideo(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendVideo(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendSticker(c fiber.Ctx) error {
@@ -141,15 +126,8 @@ func (controller *Send) SendSticker(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendSticker(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendSticker(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendContact(c fiber.Ctx) error {
@@ -159,15 +137,8 @@ func (controller *Send) SendContact(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendContact(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendContact(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendLink(c fiber.Ctx) error {
@@ -177,15 +148,8 @@ func (controller *Send) SendLink(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendLink(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendLink(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendLocation(c fiber.Ctx) error {
@@ -195,15 +159,8 @@ func (controller *Send) SendLocation(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendLocation(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendLocation(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendAudio(c fiber.Ctx) error {
@@ -219,15 +176,8 @@ func (controller *Send) SendAudio(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendAudio(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendAudio(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendPoll(c fiber.Ctx) error {
@@ -237,15 +187,8 @@ func (controller *Send) SendPoll(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendPoll(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Status,
-		Results: response,
-	})
+	response, err := controller.Service.SendPoll(restSendContext(c), request)
+	return sendResult(c, response, err)
 }
 
 func (controller *Send) SendPresence(c fiber.Ctx) error {
