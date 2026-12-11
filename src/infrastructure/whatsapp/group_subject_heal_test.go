@@ -127,10 +127,17 @@ func TestJoinedGroupRecordsSubject(t *testing.T) {
 	if _, ok := getCachedGroupName(deviceID, empty.String()); ok {
 		t.Fatal("an empty subject was cached")
 	}
-	// Every subject-bearing join fills; FillGroupSubject replaces only a placeholder row.
+	// A running lookup is newer than the join: neither cache nor storage takes the join.
+	pending := types.NewJID("120363000000009937", types.GroupServer)
+	t.Cleanup(func() { invalidateCachedGroupName(deviceID, pending.String()) })
+	groupNameCache.Store(groupNameCacheKey{deviceID, pending.String()}, groupNameCacheEntry{pending: &groupSubjectLookup{done: make(chan struct{})}})
+	join(pending, "Stale")
+	if entry, _ := groupNameCache.Load(groupNameCacheKey{deviceID, pending.String()}); entry.(groupNameCacheEntry).pending == nil {
+		t.Fatal("join replaced a running lookup")
+	}
+	// Storage is filled only when the join's subject was taken.
 	want := []string{
 		deviceID + "|" + group.String() + "|New group",
-		deviceID + "|" + renamed.String() + "|Original",
 		deviceID + "|" + blank.String() + "|Now named",
 	}
 	if !slices.Equal(repo.fills, want) {
@@ -180,10 +187,11 @@ func setupGroupHeal(t *testing.T, user string) (*whatsmeow.Client, string, chan 
 	saved := []func(){}
 	save := func(restore func()) { saved = append(saved, restore) }
 	delay, interval, failures, limit := groupHealDelay, groupHealMinInterval, groupHealMaxFailures, groupHealLookupLimit
-	joined, ready, hook, fetch := getJoinedGroupsFn, groupHealClientReady, groupHealPassDone, fetchGroupInfoFn
+	joined, ready, hook, fetch, afterFunc := getJoinedGroupsFn, groupHealClientReady, groupHealPassDone, fetchGroupInfoFn, groupHealAfterFunc
 	save(func() {
 		groupHealDelay, groupHealMinInterval, groupHealMaxFailures, groupHealLookupLimit = delay, interval, failures, limit
 		getJoinedGroupsFn, groupHealClientReady, groupHealPassDone, fetchGroupInfoFn = joined, ready, hook, fetch
+		groupHealAfterFunc = afterFunc
 	})
 	groupHealDelay, groupHealMinInterval = time.Millisecond, 0
 	groupHealClientReady = func(*whatsmeow.Client) bool { return true }
@@ -279,12 +287,21 @@ func TestGroupSubjectHealFillsPlaceholdersFromJoinedGroups(t *testing.T) {
 	}
 	repo := &healRepoSpy{placeholders: []string{"101@g.us", "102@g.us", "103@g.us", "105@g.us"}, filled: map[string]string{}}
 
-	// A burst of triggers costs one request. The delay keeps the timer pending
-	// until every trigger has queued.
-	groupHealDelay = 100 * time.Millisecond
+	// A burst of triggers arms one timer. The test holds its callback until every
+	// trigger has queued, then runs the pass itself.
+	var armed []func()
+	groupHealAfterFunc = func(_ time.Duration, run func()) *time.Timer {
+		armed = append(armed, run)
+		return time.NewTimer(time.Hour) // a pending timer that never runs anything
+	}
 	for range 5 {
 		scheduleGroupSubjectHeal(client, repo, "")
 	}
+	if len(armed) != 1 {
+		t.Fatalf("armed %d timers for a burst, want 1", len(armed))
+	}
+	groupHealAfterFunc = time.AfterFunc
+	armed[0]()
 	waitPass(t, done)
 	noPass(t, done)
 	if stub.count() != 1 {

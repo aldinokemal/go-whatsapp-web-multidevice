@@ -40,6 +40,8 @@ var (
 	}
 	// groupHealPassDone is a test hook called after every pass.
 	groupHealPassDone func(deviceID string)
+	// groupHealAfterFunc arms pass timers; tests replace it to run passes by hand.
+	groupHealAfterFunc = time.AfterFunc
 )
 
 type groupHealState struct {
@@ -112,7 +114,7 @@ func (state *groupHealState) armLocked(delay time.Duration) {
 	if next := time.Until(state.lastRun.Add(groupHealMinInterval)); next > delay {
 		delay = next
 	}
-	state.timer = time.AfterFunc(delay, state.run)
+	state.timer = groupHealAfterFunc(delay, state.run)
 }
 
 func (state *groupHealState) run() {
