@@ -107,6 +107,26 @@ func (e AvatarNotSetError) StatusCode() int {
 	return http.StatusNotFound
 }
 
+// BusinessProfileNotFoundError means WhatsApp returned no business profile for
+// the number: it is a personal account or it is not on WhatsApp. WhatsApp answers
+// both the same way, so the two cannot be told apart.
+type BusinessProfileNotFoundError string
+
+// Error for complying the error interface
+func (e BusinessProfileNotFoundError) Error() string {
+	return string(e)
+}
+
+// ErrCode will return the error code based on the error data type
+func (e BusinessProfileNotFoundError) ErrCode() string {
+	return "BUSINESS_PROFILE_NOT_FOUND"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (e BusinessProfileNotFoundError) StatusCode() int {
+	return http.StatusNotFound
+}
+
 // AvatarHiddenError means the contact's privacy settings hide the picture
 // from this account. It says nothing about whether a picture exists.
 type AvatarHiddenError string

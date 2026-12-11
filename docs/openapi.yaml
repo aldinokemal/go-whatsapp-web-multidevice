@@ -1476,6 +1476,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: >-
+            BUSINESS_PROFILE_NOT_FOUND. WhatsApp has no business profile for the number:
+            it is a personal account, or it is not on WhatsApp. WhatsApp answers both
+            cases the same way.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    example: BUSINESS_PROFILE_NOT_FOUND
+                  message:
+                    type: string
+                    example: 6289685028129@s.whatsapp.net has no WhatsApp business profile (personal account or not on WhatsApp)
         '500':
           description: Internal Server Error
           content:
