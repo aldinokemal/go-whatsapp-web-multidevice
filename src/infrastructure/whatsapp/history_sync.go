@@ -123,7 +123,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		jid = NormalizeJIDFromLID(ctx, jid, client)
 		chatJID := jid.String()
 
-		chatName := historyChatName(ctx, chatStorageRepo, chatNameResolver, deviceID, jid, conv.GetDisplayName())
+		chatName := historyChatName(ctx, chatStorageRepo, chatNameResolver, deviceID, jid, conv)
 
 		// Extract ephemeral expiration from conversation
 		ephemeralExpiration := conv.GetEphemeralExpiration()
@@ -340,8 +340,9 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 	return nil
 }
 
-func historyChatName(ctx context.Context, repo domainChatStorage.IChatStorageRepository, resolver *ChatDisplayNameResolver, deviceID string, jid types.JID, displayName string) string {
+func historyChatName(ctx context.Context, repo domainChatStorage.IChatStorageRepository, resolver *ChatDisplayNameResolver, deviceID string, jid types.JID, conv *waHistorySync.Conversation) string {
 	chatJID := jid.String()
+	displayName := conv.GetDisplayName()
 	if isPrivateChat(jid) {
 		// A conversation's display name can belong to the account owner. Use
 		// it only when neither this device's contacts nor its chat has a name.
@@ -353,10 +354,15 @@ func historyChatName(ctx context.Context, repo domainChatStorage.IChatStorageRep
 		return name
 	}
 	name := repo.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, "", displayName)
-	if jid.Server == types.GroupServer && (name == "Group "+jid.User || name == chatJID || name == jid.User) {
-		if candidate := strings.TrimSpace(displayName); candidate != "" && candidate != chatJID && candidate != jid.User {
-			return candidate
+	if jid.Server == types.GroupServer {
+		// A synced group can carry its subject in Name alone.
+		for _, candidate := range []string{name, conv.GetName(), displayName} {
+			candidate = strings.TrimSpace(candidate)
+			if candidate != "" && candidate != chatJID && candidate != jid.User && candidate != "Group "+jid.User {
+				return candidate
+			}
 		}
+		return "Group " + jid.User
 	}
 	return name
 }

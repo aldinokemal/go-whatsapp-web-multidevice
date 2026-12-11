@@ -234,11 +234,12 @@ type ScheduledSendFilter struct {
 
 // ChatFilter represents query filters for chats
 type ChatFilter struct {
-	DeviceID     string
-	Limit        int
-	Offset       int
-	SearchName   string
-	ContactNames map[string]string // current device contact names keyed by chat JID for search
-	HasMedia     bool
-	IsArchived   *bool
+	DeviceID      string
+	Limit         int
+	Offset        int
+	SearchName    string
+	ContactNames  map[string]string // current device contact names keyed by chat JID for search
+	UnnamedGroups bool              // only group chats eligible for FillGroupSubject
+	HasMedia      bool
+	IsArchived    *bool
 }

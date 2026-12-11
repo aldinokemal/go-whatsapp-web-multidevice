@@ -118,15 +118,23 @@ func TestGroupSubjectStoreChatAndRename(t *testing.T) {
 func TestGroupSubjectHealsLegacyIDNames(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	const jid = "12345@g.us"
+	if err := repo.StoreChat(&domainChatStorage.Chat{DeviceID: "a", JID: "12345@s.whatsapp.net", Name: "12345"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		device, fallback string
 		useFill          bool
 	}{
 		{"a", jid, true}, {"b", "12345", true}, {"c", jid, false}, {"d", "12345", false},
+		{"e", "Group 12345", true}, {"f", "", true},
 	} {
 		chat := &domainChatStorage.Chat{DeviceID: tc.device, JID: jid, Name: tc.fallback, LastMessageTime: time.Now()}
 		if err := repo.StoreChat(chat); err != nil {
 			t.Fatal(err)
+		}
+		filter := &domainChatStorage.ChatFilter{DeviceID: tc.device, UnnamedGroups: true}
+		if rows, err := repo.GetChats(filter); err != nil || len(rows) != 1 || rows[0].JID != jid || rows[0].DeviceID != tc.device {
+			t.Fatalf("unnamed groups for %s: %v, %v", tc.device, rows, err)
 		}
 		if tc.useFill {
 			if err := repo.FillGroupSubject(tc.device, jid, "Real subject"); err != nil {
@@ -141,6 +149,12 @@ func TestGroupSubjectHealsLegacyIDNames(t *testing.T) {
 		got, err := repo.GetChatByDevice(tc.device, jid)
 		if err != nil || got == nil || got.Name != "Real subject" {
 			t.Fatalf("heal %q: %+v, %v", tc.fallback, got, err)
+		}
+		if rows, err := repo.GetChats(filter); err != nil || len(rows) != 0 {
+			t.Fatalf("group still unnamed: %v, %v", rows, err)
+		}
+		if rows, err := repo.GetChats(&domainChatStorage.ChatFilter{DeviceID: tc.device, SearchName: "subject"}); err != nil || len(rows) != 1 || rows[0].JID != jid {
+			t.Fatalf("search by group name: %v, %v", rows, err)
 		}
 	}
 }

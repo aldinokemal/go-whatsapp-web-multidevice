@@ -250,6 +250,11 @@ func filteredChatsQuery(columns string, filter *domainChatStorage.ChatFilter) (s
 		args = append(args, filter.DeviceID)
 	}
 
+	if filter.UnnamedGroups {
+		conditions = append(conditions, `c.jid GLOB '*@g.us' AND c.name IN
+			('', c.jid, replace(c.jid, '@g.us', ''), 'Group ' || replace(c.jid, '@g.us', ''))`)
+	}
+
 	if filter.IsArchived != nil {
 		conditions = append(conditions, "c.archived = ?")
 		if *filter.IsArchived {

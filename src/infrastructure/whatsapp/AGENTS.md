@@ -40,7 +40,9 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   waiting for it; `media_recovery.go` is the recovery shared by stored-media
   download paths. It waits up to `DefaultMediaRetryTimeout` for the phone, so call
   it from request or worker goroutines, never from an event handler.
-- History: `history_sync.go` handles batches; preserve the same device and JID rules.
+- History: `history_sync.go` reads group subjects from `Conversation.Name` before
+  `DisplayName`. Only a rename event may replace a saved subject. Joins and
+  `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.
 
 Tests commonly exercise unexported helpers and replace package globals. Restore
 replacements and keep scheduler tests serial; use fake clients/clocks and bounded

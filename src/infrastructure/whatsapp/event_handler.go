@@ -53,6 +53,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		handleReachoutTimelock(ctx, instance, evt)
 	case *events.Connected:
 		handleConnectionEvents(ctx, client, instance)
+		scheduleGroupBackfill(ctx, client, chatStorageRepo)
 		newsletterLiveUpdates.renewDevice(instance.ID())
 		forwardDeviceEvent(ctx, EventTypeDeviceConnected, instance, map[string]any{})
 	case *events.Disconnected:
@@ -94,6 +95,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.Picture:
 		handleGroupPicture(ctx, evt, device.JID(), client)
 	case *events.JoinedGroup:
+		rememberJoinedGroup(chatStorageRepo, device.JID(), &evt.GroupInfo)
 		handleJoinedGroup(ctx, evt, device.JID(), client)
 	case *events.NewsletterJoin:
 		handleNewsletterJoin(ctx, evt, device.JID(), client)
