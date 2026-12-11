@@ -816,7 +816,7 @@ paths:
                       reachable: { type: boolean, example: true }
                       status_code: { type: integer, description: HTTP status WhatsApp Web answered with, example: 200 }
                       latency_ms: { type: integer, format: int64, example: 412 }
-                      error: { type: string, description: Why the check failed, example: 'dial tcp 10.0.0.5:1080: connect: connection refused' }
+                      error: { type: string, description: 'Why the check failed, one of: host not found, timed out, connection refused, proxy refused the credentials, TLS handshake failed, connection failed', example: 'connection refused' }
         '400':
           description: Bad Request
           content:
@@ -5405,7 +5405,8 @@ components:
       description: |
         Makes an immediate send safe to repeat. GOWA derives the WhatsApp message id from the key (1-255 printable
         ASCII characters) and the sending account, so a repeat with the same key returns the first send's `message_id`
-        without sending again. The id is not the key itself. Remembered in memory for 24 hours and, with chat storage on, in the message history.
+        without sending again. The id is not the key itself. Reusing a key for a send to a different recipient within the 24-hour
+        memory window returns 409 IDEMPOTENCY_KEY_REUSED. Remembered in memory for 24 hours and, with chat storage on, in the message history.
         Ignored for scheduled sends.
       schema:
         type: string

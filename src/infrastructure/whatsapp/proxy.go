@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -91,11 +92,17 @@ func (m *DeviceManager) ApplyDeviceProxy(deviceID string) (bool, error) {
 		// The proxy is read when the client is created at login.
 		return false, nil
 	}
+	// Disconnect before swapping the transport so the socket is not using it.
+	// shortcut: whatsmeow swaps the media transport without a lock, so a media
+	// transfer still running can race the swap; needs a locked setter upstream.
+	wasConnected := client.IsConnected()
+	if wasConnected {
+		client.Disconnect()
+	}
 	applyClientProxy(client, effectiveProxyURL(m.storage, deviceID), waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true), deviceID)
-	if !client.IsConnected() {
+	if !wasConnected {
 		return false, nil
 	}
-	client.Disconnect()
 	return true, client.Connect()
 }
 
@@ -145,15 +152,31 @@ func CheckProxy(ctx context.Context, proxyURL string) ProxyCheck {
 	resp, err := client.Do(req)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
-		reason := err.Error()
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			// url.Error repeats the request URL only, but the wrapped error can
-			// name the proxy; keep the innermost cause.
-			reason = urlErr.Err.Error()
-		}
-		return ProxyCheck{LatencyMS: latency, Error: strings.ReplaceAll(reason, proxyURL, redactProxyURL(proxyURL))}
+		return ProxyCheck{LatencyMS: latency, Error: proxyCheckFailure(err)}
 	}
 	resp.Body.Close()
 	return ProxyCheck{Reachable: true, StatusCode: resp.StatusCode, LatencyMS: latency}
+}
+
+// proxyCheckFailure reduces a transport error to a fixed reason. The raw error
+// can quote bytes from whatever answered (an internal service, a proxy page),
+// so it is never returned to the caller.
+func proxyCheckFailure(err error) string {
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	reason := strings.ToLower(err.Error())
+	switch {
+	case errors.As(err, &dnsErr):
+		return "host not found"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "timed out"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case strings.Contains(reason, "407") || strings.Contains(reason, "authentication failed"):
+		return "proxy refused the credentials"
+	case strings.Contains(reason, "tls") || strings.Contains(reason, "certificate") || strings.Contains(reason, "x509"):
+		return "TLS handshake failed"
+	default:
+		return "connection failed"
+	}
 }

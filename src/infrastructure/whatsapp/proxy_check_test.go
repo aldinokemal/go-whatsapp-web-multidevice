@@ -50,3 +50,38 @@ func TestCheckProxyFailureHidesCredentials(t *testing.T) {
 		t.Fatalf("unsupported scheme = %+v", got)
 	}
 }
+
+// The raw transport error can quote what answered on the probed port.
+func TestCheckProxyFailureDoesNotEchoTheResponder(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("SSH-2.0-OpenSSH_9.6 internal-secret-banner\r\n"))
+			conn.Close()
+		}
+	}()
+	got := CheckProxy(context.Background(), "http://"+listener.Addr().String())
+	if got.Reachable || got.Error == "" || strings.Contains(got.Error, "internal-secret-banner") {
+		t.Fatalf("CheckProxy = %+v, want a fixed reason without the banner", got)
+	}
+}
+
+func TestCheckProxyRefusedReason(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	if got := CheckProxy(context.Background(), "http://"+addr); got.Error != "connection refused" {
+		t.Fatalf("CheckProxy = %+v, want connection refused", got)
+	}
+}

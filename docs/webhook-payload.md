@@ -175,7 +175,7 @@ function verifyFreshWebhook(rawBody, headers, secret, maxAgeSeconds = 300) {
 
 ### Custom Headers
 
-`WHATSAPP_WEBHOOK_HEADERS` (`--webhook-headers`) adds headers to the global `WHATSAPP_WEBHOOK` URLs, as comma-separated `Name: value` entries, for example `Authorization: Bearer abc,X-Tenant: 42`. A device webhook takes its own `webhook_headers` object (`POST /devices` or `PATCH /devices/{device_id}/webhook`). Global headers are never sent to a device's URLs and device headers are never sent to the global URLs, because they usually hold a receiver's credentials. GOWA refuses names it sets itself: `Content-Type`, `Content-Length`, `Host`, `Transfer-Encoding`, `Connection`, `X-Hub-Signature-256` and any `X-Webhook-*` header.
+`WHATSAPP_WEBHOOK_HEADERS` (`--webhook-headers`) adds headers to the global `WHATSAPP_WEBHOOK` URLs, as comma-separated `Name: value` entries, for example `Authorization: Bearer abc,X-Tenant: 42`. A part that does not start with a header name continues the previous value, so `Accept: a, b` stays one header. A device webhook takes its own `webhook_headers` object (`POST /devices` or `PATCH /devices/{device_id}/webhook`). Global headers are never sent to a device's URLs and device headers are never sent to the global URLs, because they usually hold a receiver's credentials. GOWA refuses names it sets itself: `Content-Type`, `Content-Length`, `Host`, `Transfer-Encoding`, `Connection`, `X-Hub-Signature-256` and any `X-Webhook-*` header.
 
 ### Verification Example (Node.js)
 
@@ -2389,8 +2389,8 @@ A delivery that fails (network error or a non-2xx status) is retried with expone
 | Setting | Default | Environment / flag |
 |---------|---------|--------------------|
 | Attempts per URL, the first included (1-20) | `5` | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` / `--webhook-max-attempts` |
-| Wait before the first retry; doubles after each failure, capped at 1 minute | `1s` | `WHATSAPP_WEBHOOK_RETRY_DELAY` / `--webhook-retry-delay` |
-| HTTP timeout of one attempt | `10s` | `WHATSAPP_WEBHOOK_TIMEOUT` / `--webhook-timeout` |
+| Wait before the first retry (0 to 1 minute); doubles after each failure, capped at 1 minute | `1s` | `WHATSAPP_WEBHOOK_RETRY_DELAY` / `--webhook-retry-delay` |
+| HTTP timeout of one attempt (at most 2 minutes) | `10s` | `WHATSAPP_WEBHOOK_TIMEOUT` / `--webhook-timeout` |
 
 With the defaults an unreachable URL is tried at 0s, 1s, 3s, 7s and 15s. Each URL is delivered in parallel with the others, so a slow receiver does not delay the rest. Retries are kept in memory: events still being retried when GOWA stops are lost.
 

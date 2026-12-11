@@ -32,12 +32,15 @@ func TestLoadWebhookDeliveryConfig(t *testing.T) {
 		t.Fatalf("headers = %v", config.WhatsappWebhookHeaders)
 	}
 
-	for key, bad := range map[string]string{
-		"whatsapp_webhook_max_attempts": "0",
-		"whatsapp_webhook_retry_delay":  "soon",
-		"whatsapp_webhook_timeout":      "0s",
-		"whatsapp_webhook_headers":      "Content-Type: text/plain",
+	for _, tc := range []struct{ key, bad string }{
+		{"whatsapp_webhook_max_attempts", "0"},
+		{"whatsapp_webhook_retry_delay", "soon"},
+		{"whatsapp_webhook_retry_delay", "2m"},
+		{"whatsapp_webhook_timeout", "0s"},
+		{"whatsapp_webhook_timeout", "3m"},
+		{"whatsapp_webhook_headers", "Content-Type: text/plain"},
 	} {
+		key, bad := tc.key, tc.bad
 		viper.Set(key, bad)
 		err := loadWebhookDeliveryConfig(rootCmd)
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "webhook") {

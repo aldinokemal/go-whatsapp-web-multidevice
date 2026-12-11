@@ -109,7 +109,8 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 - **Idempotent sends** — Add an `Idempotency-Key` header (1-255 printable ASCII characters) to an immediate REST
   send. GOWA derives the WhatsApp message id from the key and the sending account, so repeating the request with the
   same key returns the first send's `message_id` instead of sending again. GOWA remembers keys in memory for 24 hours and, with chat
-  storage on, in the message history after that or after a restart. Media is still uploaded again before the repeat
+  storage on, in the message history after that or after a restart. Reusing a key for a send to a different recipient
+  within that memory window returns `409 IDEMPOTENCY_KEY_REUSED` instead of silently skipping the second message. Media is still uploaded again before the repeat
   is answered. The header does not apply to scheduled sends or MCP tools.
 - **Newsletter channels** — Follow or unfollow channels, fetch metadata by JID or invite, query the channel directory, and download channel media.
   - Read messages with `/newsletter/messages`, refresh counters with `/newsletter/message-updates`, and manage renewable live counter subscriptions with `/newsletter/live-updates`.
@@ -341,8 +342,8 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`  | Per-device webhook adds to the global URLs instead of replacing them | `false`                               | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL=true`   |
 | `WHATSAPP_WEBHOOK_HEADERS`              | Extra headers for the global webhook URLs (`Name: value`, comma-separated) | -                                       | `WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"` |
 | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`         | Delivery attempts per webhook URL, the first included (1-20)  | `5`                                          | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8`             |
-| `WHATSAPP_WEBHOOK_RETRY_DELAY`          | Wait before the first retry; doubles after each failure, capped at 1m | `1s`                                 | `WHATSAPP_WEBHOOK_RETRY_DELAY=5s`             |
-| `WHATSAPP_WEBHOOK_TIMEOUT`              | HTTP timeout of one webhook attempt                           | `10s`                                        | `WHATSAPP_WEBHOOK_TIMEOUT=15s`                |
+| `WHATSAPP_WEBHOOK_RETRY_DELAY`          | Wait before the first retry (0-1m); doubles after each failure, capped at 1m | `1s`                                 | `WHATSAPP_WEBHOOK_RETRY_DELAY=5s`             |
+| `WHATSAPP_WEBHOOK_TIMEOUT`              | HTTP timeout of one webhook attempt (at most 2m)              | `10s`                                        | `WHATSAPP_WEBHOOK_TIMEOUT=15s`                |
 | `WHATSAPP_ACCOUNT_VALIDATION`           | Enable account validation                                     | `true`                                       | `WHATSAPP_ACCOUNT_VALIDATION=false`           |
 | `WHATSAPP_PRESENCE_ON_CONNECT`          | Presence on connect: `available`, `unavailable`, or `none`    | `unavailable`                                | `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`    |
 | `WHATSAPP_FULL_HISTORY_SYNC`            | Pair as Desktop and ask the phone for the FULL history (new pairings only) | `false`                                      | `WHATSAPP_FULL_HISTORY_SYNC=true`             |

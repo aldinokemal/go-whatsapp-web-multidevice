@@ -161,11 +161,13 @@ func loadWebhookDeliveryConfig(cmd *cobra.Command) error {
 	if config.WhatsappWebhookMaxAttempts < 1 || config.WhatsappWebhookMaxAttempts > 20 {
 		return fmt.Errorf("webhook max attempts must be between 1 and 20, got %d", config.WhatsappWebhookMaxAttempts)
 	}
-	if config.WhatsappWebhookRetryDelay < 0 {
-		return fmt.Errorf("webhook retry delay cannot be negative")
+	// Bounded so one event cannot hold a delivery for hours: at most 20 attempts
+	// of 2m each plus capped waits.
+	if config.WhatsappWebhookRetryDelay < 0 || config.WhatsappWebhookRetryDelay > time.Minute {
+		return fmt.Errorf("webhook retry delay must be between 0 and 1m, got %s", config.WhatsappWebhookRetryDelay)
 	}
-	if config.WhatsappWebhookTimeout <= 0 {
-		return fmt.Errorf("webhook timeout must be greater than zero")
+	if config.WhatsappWebhookTimeout <= 0 || config.WhatsappWebhookTimeout > 2*time.Minute {
+		return fmt.Errorf("webhook timeout must be greater than zero and at most 2m, got %s", config.WhatsappWebhookTimeout)
 	}
 
 	if raw := viper.GetString("whatsapp_webhook_headers"); raw != "" && !flags.Changed("webhook-headers") {

@@ -83,6 +83,24 @@ func (err notFoundError) StatusCode() int {
 	return http.StatusNotFound
 }
 
+// IdempotencyKeyReusedError reports an Idempotency-Key already used for a send to
+// another recipient, which would otherwise silently drop the second message.
+type IdempotencyKeyReusedError string
+
+func (err IdempotencyKeyReusedError) Error() string {
+	return string(err)
+}
+
+// ErrCode will return the error code based on the error data type
+func (err IdempotencyKeyReusedError) ErrCode() string {
+	return "IDEMPOTENCY_KEY_REUSED"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (err IdempotencyKeyReusedError) StatusCode() int {
+	return http.StatusConflict
+}
+
 var (
 	ErrAlreadyLoggedIn       = LoginError("you are already logged in.")
 	ErrNotConnected          = AuthError("you are not connect to services server, please reconnect")

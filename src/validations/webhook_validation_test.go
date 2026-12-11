@@ -14,6 +14,12 @@ func TestParseWebhookHeaders(t *testing.T) {
 		t.Fatalf("headers = %v", headers)
 	}
 
+	// Commas inside a value arrive as separate entries and are joined back.
+	joined, err := ParseWebhookHeaders([]string{"Accept: a", " b", "X-Scopes: r", "w", "X-Date: Mon", " 01 Jan 2026 10:00:00"})
+	if err != nil || joined["Accept"] != "a, b" || joined["X-Scopes"] != "r, w" || joined["X-Date"] != "Mon, 01 Jan 2026 10:00:00" {
+		t.Fatalf("joined = %v, %v", joined, err)
+	}
+
 	for _, bad := range [][]string{
 		{"no-colon"},
 		{": value"},

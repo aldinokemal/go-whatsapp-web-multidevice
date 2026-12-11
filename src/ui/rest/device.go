@@ -10,6 +10,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
+	"github.com/sirupsen/logrus"
 )
 
 type Device struct {
@@ -106,7 +107,14 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 	proxyURL := ""
 	if req.ProxyURL != "" {
 		settings, err := handler.Service.SetDeviceProxy(c.Context(), device.ID, req.ProxyURL)
-		utils.PanicIfNeeded(err)
+		if err != nil {
+			// Do not leave a device without the proxy it was created for; a retry
+			// of the same request must not fail as a duplicate either.
+			if removeErr := handler.Service.RemoveDevice(c.Context(), device.ID); removeErr != nil {
+				logrus.Warnf("Could not remove device %s after its proxy failed to save: %v", device.ID, removeErr)
+			}
+			utils.PanicIfNeeded(err)
+		}
 		proxyURL = settings.ProxyURL
 	}
 

@@ -41,19 +41,28 @@ func ValidateWebhookHeaders(headers map[string]string) error {
 }
 
 // ParseWebhookHeaders reads "Name: value" entries, as given in
-// WHATSAPP_WEBHOOK_HEADERS or --webhook-headers.
+// WHATSAPP_WEBHOOK_HEADERS or --webhook-headers. Both split on commas, so an
+// entry that does not start with a header name continues the previous value:
+// "Accept: a, b" stays one header.
 func ParseWebhookHeaders(entries []string) (map[string]string, error) {
 	headers := make(map[string]string)
+	previous := ""
 	for _, entry := range entries {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
 		}
 		name, value, ok := strings.Cut(entry, ":")
-		if !ok || strings.TrimSpace(name) == "" {
-			return nil, pkgError.ValidationError(fmt.Sprintf("webhook header %q must look like \"Name: value\"", entry))
+		name = strings.TrimSpace(name)
+		if !ok || !httpguts.ValidHeaderFieldName(name) {
+			if previous == "" {
+				return nil, pkgError.ValidationError(fmt.Sprintf("webhook header %q must look like \"Name: value\"", entry))
+			}
+			headers[previous] += ", " + entry
+			continue
 		}
-		headers[strings.TrimSpace(name)] = strings.TrimSpace(value)
+		headers[name] = strings.TrimSpace(value)
+		previous = name
 	}
 	if err := ValidateWebhookHeaders(headers); err != nil {
 		return nil, err

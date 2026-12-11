@@ -289,7 +289,7 @@ func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeo
 func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	sender := sentMessageDevice(ctx, client)
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
-	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, client)
+	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, client, recipient)
 	if err != nil {
 		return whatsmeow.SendResponse{}, err
 	}

@@ -2,12 +2,14 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -114,5 +116,52 @@ func TestSendAndStoreIdempotencyKeySendsOnce(t *testing.T) {
 	}
 	if sends.Load() != 3 {
 		t.Fatalf("sends = %d, want 3", sends.Load())
+	}
+}
+
+func TestIdempotencyKeyReusedForAnotherRecipientIsRejected(t *testing.T) {
+	sendIdempotency.mu.Lock()
+	sendIdempotency.sent = map[string]sentRecord{}
+	sendIdempotency.mu.Unlock()
+
+	jid, _ := types.ParseJID(scopeDeviceA)
+	client := &whatsmeow.Client{Store: &store.Device{ID: &jid}}
+	customer, _ := types.ParseJID("628333333333@s.whatsapp.net")
+	merchant, _ := types.ParseJID("628444444444@s.whatsapp.net")
+	var sends atomic.Int32
+	service := NewSendService(nil, newScopeFixture(t).repo).(*serviceSend)
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sends.Add(1)
+		return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: time.Now()}, nil
+	}
+	ctx := whatsapp.ContextWithIdempotencyKey(context.Background(), "order-42")
+	msg := &waE2E.Message{Conversation: proto.String("hello")}
+
+	if _, err := service.wrapSendMessage(ctx, client, customer, msg, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := service.wrapSendMessage(ctx, client, merchant, msg, "hello")
+	var reused pkgError.IdempotencyKeyReusedError
+	if !errors.As(err, &reused) || reused.StatusCode() != 409 {
+		t.Fatalf("expected IDEMPOTENCY_KEY_REUSED, got %v", err)
+	}
+	if sends.Load() != 1 {
+		t.Fatalf("sends = %d, want 1", sends.Load())
+	}
+}
+
+func TestIdempotencyCacheSweepsExpiredRecords(t *testing.T) {
+	guard := &idempotencyGuard{inflight: map[string]chan struct{}{}, sent: map[string]sentRecord{}}
+	start := time.Unix(1700000000, 0)
+	guard.remember("old", "a", whatsmeow.SendResponse{ID: "1"}, start)
+	// Within the sweep interval the expired record is not scanned yet...
+	guard.remember("new", "a", whatsmeow.SendResponse{ID: "2"}, start.Add(30*time.Second))
+	if len(guard.sent) != 2 {
+		t.Fatalf("records = %d, want 2", len(guard.sent))
+	}
+	// ...but a later write past its expiry drops it.
+	guard.remember("newer", "a", whatsmeow.SendResponse{ID: "3"}, start.Add(idempotencyWindow+time.Minute))
+	if _, ok := guard.sent["old"]; ok {
+		t.Fatal("expired record was not swept")
 	}
 }
