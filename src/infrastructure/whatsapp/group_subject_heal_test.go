@@ -88,6 +88,43 @@ func (r *joinRepoSpy) FillGroupSubject(deviceID, jid, subject string) error {
 	return nil
 }
 
+func TestJoinedGroupWaitsForAGroupWrite(t *testing.T) {
+	jid := types.NewJID("15550000995", types.DefaultUserServer)
+	client := &whatsmeow.Client{Store: &store.Device{ID: &jid}}
+	repo := &joinRepoSpy{}
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance("join", client, repo))
+	deviceID := groupNameCacheDeviceID(client)
+	group := types.NewJID("120363000000009938", types.GroupServer)
+	t.Cleanup(func() { invalidateCachedGroupName(deviceID, group.String()) })
+
+	// A history write holds the group's lock while it stores a placeholder row.
+	mu := groupNameCacheKey{deviceID, group.String()}.lock()
+	mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		recordJoinedGroupSubject(ctx, &events.JoinedGroup{GroupInfo: types.GroupInfo{JID: group, GroupName: types.GroupName{Name: "Quiet group"}}}, client)
+	}()
+	select {
+	case <-done:
+		mu.Unlock()
+		t.Fatal("the join did not wait for the group's write")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, ok := getCachedGroupName(deviceID, group.String()); ok {
+		mu.Unlock()
+		t.Fatal("the join was cached while the write held the lock")
+	}
+	mu.Unlock()
+	<-done
+	if name, _ := getCachedGroupName(deviceID, group.String()); name != "Quiet group" {
+		t.Fatalf("cached subject = %q", name)
+	}
+	if want := []string{deviceID + "|" + group.String() + "|Quiet group"}; !slices.Equal(repo.fills, want) {
+		t.Fatalf("fills = %v, want %v (the row the write stored)", repo.fills, want)
+	}
+}
+
 func TestJoinedGroupRecordsSubject(t *testing.T) {
 	jid := types.NewJID("15550000996", types.DefaultUserServer)
 	client := &whatsmeow.Client{Store: &store.Device{ID: &jid}}

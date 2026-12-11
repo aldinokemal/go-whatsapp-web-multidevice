@@ -182,6 +182,11 @@ func recordJoinedGroupSubject(ctx context.Context, evt *events.JoinedGroup, clie
 	groupJID := evt.JID.ToNonAD().String()
 	forgetNamelessGroup(storageID, groupJID)
 	key := groupNameCacheKey{storageID, groupJID}
+	// Serialize with the group's chat writes (StoreChatWithGroupSubject): the join
+	// either is cached before a write reads the cache or fills the row it stored.
+	mu := key.lock()
+	mu.Lock()
+	defer mu.Unlock()
 	entry := groupNameCacheEntry{name: subject, expiresAt: time.Now().Add(groupNameCacheTTL)}
 	for {
 		existing, loaded := groupNameCache.LoadOrStore(key, entry)
