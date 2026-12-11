@@ -87,6 +87,7 @@ func TestChatJIDParamRejectsMalformedEscape(t *testing.T) {
 type requestChatHistorySpy struct {
 	lastRequest domainChat.RequestChatHistoryRequest
 	lastRead    domainChat.MarkChatAsReadRequest
+	lastMute    domainChat.MuteChatRequest
 	calls       int
 }
 
@@ -114,6 +115,12 @@ func (s *requestChatHistorySpy) MarkChatAsRead(_ context.Context, request domain
 	s.calls++
 	s.lastRead = request
 	return domainChat.MarkChatAsReadResponse{Status: "success", ChatJID: request.ChatJID}, nil
+}
+
+func (s *requestChatHistorySpy) MuteChat(_ context.Context, request domainChat.MuteChatRequest) (domainChat.MuteChatResponse, error) {
+	s.calls++
+	s.lastMute = request
+	return domainChat.MuteChatResponse{Status: "success", ChatJID: request.ChatJID}, nil
 }
 
 func (s *requestChatHistorySpy) RequestChatHistory(_ context.Context, request domainChat.RequestChatHistoryRequest) (domainChat.RequestChatHistoryResponse, error) {
@@ -199,5 +206,106 @@ func TestMarkChatAsReadKeepsMissingFlagNil(t *testing.T) {
 		require.NoError(t, err)
 		resp.Body.Close()
 		require.Nil(t, spy.lastRead.Read, "body %s must not turn into mark as unread", body)
+	}
+}
+
+func TestMuteChatUsesRouteJIDAndBody(t *testing.T) {
+	app := fiber.New()
+	spy := &requestChatHistorySpy{}
+	controller := &Chat{Service: spy}
+	app.Post("/chat/:chat_jid/mute", controller.MuteChat)
+
+	body := `{"chat_jid":"other@s.whatsapp.net","muted":true,"duration_seconds":28800}`
+	req := httptest.NewRequest("POST", "/chat/120363025982934543%40g.us/mute", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+	require.Equal(t, 1, spy.calls)
+	require.Equal(t, "120363025982934543@g.us", spy.lastMute.ChatJID)
+	require.NotNil(t, spy.lastMute.Muted)
+	require.True(t, *spy.lastMute.Muted)
+	require.Equal(t, int64(28800), spy.lastMute.DurationSeconds)
+}
+
+func TestMuteChatKeepsMissingFlagNil(t *testing.T) {
+	for _, body := range []string{`{"duration_seconds":28800}`, `{"muted":null}`} {
+		app := fiber.New()
+		spy := &requestChatHistorySpy{}
+		controller := &Chat{Service: spy}
+		app.Post("/chat/:chat_jid/mute", controller.MuteChat)
+
+		req := httptest.NewRequest("POST", "/chat/6289685028129%40s.whatsapp.net/mute", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Nil(t, spy.lastMute.Muted, "body %s must not turn into an unmute", body)
+	}
+}
+
+func TestMuteChatDurationNullOmittedAndZero(t *testing.T) {
+	send := func(body string) (*requestChatHistorySpy, int, string) {
+		app := fiber.New()
+		spy := &requestChatHistorySpy{}
+		controller := &Chat{Service: spy}
+		app.Post("/chat/:chat_jid/mute", controller.MuteChat)
+
+		req := httptest.NewRequest("POST", "/chat/6289685028129%40s.whatsapp.net/mute", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return spy, resp.StatusCode, string(raw)
+	}
+
+	t.Run("explicit null is rejected before the usecase", func(t *testing.T) {
+		for _, request := range []string{
+			`{"muted":true,"duration_seconds":null}`,
+			`{"muted":true,"DURATION_SECONDS":null}`, // binding matches keys without regard to case
+		} {
+			spy, status, body := send(request)
+			require.Equal(t, fiber.StatusBadRequest, status, request)
+			require.Contains(t, body, "duration_seconds cannot be null")
+			require.Equal(t, 0, spy.calls, "no mute patch may be sent for %s", request)
+		}
+	})
+
+	t.Run("omitted duration keeps the always default", func(t *testing.T) {
+		spy, status, _ := send(`{"muted":true}`)
+		require.Equal(t, fiber.StatusOK, status)
+		require.Equal(t, 1, spy.calls)
+		require.Equal(t, int64(0), spy.lastMute.DurationSeconds)
+	})
+
+	t.Run("explicit zero still means always", func(t *testing.T) {
+		spy, status, _ := send(`{"muted":true,"duration_seconds":0}`)
+		require.Equal(t, fiber.StatusOK, status)
+		require.Equal(t, 1, spy.calls)
+		require.Equal(t, int64(0), spy.lastMute.DurationSeconds)
+	})
+}
+
+func TestMuteChatRejectsNonJSONBody(t *testing.T) {
+	for _, contentType := range []string{"application/x-www-form-urlencoded", "text/plain", ""} {
+		app := fiber.New()
+		spy := &requestChatHistorySpy{}
+		controller := &Chat{Service: spy}
+		app.Post("/chat/:chat_jid/mute", controller.MuteChat)
+
+		req := httptest.NewRequest("POST", "/chat/6289685028129%40s.whatsapp.net/mute", strings.NewReader("muted=true&duration_seconds=28800"))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, fiber.StatusBadRequest, resp.StatusCode, "content type %q", contentType)
+		require.Equal(t, 0, spy.calls, "no mute patch may be sent for content type %q", contentType)
 	}
 }
