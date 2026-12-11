@@ -89,6 +89,17 @@ func (r *deviceChatStorage) FillGroupSubject(deviceID, groupJID, subject string)
 	return r.base.FillGroupSubject(deviceID, groupJID, subject)
 }
 
+func (r *deviceChatStorage) ListPlaceholderGroupChats(deviceID string) ([]string, error) {
+	lister, ok := r.base.(domainChatStorage.PlaceholderGroupLister)
+	if !ok {
+		return nil, nil
+	}
+	if deviceID == "" {
+		deviceID = r.deviceID
+	}
+	return lister.ListPlaceholderGroupChats(deviceID)
+}
+
 func (r *deviceChatStorage) GetChat(jid string) (*domainChatStorage.Chat, error) {
 	return r.base.GetChatByDevice(r.deviceID, jid)
 }

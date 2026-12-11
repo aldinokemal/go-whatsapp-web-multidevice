@@ -16,6 +16,13 @@ type DeliveredReplyLookup interface {
 	GetLatestOutgoingChatwootMessageLinkByChat(deviceID, waChatJID string, configID int64, accountID, inboxID int) (*ChatwootMessageLink, error)
 }
 
+// PlaceholderGroupLister is optional. A repository that lists one device's group
+// chats still named "Group <id>" (or by their bare ID) lets GOWA fill them from
+// the account's joined-groups list in one request.
+type PlaceholderGroupLister interface {
+	ListPlaceholderGroupChats(deviceID string) ([]string, error)
+}
+
 type IChatStorageRepository interface {
 	// Chat operations
 	CreateMessage(ctx context.Context, evt *events.Message) error

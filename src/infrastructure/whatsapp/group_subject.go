@@ -139,8 +139,10 @@ func StoreChatWithGroupSubject(ctx context.Context, repo domainChatStorage.IChat
 				key.fetch(context.WithoutCancel(ctx), client, types.NewJID(groupUser, types.GroupServer), lookup)
 			}()
 		default:
-			// No waiter can join until this lock is released. Allow the next write to retry.
+			// No waiter can join until this lock is released. Allow the next write to retry,
+			// and name it from the joined-groups list in case that write never comes.
 			groupNameCache.CompareAndDelete(key, groupNameCacheEntry{pending: lookup})
+			scheduleGroupSubjectHeal(client, repo, chat.JID)
 		}
 	}
 	return nil

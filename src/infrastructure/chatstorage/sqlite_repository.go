@@ -79,6 +79,32 @@ func (r *SQLiteRepository) FillGroupSubject(deviceID, groupJID, subject string) 
 	return err
 }
 
+// ListPlaceholderGroupChats returns the JIDs of this device's group chats whose
+// name is still empty, generated or the raw ID: the names FillGroupSubject may replace.
+func (r *SQLiteRepository) ListPlaceholderGroupChats(deviceID string) ([]string, error) {
+	if deviceID == "" {
+		return nil, fmt.Errorf("device id is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := r.db.QueryContext(ctx, `SELECT jid FROM chats
+		WHERE device_id = ? AND jid LIKE '%@g.us'
+		AND name IN ('', 'Group ' || substr(jid, 1, length(jid) - 5), jid, substr(jid, 1, length(jid) - 5))`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jids []string
+	for rows.Next() {
+		var jid string
+		if err := rows.Scan(&jid); err != nil {
+			return nil, err
+		}
+		jids = append(jids, jid)
+	}
+	return jids, rows.Err()
+}
+
 func (r *SQLiteRepository) setGroupSubject(deviceID, groupJID, subject string, onlyPlaceholder bool) (bool, error) {
 	groupID, isGroup := strings.CutSuffix(groupJID, "@g.us")
 	if deviceID == "" || !isGroup || groupID == "" || strings.TrimSpace(subject) == "" {

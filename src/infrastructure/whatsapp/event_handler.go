@@ -52,6 +52,8 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.Connected:
 		handleConnectionEvents(ctx, client, instance)
 		newsletterLiveUpdates.renewDevice(instance.ID())
+		// Name group chats left as "Group <id>" by an earlier session or version.
+		scheduleGroupSubjectHeal(client, instance.GetChatStorage(), "")
 	case *events.PushNameSetting:
 		handleConnectionEvents(ctx, client, instance)
 	case *events.StreamReplaced:

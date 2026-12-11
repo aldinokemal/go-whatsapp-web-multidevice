@@ -3,8 +3,10 @@ package whatsapp
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -124,6 +126,7 @@ func groupNameSetBy(ctx context.Context, name *types.GroupName, client *whatsmeo
 // handleJoinedGroup handles the event when the connected device is added to a new group
 func handleJoinedGroup(ctx context.Context, evt *events.JoinedGroup, deviceID string, client *whatsmeow.Client) {
 	log.Infof("Joined group %s (reason: %s, type: %s)", evt.JID, evt.Reason, evt.Type)
+	recordJoinedGroupSubject(ctx, evt, client)
 
 	// Forward joined group event to webhook
 	go func(e *events.JoinedGroup, c *whatsmeow.Client) {
@@ -165,4 +168,19 @@ func forwardJoinedGroupToWebhook(ctx context.Context, evt *events.JoinedGroup, d
 	}
 
 	return forwardPayloadToConfiguredWebhooks(ctx, body, "group.joined")
+}
+
+// recordJoinedGroupSubject stores the subject that arrives with the join, so a
+// new group is listed by name before its first message instead of "Group <id>".
+func recordJoinedGroupSubject(ctx context.Context, evt *events.JoinedGroup, client *whatsmeow.Client) {
+	subject := strings.TrimSpace(evt.GroupName.Name)
+	storageID := groupNameCacheDeviceID(client)
+	if subject == "" || storageID == "" {
+		return
+	}
+	var repo domainChatStorage.IChatStorageRepository
+	if instance, ok := DeviceFromContext(ctx); ok && instance != nil {
+		repo = instance.GetChatStorage()
+	}
+	recordGroupSubject(storageID, evt.JID.ToNonAD().String(), subject, repo)
 }

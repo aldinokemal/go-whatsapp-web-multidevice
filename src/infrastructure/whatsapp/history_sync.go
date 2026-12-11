@@ -123,7 +123,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		jid = NormalizeJIDFromLID(ctx, jid, client)
 		chatJID := jid.String()
 
-		chatName := historyChatName(ctx, chatStorageRepo, chatNameResolver, deviceID, jid, conv.GetDisplayName())
+		chatName := historyChatName(ctx, chatStorageRepo, chatNameResolver, deviceID, jid, historyConversationLabel(conv, jid))
 
 		// Extract ephemeral expiration from conversation
 		ephemeralExpiration := conv.GetEphemeralExpiration()
@@ -338,6 +338,18 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 	}
 
 	return nil
+}
+
+// historyConversationLabel returns the name WhatsApp sent with a synced conversation.
+// A group carries its subject in Name and leaves DisplayName empty, so reading only
+// DisplayName stored every synced group as "Group <id>".
+func historyConversationLabel(conv *waHistorySync.Conversation, jid types.JID) string {
+	if jid.Server == types.GroupServer {
+		if subject := strings.TrimSpace(conv.GetName()); subject != "" {
+			return subject
+		}
+	}
+	return conv.GetDisplayName()
 }
 
 func historyChatName(ctx context.Context, repo domainChatStorage.IChatStorageRepository, resolver *ChatDisplayNameResolver, deviceID string, jid types.JID, displayName string) string {

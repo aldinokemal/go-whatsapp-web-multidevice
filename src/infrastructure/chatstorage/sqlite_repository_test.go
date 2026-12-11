@@ -820,3 +820,41 @@ func TestSQLiteRepositoryGetMessagesComparesTimeBoundsInUTC(t *testing.T) {
 		t.Fatalf("message IDs = %v, want %v", got, want)
 	}
 }
+
+func TestListPlaceholderGroupChats(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	when := time.Now().Truncate(time.Second)
+	for _, chat := range []domainChatStorage.Chat{
+		{DeviceID: "device-a", JID: "111@g.us", Name: "Group 111"},
+		{DeviceID: "device-a", JID: "222@g.us", Name: "222@g.us"},
+		{DeviceID: "device-a", JID: "333@g.us", Name: "333"},
+		{DeviceID: "device-a", JID: "444@g.us", Name: "Family"},
+		{DeviceID: "device-a", JID: "15550000001@s.whatsapp.net", Name: "15550000001"},
+		{DeviceID: "device-b", JID: "555@g.us", Name: "Group 555"},
+	} {
+		chat.LastMessageTime = when
+		if err := repo.StoreChat(&chat); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := repo.ListPlaceholderGroupChats("device-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if want := []string{"111@g.us", "222@g.us", "333@g.us"}; !slices.Equal(got, want) {
+		t.Fatalf("placeholders = %v, want %v", got, want)
+	}
+	// Every listed name is one FillGroupSubject may replace.
+	for _, jid := range got {
+		if err := repo.FillGroupSubject("device-a", jid, "Named"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := repo.ListPlaceholderGroupChats("device-a"); err != nil || len(got) != 0 {
+		t.Fatalf("after fill: %v, %v", got, err)
+	}
+	if _, err := repo.ListPlaceholderGroupChats(""); err == nil {
+		t.Fatal("empty device id accepted")
+	}
+}
