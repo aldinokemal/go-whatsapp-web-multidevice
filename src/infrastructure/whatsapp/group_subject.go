@@ -218,6 +218,7 @@ func (key groupNameCacheKey) reserveLookup(repo domainChatStorage.IChatStorageRe
 
 func (key groupNameCacheKey) fetch(ctx context.Context, client *whatsmeow.Client, jid types.JID, lookup *groupSubjectLookup) {
 	var name string
+	fetchFailed := false
 	select {
 	case groupSubjectFetchSlots <- struct{}{}:
 		// Queued history work may already have been superseded by a rename.
@@ -228,6 +229,7 @@ func (key groupNameCacheKey) fetch(ctx context.Context, client *whatsmeow.Client
 			cancel()
 			if err != nil {
 				logrus.Warnf("Failed to resolve group subject for %s: %v", jid, err)
+				fetchFailed = true
 			} else if info != nil && strings.TrimSpace(info.Name) != "" {
 				name = info.Name
 			}
@@ -239,6 +241,10 @@ func (key groupNameCacheKey) fetch(ctx context.Context, client *whatsmeow.Client
 	mu := key.lock()
 	mu.Lock()
 	defer mu.Unlock()
+	if fetchFailed && lookup.repo != nil {
+		// A quiet group may not write again: name it in a later heal pass.
+		scheduleGroupSubjectHeal(client, lookup.repo, key.groupJID)
+	}
 	ttl := groupNameCacheTTL
 	if name == "" {
 		ttl = 30 * time.Second

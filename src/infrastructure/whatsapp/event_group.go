@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -170,17 +169,29 @@ func forwardJoinedGroupToWebhook(ctx context.Context, evt *events.JoinedGroup, d
 	return forwardPayloadToConfiguredWebhooks(ctx, body, "group.joined")
 }
 
-// recordJoinedGroupSubject stores the subject that arrives with the join, so a
-// new group is listed by name before its first message instead of "Group <id>".
+// recordJoinedGroupSubject keeps the subject that arrives with a join. A join can
+// be delivered late, after a rename, so it never overwrites a stored name: it only
+// fills a placeholder row (a rejoined group) and names the group's first chat
+// row if that row is written while the subject is cached.
 func recordJoinedGroupSubject(ctx context.Context, evt *events.JoinedGroup, client *whatsmeow.Client) {
 	subject := strings.TrimSpace(evt.GroupName.Name)
 	storageID := groupNameCacheDeviceID(client)
 	if subject == "" || storageID == "" {
 		return
 	}
-	var repo domainChatStorage.IChatStorageRepository
-	if instance, ok := DeviceFromContext(ctx); ok && instance != nil {
-		repo = instance.GetChatStorage()
+	groupJID := evt.JID.ToNonAD().String()
+	forgetNamelessGroup(storageID, groupJID)
+	key := groupNameCacheKey{storageID, groupJID}
+	entry := groupNameCacheEntry{name: subject, expiresAt: time.Now().Add(groupNameCacheTTL)}
+	if _, loaded := groupNameCache.LoadOrStore(key, entry); loaded {
+		return // a rename or lookup result is newer than the join
 	}
-	recordGroupSubject(storageID, evt.JID.ToNonAD().String(), subject, repo)
+	key.evictAtExpiry(entry)
+	if instance, ok := DeviceFromContext(ctx); ok && instance != nil {
+		if repo := instance.GetChatStorage(); repo != nil {
+			if err := repo.FillGroupSubject(storageID, groupJID, subject); err != nil {
+				logrus.Warnf("Failed to fill group subject for %s: %v", groupJID, err)
+			}
+		}
+	}
 }

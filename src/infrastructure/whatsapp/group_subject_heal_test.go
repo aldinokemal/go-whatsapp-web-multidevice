@@ -2,6 +2,8 @@ package whatsapp
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -75,21 +78,50 @@ func TestHistoryConversationLabel(t *testing.T) {
 	}
 }
 
-func TestJoinedGroupRecordsSubject(t *testing.T) {
-	client, ctx := groupNameTestDevice(t, "15550000996")
-	jid := types.NewJID("120363000000009933", types.GroupServer)
-	deviceID := groupNameCacheDeviceID(client)
-	t.Cleanup(func() { invalidateCachedGroupName(deviceID, jid.String()) })
+type joinRepoSpy struct {
+	domainChatStorage.IChatStorageRepository
+	fills []string
+}
 
-	recordJoinedGroupSubject(ctx, &events.JoinedGroup{GroupInfo: types.GroupInfo{JID: jid, GroupName: types.GroupName{Name: "New group"}}}, client)
-	if name, ok := getCachedGroupName(deviceID, jid.String()); !ok || name != "New group" {
-		t.Fatalf("cached subject = %q, %v", name, ok)
+func (r *joinRepoSpy) FillGroupSubject(deviceID, jid, subject string) error {
+	r.fills = append(r.fills, deviceID+"|"+jid+"|"+subject)
+	return nil
+}
+
+func TestJoinedGroupRecordsSubject(t *testing.T) {
+	jid := types.NewJID("15550000996", types.DefaultUserServer)
+	client := &whatsmeow.Client{Store: &store.Device{ID: &jid}}
+	repo := &joinRepoSpy{}
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance("join", client, repo))
+	deviceID := groupNameCacheDeviceID(client)
+	group := types.NewJID("120363000000009933", types.GroupServer)
+	renamed := types.NewJID("120363000000009935", types.GroupServer)
+	empty := types.NewJID("120363000000009934", types.GroupServer)
+	t.Cleanup(func() {
+		for _, g := range []types.JID{group, renamed, empty} {
+			invalidateCachedGroupName(deviceID, g.String())
+		}
+	})
+	join := func(g types.JID, subject string) {
+		recordJoinedGroupSubject(ctx, &events.JoinedGroup{GroupInfo: types.GroupInfo{JID: g, GroupName: types.GroupName{Name: subject}}}, client)
 	}
 
-	other := types.NewJID("120363000000009934", types.GroupServer)
-	recordJoinedGroupSubject(ctx, &events.JoinedGroup{GroupInfo: types.GroupInfo{JID: other}}, client)
-	if _, ok := getCachedGroupName(deviceID, other.String()); ok {
+	join(group, "New group")
+	if name, ok := getCachedGroupName(deviceID, group.String()); !ok || name != "New group" {
+		t.Fatalf("cached subject = %q, %v", name, ok)
+	}
+	// A late join must not replace a newer name already known for the group.
+	setCachedGroupName(deviceID, renamed.String(), "Renamed")
+	join(renamed, "Original")
+	if name, _ := getCachedGroupName(deviceID, renamed.String()); name != "Renamed" {
+		t.Fatalf("late join replaced the rename: %q", name)
+	}
+	join(empty, "")
+	if _, ok := getCachedGroupName(deviceID, empty.String()); ok {
 		t.Fatal("an empty subject was cached")
+	}
+	if want := []string{deviceID + "|" + group.String() + "|New group"}; !slices.Equal(repo.fills, want) {
+		t.Fatalf("fills = %v, want %v (placeholder-only fill for the new join alone)", repo.fills, want)
 	}
 }
 
@@ -98,13 +130,11 @@ type healRepoSpy struct {
 	mu           sync.Mutex
 	placeholders []string
 	filled       map[string]string
-	lists        int
 }
 
 func (r *healRepoSpy) ListPlaceholderGroupChats(string) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.lists++
 	var out []string
 	for _, jid := range r.placeholders {
 		if _, done := r.filled[jid]; !done {
@@ -121,119 +151,276 @@ func (r *healRepoSpy) FillGroupSubject(_, jid, subject string) error {
 	return nil
 }
 
-func (r *healRepoSpy) listCount() int {
+func (r *healRepoSpy) filledCopy() map[string]string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.lists
+	return maps.Clone(r.filled)
 }
 
-func waitFor(t *testing.T, what string, done func() bool) {
+// setupGroupHeal makes passes immediate and observable, and restores every
+// global and stops any pending timer when the test ends.
+func setupGroupHeal(t *testing.T, user string) (*whatsmeow.Client, string, chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
+	jid := types.NewJID(user, types.DefaultUserServer)
+	client := &whatsmeow.Client{Store: &store.Device{ID: &jid}}
+	deviceID := groupNameCacheDeviceID(client)
+	saved := []func(){}
+	save := func(restore func()) { saved = append(saved, restore) }
+	delay, interval, failures, limit := groupHealDelay, groupHealMinInterval, groupHealMaxFailures, groupHealLookupLimit
+	joined, ready, hook, fetch := getJoinedGroupsFn, groupHealClientReady, groupHealPassDone, fetchGroupInfoFn
+	save(func() {
+		groupHealDelay, groupHealMinInterval, groupHealMaxFailures, groupHealLookupLimit = delay, interval, failures, limit
+		getJoinedGroupsFn, groupHealClientReady, groupHealPassDone, fetchGroupInfoFn = joined, ready, hook, fetch
+	})
+	groupHealDelay, groupHealMinInterval = time.Millisecond, 0
+	groupHealClientReady = func(*whatsmeow.Client) bool { return true }
+	done := make(chan struct{}, 32)
+	groupHealPassDone = func(id string) {
+		if id == deviceID {
+			done <- struct{}{}
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
+	fetchGroupInfoFn = func(context.Context, *whatsmeow.Client, types.JID) (*types.GroupInfo, error) {
+		t.Error("unexpected per-group lookup")
+		return nil, whatsmeow.ErrNotInGroup
+	}
+	t.Cleanup(func() {
+		if value, ok := groupHeals.Load(deviceID); ok {
+			state := value.(*groupHealState)
+			state.mu.Lock()
+			if state.timer != nil && !state.timer.Stop() {
+				t.Error("a heal pass was still running at cleanup")
+			}
+			state.timer = nil
+			state.mu.Unlock()
+			groupHeals.Delete(deviceID)
+		}
+		for _, restore := range saved {
+			restore()
+		}
+	})
+	return client, deviceID, done
+}
+
+func waitPass(t *testing.T, done chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("heal pass did not finish")
+	}
+}
+
+func noPass(t *testing.T, done chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+		t.Fatal("unexpected heal pass")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+type joinedGroupsStub struct {
+	mu       sync.Mutex
+	requests int
+	clients  []*whatsmeow.Client
+	answer   func(call int) ([]*types.GroupInfo, error)
+}
+
+func (s *joinedGroupsStub) install() {
+	getJoinedGroupsFn = func(_ context.Context, client *whatsmeow.Client) ([]*types.GroupInfo, error) {
+		s.mu.Lock()
+		s.requests++
+		call := s.requests
+		s.clients = append(s.clients, client)
+		s.mu.Unlock()
+		return s.answer(call)
+	}
+}
+
+func (s *joinedGroupsStub) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
+func group(id, subject string) *types.GroupInfo {
+	return &types.GroupInfo{JID: types.NewJID(id, types.GroupServer), GroupName: types.GroupName{Name: subject}}
 }
 
 func TestGroupSubjectHealFillsPlaceholdersFromJoinedGroups(t *testing.T) {
-	originalDelay, originalInterval, originalJoined := groupHealDelay, groupHealMinInterval, getJoinedGroupsFn
-	groupHealDelay, groupHealMinInterval = 10*time.Millisecond, 0
-	client, _ := groupNameTestDevice(t, "15550000997")
-	deviceID := groupNameCacheDeviceID(client)
-	var mu sync.Mutex
-	requests := 0
-	getJoinedGroupsFn = func(_ context.Context, got *whatsmeow.Client) ([]*types.GroupInfo, error) {
-		if got != client {
-			t.Error("joined groups requested from the wrong device")
+	client, _, done := setupGroupHeal(t, "15550000997")
+	stub := &joinedGroupsStub{answer: func(int) ([]*types.GroupInfo, error) {
+		// 103 and 105 are missing, as when the list is cut at 500 groups.
+		return []*types.GroupInfo{group("101", "Book club"), group("102", ""), group("104", "Already named")}, nil
+	}}
+	stub.install()
+	var lookups sync.Map
+	fetchGroupInfoFn = func(_ context.Context, _ *whatsmeow.Client, jid types.JID) (*types.GroupInfo, error) {
+		n, _ := lookups.LoadOrStore(jid.User, new(int))
+		*n.(*int)++
+		if jid.User == "103" {
+			return nil, whatsmeow.ErrNotInGroup // the account left
 		}
-		mu.Lock()
-		requests++
-		mu.Unlock()
-		return []*types.GroupInfo{
-			{JID: types.NewJID("101", types.GroupServer), GroupName: types.GroupName{Name: "Book club"}},
-			{JID: types.NewJID("102", types.GroupServer)}, // no subject set
-			{JID: types.NewJID("104", types.GroupServer), GroupName: types.GroupName{Name: "Already named"}},
-		}, nil
+		return group(jid.User, "Big account group"), nil
 	}
-	t.Cleanup(func() {
-		groupHealDelay, groupHealMinInterval, getJoinedGroupsFn = originalDelay, originalInterval, originalJoined
-		groupHeals.Delete(deviceID)
-	})
-	repo := &healRepoSpy{placeholders: []string{"101@g.us", "102@g.us", "103@g.us"}, filled: map[string]string{}}
+	repo := &healRepoSpy{placeholders: []string{"101@g.us", "102@g.us", "103@g.us", "105@g.us"}, filled: map[string]string{}}
 
 	// A burst of triggers costs one request.
 	for range 5 {
 		scheduleGroupSubjectHeal(client, repo, "")
 	}
-	waitFor(t, "first pass", func() bool { return repo.listCount() == 1 && !healScheduled(deviceID) })
-	mu.Lock()
-	if requests != 1 {
-		t.Fatalf("joined-groups requests = %d, want 1", requests)
+	waitPass(t, done)
+	noPass(t, done)
+	if stub.count() != 1 {
+		t.Fatalf("joined-groups requests = %d, want 1", stub.count())
 	}
-	mu.Unlock()
-	repo.mu.Lock()
-	if want := map[string]string{"101@g.us": "Book club"}; len(repo.filled) != 1 || repo.filled["101@g.us"] != want["101@g.us"] {
-		t.Fatalf("filled = %v, want %v", repo.filled, want)
+	if got, want := repo.filledCopy(), map[string]string{"101@g.us": "Book club", "105@g.us": "Big account group"}; !maps.Equal(got, want) {
+		t.Fatalf("filled = %v, want %v", got, want)
 	}
-	repo.mu.Unlock()
 
-	// A group without a subject, and one the account left, never trigger again.
+	// A group without a subject, and one the account left, do not trigger again.
 	for _, jid := range []string{"102@g.us", "103@g.us"} {
 		scheduleGroupSubjectHeal(client, repo, jid)
-		if healScheduled(deviceID) {
-			t.Fatalf("%s scheduled another pass", jid)
-		}
 	}
-	// A reconnect re-checks the database but skips the request when only those remain.
+	noPass(t, done)
+
+	// A new connection re-checks them, since a subject may have been set since.
 	scheduleGroupSubjectHeal(client, repo, "")
-	waitFor(t, "second pass", func() bool { return repo.listCount() == 2 && !healScheduled(deviceID) })
+	waitPass(t, done)
+	if stub.count() != 2 {
+		t.Fatalf("joined-groups requests = %d, want 2", stub.count())
+	}
+	if n, _ := lookups.Load("103"); *n.(*int) != 2 {
+		t.Fatalf("lookups for the left group = %d, want 2", *n.(*int))
+	}
+}
+
+func TestGroupSubjectHealRetriesFailedPasses(t *testing.T) {
+	client, _, done := setupGroupHeal(t, "15550000990")
+	stub := &joinedGroupsStub{answer: func(call int) ([]*types.GroupInfo, error) {
+		if call == 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return []*types.GroupInfo{group("301", "Retried")}, nil
+	}}
+	stub.install()
+	repo := &healRepoSpy{placeholders: []string{"301@g.us"}, filled: map[string]string{}}
+
+	scheduleGroupSubjectHeal(client, repo, "")
+	waitPass(t, done)
+	waitPass(t, done)
+	if got := repo.filledCopy()["301@g.us"]; got != "Retried" || stub.count() != 2 {
+		t.Fatalf("after retry: filled %q, requests %d", got, stub.count())
+	}
+
+	// Retries stop after groupHealMaxFailures until the next trigger.
+	stub.answer = func(int) ([]*types.GroupInfo, error) { return nil, context.DeadlineExceeded }
+	repo.placeholders = append(repo.placeholders, "302@g.us")
+	scheduleGroupSubjectHeal(client, repo, "")
+	for range groupHealMaxFailures {
+		waitPass(t, done)
+	}
+	noPass(t, done)
+	if stub.count() != 2+groupHealMaxFailures {
+		t.Fatalf("requests = %d, want %d", stub.count(), 2+groupHealMaxFailures)
+	}
+}
+
+func TestGroupSubjectHealBoundsMissingGroupLookups(t *testing.T) {
+	client, _, done := setupGroupHeal(t, "15550000989")
+	groupHealLookupLimit = 1
+	stub := &joinedGroupsStub{answer: func(int) ([]*types.GroupInfo, error) { return nil, nil }}
+	stub.install()
+	var mu sync.Mutex
+	var asked []string
+	fetchGroupInfoFn = func(_ context.Context, _ *whatsmeow.Client, jid types.JID) (*types.GroupInfo, error) {
+		mu.Lock()
+		asked = append(asked, jid.User)
+		mu.Unlock()
+		return group(jid.User, "Subject "+jid.User), nil
+	}
+	repo := &healRepoSpy{placeholders: []string{"401@g.us", "402@g.us"}, filled: map[string]string{}}
+
+	scheduleGroupSubjectHeal(client, repo, "")
+	waitPass(t, done) // asks about one group, then queues another pass
+	waitPass(t, done)
 	mu.Lock()
 	defer mu.Unlock()
-	if requests != 1 {
-		t.Fatalf("joined-groups requests = %d, want 1", requests)
+	if !slices.Equal(asked, []string{"401", "402"}) || len(repo.filledCopy()) != 2 {
+		t.Fatalf("asked %v, filled %v", asked, repo.filledCopy())
+	}
+}
+
+func TestGroupSubjectHealUsesLatestClient(t *testing.T) {
+	first, _, done := setupGroupHeal(t, "15550000988")
+	second := &whatsmeow.Client{Store: &store.Device{ID: first.Store.ID}}
+	groupHealDelay = 50 * time.Millisecond
+	stub := &joinedGroupsStub{answer: func(int) ([]*types.GroupInfo, error) { return []*types.GroupInfo{group("501", "")}, nil }}
+	stub.install()
+	repo := &healRepoSpy{placeholders: []string{"501@g.us"}, filled: map[string]string{}}
+
+	scheduleGroupSubjectHeal(first, repo, "")
+	scheduleGroupSubjectHeal(second, repo, "501@g.us")
+	waitPass(t, done)
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.clients) != 1 || stub.clients[0] != second {
+		t.Fatal("the pass did not use the latest client for the account")
 	}
 }
 
 func TestGroupSubjectHealRespectsMinInterval(t *testing.T) {
-	originalDelay, originalInterval, originalJoined := groupHealDelay, groupHealMinInterval, getJoinedGroupsFn
-	groupHealDelay, groupHealMinInterval = time.Millisecond, time.Hour
-	client, _ := groupNameTestDevice(t, "15550000998")
-	deviceID := groupNameCacheDeviceID(client)
-	getJoinedGroupsFn = func(context.Context, *whatsmeow.Client) ([]*types.GroupInfo, error) { return nil, nil }
-	t.Cleanup(func() {
-		groupHealDelay, groupHealMinInterval, getJoinedGroupsFn = originalDelay, originalInterval, originalJoined
-		groupHeals.Delete(deviceID)
-	})
+	client, _, done := setupGroupHeal(t, "15550000998")
+	groupHealMinInterval = time.Hour
+	stub := &joinedGroupsStub{answer: func(int) ([]*types.GroupInfo, error) { return []*types.GroupInfo{group("201", "")}, nil }}
+	stub.install()
 	repo := &healRepoSpy{placeholders: []string{"201@g.us"}, filled: map[string]string{}}
 
 	scheduleGroupSubjectHeal(client, repo, "")
-	waitFor(t, "first pass", func() bool { return repo.listCount() == 1 && !healScheduled(deviceID) })
+	waitPass(t, done)
 	scheduleGroupSubjectHeal(client, repo, "")
-	time.Sleep(50 * time.Millisecond)
-	if got := repo.listCount(); got != 1 || !healScheduled(deviceID) {
-		t.Fatalf("second pass ran inside the minimum interval (lists=%d)", got)
+	noPass(t, done) // queued for an hour later; cleanup stops the timer
+	if stub.count() != 1 {
+		t.Fatalf("requests = %d, want 1", stub.count())
+	}
+}
+
+func TestGroupSubjectHealSkipsDisconnectedAndRepairedDevices(t *testing.T) {
+	client, deviceID, done := setupGroupHeal(t, "15550000987")
+	stub := &joinedGroupsStub{answer: func(int) ([]*types.GroupInfo, error) { return nil, nil }}
+	stub.install()
+	repo := &healRepoSpy{placeholders: []string{"601@g.us"}, filled: map[string]string{}}
+
+	groupHealClientReady = func(*whatsmeow.Client) bool { return false }
+	scheduleGroupSubjectHeal(client, repo, "")
+	waitPass(t, done)
+	noPass(t, done)
+
+	// The slot re-paired as another account: the pass drops this account's state.
+	groupHealClientReady = func(*whatsmeow.Client) bool { return true }
+	groupHealDelay = 50 * time.Millisecond
+	scheduleGroupSubjectHeal(client, repo, "")
+	other := types.NewJID("15550000986", types.DefaultUserServer)
+	value, _ := groupHeals.Load(deviceID)
+	state := value.(*groupHealState)
+	state.mu.Lock()
+	state.client = &whatsmeow.Client{Store: &store.Device{ID: &other}}
+	state.mu.Unlock()
+	waitPass(t, done)
+	if stub.count() != 0 {
+		t.Fatalf("requests = %d, want 0", stub.count())
+	}
+	if _, ok := groupHeals.Load(deviceID); ok {
+		t.Fatal("state kept for an account the slot no longer holds")
 	}
 }
 
 func TestGroupSubjectHealNeedsALister(t *testing.T) {
-	client, _ := groupNameTestDevice(t, "15550000999")
+	client, deviceID, _ := setupGroupHeal(t, "15550000999")
 	scheduleGroupSubjectHeal(client, &historyMessageBatchRepoSpy{}, "")
 	scheduleGroupSubjectHeal(client, nil, "")
-	if _, ok := groupHeals.Load(groupNameCacheDeviceID(client)); ok {
+	if _, ok := groupHeals.Load(deviceID); ok {
 		t.Fatal("scheduled without a repository that lists placeholders")
 	}
-}
-
-func healScheduled(deviceID string) bool {
-	value, ok := groupHeals.Load(deviceID)
-	if !ok {
-		return false
-	}
-	state := value.(*groupHealState)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.scheduled
 }
