@@ -146,7 +146,7 @@ func handleImageMessage(ctx context.Context, evt *events.Message, client *whatsm
 	if client == nil {
 		return
 	}
-	if img := evt.Message.GetImageMessage(); img != nil {
+	if img := utils.UnwrapMessage(evt.Message).GetImageMessage(); img != nil {
 		if _, err := extract(ctx, client, config.PathStorages, img); err != nil {
 			log.Errorf("Failed to download image for message %s: %v", sanitizeLogText(evt.Info.ID), utils.MediaErrorForLog(err))
 		} else {

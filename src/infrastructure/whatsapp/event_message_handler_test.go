@@ -464,6 +464,30 @@ func TestImageDownloadSuccessLogsOnlyMessageID(t *testing.T) {
 	}
 }
 
+func TestImageDownloadUnwrapsAssociatedChild(t *testing.T) {
+	originalLog, originalAutoDownload := log, config.WhatsappAutoDownloadMedia
+	t.Cleanup(func() { log, config.WhatsappAutoDownloadMedia = originalLog, originalAutoDownload })
+	log, config.WhatsappAutoDownloadMedia = &captureLogger{}, true
+
+	image := &waE2E.ImageMessage{}
+	event := &events.Message{
+		Info: types.MessageInfo{ID: "image-child"},
+		Message: &waE2E.Message{
+			AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{ImageMessage: image}},
+		},
+	}
+	downloaded := false
+	extract := func(_ context.Context, _ *whatsmeow.Client, _ string, media whatsmeow.DownloadableMessage) (utils.ExtractedMedia, error) {
+		downloaded = media == image
+		return utils.ExtractedMedia{}, nil
+	}
+	handleImageMessage(t.Context(), event, &whatsmeow.Client{}, extract)
+
+	if !downloaded {
+		t.Fatal("expected the image inside associatedChildMessage to be downloaded")
+	}
+}
+
 func TestShouldIgnoreImageDownload(t *testing.T) {
 	tests := []struct {
 		name              string
