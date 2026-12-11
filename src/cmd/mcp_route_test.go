@@ -17,6 +17,7 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
@@ -111,22 +112,22 @@ func TestMcpEndpointRequiresBasicAuth(t *testing.T) {
 	assert.Equal(t, 200, rec.Code)
 }
 
-// TestMcpEndpointGetDoesNotHang guards C1: a GET on /mcp must not reach
-// mcp-go's standalone SSE notification stream, which blocks forever behind
-// the fasthttp adaptor (ctx.Done() only fires on server shutdown, never on
-// client disconnect). Only POST and DELETE are mounted, so GET must come
-// back as a client error without app.Test's default timeout ever tripping.
+// Match restServer's route order. The SSE probe must return 405 before
+// DeviceMiddleware can require a device or app.Test times out.
 func TestMcpEndpointGetDoesNotHang(t *testing.T) {
-	app := newMcpTestApp(false)
+	dm := whatsapp.NewDeviceManager(nil, nil, nil)
+	app := fiber.New()
+	apiGroup := app.Group("")
+	uimcp.Register(apiGroup, dm, uimcp.Deps{})
+	apiGroup.Group("", middleware.DeviceMiddleware(dm))
 
 	req := httptest.NewRequest("GET", "/mcp", nil)
-	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Accept", "text/event-stream")
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	assert.True(t, resp.StatusCode == fiber.StatusNotFound || resp.StatusCode == fiber.StatusMethodNotAllowed,
-		"GET /mcp returned %d, want 404 or 405", resp.StatusCode)
+	assert.Equal(t, fiber.StatusMethodNotAllowed, resp.StatusCode)
 }
 
 // TestMcpToolCallRejectsInvalidArgumentsViaSchema guards I1: with

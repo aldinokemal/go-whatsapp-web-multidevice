@@ -35,7 +35,8 @@ usecases. REST and MCP share the `rest` process and device manager.
   `X-Device-Id`. An empty header may resolve the default/only device at the HTTP
   layer. If no device reaches the tool, resolution returns an error.
 - Keep streaming disabled in the Fiber adaptor: an idle GET SSE connection can
-  retain a goroutine/connection until shutdown. `mcp/route.go` mounts POST and DELETE.
+  retain a goroutine/connection until shutdown. `mcp/route.go` mounts POST and DELETE
+  plus GET so mcp-go rejects SSE probes with 405 before REST device middleware.
 - For authentication changes, read [MCP OAuth](../../docs/mcp-oauth.md) and
   `../cmd/mcp_oauth.go`. OAuth-protected MCP mounts before global Basic Auth;
   when OAuth is disabled, MCP uses the ordinary authenticated router.
