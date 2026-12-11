@@ -16,7 +16,7 @@ RUN go build -ldflags="-w -s" -o /app/whatsapp
 #############################
 ## STEP 2 build a smaller image
 #############################
-FROM alpine:3.23
+FROM alpine:3.25.0
 RUN apk add --no-cache ffmpeg libwebp-tools poppler-utils tzdata su-exec
 
 # BusyBox adduser rejects uid == gid when that gid already exists as a group; use distinct ids.
