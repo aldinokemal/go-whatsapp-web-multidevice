@@ -12,8 +12,8 @@ import (
 // live (matching how event_message.go etc. shape the body passed to the forwarder).
 func ignoreJidPayload(chatID, from string) map[string]any {
 	return map[string]any{
-		"event":     "message",
-		"device_id": "org_1",
+		"event":      "message",
+		"device_jid": "org_1",
 		"payload": map[string]any{
 			"chat_id": chatID,
 			"from":    from,
@@ -66,7 +66,7 @@ func callOfferPayload(from, groupJID string) map[string]any {
 	if groupJID != "" {
 		inner["group_jid"] = groupJID
 	}
-	return map[string]any{"event": "call.offer", "device_id": "org_1", "payload": inner}
+	return map[string]any{"event": "call.offer", "device_jid": "org_1", "payload": inner}
 }
 
 func TestWebhookIgnoreJID_GroupWildcardDropsGroupCallOffer(t *testing.T) {
@@ -125,7 +125,7 @@ func TestWebhookIgnoreJID_EmptyListForwardsAll(t *testing.T) {
 func TestWebhookIgnoreJID_EventWithoutInnerPayloadForwards(t *testing.T) {
 	// Envelope with no nested "payload" map (no JID to match) must keep forwarding —
 	// the filter must never drop events that carry no chat/sender JID.
-	payload := map[string]any{"event": "qr", "device_id": "org_1", "code": "abc"}
+	payload := map[string]any{"event": "qr", "device_jid": "org_1", "code": "abc"}
 	if !runIgnoreJidForward(t, []string{"@g.us"}, "qr", payload) {
 		t.Fatal("event without an inner JID must be forwarded (defensive default)")
 	}
@@ -135,8 +135,8 @@ func TestWebhookIgnoreJID_LidWildcardMatchesLidFields(t *testing.T) {
 	// LID-migrated event: chat_id/from hold the resolved phone JID, while the @lid
 	// JID lives in chat_lid/from_lid. An "@lid" pattern must still drop it.
 	payload := map[string]any{
-		"event":     "message",
-		"device_id": "org_1",
+		"event":      "message",
+		"device_jid": "org_1",
 		"payload": map[string]any{
 			"chat_id":  "628111@s.whatsapp.net",
 			"from":     "628111@s.whatsapp.net",
@@ -151,8 +151,8 @@ func TestWebhookIgnoreJID_LidWildcardMatchesLidFields(t *testing.T) {
 
 func TestWebhookIgnoreJID_ExactLidMatchesChatLid(t *testing.T) {
 	payload := map[string]any{
-		"event":     "message",
-		"device_id": "org_1",
+		"event":      "message",
+		"device_jid": "org_1",
 		"payload": map[string]any{
 			"chat_id":  "628111@s.whatsapp.net",
 			"chat_lid": "120363999@lid",

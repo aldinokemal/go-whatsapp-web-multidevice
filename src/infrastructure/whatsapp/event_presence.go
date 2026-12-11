@@ -63,7 +63,7 @@ func createPresencePayload(ctx context.Context, evt *events.Presence, deviceID s
 	body["event"] = EventTypePresence
 	body["timestamp"] = time.Now().Format(time.RFC3339)
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	body["payload"] = payload
 

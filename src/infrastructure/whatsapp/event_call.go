@@ -87,7 +87,7 @@ func createCallOfferPayload(ctx context.Context, evt *events.CallOffer, deviceID
 	body["event"] = EventTypeCallOffer
 	body["timestamp"] = evt.Timestamp.Format(time.RFC3339)
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	body["payload"] = payload
 
@@ -121,7 +121,7 @@ func createCallStatePayload(ctx context.Context, eventName string, meta types.Ba
 		"payload":   payload,
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	return body
 }

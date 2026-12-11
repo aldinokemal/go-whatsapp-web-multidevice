@@ -80,7 +80,7 @@ func forwardNewsletterJoinToWebhook(ctx context.Context, evt *events.NewsletterJ
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 
 	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeNewsletterJoined)
@@ -98,7 +98,7 @@ func forwardNewsletterLeaveToWebhook(ctx context.Context, evt *events.Newsletter
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 
 	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeNewsletterLeft)
@@ -149,7 +149,7 @@ func newsletterLiveUpdateBody(evt *events.NewsletterLiveUpdate, deviceID string)
 		"timestamp": evt.Time.Format(time.RFC3339),
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	return body
 }
@@ -166,7 +166,7 @@ func forwardNewsletterMuteChangeToWebhook(ctx context.Context, evt *events.Newsl
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 
 	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeNewsletterMute)

@@ -32,7 +32,7 @@ func createGroupInfoPayload(ctx context.Context, evt *events.GroupInfo, actionTy
 	body["event"] = EventTypeGroupParticipants
 	body["timestamp"] = evt.Timestamp.Format(time.RFC3339)
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 
 	return body
@@ -187,7 +187,7 @@ func groupInfoBody(payload map[string]any, timestamp time.Time, deviceID string)
 		"timestamp": timestamp.Format(time.RFC3339),
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	return body
 }
@@ -265,7 +265,7 @@ func forwardJoinedGroupToWebhook(ctx context.Context, evt *events.JoinedGroup, d
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 
 	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeGroupJoined)

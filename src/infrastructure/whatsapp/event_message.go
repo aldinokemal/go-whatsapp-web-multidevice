@@ -20,9 +20,9 @@ var reMention = regexp.MustCompile(`\B@\w+`)
 
 // WebhookEvent is the top-level structure for webhook payloads
 type WebhookEvent struct {
-	Event    string         `json:"event"`
-	DeviceID string         `json:"device_id"`
-	Payload  map[string]any `json:"payload"`
+	Event     string         `json:"event"`
+	DeviceJID string         `json:"device_jid"`
+	Payload   map[string]any `json:"payload"`
 }
 
 type webhookContactPayload struct {
@@ -75,10 +75,10 @@ func ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient
 // as in every other event, next to the copy inside the payload.
 func (e *WebhookEvent) body() map[string]any {
 	return map[string]any{
-		"event":     e.Event,
-		"device_id": e.DeviceID,
-		"timestamp": e.Payload["timestamp"],
-		"payload":   e.Payload,
+		"event":      e.Event,
+		"device_jid": e.DeviceJID,
+		"timestamp":  e.Payload["timestamp"],
+		"payload":    e.Payload,
 	}
 }
 
@@ -99,7 +99,7 @@ func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *even
 	// Set device_id
 	if client != nil && client.Store != nil && client.Store.ID != nil {
 		deviceJID := NormalizeJIDFromLID(ctx, client.Store.ID.ToNonAD(), client)
-		webhookEvent.DeviceID = deviceJID.ToNonAD().String()
+		webhookEvent.DeviceJID = deviceJID.ToNonAD().String()
 	}
 
 	// Determine event type and build payload

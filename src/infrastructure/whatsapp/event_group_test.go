@@ -29,7 +29,7 @@ func captureGroupWebhooks(t *testing.T) *[]capturedWebhook {
 	originalChatwoot := config.ChatwootEnabled
 	originalSubmit := submitWebhookFn
 	originalStorage := webhookStorageForTest
-	originalSessionID := sessionIDForJIDFn
+	originalDeviceID := deviceIDForJIDFn
 	t.Cleanup(func() {
 		config.WhatsappWebhook = originalWebhooks
 		config.WhatsappWebhookEvents = originalEvents
@@ -37,7 +37,7 @@ func captureGroupWebhooks(t *testing.T) *[]capturedWebhook {
 		config.ChatwootEnabled = originalChatwoot
 		submitWebhookFn = originalSubmit
 		webhookStorageForTest = originalStorage
-		sessionIDForJIDFn = originalSessionID
+		deviceIDForJIDFn = originalDeviceID
 	})
 
 	config.WhatsappWebhook = []string{"https://example.test/webhook"}
@@ -45,7 +45,7 @@ func captureGroupWebhooks(t *testing.T) *[]capturedWebhook {
 	config.WhatsappWebhookIgnoreJids = nil
 	config.ChatwootEnabled = false
 	webhookStorageForTest = func(string) (*chatstorage.DeviceRecord, error) { return nil, nil }
-	sessionIDForJIDFn = func(string) string { return "" }
+	deviceIDForJIDFn = func(string) string { return "" }
 
 	var captured []capturedWebhook
 	submitWebhookFn = func(_ context.Context, payload map[string]any, _ string, _ *chatstorage.DeviceWebhookConfig) error {
@@ -105,8 +105,8 @@ func TestCreateGroupUpdatePayload_Name(t *testing.T) {
 	if body["event"] != "group.info" {
 		t.Errorf("expected event group.info, got %v", body["event"])
 	}
-	if body["device_id"] != "628123456789@s.whatsapp.net" {
-		t.Errorf("unexpected device_id %v", body["device_id"])
+	if body["device_jid"] != "628123456789@s.whatsapp.net" {
+		t.Errorf("unexpected device_id %v", body["device_jid"])
 	}
 	if body["timestamp"] != "2026-10-14T09:30:00Z" {
 		t.Errorf("unexpected timestamp %v", body["timestamp"])

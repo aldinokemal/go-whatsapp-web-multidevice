@@ -42,10 +42,10 @@ var (
 	// 1:1 JID from the WhatsApp contact store. It is a seam so tests can stub
 	// the lookup without a real client/store.
 	contactDisplayNameFn = lookupContactDisplayName
-	// sessionIDForJIDFn resolves the operator-facing session id (the device_id
-	// registered via POST /devices, e.g. "org_2") for a connected WhatsApp JID.
+	// deviceIDForJIDFn resolves the device ID registered via POST /devices
+	// (e.g. "org_2") for a connected WhatsApp JID.
 	// It is a seam so tests can stub the device-manager lookup.
-	sessionIDForJIDFn = sessionIDForJID
+	deviceIDForJIDFn = deviceIDForJID
 )
 
 // mutexShardCount is the number of mutex shards for contact synchronization.
@@ -73,7 +73,7 @@ func forwardPayloadToConfiguredWebhooks(ctx context.Context, payload map[string]
 
 // forwardPayload delivers to the webhooks and, when toChatwoot is set, to Chatwoot.
 func forwardPayload(ctx context.Context, payload map[string]any, eventName string, toChatwoot bool) error {
-	deviceJID, _ := payload["device_id"].(string)
+	deviceJID, _ := payload["device_jid"].(string)
 	// Capture the emitting identities once: logout or re-pairing may change them during backoff.
 	device := webhookDeviceIdentity{payloadID: deviceJID}
 	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
@@ -90,7 +90,7 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	}
 
 	// Finish enriching the shared map before Chatwoot or either webhook leg can read it.
-	addWebhookSessionID(payload)
+	addWebhookDeviceID(payload)
 	if toChatwoot && config.ChatwootEnabled && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
 		go forwardToChatwoot(ctx, payload, eventName)
 	}
@@ -365,28 +365,26 @@ func shouldIgnoreWebhookJID(payload map[string]any) bool {
 	return false
 }
 
-// addWebhookSessionID injects the operator-facing session id into a webhook
-// payload, derived from its device_id (the WhatsApp JID). It is a no-op when the
-// JID can't be mapped to a session (single-session deployments before login, or
-// JIDs not tracked by the device manager) or when session_id is already present,
-// keeping the change backward-compatible: device_id stays the JID.
-func addWebhookSessionID(payload map[string]any) {
+// addWebhookDeviceID sets device_id, the same device ID REST uses, from the
+// payload's device_jid. It is a no-op when the JID maps to no device (before
+// login, or a JID the device manager does not track) or when device_id is set.
+func addWebhookDeviceID(payload map[string]any) {
 	if payload == nil {
 		return
 	}
-	if _, exists := payload["session_id"]; exists {
+	if _, exists := payload["device_id"]; exists {
 		return
 	}
-	jid, _ := payload["device_id"].(string)
-	if sessionID := sessionIDForJIDFn(jid); sessionID != "" {
-		payload["session_id"] = sessionID
+	jid, _ := payload["device_jid"].(string)
+	if deviceID := deviceIDForJIDFn(jid); deviceID != "" {
+		payload["device_id"] = deviceID
 	}
 }
 
-// sessionIDForJID resolves the session id registered via POST /devices for a
+// deviceIDForJID resolves the device ID registered via POST /devices for a
 // connected WhatsApp JID, using the global device manager. Returns "" when no
 // manager or matching instance is available.
-func sessionIDForJID(jid string) string {
+func deviceIDForJID(jid string) string {
 	if jid == "" {
 		return ""
 	}

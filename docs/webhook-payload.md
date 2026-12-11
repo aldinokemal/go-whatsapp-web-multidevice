@@ -220,8 +220,8 @@ All webhook payloads follow a consistent top-level structure:
 ```json
 {
   "event": "message",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-12-10T08:00:00Z",
   "payload": {
     // Event-specific fields
@@ -234,8 +234,8 @@ All webhook payloads follow a consistent top-level structure:
 | **Field**    | **Type** | **Description**                                                                                                     |
 |--------------|----------|---------------------------------------------------------------------------------------------------------------------|
 | `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
-| `device_id`  | string   | JID of the device that received this event (e.g., `628123456789@s.whatsapp.net`)                                    |
-| `session_id` | string   | ID of the emitting slot. Device events always set this field; auto-created slots may use a WhatsApp JID. Other events may omit it when the JID cannot be mapped to a session. |
+| `device_id`  | string   | Device ID, the same value REST takes in `X-Device-Id` and `/devices/{device_id}` (the ID registered via `POST /devices`; auto-created slots may use a WhatsApp JID). Device events always set it; other events omit it when the account JID maps to no device. |
+| `device_jid` | string   | WhatsApp JID of the account that received the event (e.g., `628123456789@s.whatsapp.net`); omitted while a device is not paired |
 | `timestamp`  | string   | RFC 3339 time of the event. Every event sets it; `message` events also keep their copy in `payload.timestamp`.      |
 | `payload`    | object   | Event-specific payload data                                                                                         |
 
@@ -286,7 +286,8 @@ enabled, or it will answer its own messages.
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A1",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -306,7 +307,8 @@ enabled, or it will answer its own messages.
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A2",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -333,7 +335,8 @@ enabled, or it will answer its own messages.
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A3",
     "chat_id": "120363012345678901@g.us",
@@ -360,7 +363,8 @@ enabled, or it will answer its own messages.
 ```json
 {
   "event": "message.reaction",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "88760C69D1F35FEB239102699AE9XXXX",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -390,7 +394,8 @@ Poll creation:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "POLL-1",
     "chat_id": "120363402106XXXXX@g.us",
@@ -415,7 +420,8 @@ Resolved vote:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "VOTE-1",
     "chat_id": "120363402106XXXXX@g.us",
@@ -497,7 +503,8 @@ Triggered when a message is successfully delivered to the recipient's device.
 ```json
 {
   "event": "message.ack",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-18T22:44:20Z",
   "payload": {
     "ids": [
@@ -520,7 +527,8 @@ Triggered when a message is read by the recipient (they opened the chat and saw 
 ```json
 {
   "event": "message.ack",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-18T22:44:44Z",
   "payload": {
     "ids": [
@@ -555,7 +563,7 @@ to use canonical message IDs and sender JIDs without device suffixes.
 | **Field**                          | **Type** | **Description**                                           |
 |------------------------------------|----------|-----------------------------------------------------------|
 | `event`                            | string   | Always `"message.ack"` for receipt events                 |
-| `device_id`                        | string   | JID of the device that received this event                |
+| `device_jid`                       | string   | JID of the device that received this event                |
 | `timestamp`                        | string   | RFC3339 formatted timestamp when the receipt was received |
 | `payload.ids`                      | array    | Array of message IDs that received the acknowledgment     |
 | `payload.chat_id`                  | string   | Chat identifier (group or individual chat). A LID chat whose phone number is known is reported as that phone JID, as on message events |
@@ -584,7 +592,8 @@ Triggered when a user starts typing a text message.
 ```json
 {
   "event": "chat_presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:00:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -604,7 +613,8 @@ Triggered when a user stops typing (pauses or clears the input field).
 ```json
 {
   "event": "chat_presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:00:05Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -624,7 +634,8 @@ Triggered when a user starts recording a voice message.
 ```json
 {
   "event": "chat_presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:01:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -644,7 +655,8 @@ Triggered when a user starts typing in a group chat.
 ```json
 {
   "event": "chat_presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:02:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -663,7 +675,7 @@ Triggered when a user starts typing in a group chat.
 | **Field**          | **Type** | **Description**                                                    |
 |--------------------|----------|--------------------------------------------------------------------|
 | `event`            | string   | Always `"chat_presence"` for typing events                         |
-| `device_id`        | string   | JID of the device that received this event                         |
+| `device_jid`       | string   | JID of the device that received this event                         |
 | `timestamp`        | string   | RFC3339 formatted timestamp when the event was processed           |
 | `payload.from`     | string   | JID of the user who is typing (e.g., `628987654321@s.whatsapp.net`)|
 | `payload.from_lid` | string   | LID of the user (if available, typically in group chats)           |
@@ -698,7 +710,8 @@ notifications matter, run the tracker on a secondary account or accept the trade
 ```json
 {
   "event": "presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:05:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -711,7 +724,8 @@ notifications matter, run the tracker on a secondary account or accept the trade
 ```json
 {
   "event": "presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:10:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -725,7 +739,7 @@ notifications matter, run the tracker on a secondary account or accept the trade
 | **Field**          | **Type** | **Description**                                                     |
 |--------------------|----------|---------------------------------------------------------------------|
 | `event`            | string   | Always `"presence"` for online/offline events                       |
-| `device_id`        | string   | JID of the device that received this event                          |
+| `device_jid`       | string   | JID of the device that received this event                          |
 | `timestamp`        | string   | RFC3339 formatted timestamp when the event was processed            |
 | `payload.from`     | string   | JID of the user whose presence changed (e.g., `628987654321@s.whatsapp.net`) |
 | `payload.from_lid` | string   | LID of the user (if applicable)                                     |
@@ -747,7 +761,8 @@ Triggered when a WhatsApp label is created, renamed, reordered, activated/deacti
 ```json
 {
   "event": "label.edit",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:03:00Z",
   "payload": {
     "label_id": "9",
@@ -771,7 +786,8 @@ Triggered when a chat-level label is applied to or removed from a chat.
 ```json
 {
   "event": "label.association",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:04:00Z",
   "payload": {
     "label_id": "9",
@@ -786,7 +802,7 @@ Triggered when a chat-level label is applied to or removed from a chat.
 | **Field**                | **Type** | **Description**                                                                  |
 |--------------------------|----------|----------------------------------------------------------------------------------|
 | `event`                  | string   | `"label.edit"` for label metadata changes, or `"label.association"` for chat labels |
-| `device_id`              | string   | JID of the device that received this event                                       |
+| `device_jid`             | string   | JID of the device that received this event                                       |
 | `timestamp`              | string   | RFC3339 formatted timestamp from the app-state event, or processing time fallback |
 | `payload.label_id`       | string   | WhatsApp label identifier                                                        |
 | `payload.name`           | string   | Label display name (only when included by WhatsApp on `label.edit`)              |
@@ -814,7 +830,8 @@ Triggered when users join or are added to a group.
 ```json
 {
   "event": "group.participants",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:30:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -834,7 +851,8 @@ Triggered when users leave or are removed from a group.
 ```json
 {
   "event": "group.participants",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:32:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -853,7 +871,8 @@ Triggered when users are promoted to admin.
 ```json
 {
   "event": "group.participants",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:33:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -872,7 +891,8 @@ Triggered when users are demoted from admin.
 ```json
 {
   "event": "group.participants",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:34:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -889,7 +909,7 @@ Triggered when users are demoted from admin.
 | **Field**         | **Type** | **Description**                                              |
 |-------------------|----------|--------------------------------------------------------------|
 | `event`           | string   | Always `"group.participants"` for participant events         |
-| `device_id`       | string   | JID of the device that received this event                   |
+| `device_jid`      | string   | JID of the device that received this event                   |
 | `timestamp`       | string   | RFC3339 formatted timestamp when the group event occurred    |
 | `payload.chat_id` | string   | Group identifier (e.g., `"120363402106XXXXX@g.us"`)          |
 | `payload.type`    | string   | Action type: `"join"`, `"leave"`, `"promote"`, or `"demote"` |
@@ -904,7 +924,8 @@ changes in the same notification are sent separately as `group.participants`.
 ```json
 {
   "event": "group.info",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-12-10T08:00:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -937,7 +958,8 @@ when WhatsApp does not say. Photo changes of individual users are not forwarded.
 ```json
 {
   "event": "group.info",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:35:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -950,7 +972,7 @@ when WhatsApp does not say. Photo changes of individual users are not forwarded.
 | **Field**             | **Type** | **Description**                                                                           |
 |-----------------------|----------|-------------------------------------------------------------------------------------------|
 | `event`               | string   | Always `"group.info"`                                                                     |
-| `device_id`           | string   | JID of the device that received this event                                                |
+| `device_jid`          | string   | JID of the device that received this event                                                |
 | `timestamp`           | string   | RFC3339 formatted timestamp when the name was changed                                     |
 | `payload.chat_id`     | string   | Group identifier (e.g., `"120363402106XXXXX@g.us"`)                                       |
 | `payload.name`        | string   | The new group name                                                                        |
@@ -969,7 +991,8 @@ Triggered when you subscribe to a newsletter/channel.
 ```json
 {
   "event": "newsletter.joined",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-18T12:00:00Z",
   "payload": {
     "newsletter_id": "120363123456789@newsletter",
@@ -986,7 +1009,8 @@ Triggered when you unsubscribe from a newsletter/channel.
 ```json
 {
   "event": "newsletter.left",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-18T12:00:00Z",
   "payload": {
     "newsletter_id": "120363123456789@newsletter",
@@ -1005,7 +1029,8 @@ followed channels are delivered as regular `message` events whose `chat_id` ends
 ```json
 {
   "event": "newsletter.message",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-18T12:00:00Z",
   "payload": {
     "newsletter_id": "120363123456789@newsletter",
@@ -1027,7 +1052,8 @@ Triggered when you mute or unmute a newsletter.
 ```json
 {
   "event": "newsletter.mute",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-18T12:00:00Z",
   "payload": {
     "newsletter_id": "120363123456789@newsletter",
@@ -1041,7 +1067,7 @@ Triggered when you mute or unmute a newsletter.
 | **Field**                      | **Type** | **Description**                                         |
 |--------------------------------|----------|---------------------------------------------------------|
 | `event`                        | string   | Event type (see table above)                            |
-| `device_id`                    | string   | JID of the device that received this event              |
+| `device_jid`                   | string   | JID of the device that received this event              |
 | `timestamp`                    | string   | RFC3339 formatted timestamp                             |
 | `payload.newsletter_id`        | string   | Newsletter identifier (e.g., `120363...@newsletter`)    |
 | `payload.name`                 | string   | Newsletter name (only in `newsletter.joined`)           |
@@ -1073,7 +1099,8 @@ Triggered when an incoming call is received.
 ```json
 {
   "event": "call.offer",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-02-05T12:00:00Z",
   "payload": {
     "call_id": "ABC123DEF456",
@@ -1093,7 +1120,8 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 ```json
 {
   "event": "call.offer",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-02-05T12:00:00Z",
   "payload": {
     "call_id": "ABC123DEF456",
@@ -1112,7 +1140,7 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | **Field**                 | **Type** | **Description**                                            |
 |---------------------------|----------|------------------------------------------------------------|
 | `event`                   | string   | Always `"call.offer"` for call events                      |
-| `device_id`               | string   | JID of the device that received this event                 |
+| `device_jid`              | string   | JID of the device that received this event                 |
 | `timestamp`               | string   | RFC3339 formatted timestamp when the call was received     |
 | `payload.call_id`         | string   | Unique identifier for the call                             |
 | `payload.from`            | string   | JID of the caller                                          |
@@ -1131,7 +1159,8 @@ declined on another linked device of this account, `by` is this account's JID.
 ```json
 {
   "event": "call.terminate",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-12-10T08:01:30Z",
   "payload": {
     "call_id": "ABC123DEF456",
@@ -1198,7 +1227,8 @@ When you receive a `call.offer` webhook event, extract the values from the paylo
 ```json
 {
   "event": "call.offer",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "payload": {
     "call_id": "ABC123DEF456",
     "from": "628987654321@s.whatsapp.net",
@@ -1282,19 +1312,19 @@ timelock only shows as sends failing with error 463.
 The codes are WhatsApp's, forwarded unchanged; the reason texts are whatsmeow's descriptions of them. A code whatsmeow
 does not know is still forwarded, with its generic reason text. Device events are not sent to Chatwoot.
 
-`session_id` is always set on device events, to the slot the event is about, so slots that share one WhatsApp number
+`device_id` is always set on device events, to the device the event is about, so slots that share one WhatsApp number
 can be told apart.
 
 ### Device Logged Out
 
 Triggered when the device is logged out remotely: unlinked from the phone, or logged out by WhatsApp. The device slot
-is kept for re-pairing, as before. `device_id` and `session_id` are the ones the device had before the logout.
+is kept for re-pairing, as before. `device_id` and `device_jid` are the ones the device had before the logout.
 
 ```json
 {
   "event": "device.logged_out",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-10-28T09:00:00Z",
   "payload": {
     "code": 401,
@@ -1318,8 +1348,8 @@ device can connect again once the ban expires.
 ```json
 {
   "event": "device.temporary_ban",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-10-28T09:00:00Z",
   "payload": {
     "code": 101,
@@ -1347,8 +1377,8 @@ reports the restriction as no longer active.
 ```json
 {
   "event": "device.reachout_timelock",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-10-28T09:00:00Z",
   "payload": {
     "is_active": true,
@@ -1377,8 +1407,8 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 ```json
 {
   "event": "device.disconnected",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-12-10T08:00:00Z",
   "payload": {
     "reason": "connection_lost",
@@ -1392,8 +1422,8 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 | **Field**                    | **Type** | **Description**                                                                                                     |
 |------------------------------|----------|---------------------------------------------------------------------------------------------------------------------|
 | `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban` or `device.reachout_timelock` |
-| `device_id`                  | string   | JID of the device the event is about; omitted when the slot has no JID yet                                          |
-| `session_id`                 | string   | Slot ID: the ID registered via `POST /devices`, or a WhatsApp JID for slots gowa created; always set                |
+| `device_id`                  | string   | Device ID: the ID registered via `POST /devices`, or a WhatsApp JID for devices gowa created; always set            |
+| `device_jid`                 | string   | WhatsApp JID of the device the event is about; omitted when the device has no JID yet                                |
 | `timestamp`                  | string   | RFC3339 formatted timestamp when the event was received                                                             |
 | `payload.code`               | number   | Logged out and temporary ban: the reason code                                                                       |
 | `payload.reason`             | string   | Logged out and temporary ban: whatsmeow's description of the code                                                   |
@@ -1423,7 +1453,8 @@ With auto-download enabled (no caption):
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A3",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1444,7 +1475,8 @@ With auto-download enabled (with caption):
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A3",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1465,7 +1497,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A3",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1486,7 +1519,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A4",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1507,7 +1541,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A5",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1524,7 +1559,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A6",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1545,7 +1581,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A6",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1566,7 +1603,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "446AC2BAF2061B53E24CA526DBDFBD4E",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1583,7 +1621,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A7",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1604,7 +1643,8 @@ When a user shares a single contact:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "56B3DFF4994284634E7AAFEEF6F1A0A2",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1627,7 +1667,8 @@ When a user shares multiple contacts at once (via WhatsApp's multi-contact share
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "A1B2C3D4E5F6789012345678",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1659,7 +1700,8 @@ Sent by WhatsApp Business / Cloud API senders (order confirmations, OTPs, bookin
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0A1B2C3D4E5F60718",
     "chat_id": "628123456789@s.whatsapp.net",
@@ -1742,7 +1784,8 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A9",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1764,7 +1807,8 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "94D13237B4D7F33EE4A63228BBD79EC0",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1788,7 +1832,8 @@ Triggered when a message is deleted for the current user (DeleteForMe event).
 ```json
 {
   "event": "message.deleted",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "payload": {
     "deleted_message_id": "3EB0C127D7BACC83D6A1",
     "timestamp": "2025-07-13T11:12:00Z",
@@ -1826,7 +1871,8 @@ Triggered when a message is deleted for the current user (DeleteForMe event).
 ```json
 {
   "event": "message.revoked",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "F4062F2BBCB19B7432195AD7080DA4E2",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1848,7 +1894,8 @@ When a message is edited, the webhook includes the original message ID to track 
 ```json
 {
   "event": "message.edited",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "D6271D8223A05B4DA6AE9FE3CD632543",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1875,7 +1922,8 @@ When a message is edited, the webhook includes the original message ID to track 
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B2",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1896,7 +1944,8 @@ follow, then each item as a regular image or video message. The header is forwar
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0A1B2C3D4E5F6A7B8",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1916,7 +1965,8 @@ Each item carries `album_id`, the `id` of its header, so the items can be groupe
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0F1E2D3C4B5A6F7E8",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1936,7 +1986,8 @@ The header is not forwarded to Chatwoot, since it has no content of its own.
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B3",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1956,7 +2007,8 @@ When a conversation starts from a Meta Click-to-WhatsApp ad, the first inbound m
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B4",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -2021,7 +2073,8 @@ containers. Every field is optional: a key is present only when WhatsApp sent a 
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B5",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -2104,7 +2157,8 @@ values `button`, `template_button`, and `native_flow`. The `list` value stays th
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B7",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -2141,7 +2195,8 @@ Order messages keep the existing `order` object, which mirrors the WhatsApp `Ord
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B8",
     "chat_id": "628987654321@s.whatsapp.net",

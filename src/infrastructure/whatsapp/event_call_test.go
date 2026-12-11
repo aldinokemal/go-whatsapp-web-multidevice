@@ -25,7 +25,7 @@ func TestCreateCallStatePayload(t *testing.T) {
 
 	assert.Equal(t, "call.accept", body["event"])
 	assert.Equal(t, "2026-12-10T08:00:00Z", body["timestamp"])
-	assert.Equal(t, "6281234567890@s.whatsapp.net", body["device_id"])
+	assert.Equal(t, "6281234567890@s.whatsapp.net", body["device_jid"])
 	assert.Equal(t, map[string]any{
 		"call_id": "CALL1",
 		"from":    "6289685000000@s.whatsapp.net",

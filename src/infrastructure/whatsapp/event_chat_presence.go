@@ -64,7 +64,7 @@ func createChatPresencePayload(ctx context.Context, evt *events.ChatPresence, de
 	body["event"] = EventTypeChatPresence
 	body["timestamp"] = time.Now().Format(time.RFC3339)
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	body["payload"] = payload
 

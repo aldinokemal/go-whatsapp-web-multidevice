@@ -53,7 +53,7 @@ func createDeletePayload(ctx context.Context, evt *events.DeleteForMe, message *
 	body["event"] = EventTypeMessageDeleted
 	body["timestamp"] = payload["timestamp"]
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	body["payload"] = payload
 

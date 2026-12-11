@@ -146,13 +146,13 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 // work in the background, without delaying the reset.
 func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, payload map[string]any) {
 	body := map[string]any{
-		"event":      eventName,
-		"payload":    payload,
-		"timestamp":  time.Now().Format(time.RFC3339),
-		"session_id": instance.ID(),
+		"event":     eventName,
+		"payload":   payload,
+		"timestamp": time.Now().Format(time.RFC3339),
+		"device_id": instance.ID(),
 	}
 	if jid := instance.JID(); jid != "" {
-		body["device_id"] = jid
+		body["device_jid"] = jid
 	}
 	repo, slotID := instance.GetChatStorage(), instance.ID()
 	lookup := func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {

@@ -61,7 +61,7 @@ func TestWebhookPolicyUsesCompanionSlot(t *testing.T) {
 	}
 
 	ctx := ContextWithDevice(context.Background(), slot)
-	payload := map[string]any{"device_id": bare, "payload": map[string]any{}}
+	payload := map[string]any{"device_jid": bare, "payload": map[string]any{}}
 
 	if err := forwardPayloadToConfiguredWebhooks(ctx, payload, "newsletter.joined"); err != nil {
 		t.Fatalf("forward: %v", err)
@@ -105,8 +105,8 @@ func TestWebhookPolicyStopsWhenBareJIDIsAmbiguous(t *testing.T) {
 	}
 
 	err := forwardPayloadToConfiguredWebhooks(context.Background(), map[string]any{
-		"device_id": slotA.JID(),
-		"payload":   map[string]any{},
+		"device_jid": slotA.JID(),
+		"payload":    map[string]any{},
 	}, "newsletter.joined")
 	if err != nil {
 		t.Fatalf("ambiguous delivery should skip, not fail the caller: %v", err)

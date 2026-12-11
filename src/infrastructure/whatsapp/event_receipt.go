@@ -79,7 +79,7 @@ func createReceiptPayload(ctx context.Context, evt *events.Receipt, deviceID str
 	body["event"] = EventTypeMessageAck
 	body["timestamp"] = evt.Timestamp.Format(time.RFC3339)
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	body["payload"] = payload
 

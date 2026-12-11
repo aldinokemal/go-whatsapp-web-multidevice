@@ -127,7 +127,7 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 		return nil
 	}
 	payload := map[string]any{
-		"event": EventTypeMessage, "device_id": device.JID(), "payload": data,
+		"event": EventTypeMessage, "device_jid": device.JID(), "payload": data,
 		restSendSlotKey: device.ID(), restSendDestinationKey: destination,
 	}
 	var path string

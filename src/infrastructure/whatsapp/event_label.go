@@ -33,7 +33,7 @@ func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, de
 		"payload":   payload,
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 
 	return forwardPayloadToConfiguredWebhooks(ctx, body, eventName)

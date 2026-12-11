@@ -21,20 +21,20 @@ type deliveredWebhook struct {
 }
 
 // captureDeviceWebhooks sends webhooks to a stub instead of the network, with one global
-// URL, no per-device config and no session ids, and restores the globals afterwards.
+// URL, no per-device config and no device ID lookup, and restores the globals afterwards.
 func captureDeviceWebhooks(t *testing.T) <-chan deliveredWebhook {
 	t.Helper()
 	origURLs, origEvents := config.WhatsappWebhook, config.WhatsappWebhookEvents
-	origSubmit, origStorage, origSessionID := submitWebhookFn, webhookStorageForTest, sessionIDForJIDFn
+	origSubmit, origStorage, origDeviceID := submitWebhookFn, webhookStorageForTest, deviceIDForJIDFn
 	t.Cleanup(func() {
 		config.WhatsappWebhook, config.WhatsappWebhookEvents = origURLs, origEvents
-		submitWebhookFn, webhookStorageForTest, sessionIDForJIDFn = origSubmit, origStorage, origSessionID
+		submitWebhookFn, webhookStorageForTest, deviceIDForJIDFn = origSubmit, origStorage, origDeviceID
 	})
 
 	config.WhatsappWebhook = []string{"https://global.example.test/webhook"}
 	config.WhatsappWebhookEvents = nil
 	webhookStorageForTest = func(string) (*domainChatStorage.DeviceRecord, error) { return nil, nil }
-	sessionIDForJIDFn = func(string) string { return "" }
+	deviceIDForJIDFn = func(string) string { return "" }
 
 	got := make(chan deliveredWebhook, 4)
 	submitWebhookFn = func(_ context.Context, payload map[string]any, url string, _ *domainChatStorage.DeviceWebhookConfig) error {
@@ -142,7 +142,7 @@ func TestHandlerTemporaryBanBroadcastsAndForwards(t *testing.T) {
 
 	delivered := recvWebhook(t, got)
 	assert.Equal(t, EventTypeDeviceTemporaryBan, delivered.body["event"])
-	assert.Equal(t, "6281111111111@s.whatsapp.net", delivered.body["device_id"])
+	assert.Equal(t, "6281111111111@s.whatsapp.net", delivered.body["device_jid"])
 	payload, ok := delivered.body["payload"].(map[string]any)
 	require.True(t, ok, "webhook payload = %#v", delivered.body["payload"])
 	assert.Equal(t, 102, payload["code"])
@@ -164,7 +164,7 @@ func TestHandlerReachoutTimelockBroadcastsAndForwards(t *testing.T) {
 
 	delivered := recvWebhook(t, got)
 	assert.Equal(t, EventTypeDeviceReachoutTimelock, delivered.body["event"])
-	assert.Equal(t, "6283333333333@s.whatsapp.net", delivered.body["device_id"])
+	assert.Equal(t, "6283333333333@s.whatsapp.net", delivered.body["device_jid"])
 	assert.Equal(t, map[string]any{
 		"is_active":        true,
 		"enforcement_type": "example-type",
@@ -198,8 +198,8 @@ func TestHandlerLoggedOutForwardsWithIdentityFromBeforeReset(t *testing.T) {
 	delivered := recvWebhook(t, got)
 	assert.Equal(t, deviceURL, delivered.url)
 	assert.Equal(t, EventTypeDeviceLoggedOut, delivered.body["event"])
-	assert.Equal(t, jid, delivered.body["device_id"])
-	assert.Equal(t, "slot-out", delivered.body["session_id"])
+	assert.Equal(t, jid, delivered.body["device_jid"])
+	assert.Equal(t, "slot-out", delivered.body["device_id"])
 	assert.Equal(t, map[string]any{
 		"code":       406,
 		"reason":     "logged out for unknown reason",
@@ -230,8 +230,8 @@ func TestDeviceEventRoutesSharedNumberToEmittingSlot(t *testing.T) {
 
 	delivered := recvWebhook(t, got)
 	assert.Equal(t, urlB, delivered.url)
-	assert.Equal(t, "slot-b", delivered.body["session_id"])
-	assert.Equal(t, bareJID, delivered.body["device_id"])
+	assert.Equal(t, "slot-b", delivered.body["device_id"])
+	assert.Equal(t, bareJID, delivered.body["device_jid"])
 }
 
 // The websocket hub writes to each browser in turn with no deadline, so it can stop
@@ -280,7 +280,7 @@ func TestDeviceEventIgnoresSiblingRecordFoundByBareJID(t *testing.T) {
 
 	delivered := recvWebhook(t, got)
 	assert.Equal(t, "https://global.example.test/webhook", delivered.url)
-	assert.Equal(t, "slot-b", delivered.body["session_id"])
+	assert.Equal(t, "slot-b", delivered.body["device_id"])
 }
 
 // deviceEventConfigRepo adapts the existing record fixtures to the slot storage API.
@@ -341,7 +341,7 @@ func TestHandlerConnectionEventsForward(t *testing.T) {
 
 			delivered := recvWebhook(t, got)
 			assert.Equal(t, EventTypeDeviceDisconnected, delivered.body["event"])
-			assert.Equal(t, "slot-conn", delivered.body["session_id"])
+			assert.Equal(t, "slot-conn", delivered.body["device_id"])
 			assert.Equal(t, tt.want, delivered.body["payload"])
 		})
 	}

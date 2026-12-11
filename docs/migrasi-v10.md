@@ -151,6 +151,8 @@ v10 memakai satu API siklus perangkat, yaitu `/devices/{device_id}/...`, dengan 
 
 Setiap entri `devices` pada `GET /user/info` kini memakai `user`, `agent`, `device`, `server`, dan `ad` (huruf kecil), bukan `User`, `Agent`, `Device`, `Server`, dan `AD`.
 
+**Identitas webhook berubah.** `device_id` pada webhook kini berisi ID perangkat yang sama dengan REST (`X-Device-Id` dan `/devices/{device_id}`), sedangkan JID akun pindah ke `device_jid`. `session_id` dihapus. Nama `device_id` tetap ada tetapi nilainya berubah, jadi konsumen yang membaca `device_id` sebagai JID tidak akan mendapat error; ganti pembacaannya ke `device_jid` sebelum memakai server v10. Event yang JID-nya belum terpetakan ke perangkat tidak memuat `device_id`, sedangkan event perangkat selalu memuatnya.
+
 Setiap webhook kini memuat `timestamp` di tingkat atas, termasuk event `message`, `message.reaction`, `message.revoked`, `message.edited`, dan `message.deleted`. Event pesan tetap menyimpan salinannya di `payload.timestamp`.
 
 ## Scope MCP OAuth
