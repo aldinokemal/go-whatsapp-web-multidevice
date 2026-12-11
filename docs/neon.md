@@ -43,8 +43,7 @@ access with `chmod 600 src/.env`.
 
 Adapt the connection string from Neon before setting `DB_URI`:
 
-- Change the leading `postgresql://` to `postgres://`. GOWA's database selector
-  recognizes the latter PostgreSQL URI scheme.
+- GOWA accepts both `postgresql://` and `postgres://`.
 - Use `DB_URI`. GOWA does not read Neon's conventional `DATABASE_URL` variable.
 - Replace `sslmode=require` with `sslmode=verify-full` to require TLS and verify
   the server certificate and hostname. The driver uses the system CA store by
@@ -131,7 +130,8 @@ Keep the same Neon database and named volumes on subsequent starts. Do not use
 
 ## Troubleshoot startup and persistence
 
-- If GOWA reports an unknown database type, check the `postgres://` prefix.
+- If GOWA reports an unknown database type, check the `postgresql://` or
+  `postgres://` prefix.
 - If GOWA still creates `whatsapp.db`, check `DB_URI`, `env_file`, and command-line
   overrides. After an environment change, run the Compose `up` command again to
   recreate the container. A restart alone does not reload container environment.

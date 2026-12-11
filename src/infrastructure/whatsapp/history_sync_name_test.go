@@ -88,20 +88,14 @@ type historyChatNameRepoSpy struct {
 	filled     chan string
 }
 
-func (r *historyChatNameRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _, pushName string) string {
+func (r *historyChatNameRepoSpy) GetChatByDevice(_, jid string) (*domainChatStorage.Chat, error) {
+	if r.existingChat != nil {
+		return r.existingChat, nil
+	}
 	if r.storedName != "" {
-		return r.storedName
+		return &domainChatStorage.Chat{JID: jid, Name: r.storedName}, nil
 	}
-	if jid.Server == types.GroupServer {
-		return "Group " + jid.User
-	}
-	if jid.Server == types.NewsletterServer {
-		return "Newsletter " + jid.User
-	}
-	if pushName != "" {
-		return pushName
-	}
-	return jid.User
+	return nil, nil
 }
 
 func (r *historyChatNameRepoSpy) FillGroupSubject(deviceID, jid, subject string) error {

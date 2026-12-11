@@ -2,7 +2,9 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"go.mau.fi/whatsmeow/types"
@@ -33,7 +35,7 @@ func handleCallOffer(ctx context.Context, evt *events.CallOffer, chatStorageRepo
 	}
 
 	if chatStorageRepo != nil {
-		if err := chatStorageRepo.CreateIncomingCallRecord(ctx, evt, autoRejected); err != nil {
+		if err := storeIncomingCall(ctx, chatStorageRepo, evt, autoRejected); err != nil {
 			switch {
 			case errors.Is(err, domainChatStorage.ErrMissingDeviceContext),
 				errors.Is(err, domainChatStorage.ErrCallOfferMissingPeerJID):
@@ -160,4 +162,84 @@ func callTerminateExtra(evt *events.CallTerminate) map[string]any {
 		return nil
 	}
 	return map[string]any{"reason": evt.Reason}
+}
+
+// storeIncomingCall stores an incoming call as a synthetic message row (media_type "call").
+func storeIncomingCall(ctx context.Context, r domainChatStorage.MessageEventStore, evt *events.CallOffer, autoRejected bool) error {
+	if evt == nil {
+		return nil
+	}
+
+	ctx = effectiveStorageContext(ctx, r)
+	client := ClientFromContext(ctx)
+	if client == nil || client.Store == nil || client.Store.ID == nil {
+		return domainChatStorage.ErrMissingDeviceContext
+	}
+
+	deviceID := StorageDeviceID(ctx, client)
+
+	var peerJID types.JID
+	if !evt.GroupJID.IsEmpty() {
+		peerJID = evt.GroupJID
+	} else {
+		peerJID = evt.From
+	}
+	if peerJID.IsEmpty() {
+		return fmt.Errorf("%w (call_id=%q group_jid=%s from=%s)",
+			domainChatStorage.ErrCallOfferMissingPeerJID,
+			evt.CallID,
+			evt.GroupJID.String(),
+			evt.From.String(),
+		)
+	}
+
+	normalizedChat := NormalizeJIDFromLID(ctx, peerJID, client)
+	chatJID := normalizedChat.String()
+
+	normalizedCreator := NormalizeJIDFromLID(ctx, evt.CallCreator, client)
+	sender := normalizedCreator.ToNonAD().String()
+	if sender == "" {
+		sender = evt.CallCreator.ToNonAD().String()
+	}
+
+	chat := &domainChatStorage.Chat{DeviceID: deviceID, JID: chatJID, LastMessageTime: evt.Timestamp}
+	if err := storeEventChat(ctx, r, chat, normalizedChat, normalizedCreator.User, "", false); err != nil {
+		return err
+	}
+
+	meta := map[string]any{
+		"call_id":       evt.CallID,
+		"auto_rejected": autoRejected,
+	}
+	if evt.RemotePlatform != "" {
+		meta["remote_platform"] = evt.RemotePlatform
+	}
+	if evt.RemoteVersion != "" {
+		meta["remote_version"] = evt.RemoteVersion
+	}
+	if !evt.GroupJID.IsEmpty() {
+		meta["group_jid"] = evt.GroupJID.ToNonAD().String()
+	}
+	metaBytes, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("failed to marshal call metadata: %w", err)
+	}
+
+	msgID := "call:" + evt.CallID
+	if evt.CallID == "" {
+		msgID = fmt.Sprintf("call:%d", evt.Timestamp.UnixNano())
+	}
+
+	message := &domainChatStorage.Message{
+		ID:           msgID,
+		ChatJID:      chatJID,
+		DeviceID:     deviceID,
+		Sender:       sender,
+		Content:      "Incoming call",
+		Timestamp:    evt.Timestamp,
+		IsFromMe:     false,
+		MediaType:    "call",
+		CallMetadata: string(metaBytes),
+	}
+	return r.StoreMessage(message)
 }

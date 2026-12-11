@@ -1,0 +1,38 @@
+name: Go checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, v10]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Docker excludes secrets and uploads
+        run: |
+          dir=$(mktemp -d)
+          mkdir -p "$dir/context/src/"{storages,statics,tmp}
+          cp ../.dockerignore "$dir/context/"
+          touch "$dir/context/src/"{main.go,.env,storages/session.db,statics/upload.go,tmp/cache.go}
+          printf 'FROM scratch\nCOPY . /\n' | docker build -f - -o "type=local,dest=$dir/out" "$dir/context"
+          test "$(find "$dir/out" -type f)" = "$dir/out/src/main.go"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache-dependency-path: src/go.sum
+      - name: Install media tools for tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg webp
+      - run: go test ./...
+      - run: go vet ./...

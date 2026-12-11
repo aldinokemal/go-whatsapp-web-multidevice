@@ -27,7 +27,6 @@ func (h *ScheduleHandler) AddScheduleTools(mcpServer *server.MCPServer) {
 		mcpg.WithDestructiveHintAnnotation(true),
 		mcpg.WithRawInputSchema(json.RawMessage(scheduleSchema)),
 	)
-	tool.InputSchema = mcpg.ToolInputSchema{}
 	mcpServer.AddTool(tool, h.handle)
 }
 

@@ -21,7 +21,7 @@ var (
 	groupBackfills  = make(map[string]groupBackfill)
 )
 
-func scheduleGroupBackfill(ctx context.Context, client *whatsmeow.Client, repo domainChatStorage.IChatStorageRepository) {
+func scheduleGroupBackfill(ctx context.Context, client *whatsmeow.Client, repo domainChatStorage.ChatEventStore) {
 	instance, _ := DeviceFromContext(ctx)
 	deviceID := groupNameCacheDeviceID(client)
 	if deviceID == "" || instance == nil || repo == nil || !client.IsLoggedIn() {
@@ -80,7 +80,7 @@ func runGroupBackfill(deviceID string, resume groupBackfill) {
 	time.AfterFunc(5*time.Minute, func() { runGroupBackfill(deviceID, fill) })
 }
 
-func backfillGroupSubjects(ctx context.Context, repo domainChatStorage.IChatStorageRepository, joined func(context.Context) ([]*types.GroupInfo, error), missing []string) ([]string, error) {
+func backfillGroupSubjects(ctx context.Context, repo domainChatStorage.ChatEventStore, joined func(context.Context) ([]*types.GroupInfo, error), missing []string) ([]string, error) {
 	device, _ := DeviceFromContext(ctx)
 	if device == nil || device.JID() == "" {
 		return nil, nil

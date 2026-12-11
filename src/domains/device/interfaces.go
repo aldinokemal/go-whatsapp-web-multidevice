@@ -2,20 +2,25 @@ package device
 
 import (
 	"context"
-	"go.mau.fi/whatsmeow/types"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+	"go.mau.fi/whatsmeow/types"
 )
+
+// AddRequest creates a slot and its initial delivery settings together.
+type AddRequest struct {
+	DeviceID string `json:"device_id" form:"device_id"`
+	ProxyURL string `json:"proxy_url" form:"proxy_url"`
+	*chatstorage.DeviceWebhookConfig
+}
 
 // IDeviceUsecase defines device lifecycle operations.
 type IDeviceUsecase interface {
 	ListDevices(ctx context.Context, request pagination.Request) (pagination.Page[Device], error)
 	GetDevice(ctx context.Context, deviceID string) (*Device, error)
-	// AddDevice creates a new device. A non-nil webhook applies the full device-specific
-	// webhook configuration (url, secret, events, insecure_skip_verify) at creation time.
-	AddDevice(ctx context.Context, deviceID string, webhook *chatstorage.DeviceWebhookConfig) (*Device, error)
+	AddDevice(ctx context.Context, request AddRequest) (*Device, error)
 	RemoveDevice(ctx context.Context, deviceID string) error
 	LoginDevice(ctx context.Context, deviceID string) (app.LoginResponse, error)
 	LoginDeviceWithCode(ctx context.Context, deviceID string, phone string) (string, error)
@@ -26,12 +31,7 @@ type IDeviceUsecase interface {
 	PasskeyChallenge(ctx context.Context, deviceID string) (app.PasskeyChallengeResponse, error)
 	PasskeyResponse(ctx context.Context, deviceID string, assertion *types.WebAuthnResponse) error
 	PasskeyConfirm(ctx context.Context, deviceID string) error
-	// SetDeviceWebhook sets the webhook URL for a specific device.
-	SetDeviceWebhook(ctx context.Context, deviceID string, webhookURL string) error
-	// GetDeviceWebhook retrieves the webhook URL for a specific device.
-	GetDeviceWebhook(ctx context.Context, deviceID string) (string, error)
-	// SetDeviceWebhookConfig sets the complete webhook configuration for a specific device.
-	SetDeviceWebhookConfig(ctx context.Context, deviceID string, config *chatstorage.DeviceWebhookConfig) error
+	PatchDeviceWebhookConfig(ctx context.Context, deviceID string, patch chatstorage.DeviceWebhookPatch) (*chatstorage.DeviceWebhookConfig, error)
 	// GetDeviceWebhookConfig retrieves the complete webhook configuration for a specific device.
 	GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*chatstorage.DeviceWebhookConfig, error)
 	// SetDeviceProxy stores the device's outbound proxy ("" falls back to

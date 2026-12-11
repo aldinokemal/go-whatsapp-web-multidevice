@@ -13,12 +13,23 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
+// whatsapp_chat lists basic contacts. Avatar uploads and blocklist changes are REST only.
+type userToolService interface {
+	domainUser.IUserInfo
+	domainUser.IUserPrivacy
+	Avatar(context.Context, domainUser.AvatarRequest) (domainUser.AvatarResponse, error)
+	ChangePushName(context.Context, domainUser.ChangePushNameRequest) error
+	MyListGroups(context.Context, domainUser.MyListGroupsRequest) (domainUser.MyListGroupsResponse, error)
+	MyListNewsletter(context.Context, pagination.Request) (domainUser.MyListNewsletterResponse, error)
+	MyListContactsDetailed(context.Context, pagination.Request) (domainUser.MyListContactsDetailedResponse, error)
+}
+
 type UserHandler struct {
-	userService domainUser.IUserUsecase
+	userService userToolService
 	resolver    deviceResolver
 }
 
-func InitMcpUser(userService domainUser.IUserUsecase, resolver deviceResolver) *UserHandler {
+func InitMcpUser(userService userToolService, resolver deviceResolver) *UserHandler {
 	return &UserHandler{userService: userService, resolver: resolver}
 }
 
@@ -31,9 +42,6 @@ func (h *UserHandler) AddUserTools(mcpServer *server.MCPServer) {
 		mcpg.WithIdempotentHintAnnotation(true),
 		mcpg.WithRawInputSchema(json.RawMessage(userSchema)),
 	)
-	// NewTool defaults InputSchema.Type to "object"; clear it so only
-	// RawInputSchema is set, or MarshalJSON rejects the tool as conflicting.
-	tool.InputSchema = mcpg.ToolInputSchema{}
 	mcpServer.AddTool(tool, h.handleUser)
 }
 
@@ -89,12 +97,7 @@ func (h *UserHandler) handleUser(ctx context.Context, request mcpg.CallToolReque
 			Offset: request.GetInt("offset", 0),
 		})
 	case "my_contacts_detailed":
-		// Optional capability, as for REST GET /user/my/contacts/detailed.
-		detailed, ok := h.userService.(domainUser.IUserContactsDetailed)
-		if !ok {
-			return mcpg.NewToolResultError("my_contacts_detailed is not supported by this server"), nil
-		}
-		resp, err = detailed.MyListContactsDetailed(ctx, pagination.Request{
+		resp, err = h.userService.MyListContactsDetailed(ctx, pagination.Request{
 			Limit:  request.GetInt("limit", 0),
 			Offset: request.GetInt("offset", 0),
 		})

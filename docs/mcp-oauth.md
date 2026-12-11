@@ -5,6 +5,7 @@ GOWA can embed an OAuth 2.1 authorization server for its streamable-HTTP MCP end
 OAuth is **disabled by default**. When it is enabled:
 
 - `/mcp` accepts either `Authorization: Bearer <token>` or the existing Basic Auth credentials.
+- Both authentication methods use the REST browser origin checks and pass validated `Idempotency-Key` headers to send operations.
 - The browser authorization page authenticates against the same `APP_BASIC_AUTH` accounts used by the REST API; there is no second user database.
 - OAuth clients, authorization codes, and token hashes are persisted in `storages/oauth.db` by default.
 - Existing REST/UI authentication is unchanged.
@@ -67,6 +68,7 @@ OAuth endpoints are under the issuer path:
 ```text
 https://gowa.example.com/gowa/oauth/authorize
 https://gowa.example.com/gowa/oauth/token
+https://gowa.example.com/gowa/oauth/revoke
 https://gowa.example.com/gowa/oauth/register
 ```
 
@@ -89,6 +91,7 @@ If Cloudflare Access, an authentication proxy, or a bot challenge sits in front 
 - `<issuer>/oauth/register`;
 - `<issuer>/oauth/authorize`;
 - `<issuer>/oauth/token`;
+- `<issuer>/oauth/revoke`;
 - the canonical MCP resource itself.
 
 TLS termination at the reverse proxy is fine; `MCP_OAUTH_ISSUER_URL` and `MCP_OAUTH_RESOURCE_URL` must still describe their externally reachable HTTPS forms.
@@ -121,13 +124,17 @@ Basic Auth on `/mcp` keeps full access to every tool and device. Grants issued b
 
 GOWA v9 ignores these scopes and treats any valid token as full access. Before downgrading a v10 server to v9, revoke the OAuth grants (stop GOWA and delete the OAuth database, `storages/oauth.db` by default) so a restricted v10 token cannot reach every tool and device on v9.
 
+## Revoking a grant
+
+To disconnect one grant, send a form-encoded `POST` to the issuer's `/oauth/revoke` endpoint with `client_id` and `token`. Use either a current access token or a current refresh token. GOWA revokes every token from that authorization, including rotated tokens. Other grants stay active. The endpoint returns HTTP 200 even for an unknown token or one belonging to a different client, as described in [RFC 7009](https://www.rfc-editor.org/rfc/rfc7009#section-2.2).
+
 ## Security model
 
 The implementation intentionally uses opaque tokens rather than JWTs:
 
 - authorization codes, access tokens, and refresh tokens are generated with `crypto/rand`;
 - only SHA-256 hashes are persisted;
-- authorization codes are single-use and expire after 5 minutes;
+- authorization codes are single-use and expire after 5 minutes. Replaying a consumed code with the correct client, redirect URI and PKCE verifier revokes the grant's token family ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2)).
 - access tokens expire after 1 hour;
 - refresh tokens rotate on each use;
 - reusing a rotated refresh token revokes the whole token family;
@@ -141,7 +148,7 @@ At REST startup, GOWA revokes stored authorization codes, access tokens, and ref
 
 After GOWA observes a removal, adding the username again requires fresh authorization. During rolling updates, each instance checks grant subjects against its own account list. After the last instance using the old account list stops, start GOWA with the reduced list against each persistent OAuth database before restoring the username. This revokes any grants issued during the rollout. A removal and re-addition between startups leaves GOWA with no record of the change. If the stored grants cannot be reconciled, startup fails before the server accepts requests.
 
-Expired authorization codes and tokens are removed opportunistically during OAuth writes so their rows do not accumulate indefinitely. A rotated refresh token is kept for at most one more refresh-token lifetime (30 days) after it expires, and only while its family still has a live token, so replaying it still revokes that family. SQLite can reuse the freed pages; shrinking the file itself still requires normal SQLite maintenance such as `VACUUM` while GOWA is stopped.
+GOWA removes expired authorization codes and tokens during OAuth writes. It keeps a consumed code's hash after expiry while its family has a live token, so replay detection still works after rotation. It keeps a rotated refresh token hash for up to one more refresh-token lifetime (30 days) after expiry while that family has a live token. SQLite can reuse the freed pages. Shrinking the file itself still requires normal SQLite maintenance such as `VACUUM` while GOWA is stopped.
 
 No OAuth token is accepted as authentication for the normal REST/UI routes. OAuth only extends the MCP authentication surface.
 
@@ -160,4 +167,4 @@ curl https://gowa.example.com/.well-known/oauth-protected-resource/mcp
 curl https://gowa.example.com/.well-known/oauth-authorization-server
 ```
 
-The authorization-server metadata advertises authorization-code and refresh-token grants, PKCE `S256`, the DCR registration endpoint, and the permission scopes.
+The authorization-server metadata advertises authorization-code and refresh-token grants, PKCE `S256`, the registration and revocation endpoints, and the permission scopes.

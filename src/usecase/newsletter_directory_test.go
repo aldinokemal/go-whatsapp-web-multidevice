@@ -70,7 +70,7 @@ func TestFetchNewsletterDirectory(t *testing.T) {
 	response, err := fetchNewsletterDirectory(context.Background(), client, domainNewsletter.DirectoryRequest{View: "POPULAR", Limit: 1})
 	require.NoError(t, err)
 	require.Len(t, response.Data, 1)
-	assert.Equal(t, "120363123456789@newsletter", response.Data[0].ID.String())
+	assert.Equal(t, "120363123456789@newsletter", response.Data[0].ID)
 	assert.Equal(t, "News", response.Data[0].ThreadMeta.Name.Text)
 	assert.Equal(t, 1234, response.Data[0].ThreadMeta.SubscriberCount)
 	assert.True(t, response.HasMore)
@@ -101,7 +101,7 @@ func TestNewsletterDirectoryCursorIsOpaque(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, first.HasMore)
 		require.Equal(t, opaque, first.NextCursor)
-		require.Equal(t, []types.NewsletterMetadata{}, first.Data)
+		require.Equal(t, []domainNewsletter.Metadata{}, first.Data)
 
 		request.Cursor = first.NextCursor
 		client.response = json.RawMessage(`{"channels":{"result":[],"page_info":{"hasNextPage":false,"endCursor":"ignored"}}}`)

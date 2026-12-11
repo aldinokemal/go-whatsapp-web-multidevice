@@ -58,7 +58,6 @@ func (s *stubChatService) RequestChatHistory(_ context.Context, r domainChat.Req
 }
 
 type stubUserService struct {
-	domainUser.IUserUsecase
 	contactsPage pagination.Request
 	contactsResp domainUser.MyListContactsResponse
 }

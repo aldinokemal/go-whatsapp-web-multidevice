@@ -260,6 +260,77 @@ func TestMessageActionsDeleteStoredMessageAfterWhatsAppSuccess(t *testing.T) {
 	}
 }
 
+func TestStarAndDeleteUseStoredMessageIdentity(t *testing.T) {
+	const device = "device-a@s.whatsapp.net"
+	const direct = "628123456789@s.whatsapp.net"
+	const group = "120363000000000002@g.us"
+	const longID = "12345678901234567890123456789012"
+	for _, tc := range []struct {
+		chat, id, sender, direction, participant string
+	}{
+		{group, "12345678901234567890", "12345:2@lid", "0", "12345@lid"},
+		{group, longID, device, "1", "0"},
+		{direct, "short", direct, "0", "0"},
+		{direct, longID, device, "1", "0"},
+	} {
+		t.Run(tc.chat+"/"+tc.direction, func(t *testing.T) {
+			service, repo, ctx := newMessageActionTestService(t, nil)
+			stamp := time.Unix(1750000000, 0)
+			require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
+				ID: tc.id, DeviceID: device, ChatJID: tc.chat, Sender: tc.sender,
+				Timestamp: stamp, IsFromMe: tc.direction == "1", Content: "test",
+			}))
+			service.validateJIDFn = func(_ *whatsmeow.Client, phone string) (types.JID, error) {
+				return types.ParseJID(phone)
+			}
+			var mutations []appstate.MutationInfo
+			service.sendAppStateFn = func(_ context.Context, _ *whatsmeow.Client, patch appstate.PatchInfo) error {
+				require.Equal(t, appstate.WAPatchRegularHigh, patch.Type)
+				mutations = append(mutations, patch.Mutations...)
+				return nil
+			}
+			for _, starred := range []bool{true, false} {
+				require.NoError(t, service.StarMessage(ctx, domainMessage.StarRequest{
+					Phone: tc.chat, MessageID: tc.id, IsStarred: starred,
+				}))
+			}
+			require.NoError(t, service.DeleteMessage(ctx, domainMessage.DeleteRequest{Phone: tc.chat, MessageID: tc.id}))
+			require.Len(t, mutations, 3)
+			for i, action := range []string{appstate.IndexStar, appstate.IndexStar, appstate.IndexDeleteMessageForMe} {
+				require.Equal(t, []string{action, tc.chat, tc.id, tc.direction, tc.participant}, mutations[i].Index)
+			}
+			require.True(t, mutations[0].Value.GetStarAction().GetStarred())
+			require.False(t, mutations[1].Value.GetStarAction().GetStarred())
+			require.EqualValues(t, 3, mutations[2].Version)
+			require.Equal(t, stamp.Unix(), mutations[2].Value.GetDeleteMessageForMeAction().GetMessageTimestamp())
+		})
+	}
+}
+
+func TestStarAndDeleteRejectOtherDevicesMessage(t *testing.T) {
+	service, repo, ctx := newMessageActionTestService(t, nil)
+	const chat = "628123456789@s.whatsapp.net"
+	require.NoError(t, repo.DeleteMessageByDevice("device-a@s.whatsapp.net", "message-1", chat))
+	service.sendAppStateFn = func(context.Context, *whatsmeow.Client, appstate.PatchInfo) error {
+		t.Fatal("unexpected action for another device's message")
+		return nil
+	}
+	require.ErrorContains(t, service.StarMessage(ctx, domainMessage.StarRequest{Phone: chat, MessageID: "message-1"}), "not found")
+	require.ErrorContains(t, service.DeleteMessage(ctx, domainMessage.DeleteRequest{Phone: chat, MessageID: "message-1"}), "not found")
+}
+
+func TestMessageActionsStopOnLookupError(t *testing.T) {
+	service, _, ctx := newMessageActionTestService(t, errors.New("unexpected WhatsApp call"))
+	service.chatStorageRepo = failingPinLookup{service.chatStorageRepo}
+	const phone = "628123456789@s.whatsapp.net"
+	_, err := service.RevokeMessage(ctx, domainMessage.RevokeRequest{Phone: phone, MessageID: "message-1"})
+	require.ErrorContains(t, err, "lookup failed")
+	_, err = service.ReactMessage(ctx, domainMessage.ReactionRequest{Phone: phone, MessageID: "message-1"})
+	require.ErrorContains(t, err, "lookup failed")
+	require.ErrorContains(t, service.StarMessage(ctx, domainMessage.StarRequest{Phone: phone, MessageID: "message-1"}), "lookup failed")
+	require.ErrorContains(t, service.DeleteMessage(ctx, domainMessage.DeleteRequest{Phone: phone, MessageID: "message-1"}), "lookup failed")
+}
+
 func TestMessageActionsKeepStoredMessageWhenWhatsAppFails(t *testing.T) {
 	remoteErr := errors.New("whatsapp unavailable")
 	tests := []struct {
@@ -301,7 +372,7 @@ func TestMessageActionsKeepStoredMessageWhenWhatsAppFails(t *testing.T) {
 	}
 }
 
-func newMessageActionTestService(t *testing.T, remoteErr error) (serviceMessage, domainChatStorage.IChatStorageRepository, context.Context) {
+func newMessageActionTestService(t *testing.T, remoteErr error) (serviceMessage, *chatstorage.SQLiteRepository, context.Context) {
 	t.Helper()
 
 	db, err := sql.Open("sqlite3", ":memory:")
@@ -309,7 +380,7 @@ func newMessageActionTestService(t *testing.T, remoteErr error) (serviceMessage,
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 
-	repo := chatstorage.NewStorageRepository(db)
+	repo := chatstorage.NewStorageRepository(db).(*chatstorage.SQLiteRepository)
 	require.NoError(t, repo.InitializeSchema())
 
 	chatJID := "628123456789@s.whatsapp.net"

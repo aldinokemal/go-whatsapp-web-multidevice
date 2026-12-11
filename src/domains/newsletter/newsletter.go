@@ -4,14 +4,12 @@ import (
 	"context"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
-
-	"go.mau.fi/whatsmeow/types"
 )
 
 type INewsletterUsecase interface {
 	Follow(ctx context.Context, request FollowRequest) (err error)
 	Unfollow(ctx context.Context, request UnfollowRequest) (err error)
-	GetInfo(ctx context.Context, request GetInfoRequest) (response types.NewsletterMetadata, err error)
+	GetInfo(ctx context.Context, request GetInfoRequest) (response Metadata, err error)
 	GetMessages(ctx context.Context, request GetMessagesRequest) (response GetMessagesResponse, err error)
 	GetMessageUpdates(ctx context.Context, request GetMessageUpdatesRequest) (response GetMessagesResponse, err error)
 	SubscribeLiveUpdates(ctx context.Context, request LiveUpdatesRequest) (response LiveUpdatesSubscription, err error)
@@ -120,9 +118,9 @@ type DirectoryRequest struct {
 }
 
 type DirectoryResponse struct {
-	Data       []types.NewsletterMetadata `json:"data"`
-	NextCursor string                     `json:"next_cursor,omitempty"`
-	HasMore    bool                       `json:"has_more"`
+	Data       []Metadata `json:"data"`
+	NextCursor string     `json:"next_cursor,omitempty"`
+	HasMore    bool       `json:"has_more"`
 }
 
 type DownloadMediaRequest struct {

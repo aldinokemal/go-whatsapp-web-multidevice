@@ -2,7 +2,6 @@ package rest
 
 import (
 	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 )
@@ -24,7 +23,7 @@ func (controller *Call) RejectCall(c fiber.Ctx) error {
 	utils.PanicIfNeeded(err)
 
 	err = controller.Service.RejectCall(
-		whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)),
+		c.Context(),
 		request.CallerJID,
 		request.CallID,
 	)
@@ -46,7 +45,7 @@ func (controller *Call) ListCallLogs(c fiber.Ctx) error {
 	}
 
 	response, err := controller.Service.ListCallLogs(
-		whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)),
+		c.Context(),
 		request,
 	)
 	utils.PanicIfNeeded(err)

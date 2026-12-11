@@ -1,29 +1,44 @@
 # Usecases
 
 Usecases validate requests, resolve the device/client, perform WhatsApp and storage
-operations, and return domain responses. Constructors use `New*Service` and return
-the matching domain interface; keep Fiber/MCP response types in the adapters.
+operations, and return domain responses. Constructors use `New*Service`. Pass domain
+interfaces into transport adapters. Startup also retains the base send service
+to drain pending writes before shutdown.
 
 - Validate with `validations.Validate*` before network or storage work, even when
   the transport already parsed the request. Use existing `pkg/error` errors and
   contextual wrapping; the package name is `error`, commonly aliased `pkgError`.
 - Resolve clients with `whatsapp.ClientFromContext(ctx)` and chat/message scope
-  with `deviceIDFromContext(ctx)`. An explicit device context must not fall back to
-  the global client. Pass scope through repository filters and sent-message storage.
-- `send.go` owns send payloads and quote context. `mergeReplyContext` must use
-  `GetMessageByIDAndDevice`; an unscoped lookup can quote another device's message.
+  with `storageDeviceID(ctx)`. Missing device context resolves to no client.
+  Pass scope through repository filters and sent-message storage. Keep `sendStore`
+  and `messageStore` limited to their own operations, including the relevant
+  event store and media updates. `messageLookup` is shared with scheduled sends.
+- `send.go` owns send payloads and quote context. Use `sendContext` for messages
+  embedding `BaseRequest`. An omitted duration inherits the device's stored chat
+  timer and an explicit zero disables it. `mergeReplyContext` must use
+  `GetMessageByIDAndDevice` to keep quotes scoped to the sending device.
+- `SendForward` reuses stored media by default. `force_reupload` recovers media
+  before sending. Newsletter media always needs a fresh upload and its handle.
+  Never resend after an ambiguous WhatsApp acknowledgement.
 - `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
-  Async sent-message persistence retains device context while detaching cancellation.
+  Async persistence keeps the sending account and its slot's webhook policy.
+  After HTTP requests and the scheduler finish, drain the base sender with
+  `Wait` before closing storage.
   `sendAndStore` also applies an `Idempotency-Key` from the context
   (`send_idempotency.go`): the key derives the message id per account, concurrent
   repeats wait on one send, and a repeat is answered from memory or chat storage.
-- `schedule.go` owns `ScheduleService` (durable worker, pause/resume/cancel) and
-  `scheduledSendService`, a decorator over `ISendUsecase`. A new send method whose
-  request embeds `ScheduleOptions` must branch on `IsScheduled()` and get
-  `validateScheduledPayload`/`dispatch` cases. The worker dispatches through the
-  undecorated base usecase, never the decorator. Rows are keyed by `instance.ID()`
-  (slot alias) so the worker can resolve them with `DeviceManager.GetDevice`.
+- `schedule.go` owns the worker and the `scheduledSendService` decorator. Keep
+  `scheduleStore` limited to `ScheduledSendRepository` and scoped forward lookups.
+  Branch on `IsScheduled()` in the decorator and register each schedulable type
+  once in `schedule_payload.go` with its validator, base sender and optional upload
+  setter. Preserve persisted type names and the matching `assets_json` keys.
+  Add the list filter and extend `TestScheduleOperationBindings`. The worker
+  dispatches through the undecorated base sender.
+  Jobs use the registry slot (`instance.ID()`) so the worker can resolve them with
+  `DeviceManager.GetDevice`. Scheduled REST sends derive a durable schedule ID
+  from the slot and `Idempotency-Key`. Replays return the first receipt while the
+  row exists, and a different recipient gets a conflict.
   Every attempt of an occurrence is sent under the WhatsApp message id stored in
   `pending_message_id` before the first attempt (`pinOccurrenceMessageID`), so a
   retry after a lost acknowledgment does not create a fresh message identity. An occurrence whose
@@ -38,9 +53,15 @@ the matching domain interface; keep Fiber/MCP response types in the adapters.
   in the requested chat; a lookup by ID alone can return another device's row,
   whose "from me" flag and media keys differ. Media downloads use
   `storedMessageForAction`; resolve scope with `storageDeviceID(ctx)` and refuse
-  that read when it is empty.
+  that read when it is empty. Pin, star and delete-for-me use `storedMessageKey`
+  to resolve PN/LID aliases and the original sender. Reject missing targets
+  before sending a patch or deleting local data.
 - `group.go` handles participant JIDs and group settings, `user.go` account/contact
-  operations, and `device.go` delegates lifecycle operations to `DeviceManager`.
+  operations, and `device.go` delegates pairing, logout, reconnect and status
+  to the same app service as MCP. App and device services use an injected
+  `DeviceNotifier` for slot updates. Pass nil in tests that need no notifications.
+  Validate proxy and webhook settings before registering a slot. Insert them
+  with the device so a write failure leaves no partially registered slot.
 
 For mapping, media, quote, or isolation changes, use the colocated tests and stubs
 to cover the affected behavior. Choose test scope from the change rather than

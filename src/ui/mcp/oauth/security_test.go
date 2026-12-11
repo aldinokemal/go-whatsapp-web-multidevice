@@ -313,6 +313,7 @@ func TestOAuthPOSTEndpointsRejectOversizedBodiesAtServerBoundary(t *testing.T) {
 		{name: "register", path: "/oauth/register", contentType: "application/json"},
 		{name: "authorize", path: "/oauth/authorize", contentType: "application/x-www-form-urlencoded"},
 		{name: "token", path: "/oauth/token", contentType: "application/x-www-form-urlencoded"},
+		{name: "revoke", path: "/oauth/revoke", contentType: "application/x-www-form-urlencoded"},
 	} {
 		t.Run(endpoint.name, func(t *testing.T) {
 			req := httptest.NewRequest("POST", endpoint.path, strings.NewReader(strings.Repeat("x", maxOAuthBodyBytes+1)))
@@ -387,6 +388,7 @@ func TestOAuthPOSTRejectsCompressedBodiesBeforeDecode(t *testing.T) {
 		{name: "gzip register that would otherwise succeed", path: "/oauth/register", contentType: "application/json", encoding: "gzip", body: validGzip},
 		{name: "x-gzip register", path: "/oauth/register", contentType: "application/json", encoding: "x-gzip", body: validGzip},
 		{name: "gzip token", path: "/oauth/token", contentType: "application/x-www-form-urlencoded", encoding: "gzip", body: gzipBytes(t, []byte("grant_type=refresh_token&client_id=client&refresh_token=token"))},
+		{name: "gzip revoke", path: "/oauth/revoke", contentType: "application/x-www-form-urlencoded", encoding: "gzip", body: gzipBytes(t, []byte("client_id=client&token=token"))},
 		{name: "deflate register", path: "/oauth/register", contentType: "application/json", encoding: "deflate", body: valid},
 		{name: "br register", path: "/oauth/register", contentType: "application/json", encoding: "br", body: valid},
 		{name: "gzip authorize", path: "/oauth/authorize", contentType: "application/x-www-form-urlencoded", encoding: "gzip", body: gzipBytes(t, []byte("response_type=code&username=user&password=secret"))},

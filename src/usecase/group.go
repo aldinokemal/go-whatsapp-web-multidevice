@@ -156,23 +156,7 @@ func (service serviceGroup) ManageParticipant(ctx context.Context, request domai
 		return result, err
 	}
 
-	for _, participant := range participants {
-		if participant.Error == 403 && participant.AddRequest != nil {
-			result = append(result, domainGroup.ParticipantStatus{
-				Participant: participant.JID.String(),
-				Status:      "error",
-				Message:     "Failed to add participant",
-			})
-		} else {
-			result = append(result, domainGroup.ParticipantStatus{
-				Participant: participant.JID.String(),
-				Status:      "success",
-				Message:     "Action success",
-			})
-		}
-	}
-
-	return result, nil
+	return participantStatuses(participants, string(request.Action)), nil
 }
 
 func groupListJID(client *whatsmeow.Client, groupID string) (types.JID, error) {
@@ -312,23 +296,22 @@ func (service serviceGroup) ManageGroupRequestParticipants(ctx context.Context, 
 		return result, err
 	}
 
-	for _, participant := range participants {
+	return participantStatuses(participants, string(request.Action)), nil
+}
+
+func participantStatuses(participants []types.GroupParticipant, action string) []domainGroup.ParticipantStatus {
+	result := make([]domainGroup.ParticipantStatus, len(participants))
+	for i, participant := range participants {
+		result[i].Participant = participant.JID.String()
 		if participant.Error != 0 {
-			result = append(result, domainGroup.ParticipantStatus{
-				Participant: participant.JID.String(),
-				Status:      "error",
-				Message:     fmt.Sprintf("Action %s failed (code %d)", request.Action, participant.Error),
-			})
+			result[i].Status = "error"
+			result[i].Message = fmt.Sprintf("Action %s failed (code %d)", action, participant.Error)
 		} else {
-			result = append(result, domainGroup.ParticipantStatus{
-				Participant: participant.JID.String(),
-				Status:      "success",
-				Message:     fmt.Sprintf("Action %s success", request.Action),
-			})
+			result[i].Status = "success"
+			result[i].Message = fmt.Sprintf("Action %s success", action)
 		}
 	}
-
-	return result, nil
+	return result
 }
 
 func (service serviceGroup) participantToJID(ctx context.Context, participants []string) ([]types.JID, error) {

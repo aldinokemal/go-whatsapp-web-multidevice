@@ -42,7 +42,8 @@ func TestSendAndStoreIdempotencyKeySendsOnce(t *testing.T) {
 
 	var sends atomic.Int32
 	var sentIDs sync.Map
-	service := NewSendService(nil, repo).(*serviceSend)
+	service := NewSendService(repo)
+	t.Cleanup(service.Wait)
 	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, to types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		sends.Add(1)
 		time.Sleep(20 * time.Millisecond) // let a concurrent duplicate arrive mid-send
@@ -80,15 +81,9 @@ func TestSendAndStoreIdempotencyKeySendsOnce(t *testing.T) {
 	}
 
 	// After a restart only chat storage remembers the send.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if stored, _ := repo.GetMessageByIDAndDevice(jid.ToNonAD().String(), string(want)); stored != nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("sent message was not stored")
-		}
-		time.Sleep(10 * time.Millisecond)
+	service.Wait()
+	if stored, err := repo.GetMessageByIDAndDevice(jid.ToNonAD().String(), want); err != nil || stored == nil {
+		t.Fatalf("sent message missing after draining the service: %v", err)
 	}
 	sendIdempotency.mu.Lock()
 	sendIdempotency.sent = map[string]sentRecord{}
@@ -129,7 +124,8 @@ func TestIdempotencyKeyReusedForAnotherRecipientIsRejected(t *testing.T) {
 	customer, _ := types.ParseJID("628333333333@s.whatsapp.net")
 	merchant, _ := types.ParseJID("628444444444@s.whatsapp.net")
 	var sends atomic.Int32
-	service := NewSendService(nil, newScopeFixture(t).repo).(*serviceSend)
+	service := NewSendService(newScopeFixture(t).repo)
+	t.Cleanup(service.Wait)
 	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		sends.Add(1)
 		return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: time.Now()}, nil

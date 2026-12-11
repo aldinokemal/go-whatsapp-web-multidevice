@@ -120,12 +120,13 @@ func handleReachoutTimelock(ctx context.Context, instance *DeviceInstance, evt *
 	broadcastDeviceEvent("DEVICE_REACHOUT_TIMELOCK", message, instance.ID(), payload)
 }
 
-// deviceBroadcastTimeout bounds how long a device event waits for the websocket hub,
-// which writes to each browser in turn with no deadline.
-var deviceBroadcastTimeout = 5 * time.Second
+// NotifyDeviceEvent connects app and device usecases to the dashboard.
+func NotifyDeviceEvent(code, message, deviceID string) {
+	broadcastDeviceEvent(code, message, deviceID, nil)
+}
 
-// broadcastDeviceEvent tells the websocket clients, adding the device_id the UI routes by.
-// A hub stalled on a slow browser drops the message rather than holding the event loop.
+// broadcastDeviceEvent notifies subscribers of one slot without delaying callers
+// indefinitely if the websocket hub is unavailable.
 func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any) {
 	result := make(map[string]any, len(payload)+1)
 	for key, value := range payload {
@@ -133,10 +134,10 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 	}
 	result["device_id"] = deviceID
 
-	select {
-	case websocket.Broadcast <- websocket.BroadcastMessage{Code: code, Message: message, Result: result}:
-	case <-time.After(deviceBroadcastTimeout):
-		logrus.Warnf("Dropped websocket %s broadcast for device %s: the hub did not take it within %s", code, deviceID, deviceBroadcastTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if !websocket.Publish(ctx, websocket.BroadcastMessage{DeviceID: deviceID, Code: code, Message: message, Result: result}) {
+		logrus.Warnf("Dropped websocket %s for device %s: hub unavailable", code, deviceID)
 	}
 }
 
@@ -155,10 +156,7 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 		body["device_jid"] = jid
 	}
 	repo, slotID := instance.GetChatStorage(), instance.ID()
-	lookup := func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
-		return slotWebhookConfig(ctx, repo, slotID)
-	}
-	webhookConfig, lookupErr := lookup(context.WithoutCancel(ctx))
+	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
 	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
 		return // no device or global webhook: connection events are frequent, skip the goroutine
 	}
@@ -167,7 +165,9 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if lookupErr != nil {
-			webhookConfig, lookupErr = retryWebhookConfig(webhookCtx, lookupErr, lookup)
+			webhookConfig, lookupErr = retryWebhookConfig(webhookCtx, lookupErr, func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
+				return slotWebhookConfig(ctx, repo, slotID, true)
+			})
 			if lookupErr != nil {
 				logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
 				return
@@ -180,7 +180,7 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 }
 
 // slotWebhookConfig uses the stable slot ID, which survives logout and re-pairing.
-func slotWebhookConfig(ctx context.Context, repo domainChatStorage.IChatStorageRepository, slotID string) (*domainChatStorage.DeviceWebhookConfig, error) {
+func slotWebhookConfig(ctx context.Context, repo domainChatStorage.IChatStorageRepository, slotID string, requireRecord bool) (*domainChatStorage.DeviceWebhookConfig, error) {
 	if repo == nil {
 		return nil, nil
 	}
@@ -189,6 +189,11 @@ func slotWebhookConfig(ctx context.Context, repo domainChatStorage.IChatStorageR
 	webhookConfig, err := repo.GetDeviceWebhookConfig(lookupCtx, slotID)
 	if err != nil {
 		return nil, err
+	}
+	// A missing row after a failed lookup can mean the slot was deleted.
+	// Do not switch its event to global URLs after losing the original policy.
+	if requireRecord && webhookConfig == nil {
+		return nil, errMissingWebhookDevice
 	}
 	// A list of only separators has no URL: treat it as unset so the device's headers never reach global URLs.
 	if len(getWebhookURLsFromConfig(webhookConfig)) == 0 {

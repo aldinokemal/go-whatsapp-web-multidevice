@@ -9,7 +9,6 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/stretchr/testify/require"
-	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -55,7 +54,7 @@ func TestCreateMessageRevokeDeletesTargetForActiveDevice(t *testing.T) {
 		}},
 	}
 
-	require.NoError(t, repo.CreateMessage(ctx, revoke))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, revoke))
 
 	deleted, err := repo.GetMessageByIDAndDevice(deviceID, "message-1")
 	require.NoError(t, err)
@@ -75,7 +74,7 @@ func TestDeleteMessageByDevicePurgesContentButPreservesChatwootLink(t *testing.T
 
 	seedChatMessage(t, repo, deviceID, chatJID, "message-1", "latest content", timestamp)
 	seedReaction(t, repo, deviceID, chatJID, "message-1", "628111111111@s.whatsapp.net")
-	require.NoError(t, repo.StoreMessageEdit(&domainChatStorage.MessageEdit{
+	require.NoError(t, repo.storeMessageEditExec(repo.db, &domainChatStorage.MessageEdit{
 		OriginalMessageID: "message-1",
 		EditEventID:       "edit-1",
 		ChatJID:           chatJID,
@@ -114,66 +113,44 @@ func TestDeleteMessageByDevicePurgesContentButPreservesChatwootLink(t *testing.T
 }
 
 func TestDeleteMessageRollsBackDependentDeletesWhenMessageDeleteFails(t *testing.T) {
-	tests := []struct {
-		name   string
-		delete func(repo *SQLiteRepository, deviceID, messageID, chatJID string) error
-	}{
-		{
-			name: "unscoped",
-			delete: func(repo *SQLiteRepository, _, messageID, chatJID string) error {
-				return repo.DeleteMessage(messageID, chatJID)
-			},
-		},
-		{
-			name: "device scoped",
-			delete: func(repo *SQLiteRepository, deviceID, messageID, chatJID string) error {
-				return repo.DeleteMessageByDevice(deviceID, messageID, chatJID)
-			},
-		},
-	}
+	repo := newTestSQLiteRepository(t)
+	deviceID := "device-a@s.whatsapp.net"
+	chatJID := "628123456789@s.whatsapp.net"
+	timestamp := time.Date(2026, time.August, 22, 12, 0, 0, 0, time.UTC)
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := newTestSQLiteRepository(t)
-			deviceID := "device-a@s.whatsapp.net"
-			chatJID := "628123456789@s.whatsapp.net"
-			timestamp := time.Date(2026, time.August, 22, 12, 0, 0, 0, time.UTC)
+	seedChatMessage(t, repo, deviceID, chatJID, "message-1", "latest content", timestamp)
+	seedReaction(t, repo, deviceID, chatJID, "message-1", "628111111111@s.whatsapp.net")
+	require.NoError(t, repo.storeMessageEditExec(repo.db, &domainChatStorage.MessageEdit{
+		OriginalMessageID: "message-1",
+		EditEventID:       "edit-1",
+		ChatJID:           chatJID,
+		DeviceID:          deviceID,
+		Editor:            deviceID,
+		PreviousContent:   "original content",
+		NewContent:        "latest content",
+		EditedAt:          timestamp,
+	}))
+	_, err := repo.db.Exec(`
+		CREATE TRIGGER fail_target_message_delete
+		BEFORE DELETE ON messages
+		WHEN OLD.id = 'message-1'
+		BEGIN
+			SELECT RAISE(ABORT, 'forced message delete failure');
+		END
+	`)
+	require.NoError(t, err)
 
-			seedChatMessage(t, repo, deviceID, chatJID, "message-1", "latest content", timestamp)
-			seedReaction(t, repo, deviceID, chatJID, "message-1", "628111111111@s.whatsapp.net")
-			require.NoError(t, repo.StoreMessageEdit(&domainChatStorage.MessageEdit{
-				OriginalMessageID: "message-1",
-				EditEventID:       "edit-1",
-				ChatJID:           chatJID,
-				DeviceID:          deviceID,
-				Editor:            deviceID,
-				PreviousContent:   "original content",
-				NewContent:        "latest content",
-				EditedAt:          timestamp,
-			}))
-			_, err := repo.db.Exec(`
-				CREATE TRIGGER fail_target_message_delete
-				BEFORE DELETE ON messages
-				WHEN OLD.id = 'message-1'
-				BEGIN
-					SELECT RAISE(ABORT, 'forced message delete failure');
-				END
-			`)
-			require.NoError(t, err)
+	err = repo.DeleteMessageByDevice(deviceID, "message-1", chatJID)
+	require.ErrorContains(t, err, "forced message delete failure")
 
-			err = tc.delete(repo, deviceID, "message-1", chatJID)
-			require.ErrorContains(t, err, "forced message delete failure")
+	message, lookupErr := repo.GetMessageByIDAndDevice(deviceID, "message-1")
+	require.NoError(t, lookupErr)
+	require.NotNil(t, message)
+	require.Equal(t, 1, countMessageReactions(t, repo))
 
-			message, lookupErr := repo.GetMessageByIDAndDevice(deviceID, "message-1")
-			require.NoError(t, lookupErr)
-			require.NotNil(t, message)
-			require.Equal(t, 1, countMessageReactions(t, repo))
-
-			edits, editsErr := repo.GetMessageEdits("message-1", deviceID)
-			require.NoError(t, editsErr)
-			require.Len(t, edits, 1)
-		})
-	}
+	edits, editsErr := repo.GetMessageEdits("message-1", deviceID)
+	require.NoError(t, editsErr)
+	require.Len(t, edits, 1)
 }
 
 func TestCreateMessageRevokeIgnoresNonAuthor(t *testing.T) {
@@ -201,7 +178,7 @@ func TestCreateMessageRevokeIgnoresNonAuthor(t *testing.T) {
 			},
 		}},
 	}
-	require.NoError(t, repo.CreateMessage(ctx, revoke))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, revoke))
 
 	kept, err := repo.GetMessageByIDAndDevice(deviceID, "message-foreign")
 	require.NoError(t, err)
@@ -225,7 +202,7 @@ func TestRevokeAuthorizationSurvivesLaterMissingRow(t *testing.T) {
 	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, repo))
 
 	author := revokeEvent(chatJID, "revoke-ok", "628123456789", timestamp.Add(time.Minute))
-	require.NoError(t, repo.CreateMessage(ctx, author))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, author))
 	authorized, ok := whatsapp.MessageRevokeAuthorized(deviceID, chatJID, "message-1")
 	require.True(t, ok)
 	require.True(t, authorized)
@@ -235,7 +212,7 @@ func TestRevokeAuthorizationSurvivesLaterMissingRow(t *testing.T) {
 
 	// The row is gone. A peer revoke of the same id must not flip the note.
 	peer := revokeEvent(chatJID, "revoke-peer", "628000000001", timestamp.Add(2*time.Minute))
-	require.NoError(t, repo.CreateMessage(ctx, peer))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, peer))
 	authorized, ok = whatsapp.MessageRevokeAuthorized(deviceID, chatJID, "message-1")
 	require.True(t, ok)
 	require.True(t, authorized, "missing-row revoke cleared an authorized decision")
@@ -257,7 +234,7 @@ func TestUnauthorizedRevokeDoesNotClearAuthorization(t *testing.T) {
 	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, repo))
 
 	peer := revokeEvent(chatJID, "revoke-late", "628000000001", timestamp.Add(time.Minute))
-	require.NoError(t, repo.CreateMessage(ctx, peer))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, peer))
 
 	kept, err := repo.GetMessageByIDAndDevice(deviceID, "message-1")
 	require.NoError(t, err)
@@ -291,7 +268,7 @@ func revokeEvent(chatJID, eventID, senderUser string, at time.Time) *events.Mess
 }
 
 // authzDevice returns a device id unique to the running test, with Chatwoot
-// enabled so CreateMessage records edit/revoke decisions. Both are undone at
+// enabled so StoreMessageEvent records edit/revoke decisions. Both are undone at
 // cleanup, so a -count or -shuffle run never reads another test's decision.
 func authzDevice(t *testing.T) string {
 	t.Helper()
@@ -303,70 +280,6 @@ func authzDevice(t *testing.T) string {
 		whatsapp.ForgetMessageAuthorizationsForTest(deviceID)
 	})
 	return deviceID
-}
-
-func TestCreateMessageGroupAdminRevoke(t *testing.T) {
-	const (
-		groupJID = "120363000000000001@g.us"
-		author   = "628111111111@s.whatsapp.net"
-		revoker  = "628222222222@s.whatsapp.net"
-	)
-	for _, tc := range []struct {
-		name        string
-		admin       bool
-		participant string
-		authorized  bool
-	}{
-		{"admin deletes the author message", true, author, true},
-		{"non-admin peer is denied", false, author, false},
-		{"admin naming another author is denied", true, revoker, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := newTestSQLiteRepository(t)
-			deviceID := authzDevice(t)
-			var asked []string
-			orig := isGroupAdmin
-			isGroupAdmin = func(_ context.Context, _ *whatsmeow.Client, group types.JID, user ...types.JID) bool {
-				asked = append(asked, group.String(), user[0].String())
-				return tc.admin
-			}
-			t.Cleanup(func() { isGroupAdmin = orig })
-			require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
-				ID: "SPAM", ChatJID: groupJID, DeviceID: deviceID, Sender: author, Content: "spam", Timestamp: time.Now(),
-			}))
-
-			group, _ := types.ParseJID(groupJID)
-			sender, _ := types.ParseJID(revoker)
-			ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, repo))
-			require.NoError(t, repo.CreateMessage(ctx, &events.Message{
-				Info: types.MessageInfo{
-					MessageSource: types.MessageSource{Chat: group, Sender: sender, IsGroup: true},
-					ID:            "REV-ADMIN",
-					Edit:          types.EditAttributeAdminRevoke,
-					Timestamp:     time.Now(),
-				},
-				Message: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
-					Type: waE2E.ProtocolMessage_REVOKE.Enum(),
-					Key: &waCommon.MessageKey{
-						RemoteJID:   proto.String(groupJID),
-						ID:          proto.String("SPAM"),
-						FromMe:      proto.Bool(false),
-						Participant: proto.String(tc.participant),
-					},
-				}},
-			}))
-
-			kept, err := repo.GetMessageByIDAndDevice(deviceID, "SPAM")
-			require.NoError(t, err)
-			require.Equal(t, !tc.authorized, kept != nil)
-			eventOK, ok := whatsapp.MessageEventAuthorized(deviceID, "REV-ADMIN")
-			require.True(t, ok)
-			require.Equal(t, tc.authorized, eventOK)
-			if tc.authorized {
-				require.Equal(t, []string{groupJID, revoker}, asked)
-			}
-		})
-	}
 }
 
 func TestCreateMessageOwnRevokePurgesUnstoredPoll(t *testing.T) {
@@ -384,7 +297,7 @@ func TestCreateMessageOwnRevokePurgesUnstoredPoll(t *testing.T) {
 	revoke.Info.IsFromMe = true
 	revoke.Message.ProtocolMessage.Key.ID = proto.String("POLL-OWN")
 	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, repo))
-	require.NoError(t, repo.CreateMessage(ctx, revoke))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, revoke))
 
 	poll, err := repo.GetPollDefinition(deviceID, chatJID, "POLL-OWN")
 	require.NoError(t, err)
@@ -414,7 +327,7 @@ func TestCreateMessagePeerEditOfUnstoredMessageGrantsNoRevoke(t *testing.T) {
 		Key:           &waCommon.MessageKey{RemoteJID: proto.String(chatJID), ID: proto.String("POLL-A")},
 		EditedMessage: &waE2E.Message{Conversation: proto.String("stub")},
 	}
-	require.NoError(t, repo.CreateMessage(ctx, edit))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, edit))
 	stub, err := repo.GetMessageByIDAndDevice(deviceID, "POLL-A")
 	require.NoError(t, err)
 	require.Nil(t, stub, "a peer edit of an unstored message created a row")
@@ -424,11 +337,70 @@ func TestCreateMessagePeerEditOfUnstoredMessageGrantsNoRevoke(t *testing.T) {
 
 	revoke := revokeEvent(chatJID, "REV-STUB", "628123456789", time.Now())
 	revoke.Message.ProtocolMessage.Key.ID = proto.String("POLL-A")
-	require.NoError(t, repo.CreateMessage(ctx, revoke))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, revoke))
 	poll, err := repo.GetPollDefinition(deviceID, chatJID, "POLL-A")
 	require.NoError(t, err)
 	require.NotNil(t, poll)
 	revokeOK, ok := whatsapp.MessageEventAuthorized(deviceID, "REV-STUB")
 	require.True(t, ok)
 	require.False(t, revokeOK)
+}
+
+func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	const slot, account, peer = "sales", "628111@s.whatsapp.net", "628222@s.whatsapp.net"
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: slot, JID: account}))
+	cfg := &domainChatStorage.ChatwootDeviceConfig{DeviceID: slot}
+	require.NoError(t, repo.SaveChatwootDeviceConfig(cfg))
+	require.NoError(t, repo.UpsertChatwootMessageLink(&domainChatStorage.ChatwootMessageLink{
+		DeviceID: account, WhatsAppMessageID: "msg", ChatwootConfigID: cfg.ID,
+	}))
+	now := time.Now()
+	require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture("job", slot, "active", now)))
+	for _, partition := range []string{slot, account} {
+		seedChatMessage(t, repo, partition, peer, "msg", "hello", now)
+	}
+	_, err := repo.db.Exec(`CREATE TRIGGER fail_purge BEFORE DELETE ON devices
+		BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
+	require.NoError(t, err)
+	require.ErrorContains(t, repo.PurgeDeviceData(slot, slot, account), "injected failure")
+	checkRows := func(want int) {
+		t.Helper()
+		for table, n := range map[string]int{
+			"devices": 1, "chatwoot_device_configs": 1, "chatwoot_message_links": 1,
+			"scheduled_sends": 1, "messages": 2, "chats": 2,
+		} {
+			var count int
+			require.NoError(t, repo.db.QueryRow("SELECT count(*) FROM "+table).Scan(&count))
+			require.Equal(t, n*want, count, table)
+		}
+	}
+	checkRows(1)
+	_, err = repo.db.Exec("DROP TRIGGER fail_purge")
+	require.NoError(t, err)
+	require.NoError(t, repo.PurgeDeviceData(slot, slot, account))
+	checkRows(0)
+}
+
+func TestPurgeDeviceDataKeepsSharedHistoryAndSiblingSchedule(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	const slot, account, peer = "sales", "628111@s.whatsapp.net", "628222@s.whatsapp.net"
+	now := time.Now()
+	for _, id := range []string{slot, account} {
+		require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: id, JID: account}))
+		require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture(id, id, "active", now)))
+	}
+	seedChatMessage(t, repo, account, peer, "msg", "hello", now)
+	require.NoError(t, repo.PurgeDeviceData(slot, slot, account))
+	got, err := repo.GetMessageByIDAndDevice(account, "msg")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	ids, err := repo.ListScheduledSendIDs()
+	require.NoError(t, err)
+	require.Equal(t, []string{account}, ids)
+
+	require.NoError(t, repo.PurgeDeviceData(account, account))
+	got, err = repo.GetMessageByIDAndDevice(account, "msg")
+	require.NoError(t, err)
+	require.Nil(t, got)
 }

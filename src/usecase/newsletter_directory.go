@@ -124,7 +124,10 @@ func parseNewsletterDirectory(data json.RawMessage, startCursor string) (respons
 			response.NextCursor = cursor
 			response.HasMore = true
 		}
-		response.Data = page.Result
+		response.Data = make([]domainNewsletter.Metadata, len(page.Result))
+		for i := range page.Result {
+			response.Data[i] = newsletterMetadata(&page.Result[i])
+		}
 	}
 	return response, nil
 }

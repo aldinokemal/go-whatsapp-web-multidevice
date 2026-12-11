@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"net/http"
 	"testing"
@@ -48,6 +50,27 @@ func TestDecodeAvatarImageAcceptsSmallPNG(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 8, img.Bounds().Dx())
 	require.Equal(t, 8, img.Bounds().Dy())
+}
+
+func TestAvatarScalesTheFullCenteredSquare(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 1280, 960))
+	// A stripe just inside the left edge of the centered square would be
+	// lost by a fixed-size 640 px crop.
+	draw.Draw(src, image.Rect(160, 0, 240, 960), image.White, image.Point{}, draw.Src)
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, src))
+	avatar, err := decodeAvatarImage(&encoded)
+	require.NoError(t, err)
+	require.Equal(t, image.Rect(0, 0, 640, 640), avatar.Bounds())
+	require.Equal(t, color.NRGBA{255, 255, 255, 255}, avatar.At(20, 320))
+}
+
+func TestProfileChangesRejectMissingInputsBeforeLogin(t *testing.T) {
+	service := NewUserService(nil)
+	ctx := context.Background()
+	var invalid pkgError.ValidationError
+	require.ErrorAs(t, service.ChangeAvatar(ctx, domainUser.ChangeAvatarRequest{}), &invalid)
+	require.ErrorAs(t, service.ChangePushName(ctx, domainUser.ChangePushNameRequest{PushName: " \t "}), &invalid)
 }
 
 func TestContactDisplayName(t *testing.T) {

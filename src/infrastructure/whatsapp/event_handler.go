@@ -2,7 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
@@ -37,8 +35,8 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
 		instance.ClearPasskeyState()
-		handlePairSuccess(ctx, evt)
 		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, pairedPayload(evt))
+		broadcastDeviceEvent("LOGIN_SUCCESS", "Device paired successfully", instance.ID(), nil)
 	case *events.PairPasskeyRequest:
 		handlePairPasskeyRequest(instance, evt)
 	case *events.PairPasskeyConfirmation:
@@ -144,13 +142,11 @@ func handleDeleteForMe(ctx context.Context, evt *events.DeleteForMe, chatStorage
 	}
 
 	// Send webhook notification for delete event
-	go func(c *whatsmeow.Client) {
-		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if err := forwardDeleteToWebhook(webhookCtx, evt, message, deviceID, c); err != nil {
+	startMessageTask(ctx, messageWebhookSlots, 30*time.Second, func(webhookCtx context.Context) {
+		if err := forwardDeleteToWebhook(webhookCtx, evt, message, deviceID, client); err != nil {
 			log.Errorf("Failed to forward delete event to webhook: %v", err)
 		}
-	}(client)
+	})
 }
 
 // deleteStoredMessageForMe removes one device's stored copy of a message after
@@ -218,55 +214,28 @@ func handleAppStateSyncComplete(_ context.Context, client *whatsmeow.Client, evt
 	}
 }
 
-func handlePairSuccess(ctx context.Context, evt *events.PairSuccess) {
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "LOGIN_SUCCESS",
-		Message: fmt.Sprintf("Successfully pair with %s", evt.ID.String()),
-	}
-	primaryDB, secondaryDB := getStoreContainers()
-	syncKeysDevice(ctx, primaryDB, secondaryDB, evt.ID)
-}
-
 func handlePairPasskeyRequest(instance *DeviceInstance, evt *events.PairPasskeyRequest) {
 	instance.SetPasskeyChallenge(evt.PublicKey)
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "PASSKEY_REQUEST",
-		Message: "Passkey pairing requested; submit the WebAuthn assertion via POST /devices/{device_id}/passkey/response",
-		Result: map[string]any{
-			"device_id": instance.ID(),
-			"challenge": evt.PublicKey,
-		},
-	}
+	broadcastDeviceEvent("PASSKEY_REQUEST", "Passkey pairing requested; submit the WebAuthn assertion via POST /devices/{device_id}/passkey/response",
+		instance.ID(), map[string]any{"challenge": evt.PublicKey})
 }
 
 func handlePairPasskeyConfirmation(instance *DeviceInstance, evt *events.PairPasskeyConfirmation) {
 	instance.SetPasskeyConfirmation(evt.Code, evt.SkipHandoffUX)
-	message := fmt.Sprintf("Passkey pairing code %s: verify it matches the code on your phone, then confirm via POST /devices/{device_id}/passkey/confirm", evt.Code)
+	message := "Verify the code matches the one on your phone, then confirm via POST /devices/{device_id}/passkey/confirm"
 	if evt.SkipHandoffUX {
 		message = "Passkey pairing verified, finishing automatically"
 	}
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "PASSKEY_CONFIRMATION",
-		Message: message,
-		Result: map[string]any{
-			"device_id":       instance.ID(),
-			"code":            evt.Code,
-			"skip_handoff_ux": evt.SkipHandoffUX,
-		},
-	}
+	broadcastDeviceEvent("PASSKEY_CONFIRMATION", message, instance.ID(), map[string]any{
+		"code":            evt.Code,
+		"skip_handoff_ux": evt.SkipHandoffUX,
+	})
 }
 
 func handlePairPasskeyError(instance *DeviceInstance, evt *events.PairPasskeyError) {
 	logrus.Warnf("[PASSKEY][%s] pairing error (continuation=%t): %v", instance.ID(), evt.Continuation, evt.Error)
 	instance.ClearPasskeyState()
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "PASSKEY_ERROR",
-		Message: evt.Error.Error(),
-		Result: map[string]any{
-			"device_id":    instance.ID(),
-			"continuation": evt.Continuation,
-		},
-	}
+	broadcastDeviceEvent("PASSKEY_ERROR", evt.Error.Error(), instance.ID(), map[string]any{"continuation": evt.Continuation})
 }
 
 func handleLoggedOut(ctx context.Context, instance *DeviceInstance, evt *events.LoggedOut) {
@@ -291,11 +260,7 @@ func handleLoggedOut(ctx context.Context, instance *DeviceInstance, evt *events.
 	// client + clears the persisted JID, but keeps the slot id and display name).
 	instance.TriggerLoggedOut()
 
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_LOGGED_OUT",
-		Message: "Device logged out (slot kept)",
-		Result:  map[string]string{"device_id": deviceID, "reason": evt.Reason.String()},
-	}
+	broadcastDeviceEvent("DEVICE_LOGGED_OUT", "Device logged out (slot kept)", deviceID, map[string]any{"reason": evt.Reason.String()})
 }
 
 // handleConnectionEvents runs when a device connects or its push name changes.
@@ -377,11 +342,7 @@ func handleStreamReplaced(ctx context.Context, instance *DeviceInstance) {
 	}
 	instance.SetState(domainDevice.DeviceStateDisconnected)
 
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_STREAM_REPLACED",
-		Message: "Device connection was replaced by another client using the same session",
-		Result:  map[string]string{"device_id": deviceID},
-	}
+	broadcastDeviceEvent("DEVICE_STREAM_REPLACED", "Device connection was replaced by another client using the same session", deviceID, nil)
 }
 
 func handleReceipt(ctx context.Context, evt *events.Receipt, deviceID string, client *whatsmeow.Client) {
@@ -399,15 +360,12 @@ func handleReceipt(ctx context.Context, evt *events.Receipt, deviceID string, cl
 	}
 
 	// Forward receipt (ack) event to webhook or Chatwoot if configured
-	// Note: Receipt events are not rate limited as they are critical for message delivery status
 	if sendReceipt {
-		go func(e *events.Receipt, c *whatsmeow.Client) {
-			webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			if err := forwardReceiptToWebhook(webhookCtx, e, deviceID, c); err != nil {
+		startMessageTask(ctx, messageWebhookSlots, 30*time.Second, func(webhookCtx context.Context) {
+			if err := forwardReceiptToWebhook(webhookCtx, evt, deviceID, client); err != nil {
 				logrus.Errorf("Failed to forward ack event to webhook: %v", err)
 			}
-		}(evt, client)
+		})
 	}
 }
 

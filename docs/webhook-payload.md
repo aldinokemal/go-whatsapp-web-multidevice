@@ -1636,6 +1636,9 @@ With auto-download disabled:
 
 ## Special Message Types
 
+In v10, shared contacts use `display_name`. Lists, locations, live locations and orders expose the fields documented below.
+They exclude embedded WhatsApp context and thumbnail bytes. Read quote information from the message's `replied_to_id` and `quoted_body` fields.
+
 ### Contact Message
 
 When a user shares a single contact:
@@ -1652,7 +1655,7 @@ When a user shares a single contact:
     "from_name": "John Doe",
     "timestamp": "2025-07-13T11:10:19Z",
     "contact": {
-      "displayName": "3Care",
+      "display_name": "3Care",
       "vcard": "BEGIN:VCARD\nVERSION:3.0\nN:;3Care;;;\nFN:3Care\nTEL;type=Mobile:+62 132\nEND:VCARD",
       "phone_number": "+62 132"
     }
@@ -1677,12 +1680,12 @@ When a user shares multiple contacts at once (via WhatsApp's multi-contact share
     "timestamp": "2025-07-13T11:10:19Z",
     "contacts_array": [
       {
-        "displayName": "Alice",
+        "display_name": "Alice",
         "vcard": "BEGIN:VCARD\nVERSION:3.0\nN:;Alice;;;\nFN:Alice\nTEL;type=Mobile:+62 812 3456 7890\nEND:VCARD",
         "phone_number": "+62 812 3456 7890"
       },
       {
-        "displayName": "Bob",
+        "display_name": "Bob",
         "vcard": "BEGIN:VCARD\nVERSION:3.0\nN:;Bob;;;\nFN:Bob\nTEL;type=Mobile:+62 813 9876 5432\nEND:VCARD",
         "phone_number": "+62 813 9876 5432"
       }
@@ -1729,7 +1732,7 @@ Sent by WhatsApp Business / Cloud API senders (order confirmations, OTPs, bookin
 - A `single_select` button lists its options in `rows` (`id`, `title`, `description`).
 - `header_type` is set when the header is media: `image`, `video`, `document`, `location` or `product`. The header media itself is not included.
 - Templates wrapping an interactive message use the same shape, plus `subtitle`, and `cards` for carousels. Their `body` is rendered like an interactive message (`[quick_reply] Stop updates`, `Card 1: …`, and `Interactive message` when empty).
-- Interactive, list and order messages keep their `interactive` (the same text as `body`), `list` and `order` (raw WhatsApp message fields) keys, and get a plain-text `body` too: `List: <title>` or `Order: <title>` first, then the remaining text and list rows.
+- Interactive messages include the same text in `interactive` and `body`. Lists and orders have a plain-text `body` with the title, remaining text and any list rows.
 
 ### Buttons Message
 
@@ -1763,9 +1766,29 @@ Prices are in WhatsApp's unit (amount × 1000). `body` is `Product: <title> (<cu
 }
 ```
 
+### List Message
+
+The `list` object can include `title`, `description`, `button_text`, `footer_text`, `list_type` and `sections`.
+For a single selection (`list_type: 1`), read the available options from `sections[].rows[]`.
+
+```json
+{
+  "title": "Menu",
+  "button_text": "Choose",
+  "list_type": 1,
+  "sections": [
+    {"title": "Drinks", "rows": [{"id": "tea", "title": "Tea", "description": "Black tea"}]}
+  ]
+}
+```
+
+Product lists (`list_type: 2`) can include `product_list_info` with `business_owner_jid`, `header_product_id`
+and `product_sections`. Each product section contains `title` and an array of `product_ids`.
+
 ### List / Button Reply
 
-A tap on a list row, a button, a template quick reply or a native-flow button. `selected_id` matches the list row's `rowID` or the button `id`:
+A tap on a list row, a button, a template quick reply or a native-flow button produces a selection.
+The `selected_id` matches the row or button `id`.
 
 ```json
 "selection": {
@@ -1781,6 +1804,10 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
 
 ### Location Message
 
+Both `location` and `live_location` use `latitude` and `longitude` in degrees. Optional measurements are
+`accuracy_in_meters`, `speed_in_mps` and `degrees_clockwise_from_magnetic_north`. A location can also include
+`name`, `address`, `url`, `is_live` and `comment`.
+
 ```json
 {
   "event": "message",
@@ -1793,8 +1820,8 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
     "from_name": "John Doe",
     "timestamp": "2023-10-15T11:15:00Z",
     "location": {
-      "degreesLatitude": -6.2088,
-      "degreesLongitude": 106.8456,
+      "latitude": -6.2088,
+      "longitude": 106.8456,
       "name": "Jakarta, Indonesia",
       "address": "Central Jakarta, DKI Jakarta, Indonesia"
     }
@@ -1803,6 +1830,8 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
 ```
 
 ### Live Location Message
+
+Live locations can also include `caption`, `sequence_number` and `time_offset`.
 
 ```json
 {
@@ -1816,8 +1845,8 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
     "from_name": "John Doe",
     "timestamp": "2025-07-13T11:11:22Z",
     "live_location": {
-      "degreesLatitude": -7.8050297,
-      "degreesLongitude": 110.4549165
+      "latitude": -7.8050297,
+      "longitude": 110.4549165
     }
   }
 }
@@ -2188,9 +2217,10 @@ values `button`, `template_button`, and `native_flow`. The `list` value stays th
 | `name`          | string   | Name of the native flow (`native_flow` only)                                                     |
 | `response_json` | string   | Raw JSON string with the submitted flow parameters (`native_flow` only)                          |
 
-Order messages keep the existing `order` object, which mirrors the WhatsApp `OrderMessage` (`orderID`, `orderTitle`,
-`itemCount`, ...), and add the snake_case fields below to it. `body` keeps the rendered order text described under
-[Business Template Message](#business-template-message); the raw text is in `order.title` and `order.message`.
+### Order Message
+
+The `order` object uses snake_case fields. Read the rendered summary from `body` and the original text from
+`order.title` and `order.message`.
 
 ```json
 {
@@ -2205,12 +2235,7 @@ Order messages keep the existing `order` object, which mirrors the WhatsApp `Ord
     "is_from_me": false,
     "body": "Order: Jane's Store\nI'd like these, please",
     "order": {
-      "orderID": "1234567890",
-      "orderTitle": "Jane's Store",
       "message": "I'd like these, please",
-      "itemCount": 2,
-      "totalAmount1000": 150000,
-      "totalCurrencyCode": "BRL",
       "order_id": "1234567890",
       "title": "Jane's Store",
       "item_count": 2,
@@ -2221,7 +2246,7 @@ Order messages keep the existing `order` object, which mirrors the WhatsApp `Ord
 }
 ```
 
-**Order fields** (added to `order`):
+**Order fields**
 
 | **Field**           | **Type** | **Description**                                                |
 |---------------------|----------|----------------------------------------------------------------|
@@ -2232,7 +2257,11 @@ Order messages keep the existing `order` object, which mirrors the WhatsApp `Ord
 | `total_amount_1000` | integer  | Order total multiplied by 1000 (e.g., `150000` is 150.00)      |
 | `currency`          | string   | ISO 4217 currency code of the total                            |
 | `seller_jid`        | string   | JID of the seller                                              |
-| `token`             | string   | Order token, needed to fetch the order details                 |
+| `token`             | string   | Order token needed to fetch the order details                  |
+| `status`            | integer  | Inquiry (1), accepted (2) or declined (3)                        |
+| `surface`           | integer  | Catalog (1)                                                    |
+| `catalog_type`      | string   | Catalog type provided by the sender                            |
+| `order_request_message_id` | string | ID of the original order request message                  |
 
 ## Integration Guide
 

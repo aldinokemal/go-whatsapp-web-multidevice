@@ -9,7 +9,25 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
+
+type pairingDebugLog struct {
+	waLog.Logger
+	lines int
+}
+
+func (l *pairingDebugLog) Debugf(string, ...any) { l.lines++ }
+
+func TestPairingDebugLogsOmitQR(t *testing.T) {
+	base := &pairingDebugLog{}
+	log := newFilteredLogger(base)
+	log.Debugf("Emitting QR code %s", "secret")
+	log.Debugf("QR code scanned")
+	if base.lines != 1 {
+		t.Fatalf("expected only the scan status, got %d debug lines", base.lines)
+	}
+}
 
 func recvBroadcast(t *testing.T) websocket.BroadcastMessage {
 	t.Helper()
@@ -39,7 +57,7 @@ func TestHandlerPasskeyEvents(t *testing.T) {
 
 	// PairPasskeyConfirmation stores the code and broadcasts PASSKEY_CONFIRMATION.
 	go handler(ctx, instance, &events.PairPasskeyConfirmation{Code: "ABCD-EFGH", SkipHandoffUX: true})
-	if msg := recvBroadcast(t); msg.Code != "PASSKEY_CONFIRMATION" {
+	if msg := recvBroadcast(t); msg.Code != "PASSKEY_CONFIRMATION" || msg.DeviceID != instance.ID() {
 		t.Errorf("broadcast code = %s, want PASSKEY_CONFIRMATION", msg.Code)
 	}
 	challenge, code, skip := instance.PasskeyState()
@@ -60,7 +78,7 @@ func TestHandlerPasskeyEvents(t *testing.T) {
 	// PairSuccess clears any leftover passkey state alongside the LOGIN_SUCCESS broadcast.
 	instance.SetPasskeyChallenge(publicKey)
 	go handler(ctx, instance, &events.PairSuccess{})
-	if msg := recvBroadcast(t); msg.Code != "LOGIN_SUCCESS" {
+	if msg := recvBroadcast(t); msg.Code != "LOGIN_SUCCESS" || msg.DeviceID != instance.ID() {
 		t.Errorf("broadcast code = %s, want LOGIN_SUCCESS", msg.Code)
 	}
 	challenge, code, skip = instance.PasskeyState()

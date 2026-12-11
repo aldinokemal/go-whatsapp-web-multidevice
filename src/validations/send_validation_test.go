@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -1316,5 +1317,47 @@ func TestValidateForwardMessage(t *testing.T) {
 			err := ValidateForwardMessage(context.Background(), tt.args.request)
 			assert.Equal(t, tt.err, err)
 		})
+	}
+}
+
+func TestValidateMediaSources(t *testing.T) {
+	ctx := t.Context()
+	base := domainSend.BaseRequest{Phone: "628123456789"}
+	url := "https://cdn.example.com/?id=1"
+	for _, tt := range []struct {
+		name, mime string
+		max        int64
+		validate   func(*multipart.FileHeader, *string) error
+	}{
+		{"image", "image/png", config.WhatsappSettingMaxImageSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendImage(ctx, domainSend.ImageRequest{BaseRequest: base, Image: file, ImageURL: url})
+		}},
+		{"sticker", "image/webp", config.WhatsappSettingMaxImageSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendSticker(ctx, domainSend.StickerRequest{BaseRequest: base, Sticker: file, StickerURL: url})
+		}},
+		{"audio", "audio/mpeg", config.WhatsappSettingMaxFileSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendAudio(ctx, domainSend.AudioRequest{BaseRequest: base, Audio: file, AudioURL: url})
+		}},
+		{"video", "video/mp4", config.WhatsappSettingMaxVideoSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: file, VideoURL: url})
+		}},
+		{"file", "application/pdf", config.WhatsappSettingMaxFileSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendFile(ctx, domainSend.FileRequest{BaseRequest: base, File: file, FileURL: url})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file := &multipart.FileHeader{Size: tt.max, Header: map[string][]string{"Content-Type": {tt.mime}}}
+			assert.NoError(t, tt.validate(file, nil))
+			assert.NoError(t, tt.validate(nil, &url))
+			assert.ErrorContains(t, tt.validate(file, &url), "cannot provide both")
+			file.Size++
+			assert.ErrorContains(t, tt.validate(file, nil), "size")
+			for _, invalid := range []string{"example.com/file", "ftp://example.com/file", "http:///file"} {
+				assert.Error(t, tt.validate(nil, &invalid), invalid)
+			}
+		})
+	}
+	for _, invalid := range []string{"example.com", "ftp://example.com"} {
+		assert.Error(t, ValidateSendLink(ctx, domainSend.LinkRequest{BaseRequest: base, Caption: "test", Link: invalid}))
 	}
 }

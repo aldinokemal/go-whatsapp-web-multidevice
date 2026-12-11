@@ -31,9 +31,6 @@ func (h *AppHandler) AddAppTools(mcpServer *server.MCPServer) {
 		mcpg.WithIdempotentHintAnnotation(false),
 		mcpg.WithRawInputSchema(json.RawMessage(appSchema)),
 	)
-	// NewTool defaults InputSchema.Type to "object"; clear it so only
-	// RawInputSchema is set, or MarshalJSON rejects the tool as conflicting.
-	tool.InputSchema = mcpg.ToolInputSchema{}
 	mcpServer.AddTool(tool, h.handleApp)
 }
 
@@ -64,14 +61,13 @@ func (h *AppHandler) handleApp(ctx context.Context, request mcpg.CallToolRequest
 		}
 		fallback := fmt.Sprintf("Scan the QR image to log in (expires in ~%d seconds)", int(resp.Duration.Seconds()))
 		structured := map[string]any{
-			"device_id":     deviceID,
-			"qr_image_path": resp.ImagePath,
-			"qr_code":       resp.Code,
-			"expires_in":    int(resp.Duration.Seconds()),
+			"device_id":  deviceID,
+			"qr_code":    resp.Code,
+			"expires_in": int(resp.Duration.Seconds()),
 		}
 		qrBytes, readErr := os.ReadFile(resp.ImagePath)
 		if readErr != nil {
-			return mcpg.NewToolResultStructured(structured, fmt.Sprintf("%s. QR image unavailable: %v", fallback, readErr)), nil
+			return mcpg.NewToolResultStructured(structured, "QR image unavailable. Render qr_code to log in."), nil
 		}
 		result := mcpg.NewToolResultImage(fallback, base64.StdEncoding.EncodeToString(qrBytes), "image/png")
 		result.StructuredContent = structured

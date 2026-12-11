@@ -66,11 +66,11 @@ func TestDelayedSentStoreDoesNotOverwriteAnEarlierEdit(t *testing.T) {
 	now := time.Now().UTC()
 
 	// 1. the edit reaches storage first (original row does not exist yet)
-	require.NoError(t, repo.CreateMessage(ctx, editEvent(orderMsgID, "EDITED content", now)))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, editEvent(orderMsgID, "EDITED content", now)))
 
 	// 2. the goroutine from wrapSendMessage finally runs, carrying the ORIGINAL
-	require.NoError(t, repo.StoreSentMessageWithContext(
-		ctx, orderMsgID, "628123456789@s.whatsapp.net", orderChatJID,
+	require.NoError(t, whatsapp.StoreSentMessage(
+		ctx, repo, orderMsgID, "628123456789@s.whatsapp.net", orderChatJID,
 		"ORIGINAL content", now, nil,
 	))
 
@@ -86,11 +86,11 @@ func TestEditAfterTheSentStoreStillApplies(t *testing.T) {
 	repo, ctx := orderTestRepo(t)
 	now := time.Now().UTC()
 
-	require.NoError(t, repo.StoreSentMessageWithContext(
-		ctx, orderMsgID, "628123456789@s.whatsapp.net", orderChatJID,
+	require.NoError(t, whatsapp.StoreSentMessage(
+		ctx, repo, orderMsgID, "628123456789@s.whatsapp.net", orderChatJID,
 		"ORIGINAL content", now, nil,
 	))
-	require.NoError(t, repo.CreateMessage(ctx, editEvent(orderMsgID, "EDITED content", now.Add(time.Second))))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, editEvent(orderMsgID, "EDITED content", now.Add(time.Second))))
 
 	stored, err := repo.GetMessageByIDAndDevice(orderDevice, orderMsgID)
 	require.NoError(t, err)
@@ -103,10 +103,10 @@ func TestSentStoreWritesContentWhenNoEditExists(t *testing.T) {
 	repo, ctx := orderTestRepo(t)
 	now := time.Now().UTC()
 
-	require.NoError(t, repo.StoreSentMessageWithContext(
-		ctx, orderMsgID, "628123456789@s.whatsapp.net", orderChatJID, "first", now, nil))
-	require.NoError(t, repo.StoreSentMessageWithContext(
-		ctx, orderMsgID, "628123456789@s.whatsapp.net", orderChatJID, "second", now, nil))
+	require.NoError(t, whatsapp.StoreSentMessage(
+		ctx, repo, orderMsgID, "628123456789@s.whatsapp.net", orderChatJID, "first", now, nil))
+	require.NoError(t, whatsapp.StoreSentMessage(
+		ctx, repo, orderMsgID, "628123456789@s.whatsapp.net", orderChatJID, "second", now, nil))
 
 	stored, err := repo.GetMessageByIDAndDevice(orderDevice, orderMsgID)
 	require.NoError(t, err)
@@ -132,13 +132,13 @@ func TestConcurrentSentStoreAndEditNeverYieldsOriginalContent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_ = repo.StoreSentMessageWithContext(
-				ctx, id, "628123456789@s.whatsapp.net", orderChatJID, "ORIGINAL content", now, nil)
+			assert.NoError(t, whatsapp.StoreSentMessage(
+				ctx, repo, id, "628123456789@s.whatsapp.net", orderChatJID, "ORIGINAL content", now, nil))
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			_ = repo.CreateMessage(ctx, editEvent(id, "EDITED content", now))
+			assert.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, editEvent(id, "EDITED content", now)))
 		}()
 
 		close(start)
@@ -146,16 +146,10 @@ func TestConcurrentSentStoreAndEditNeverYieldsOriginalContent(t *testing.T) {
 
 		stored, err := repo.GetMessageByIDAndDevice(orderDevice, id)
 		require.NoError(t, err)
-		if stored == nil {
-			continue // both writers failed to land a row; nothing to assert
-		}
-		// The edit may or may not have won the ordering, but once it has been
-		// RECORDED the stored content must reflect it — never the original.
+		require.NotNil(t, stored)
+		require.Equal(t, "EDITED content", stored.Content, "round %d", i)
 		edits, err := repo.GetMessageEdits(id, orderDevice)
 		require.NoError(t, err)
-		if len(edits) > 0 {
-			require.Equal(t, "EDITED content", stored.Content,
-				"round %d: the original store clobbered a recorded edit", i)
-		}
+		require.Len(t, edits, 1)
 	}
 }

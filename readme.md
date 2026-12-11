@@ -71,15 +71,16 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 | v6 | CLI | Use `./whatsapp rest` for REST. This version used `./whatsapp mcp` for standalone MCP. |
 | v7 | Binaries | GoReleaser builds are available from the [GitHub releases](https://github.com/aldinokemal/go-whatsapp-web-multidevice/releases/latest). |
 | v8 | Multi-device API | Manage WhatsApp accounts under `/devices`. For device-scoped REST calls, use the `X-Device-Id` header or the `device_id` query parameter. A single registered device is selected by default. |
-| v8 | WebSocket | Connect to `/ws?device_id=<id>`. When Basic Auth is enabled, append `&authorization=<base64(user:pass)>` over TLS because the credential is visible in the URL. Dashboard events are broadcast to all authenticated subscribers. Use per-device webhooks for integrations that require account isolation. |
+| v8 | WebSocket | Connect to `/ws?device_id=<id>`. When Basic Auth is enabled, append `&authorization=<base64(user:pass)>` over TLS because the credential is visible in the URL. |
 | v8 | Remote UI | CORS allows the `Authorization` and `X-Device-Id` headers, so a standalone UI such as [gowa-ui](https://github.com/aldinokemal/gowa-ui) can call the API from another origin. `GET /app/info` exposes the version and media limits. |
 | v8 | Webhooks | Payloads include a top-level `device_id` identifying the device that received the event. |
 | v9 | MCP | Run `./whatsapp rest` for both REST and MCP. MCP is available at `/mcp`. See the [MCP migration guide](#mcp-server-model-context-protocol). |
 | v9 | Web dashboard | The server downloads the latest [gowa-ui](https://github.com/aldinokemal/gowa-ui) release at startup, verifies its SHA-256 digest, caches `gowa-ui.html` under `storages/ui/`, and serves it at `/`. See [Web dashboard](#web-dashboard-gowa-ui) for `APP_UI_*` settings, pinning, and offline deployment. |
 | v10 | Lists | List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. Release [gowa-ui](https://github.com/aldinokemal/gowa-ui) v10 before the v10 server. See the [v10 migration guide](docs/migrasi-v10.md). |
+| v10 | WebSocket | Select the pairing slot with `/ws?device_id=<id>` before login. Each socket receives events for its selected device only. Without a selection it receives no device events. `FETCH_DEVICES` replies to that socket with at most the selected slot. Use `GET /devices` for the full inventory. |
 | v10 | MCP OAuth | Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices). |
 | v10 | Webhooks | `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). Device `webhook_url` values must be `http` or `https` URLs and may list several, comma-separated. Webhook URLs are delivered in parallel, and retries follow `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` instead of stopping after 30 seconds. |
-| v10 | Device API | `/devices/:device_id/...` is the only device lifecycle API. `GET /app/login`, `/app/login-with-code`, `/app/logout`, `/app/reconnect`, `/app/status`, and `/app/devices` are removed: use `GET /devices/:device_id/login`, `POST /devices/:device_id/login/code`, `POST /devices/:device_id/logout`, `POST /devices/:device_id/reconnect`, `GET /devices/:device_id/status`, and `GET /devices`. Passkey pairing moves from `/app/passkey` to `/devices/:device_id/passkey`. `/app` keeps only server routes (`/app/info`, `/app/metrics`). |
+| v10 | Device API | `/devices/:device_id/...` is the only device lifecycle API. `GET /app/login`, `/app/login-with-code`, `/app/logout`, `/app/reconnect`, `/app/status`, and `/app/devices` are removed: use `GET /devices/:device_id/login`, `POST /devices/:device_id/login/code` with JSON `{"phone":"628912344551"}`, `POST /devices/:device_id/logout`, `POST /devices/:device_id/reconnect`, `GET /devices/:device_id/status`, and `GET /devices`. Passkey pairing moves from `/app/passkey` to `/devices/:device_id/passkey`. `/app` keeps only server routes (`/app/info`, `/app/metrics`). |
 | v10 | Response shapes | `GET /group/info` returns snake_case fields (`jid`, `name`, `owner_jid`, `is_locked`, `participant_count`, `admin_count`, ...) instead of whatsmeow's PascalCase struct, the same in REST and MCP, and no longer embeds the member roster (use `/group/participants`). `GET /user/info` device entries use `user`, `agent`, `device`, `server`, `ad`. Every webhook carries `timestamp` at the top level, including `message` events. |
 | v10 | Webhook identity | Webhook `device_id` is now the device ID REST uses (`X-Device-Id`, `/devices/:device_id`), and the account JID moves to `device_jid`. `session_id` is removed. A consumer that read `device_id` as a JID must read `device_jid` instead: the old field name stays but its value changes, so nothing fails loudly. |
 
@@ -111,7 +112,10 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
   same key returns the first send's `message_id` instead of sending again. GOWA remembers keys in memory for 24 hours and, with chat
   storage on, in the message history after that or after a restart. Reusing a key for a send to a different recipient
   within that memory window returns `409 IDEMPOTENCY_KEY_REUSED` instead of silently skipping the second message. Media is still uploaded again before the repeat
-  is answered. The header does not apply to scheduled sends or MCP tools.
+  is answered.
+  For scheduled REST sends, the key is scoped to the device slot. Repeating the key for the same recipient
+  returns the original `schedule_id` and times while the schedule is retained, even after a restart or cancellation.
+  Changing the recipient returns `409 IDEMPOTENCY_KEY_REUSED`. Use a fresh key for each new schedule.
 - **Newsletter channels** — Follow or unfollow channels, fetch metadata by JID or invite, query the channel directory, and download channel media.
   - Read messages with `/newsletter/messages`, refresh counters with `/newsletter/message-updates`, and manage renewable live counter subscriptions with `/newsletter/live-updates`.
   - Live subscriptions are in memory. Subscribe again after a server restart; counter events arrive as `newsletter.message` webhooks.
@@ -176,7 +180,10 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 - **Per-device webhooks** — Each device can have its own webhook URLs, headers, and event filters.
   - Set via API: `PATCH /devices/:device_id/webhook` with `{"webhook_url": "https://device-webhook.site/handler"}`.
     `webhook_url` takes one URL or a comma-separated list. `webhook_headers` (an object such as
-    `{"Authorization": "Bearer abc"}`) is sent to the device's URLs only. `PATCH` replaces the whole configuration.
+    `{"Authorization": "Bearer abc"}`) is sent to the device's URLs only.
+    Responses expose `webhook_secret_set` and `webhook_headers_set` without revealing the values.
+    `PATCH` preserves omitted fields. Changing the URL list clears both credentials unless supplied again.
+    To clear one explicitly, send `"webhook_secret": ""` or `"webhook_headers": {}`.
   - Get via API: `GET /devices/:device_id/webhook`.
   - When a device has a custom webhook, events for that device are sent to the device-specific URL.
   - When no device webhook is set, events fall back to the global webhook (`--webhook`).
@@ -278,16 +285,10 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 
 To store WhatsApp sessions and keys in managed PostgreSQL, follow the [Neon setup guide](./docs/neon.md).
 
-Configuration is initialized from flags, then most environment settings are applied.
-A set environment value can therefore override the matching flag. The `.env` file
-only fills variables not already set in the process environment.
-
-Explicit flags win for MCP OAuth settings, `--allow-unauthenticated`,
-`--trusted-origins`, `--chatwoot-webhook-allow-unsigned`,
-`--webhook-all-device-receipts`, `--webhook-include-outgoing`, `--webhook-max-attempts`, `--webhook-retry-delay`,
-`--webhook-timeout`, `--webhook-headers`, and `--timezone`. Configure each option in one place to avoid
-conflicting values. For example, `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY=true`
-overrides `--webhook-insecure-skip-verify=false`.
+Explicit flags take precedence over environment variables. The `.env` file fills
+variables missing from the process environment. Include units in durations,
+for example `APP_UI_UPDATE_INTERVAL=1h` and `CHATWOOT_WEBHOOK_SIGNATURE_TOLERANCE=5m`.
+Unitless intervals prevent startup.
 
 ### Environment Variables
 
@@ -310,7 +311,7 @@ To use environment variables:
 | `APP_ALLOW_UNAUTHENTICATED`             | Expose the API with no Basic Auth on a non-loopback bind (insecure; for reverse proxies) | `false`                       | `APP_ALLOW_UNAUTHENTICATED=true`              |
 | `APP_TRUSTED_ORIGINS`                   | Extra browser origins for state-changing requests (request host and specific CORS origins are included). A reverse proxy that rewrites `Host` needs `proxy_set_header Host $host`, or `APP_TRUSTED_PROXIES` with `X-Forwarded-Host`, or the public origin listed here. App and extension origins such as `capacitor://localhost` are matched as written. `null` is never trusted: gowa-ui opened from a `file://` URL cannot make changes or open `/ws`, so serve it from gowa (the default) or from an http(s) origin listed here | -          | `APP_TRUSTED_ORIGINS=https://ui.example.com`  |
 | `APP_BASE_PATH`                         | Base path for subpath deployment                              | -                                            | `APP_BASE_PATH=/gowa`                         |
-| `APP_TRUSTED_PROXIES`                   | Trusted proxy IP ranges for reverse proxy                     | -                                            | `APP_TRUSTED_PROXIES=0.0.0.0/0`               |
+| `APP_TRUSTED_PROXIES`                   | Trusted proxy IP ranges for reverse proxy                     | -                                            | `APP_TRUSTED_PROXIES=10.0.0.5/32`               |
 | `APP_CORS_ALLOWED_ORIGINS`              | Allowed CORS origins (any origin when empty). A wildcard (`*`, the default) does not authorize state-changing requests or `/ws`; a dashboard on a separate origin must be listed in `APP_TRUSTED_ORIGINS` or here as a specific origin | -                                            | `APP_CORS_ALLOWED_ORIGINS=https://ui.example.com` |
 | `APP_UI_ENABLED`                        | Serve the downloaded gowa-ui dashboard                        | `true`                                       | `APP_UI_ENABLED=false`                        |
 | `APP_UI_AUTO_UPDATE`                    | Download and periodically refresh the latest dashboard        | `true`                                       | `APP_UI_AUTO_UPDATE=false`                    |

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
 func TestCanonicalizeChatwootURL(t *testing.T) {
@@ -131,8 +132,13 @@ func TestChatwootClientSSRFGuardWiring(t *testing.T) {
 		t.Error("allowlisted stored URL should stay usable")
 	}
 	removed := NewClientFromConfig("https://old.example.net", "t", 1, 1)
-	if removed.IsConfigured() {
+	if removed != nil || removed.IsConfigured() {
 		t.Error("stored URL removed from the allowlist must not be usable")
+	}
+	if rc := resolveStoredConfig(&domainChatStorage.ChatwootDeviceConfig{
+		ChatwootURL: "https://old.example.net", AccountID: 1, InboxID: 1, APIToken: "t", Enabled: true,
+	}); rc != nil {
+		t.Error("blocked destination must not resolve to a route")
 	}
 
 	// Sanity: the guard transport is a real *http.Transport.

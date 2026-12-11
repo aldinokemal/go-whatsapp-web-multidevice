@@ -35,7 +35,7 @@ func (s *scheduleIDSendStub) SendText(ctx context.Context, _ domainSend.MessageR
 
 // reclaimScheduleTestJob leases a stored job again, as the worker does once
 // its retry comes due.
-func reclaimScheduleTestJob(t *testing.T, repo domainChatStorage.IChatStorageRepository, token string) *domainChatStorage.ScheduledSend {
+func reclaimScheduleTestJob(t *testing.T, repo scheduleStore, token string) *domainChatStorage.ScheduledSend {
 	t.Helper()
 	far := scheduleTestNow.Add(365 * 24 * time.Hour)
 	claimed, err := repo.ClaimNextScheduledSend(far, far.Add(2*time.Minute), token)
@@ -143,7 +143,7 @@ func TestScheduledOfflineWaitKeepsTheMessageID(t *testing.T) {
 
 // scheduleFailingPinRepo fails to store the occurrence's message id.
 type scheduleFailingPinRepo struct {
-	domainChatStorage.IChatStorageRepository
+	scheduleStore
 }
 
 func (r scheduleFailingPinRepo) SetScheduledSendPendingAttempt(string, string, string, []byte, time.Time) (bool, error) {
@@ -157,7 +157,7 @@ func TestScheduledSendNeverGoesOutUnderAnUnstoredID(t *testing.T) {
 	base := &scheduleIDSendStub{}
 	service, repo := newScheduleTestService(t, base)
 	claimed := claimScheduleTestJob(t, service, repo, newScheduleTestJob("job", "once", scheduleTestNow.Add(-time.Minute)))
-	service.repo = scheduleFailingPinRepo{IChatStorageRepository: repo}
+	service.repo = scheduleFailingPinRepo{scheduleStore: repo}
 
 	require.Error(t, service.deliver(scheduleTestContext(), claimed))
 

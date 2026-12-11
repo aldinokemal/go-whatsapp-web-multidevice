@@ -47,7 +47,7 @@ var authHeaderCases = map[string]func(t *testing.T, c *Client){
 	"CreateInbox": func(t *testing.T, c *Client) {
 		_, _ = c.CreateInbox("WhatsApp", "https://gowa.example.com/chatwoot/webhook")
 	},
-	"CreateMessage": func(t *testing.T, c *Client) {
+	"createMessage": func(t *testing.T, c *Client) {
 		_, _ = c.CreateMessage(5, "hello", "incoming", nil, MessageOptions{})
 	},
 	"DeleteMessage": func(t *testing.T, c *Client) {

@@ -193,7 +193,7 @@ func TestHandlerLoggedOutForwardsWithIdentityFromBeforeReset(t *testing.T) {
 
 	msg := recvBroadcast(t)
 	assert.Equal(t, "DEVICE_LOGGED_OUT", msg.Code)
-	assert.Equal(t, map[string]string{"device_id": "slot-out", "reason": "406: logged out for unknown reason"}, msg.Result)
+	assert.Equal(t, map[string]any{"device_id": "slot-out", "reason": "406: logged out for unknown reason"}, msg.Result)
 
 	delivered := recvWebhook(t, got)
 	assert.Equal(t, deviceURL, delivered.url)
@@ -234,14 +234,8 @@ func TestDeviceEventRoutesSharedNumberToEmittingSlot(t *testing.T) {
 	assert.Equal(t, bareJID, delivered.body["device_jid"])
 }
 
-// The websocket hub writes to each browser in turn with no deadline, so it can stop
-// taking broadcasts. The webhook must still go out promptly, and the handler return.
 func TestDeviceEventWebhookDoesNotWaitForStalledWebsocket(t *testing.T) {
 	got := captureDeviceWebhooks(t)
-	origTimeout := deviceBroadcastTimeout
-	deviceBroadcastTimeout = time.Second
-	t.Cleanup(func() { deviceBroadcastTimeout = origTimeout })
-
 	inst := &DeviceInstance{id: "slot-stalled", jid: "6285555555555@s.whatsapp.net", createdAt: time.Now()}
 	returned := make(chan struct{})
 	// Nothing receives from websocket.Broadcast here, as with a stalled hub.

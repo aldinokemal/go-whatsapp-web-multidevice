@@ -1,10 +1,13 @@
-.idea
-.vscode
-.git
-.gitignore
-.env
-.env.local
-.env.development
-.env.test
-.env.production
-# Keep docker/ in context so the image can COPY entrypoint.sh (see docker/golang.Dockerfile).
+# Only send build inputs. Local .env files, databases and media must stay off the builder.
+**
+!docker/entrypoint.sh
+!src/go.mod
+!src/go.sum
+!src/**/*.go
+**/*_test.go
+
+# Runtime directories can also contain user-supplied files with a .go extension.
+**/storages/**
+**/statics/**
+**/tmp/**
+src/whatsapp/**

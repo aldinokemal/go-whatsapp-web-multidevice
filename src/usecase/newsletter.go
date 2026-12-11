@@ -88,7 +88,7 @@ func (service serviceNewsletter) Unfollow(ctx context.Context, request domainNew
 	return client.UnfollowNewsletter(ctx, JID)
 }
 
-func (service serviceNewsletter) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (response types.NewsletterMetadata, err error) {
+func (service serviceNewsletter) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (response domainNewsletter.Metadata, err error) {
 	if err = validations.ValidateGetNewsletterInfo(ctx, request); err != nil {
 		return response, err
 	}
@@ -122,7 +122,39 @@ func (service serviceNewsletter) GetInfo(ctx context.Context, request domainNews
 		return response, fmt.Errorf("newsletter not found")
 	}
 
-	return *metadata, nil
+	return newsletterMetadata(metadata), nil
+}
+
+func newsletterMetadata(m *types.NewsletterMetadata) domainNewsletter.Metadata {
+	thread := &m.ThreadMeta
+	out := domainNewsletter.Metadata{ID: m.ID.String()}
+	out.State.Type = string(m.State.Type)
+	if v := m.ViewerMeta; v != nil {
+		out.ViewerMeta = &domainNewsletter.ViewerMetadata{Mute: string(v.Mute), Role: string(v.Role)}
+	}
+
+	// WhatsApp uses Unix seconds for creation and microseconds for edits.
+	// Missing timestamps are encoded as "0" in both cases.
+	if !thread.CreationTime.IsZero() {
+		out.ThreadMeta.CreationTime = thread.CreationTime.Unix()
+	}
+	out.ThreadMeta.InviteCode = thread.InviteCode
+	out.ThreadMeta.Name = newsletterText(thread.Name)
+	out.ThreadMeta.Description = newsletterText(thread.Description)
+	out.ThreadMeta.SubscriberCount = thread.SubscriberCount
+	out.ThreadMeta.VerificationState = string(thread.VerificationState)
+	out.ThreadMeta.Picture = (*domainNewsletter.Picture)(thread.Picture)
+	out.ThreadMeta.Preview = domainNewsletter.Picture(thread.Preview)
+	out.ThreadMeta.Settings.ReactionCodes.Value = string(thread.Settings.ReactionCodes.Value)
+	return out
+}
+
+func newsletterText(text types.NewsletterText) domainNewsletter.Text {
+	out := domainNewsletter.Text{ID: text.ID, Text: text.Text}
+	if !text.UpdateTime.IsZero() {
+		out.UpdateTime = text.UpdateTime.UnixMicro()
+	}
+	return out
 }
 
 func (service serviceNewsletter) GetMessages(ctx context.Context, request domainNewsletter.GetMessagesRequest) (response domainNewsletter.GetMessagesResponse, err error) {

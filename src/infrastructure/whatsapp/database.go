@@ -62,7 +62,7 @@ func initDatabase(ctx context.Context, dbLog waLog.Logger, DBURI string) (*sqlst
 			return nil, fmt.Errorf("restrict sqlite session file: %w", err)
 		}
 		return container, nil
-	} else if strings.HasPrefix(DBURI, "postgres:") {
+	} else if IsPostgresURI(DBURI) {
 		// applyPostgresTLSDefault preserves a non-empty sslmode. Otherwise the
 		// host lib/pq will dial selects sslmode=disable or sslmode=verify-full.
 		// Set sslmode in DB_URI or DB_KEYS_URI to override.
@@ -73,7 +73,12 @@ func initDatabase(ctx context.Context, dbLog waLog.Logger, DBURI string) (*sqlst
 		return sqlstore.New(ctx, "postgres", secured, dbLog)
 	}
 
-	return nil, fmt.Errorf("unknown database type: %s. Currently only sqlite3(file:) and postgres are supported", DBURI)
+	return nil, errors.New("unknown database type: expected file:, postgres:// or postgresql://")
+}
+
+func IsPostgresURI(uri string) bool {
+	uri = strings.Trim(uri, `"'`)
+	return strings.HasPrefix(uri, "postgres://") || strings.HasPrefix(uri, "postgresql://")
 }
 
 // SecureSQLiteFile makes the database file of a SQLite file: URI owner-read/write
@@ -288,12 +293,15 @@ func chmodExistingFile(path string, mode os.FileMode) error {
 // URL so a fragment stays a fragment.
 func applyPostgresTLSDefault(dsn string) (string, error) {
 	u, err := url.Parse(dsn)
-	if err != nil {
+	if err != nil || !IsPostgresURI(dsn) {
 		// url.Parse errors quote the whole DSN, password included.
 		return "", errors.New("parse postgres dsn: invalid URI")
 	}
-	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
-		return "", fmt.Errorf("unsupported postgres scheme %q", u.Scheme)
+	// Validate before any sslmode shortcut. Driver errors can quote a
+	// malformed DSN, including its password.
+	cfg, err := pq.NewConfig(dsn)
+	if err != nil {
+		return "", errors.New("parse postgres dial target: invalid connection settings")
 	}
 	if _, ok := leadingPostgresSSLMode(u); ok {
 		return dsn, nil
@@ -302,12 +310,6 @@ func applyPostgresTLSDefault(dsn string) (string, error) {
 		return setPostgresSSLMode(u, promoted), nil
 	}
 
-	cfg, err := pq.NewConfig(dsn)
-	if err != nil {
-		// lib/pq errors can quote DSN text, such as an opaque postgres:user:pass@host
-		// URI or a password cut short by an unescaped '#'.
-		return "", errors.New("parse postgres dial target: invalid connection settings")
-	}
 	// Keep a mode lib/pq already took from PGSSLMODE, a service file, or
 	// sslrootcert=system (verify-full); a DSN sslmode would replace it.
 	if cfg.SSLMode != "" {

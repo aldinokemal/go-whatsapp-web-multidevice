@@ -5,15 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
-	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	fiberUtils "github.com/gofiber/utils/v2"
 	"github.com/sirupsen/logrus"
@@ -23,17 +20,22 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-type serviceApp struct {
-	chatStorageRepo domainChatStorage.IChatStorageRepository
-	deviceManager   *whatsapp.DeviceManager
-	loginLocks      sync.Map // device id -> chan struct{}, see lockLogin
+// DeviceNotifier delivers a slot-scoped update to the dashboard when enabled.
+type DeviceNotifier func(code, message, deviceID string)
+
+func (notify DeviceNotifier) send(code, message, deviceID string) {
+	if notify != nil {
+		notify(code, message, deviceID)
+	}
 }
 
-func NewAppService(chatStorageRepo domainChatStorage.IChatStorageRepository, deviceManager *whatsapp.DeviceManager) domainApp.IAppUsecase {
-	return &serviceApp{
-		chatStorageRepo: chatStorageRepo,
-		deviceManager:   deviceManager,
-	}
+type serviceApp struct {
+	deviceManager *whatsapp.DeviceManager
+	notify        DeviceNotifier
+}
+
+func NewAppService(deviceManager *whatsapp.DeviceManager, notify DeviceNotifier) domainApp.IAppUsecase {
+	return &serviceApp{deviceManager: deviceManager, notify: notify}
 }
 
 func (service *serviceApp) Login(ctx context.Context, deviceID string) (response domainApp.LoginResponse, err error) {
@@ -74,7 +76,6 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	// Total QR window: ~160s (first code 60s + five codes at 20s each).
 	qrCtx, qrCancel := context.WithTimeout(context.Background(), 3*time.Minute)
 
-	chImage := make(chan string, 1) // Buffered to prevent goroutine leak
 	ch, err := client.GetQRChannel(qrCtx)
 	if err != nil {
 		qrCancel()
@@ -90,48 +91,10 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		return response, pkgError.ErrQrChannel
 	}
 
+	first := make(chan whatsmeow.QRChannelItem, 1)
 	go func() {
 		defer qrCancel()
-		defer close(chImage) // Ensure channel is closed when done
-		for {
-			var evt whatsmeow.QRChannelItem
-			select {
-			case item, ok := <-ch:
-				if !ok {
-					return
-				}
-				evt = item
-			case <-qrCtx.Done():
-				// A superseded login's channel is never closed; stop with its QR window.
-				return
-			}
-			response.Code = evt.Code
-			response.Duration = evt.Timeout / time.Second / 2
-			if evt.Event == "code" {
-				qrPath := fmt.Sprintf("%s/scan-qr-%s.png", config.PathQrCode, fiberUtils.UUIDv4())
-				if err := qrcode.WriteFile(evt.Code, qrcode.Medium, 512, qrPath); err != nil {
-					logrus.Errorf("[LOGIN][%s] Error when write qr code to file: %v", deviceID, err)
-					continue // Skip sending if QR generation failed
-				}
-				go func(path string, duration time.Duration) {
-					time.Sleep(duration * time.Second)
-					if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-						logrus.Errorf("[LOGIN][%s] error when remove qrImage file: %v", deviceID, err)
-					}
-				}(qrPath, response.Duration)
-				select {
-				case chImage <- qrPath:
-				case <-qrCtx.Done():
-					logrus.Warnf("[LOGIN][%s] QR context canceled while sending QR path", deviceID)
-					return
-				}
-			} else if evt.Event == whatsmeow.QRChannelEventPasskeyRequest || evt.Event == whatsmeow.QRChannelEventPasskeyResponse {
-				// Passkey events are broadcast by the global event handler and served via /devices/{device_id}/passkey endpoints.
-				logrus.Infof("[LOGIN][%s] passkey pairing event: %s", deviceID, evt.Event)
-			} else {
-				logrus.Errorf("[LOGIN][%s] error when get qrCode %s %v", deviceID, evt.Event, evt.Error)
-			}
-		}
+		forwardFirstQR(qrCtx, ch, first)
 	}()
 
 	if err = client.Connect(); err != nil {
@@ -142,20 +105,52 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 
 	instance.UpdateStateFromClient()
 
-	// Wait for QR image with timeout to prevent hanging
 	select {
-	case imagePath, ok := <-chImage:
+	case qr, ok := <-first:
 		if !ok {
-			return response, fmt.Errorf("QR channel closed without receiving image")
+			return response, pkgError.ErrQrChannel
 		}
-		response.ImagePath = imagePath
+		path := fmt.Sprintf("%s/scan-qr-%s.png", config.PathQrCode, fiberUtils.UUIDv4())
+		if err := qrcode.WriteFile(qr.Code, qrcode.Medium, 512, path); err != nil {
+			qrCancel()
+			logrus.Errorf("[LOGIN][%s] QR image write failed: %v", deviceID, err)
+			return response, pkgError.ErrQrChannel
+		}
+		duration := qr.Timeout / 2
+		time.AfterFunc(duration, func() {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				logrus.Errorf("[LOGIN][%s] QR image removal failed: %v", deviceID, err)
+			}
+		})
+		return domainApp.LoginResponse{ImagePath: path, Code: qr.Code, Duration: duration}, nil
 	case <-ctx.Done():
+		qrCancel()
 		return response, ctx.Err()
 	case <-time.After(120 * time.Second):
+		qrCancel()
 		return response, fmt.Errorf("timeout waiting for QR code")
 	}
+}
 
-	return response, nil
+// Each request consumes one QR. Drain later rotations and passkey events until
+// whatsmeow finishes pairing or the detached login window expires.
+func forwardFirstQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem) {
+	defer close(first)
+	sent := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case item, ok := <-events:
+			if !ok {
+				return
+			}
+			if !sent && item.Event == whatsmeow.QRChannelEventCode {
+				first <- item
+				sent = true
+			}
+		}
+	}
 }
 
 func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, phoneNumber string) (loginCode string, err error) {
@@ -209,7 +204,7 @@ func (service *serviceApp) PasskeyChallenge(_ context.Context, deviceID string) 
 
 	instance, ok := service.deviceManager.GetDevice(deviceID)
 	if !ok || instance == nil {
-		return response, fmt.Errorf("device %s not found", deviceID)
+		return response, pkgError.ErrDeviceNotFound
 	}
 
 	challenge, code, skipHandoffUX := instance.PasskeyState()
@@ -236,7 +231,7 @@ func (service *serviceApp) PasskeyResponse(ctx context.Context, deviceID string,
 
 	instance, ok := service.deviceManager.GetDevice(deviceID)
 	if !ok || instance == nil {
-		return fmt.Errorf("device %s not found", deviceID)
+		return pkgError.ErrDeviceNotFound
 	}
 
 	client := instance.GetClient()
@@ -246,11 +241,11 @@ func (service *serviceApp) PasskeyResponse(ctx context.Context, deviceID string,
 
 	challenge, _, _ := instance.PasskeyState()
 	if challenge == nil {
-		return fmt.Errorf("no pending passkey pairing request for device %s", deviceID)
+		return pkgError.DeviceStateError("no pending passkey pairing request for this device")
 	}
 
 	if !client.IsConnected() {
-		return fmt.Errorf("device %s is not connected, restart login and retry the passkey flow", deviceID)
+		return pkgError.ErrNotConnected
 	}
 
 	if err := client.SendPasskeyResponse(ctx, assertion); err != nil {
@@ -270,7 +265,7 @@ func (service *serviceApp) PasskeyConfirm(ctx context.Context, deviceID string) 
 
 	instance, ok := service.deviceManager.GetDevice(deviceID)
 	if !ok || instance == nil {
-		return fmt.Errorf("device %s not found", deviceID)
+		return pkgError.ErrDeviceNotFound
 	}
 
 	client := instance.GetClient()
@@ -280,11 +275,11 @@ func (service *serviceApp) PasskeyConfirm(ctx context.Context, deviceID string) 
 
 	_, code, _ := instance.PasskeyState()
 	if code == "" {
-		return fmt.Errorf("no pending passkey confirmation for device %s", deviceID)
+		return pkgError.DeviceStateError("no pending passkey confirmation for this device")
 	}
 
 	if !client.IsConnected() {
-		return fmt.Errorf("device %s is not connected, restart login and retry the passkey flow", deviceID)
+		return pkgError.ErrNotConnected
 	}
 
 	if err := client.SendPasskeyConfirmation(ctx); err != nil {
@@ -309,24 +304,7 @@ func (service *serviceApp) Logout(ctx context.Context, deviceID string) error {
 		return err
 	}
 
-	// Broadcast the logout so the UI can refresh without manual polling. The slot is
-	// kept, so the device stays listed (disconnected) and can be re-paired by id.
-	var devices []domainApp.DevicesResponse
-	if list, err := service.FetchDevices(ctx); err == nil {
-		devices = list
-	} else {
-		logrus.WithError(err).Warn("[LOGOUT] failed to fetch devices after logout")
-	}
-
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_LOGGED_OUT",
-		Message: fmt.Sprintf("Device %s logged out (slot kept)", deviceID),
-		Result: map[string]any{
-			"device_id": deviceID,
-			"devices":   devices,
-		},
-	}
-
+	service.notify.send("DEVICE_LOGGED_OUT", fmt.Sprintf("Device %s logged out (slot kept)", deviceID), deviceID)
 	return nil
 }
 
@@ -337,7 +315,7 @@ func (service *serviceApp) Reconnect(_ context.Context, deviceID string) (err er
 	}
 
 	if client.Store == nil || client.Store.ID == nil {
-		return fmt.Errorf("device %s is not logged in (session deleted)", deviceID)
+		return pkgError.ErrNotLoggedIn
 	}
 
 	client.Disconnect()
@@ -356,7 +334,7 @@ func (service *serviceApp) Status(_ context.Context, deviceID string) (bool, boo
 
 	instance, ok := service.deviceManager.GetDevice(deviceID)
 	if !ok || instance == nil {
-		return false, false, fmt.Errorf("device %s not found", deviceID)
+		return false, false, pkgError.ErrDeviceNotFound
 	}
 
 	instance.UpdateStateFromClient()
@@ -372,18 +350,7 @@ func (service *serviceApp) Status(_ context.Context, deviceID string) (bool, boo
 	return client.IsConnected(), client.IsLoggedIn(), nil
 }
 
-func (service *serviceApp) FirstDevice(ctx context.Context) (response domainApp.DevicesResponse, err error) {
-	devices, err := service.FetchDevices(ctx)
-	if err != nil {
-		return response, err
-	}
-	if len(devices) == 0 {
-		return response, fmt.Errorf("no devices available")
-	}
-	return devices[0], nil
-}
-
-// FetchDevices supplies the complete inventory to reconnect and websocket callers.
+// FetchDevices supplies the complete inventory for startup reconnects.
 func (service *serviceApp) FetchDevices(_ context.Context) (response []domainApp.DevicesResponse, err error) {
 	if service.deviceManager == nil {
 		return response, fmt.Errorf("device manager not initialized")
@@ -425,20 +392,13 @@ func (service *serviceApp) ensureClient(ctx context.Context, deviceID string) (*
 	return instance, client, nil
 }
 
-// lockLogin serializes login flows per device. Login swaps an unpaired device's
-// client, which must not happen while an overlapping login is still using it.
-func (service *serviceApp) lockLogin(ctx context.Context, deviceID string) (unlock func(), err error) {
-	value, _ := service.loginLocks.LoadOrStore(deviceID, make(chan struct{}, 1))
-	lock := value.(chan struct{})
-	select {
-	case lock <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+func (service *serviceApp) lockLogin(ctx context.Context, deviceID string) (func(), error) {
+	if service.deviceManager == nil {
+		return nil, fmt.Errorf("device manager not initialized")
 	}
-	// select picks randomly when both cases are ready; don't run a cancelled request.
-	if err := ctx.Err(); err != nil {
-		<-lock
-		return nil, err
+	instance, ok := service.deviceManager.GetDevice(deviceID)
+	if !ok {
+		return nil, pkgError.ErrDeviceNotFound
 	}
-	return func() { <-lock }, nil
+	return instance.LockLogin(ctx)
 }

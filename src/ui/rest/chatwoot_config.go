@@ -1,7 +1,6 @@
 package rest
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 
@@ -47,13 +46,16 @@ func maskAPIToken(token string) string {
 // Chatwoot inbox so agent replies route back to this device. Derived from the
 // configured public webhook base, or a relative path when none is set.
 func perDeviceWebhookURL(deviceID string) string {
+	segment := url.PathEscape(deviceID)
 	if base := strings.TrimSpace(config.ChatwootWebhookURL); base != "" {
-		if webhookURL, err := url.JoinPath(base, deviceID); err == nil {
-			return webhookURL
+		// The configured URL may carry the global ?secret= credential.
+		// Display only the public endpoint, even for an invalid base URL.
+		if u, err := url.Parse(base); err == nil && u.Opaque == "" {
+			u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
+			return u.JoinPath(segment).String()
 		}
-		return strings.TrimRight(base, "/") + "/" + deviceID
 	}
-	return strings.TrimRight(config.AppBasePath, "/") + "/chatwoot/webhook/" + deviceID
+	return strings.TrimRight(config.AppBasePath, "/") + "/chatwoot/webhook/" + segment
 }
 
 func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]any {
@@ -73,16 +75,24 @@ func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]
 	}
 }
 
+// Configuration failures are server errors. Never echo SQL diagnostics to clients.
+func chatwootStorageError(c fiber.Ctx, action string, err error) error {
+	logrus.WithError(err).Errorf("Chatwoot: %s", action)
+	return c.Status(fiber.StatusInternalServerError).JSON(utils.ResponseData{
+		Code: "INTERNAL_SERVER_ERROR", Message: "Failed to access Chatwoot device settings",
+	})
+}
+
 // ListChatwootConfigs returns a page of per-device Chatwoot configurations.
 func (h *ChatwootHandler) ListChatwootConfigs(c fiber.Ctx) error {
 	request := pageRequest(c)
 	utils.PanicIfNeeded(validations.ValidatePage(&request.Limit, request.Offset))
 	if h.ChatStorageRepo == nil {
-		return utils.ResponseError(c, "storage not available")
+		return chatwootStorageError(c, "storage not available", nil)
 	}
 	configs, err := h.ChatStorageRepo.ListChatwootDeviceConfigsPage(c.Context(), request)
 	if err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to list configs: %v", err))
+		return chatwootStorageError(c, "failed to list configs", err)
 	}
 	result := pagination.Page[map[string]any]{
 		Data:       make([]map[string]any, 0, len(configs.Data)),
@@ -103,7 +113,7 @@ func (h *ChatwootHandler) GetChatwootConfig(c fiber.Ctx) error {
 	}
 	cfg, err := h.ChatStorageRepo.GetChatwootDeviceConfig(deviceID)
 	if err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to load config: %v", err))
+		return chatwootStorageError(c, "failed to load config", err)
 	}
 	if cfg == nil {
 		return c.Status(fiber.StatusNotFound).JSON(utils.ResponseData{Status: fiber.StatusNotFound, Code: "CONFIG_NOT_FOUND", Message: "no Chatwoot config for this device"})
@@ -135,7 +145,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 
 	existing, err := h.ChatStorageRepo.GetChatwootDeviceConfig(deviceID)
 	if err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to load existing config: %v", err))
+		return chatwootStorageError(c, "failed to load existing config", err)
 	}
 
 	// Token: keep the stored token when omitted on update; required on create.
@@ -160,7 +170,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		if routingChanged {
 			n, cErr := h.ChatStorageRepo.CountChatwootMessageLinksByConfig(existing.ID)
 			if cErr != nil {
-				return utils.ResponseError(c, fmt.Sprintf("failed to check existing links: %v", cErr))
+				return chatwootStorageError(c, "failed to check existing links", cErr)
 			}
 			if n > 0 {
 				return c.Status(fiber.StatusConflict).JSON(utils.ResponseData{
@@ -202,7 +212,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 	}
 
 	if err := h.ChatStorageRepo.SaveChatwootDeviceConfig(cfg); err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to save config: %v", err))
+		return chatwootStorageError(c, "failed to save config", err)
 	}
 	if reg := chatwoot.GetClientRegistry(); reg != nil {
 		reg.Invalidate(deviceID)
@@ -227,17 +237,8 @@ func (h *ChatwootHandler) DeleteChatwootConfig(c fiber.Ctx) error {
 	if deviceID == "" {
 		return utils.ResponseError(c, "device_id is required")
 	}
-	cfg, err := h.ChatStorageRepo.GetChatwootDeviceConfig(deviceID)
-	if err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to load config: %v", err))
-	}
 	if err := h.ChatStorageRepo.DeleteChatwootDeviceConfig(deviceID); err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to delete config: %v", err))
-	}
-	if cfg != nil && cfg.ID != 0 {
-		if err := h.ChatStorageRepo.DeleteChatwootMessageLinksByConfig(cfg.ID); err != nil {
-			logrus.Errorf("Chatwoot: failed to delete message links for config %d: %v", cfg.ID, err)
-		}
+		return chatwootStorageError(c, "failed to delete config and message links", err)
 	}
 	if reg := chatwoot.GetClientRegistry(); reg != nil {
 		reg.Invalidate(deviceID)

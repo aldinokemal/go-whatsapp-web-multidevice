@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
@@ -166,6 +167,8 @@ func TestMetadataUsesRFCWellKnownPathInsertion(t *testing.T) {
 	assert.Equal(t, "https://gowa.example.com/gowa", authMetadata["issuer"])
 	assert.Equal(t, "https://gowa.example.com/gowa/oauth/authorize", authMetadata["authorization_endpoint"])
 	assert.Equal(t, "https://gowa.example.com/gowa/oauth/token", authMetadata["token_endpoint"])
+	assert.Equal(t, "https://gowa.example.com/gowa/oauth/revoke", authMetadata["revocation_endpoint"])
+	assert.Equal(t, []any{"none"}, authMetadata["revocation_endpoint_auth_methods_supported"])
 	assert.Equal(t, "https://gowa.example.com/gowa/oauth/register", authMetadata["registration_endpoint"])
 	assert.Equal(t, []any{"S256"}, authMetadata["code_challenge_methods_supported"])
 	assert.Equal(t, true, authMetadata["authorization_response_iss_parameter_supported"])
@@ -348,9 +351,75 @@ func TestTokenExchangeRejectsWrongResourceAndCodeReplay(t *testing.T) {
 		"code_verifier": {verifier},
 		"resource":      {testResource},
 	}
+	// A bad PKCE verifier must not be enough to revoke the legitimate grant.
+	replay.Set("code_verifier", strings.Repeat("c", 43))
+	resp = postForm(t, app, "/oauth/token", replay)
+	assertOAuthError(t, resp, "invalid_grant")
+	_, err = srv.store.validateAccessToken(t.Context(), tokens.AccessToken, testResource, srv.now())
+	require.NoError(t, err)
+
+	// Even after the code expires, verified reuse must revoke its descendants.
+	later := srv.now().Add(codeTTL + time.Minute)
+	srv.now = func() time.Time { return later }
+	replay.Set("code_verifier", verifier)
 	resp = postForm(t, app, "/oauth/token", replay)
 	assert.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
 	assertOAuthError(t, resp, "invalid_grant")
+	_, err = srv.store.validateAccessToken(t.Context(), tokens.AccessToken, testResource, later)
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = srv.store.rotateRefreshToken(t.Context(), RefreshExchange{ClientID: clientID, RefreshToken: tokens.RefreshToken}, later, accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrRefreshReuse)
+}
+
+func TestRevokeOnlyMatchingClientGrant(t *testing.T) {
+	srv, app := newOAuthTestServer(t, testIssuer, testResource)
+	clientID := registerTestClient(t, app)
+	issue := func() tokenResponse {
+		code, verifier := authorizeTestClient(t, app, clientID)
+		return exchangeTestCode(t, app, clientID, code, verifier, testResource)
+	}
+	one, two := issue(), issue()
+	revoke := func(client, token string) {
+		t.Helper()
+		resp := postForm(t, app, "/oauth/revoke", url.Values{"client_id": {client}, "token": {token}})
+		require.Equal(t, fiber.StatusOK, resp.StatusCode)
+		require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		require.NoError(t, resp.Body.Close())
+	}
+	resp := postForm(t, app, "/oauth/revoke", url.Values{"client_id": {clientID}})
+	require.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
+	assertOAuthError(t, resp, "invalid_request")
+	revoke(registerTestClient(t, app), one.AccessToken)
+	revoke(clientID, "unknown")
+	_, err := srv.store.validateAccessToken(t.Context(), one.AccessToken, testResource, srv.now())
+	require.NoError(t, err)
+	revoke(clientID, one.RefreshToken)
+	revoke(clientID, one.RefreshToken)
+	_, err = srv.store.validateAccessToken(t.Context(), one.AccessToken, testResource, srv.now())
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = srv.store.validateAccessToken(t.Context(), two.AccessToken, testResource, srv.now())
+	require.NoError(t, err)
+	revoke(clientID, two.AccessToken)
+	_, err = srv.store.rotateRefreshToken(t.Context(), RefreshExchange{ClientID: clientID, RefreshToken: two.RefreshToken}, srv.now(), accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrRefreshReuse)
+}
+
+func TestDeletingClientWithoutForeignKeysInvalidatesGrants(t *testing.T) {
+	srv, app := newOAuthTestServer(t, testIssuer, testResource)
+	clientID := registerTestClient(t, app)
+	code, verifier := authorizeTestClient(t, app, clientID)
+	tokens := exchangeTestCode(t, app, clientID, code, verifier, testResource)
+	pending, verifier := authorizeTestClient(t, app, clientID)
+	_, err := srv.store.db.Exec("PRAGMA foreign_keys = OFF")
+	require.NoError(t, err)
+	_, err = srv.store.db.Exec("DELETE FROM oauth_clients WHERE client_id = ?", clientID)
+	require.NoError(t, err)
+	_, err = srv.store.validateAccessToken(t.Context(), tokens.AccessToken, testResource, srv.now())
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = srv.store.rotateRefreshToken(t.Context(), RefreshExchange{ClientID: clientID, RefreshToken: tokens.RefreshToken}, srv.now(), accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
+	_, err = srv.store.exchangeAuthorizationCode(t.Context(), CodeExchange{ClientID: clientID, Code: pending, RedirectURI: testRedirect, CodeVerifier: verifier}, srv.now(), accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
 }
 
 func TestRefreshRotationDetectsReuseAndRevokesFamily(t *testing.T) {

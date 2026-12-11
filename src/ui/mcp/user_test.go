@@ -5,17 +5,15 @@ import (
 	"errors"
 	"testing"
 
+	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mau.fi/whatsmeow/types"
 )
 
-// stubUserToolService records the last call; it also implements the optional
-// IUserContactsDetailed capability.
+// stubUserToolService records the last call.
 type stubUserToolService struct {
-	domainUser.IUserUsecase
 	called          string
 	phone           string
 	avatar          domainUser.AvatarRequest
@@ -81,7 +79,7 @@ func (s *stubUserToolService) MyListGroups(_ context.Context, req domainUser.MyL
 func (s *stubUserToolService) MyListNewsletter(_ context.Context, page pagination.Request) (domainUser.MyListNewsletterResponse, error) {
 	s.record("my_newsletters", "")
 	s.newslettersPage = page
-	r := domainUser.MyListNewsletterResponse{Data: []types.NewsletterMetadata{{ID: types.NewJID("1", types.NewsletterServer)}}}
+	r := domainUser.MyListNewsletterResponse{Data: []domainNewsletter.Metadata{{ID: "1@newsletter"}}}
 	s.ret = r
 	return r, s.err
 }
@@ -165,13 +163,6 @@ func TestHandleUserDispatch(t *testing.T) {
 		assert.Equal(t, pagination.Request{Limit: 2, Offset: 4}, svc.contactsPage)
 	})
 
-	t.Run("my_contacts_detailed without the capability errors", func(t *testing.T) {
-		res, err := InitMcpUser(&stubUserService{}, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": "my_contacts_detailed"}))
-		require.NoError(t, err)
-		assert.True(t, res.IsError)
-		assert.Contains(t, resultText(t, res), "not supported")
-	})
-
 	t.Run("set_push_name", func(t *testing.T) {
 		svc := &stubUserToolService{}
 		res, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": "set_push_name", "push_name": "Aldo"}))
@@ -186,6 +177,7 @@ func TestHandleUserDispatch(t *testing.T) {
 			{"action": "info", "phone": "628"},
 			{"action": "set_push_name", "push_name": "x"},
 			{"action": "my_groups"},
+			{"action": "my_contacts_detailed"},
 		} {
 			res, err := InitMcpUser(&stubUserToolService{err: errors.New("boom")}, &stubResolver{}).handleUser(deviceCtx(), callReq(args))
 			require.NoError(t, err)

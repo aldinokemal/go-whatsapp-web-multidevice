@@ -2,8 +2,8 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"go.mau.fi/whatsmeow/types"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -13,20 +13,22 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow/types"
 )
 
 type serviceDevice struct {
 	manager *whatsapp.DeviceManager
 	app     domainApp.IAppUsecase
+	notify  DeviceNotifier
 }
 
-func NewDeviceService(manager *whatsapp.DeviceManager, app domainApp.IAppUsecase) domainDevice.IDeviceUsecase {
+func NewDeviceService(manager *whatsapp.DeviceManager, app domainApp.IAppUsecase, notify DeviceNotifier) domainDevice.IDeviceUsecase {
 	return &serviceDevice{
 		manager: manager,
 		app:     app,
+		notify:  notify,
 	}
 }
 
@@ -57,42 +59,28 @@ func (s *serviceDevice) GetDevice(_ context.Context, deviceID string) (*domainDe
 		device := convertInstance(inst)
 		return &device, nil
 	}
-	return nil, fmt.Errorf("device %s not found", deviceID)
+	return nil, pkgError.ErrDeviceNotFound
 }
 
-func (s *serviceDevice) AddDevice(ctx context.Context, deviceID string, webhook *chatstorage.DeviceWebhookConfig) (*domainDevice.Device, error) {
-	if s.manager == nil {
-		return nil, fmt.Errorf("device manager not initialized")
-	}
-
-	if err := validations.ValidateDeviceWebhookConfig(webhook); err != nil {
+func (s *serviceDevice) AddDevice(ctx context.Context, req domainDevice.AddRequest) (*domainDevice.Device, error) {
+	if err := validations.ValidateDeviceWebhookConfig(req.DeviceWebhookConfig); err != nil {
 		return nil, err
 	}
-
-	inst, err := s.manager.CreateDevice(ctx, deviceID)
+	req.ProxyURL = strings.TrimSpace(req.ProxyURL)
+	if err := validations.ValidateProxyURL(req.ProxyURL); err != nil {
+		return nil, err
+	}
+	if req.DeviceID != "" {
+		if err := validations.ValidateDeviceID(ctx, req.DeviceID); err != nil {
+			return nil, err
+		}
+	}
+	inst, err := s.manager.CreateDevice(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-
-	// CreateDevice generates an ID when none was requested; the webhook config
-	// below must be saved against the actual ID, not the (possibly empty) request value.
-	deviceID = inst.ID()
-
-	// Apply the device-specific webhook configuration if provided. Failures are
-	// surfaced instead of logged away: the caller was promised the webhook config,
-	// so a silent partial success would leave the API reporting a webhook that was
-	// never persisted.
-	if webhook != nil {
-		storage := s.manager.GetStorage()
-		if storage == nil {
-			return nil, fmt.Errorf("device %s created but storage is unavailable to save webhook config", deviceID)
-		}
-		if err := storage.SetDeviceWebhookConfig(deviceID, webhook); err != nil {
-			return nil, fmt.Errorf("device %s created but webhook config could not be saved: %w", deviceID, err)
-		}
-	}
-
 	device := convertInstance(inst)
+	device.ProxyURL = whatsapp.RedactProxyURL(req.ProxyURL)
 	return &device, nil
 }
 
@@ -110,28 +98,14 @@ func (s *serviceDevice) RemoveDevice(ctx context.Context, deviceID string) error
 	// cleanup (chatstorage / store / keys rows) are surfaced: DELETE promises a real
 	// purge, so we propagate the error instead of masking it as success.
 	if err := s.manager.PurgeDevice(ctx, deviceID); err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, pkgError.ErrDeviceNotFound) {
 			return pkgError.ErrDeviceNotFound
 		}
 		logrus.WithError(err).Warnf("[DEVICE] purge for %s failed", deviceID)
 		return fmt.Errorf("purge device %s: %w", deviceID, err)
 	}
 
-	var devices []domainDevice.Device
-	for _, inst := range s.manager.ListDevices() {
-		inst.UpdateStateFromClient()
-		devices = append(devices, convertInstance(inst))
-	}
-
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_REMOVED",
-		Message: fmt.Sprintf("Device %s removed", deviceID),
-		Result: map[string]any{
-			"device_id": deviceID,
-			"devices":   devices,
-		},
-	}
-
+	s.notify.send("DEVICE_REMOVED", fmt.Sprintf("Device %s removed", deviceID), deviceID)
 	return nil
 }
 
@@ -171,206 +145,51 @@ func (s *serviceDevice) PasskeyConfirm(ctx context.Context, deviceID string) err
 }
 
 func (s *serviceDevice) LogoutDevice(ctx context.Context, deviceID string) error {
-	if err := validations.ValidateDeviceID(ctx, deviceID); err != nil {
-		return err
+	if s.app == nil {
+		return fmt.Errorf("app usecase not initialized")
 	}
-	if s.manager == nil {
-		return fmt.Errorf("device manager not initialized")
-	}
-
-	if err := s.manager.LogoutDeviceKeepSlot(ctx, deviceID); err != nil {
-		return err
-	}
-
-	// Broadcast the logout so UI clients can refresh. The device slot is kept, so it
-	// still appears in the list (disconnected) and can be re-paired under the same id.
-	var devices []domainDevice.Device
-	if s.manager != nil {
-		for _, inst := range s.manager.ListDevices() {
-			inst.UpdateStateFromClient()
-			devices = append(devices, convertInstance(inst))
-		}
-	}
-
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_LOGGED_OUT",
-		Message: fmt.Sprintf("Device %s logged out (slot kept)", deviceID),
-		Result: map[string]any{
-			"device_id": deviceID,
-			"devices":   devices,
-		},
-	}
-
-	return nil
+	return s.app.Logout(ctx, deviceID)
 }
 
-func (s *serviceDevice) ReconnectDevice(_ context.Context, deviceID string) error {
-	if s.manager == nil {
-		return fmt.Errorf("device manager not initialized")
+func (s *serviceDevice) ReconnectDevice(ctx context.Context, deviceID string) error {
+	if s.app == nil {
+		return fmt.Errorf("app usecase not initialized")
 	}
-	if inst, ok := s.manager.GetDevice(deviceID); ok {
-		client := inst.GetClient()
-		if client == nil {
-			return fmt.Errorf("device %s client not initialized", deviceID)
-		}
-
-		if client.Store == nil || client.Store.ID == nil {
-			return fmt.Errorf("device %s is not logged in (session deleted)", deviceID)
-		}
-
-		client.Disconnect()
-		return client.Connect()
-	}
-	return fmt.Errorf("device %s not found", deviceID)
+	return s.app.Reconnect(ctx, deviceID)
 }
 
-func (s *serviceDevice) GetStatus(_ context.Context, deviceID string) (bool, bool, error) {
-	if s.manager == nil {
-		return false, false, fmt.Errorf("device manager not initialized")
+func (s *serviceDevice) GetStatus(ctx context.Context, deviceID string) (bool, bool, error) {
+	if s.app == nil {
+		return false, false, fmt.Errorf("app usecase not initialized")
 	}
-	if inst, ok := s.manager.GetDevice(deviceID); ok {
-		inst.UpdateStateFromClient()
-		client := inst.GetClient()
-		if client == nil {
-			return false, false, nil
-		}
-
-		if client.Store == nil || client.Store.ID == nil {
-			return false, false, nil
-		}
-
-		// Update state snapshot based on live client flags
-		state := deriveState(inst)
-		_ = state
-		return client.IsConnected(), client.IsLoggedIn(), nil
-	}
-	return false, false, fmt.Errorf("device %s not found", deviceID)
+	return s.app.Status(ctx, deviceID)
 }
 
-// SetDeviceWebhook sets the webhook URL for a specific device.
-func (s *serviceDevice) SetDeviceWebhook(ctx context.Context, deviceID string, webhookURL string) error {
-	if s.manager == nil {
-		return fmt.Errorf("device manager not initialized")
-	}
-
-	_, ok := s.manager.GetDevice(deviceID)
-	if !ok {
-		return pkgError.ErrDeviceNotFound
-	}
-
-	storage := s.manager.GetStorage()
-	if storage == nil {
-		return fmt.Errorf("storage not available")
-	}
-
-	var urlPtr *string
-	if webhookURL != "" {
-		urlPtr = &webhookURL
-	}
-
-	// Use deviceID (the actual device identifier) for webhook persistence
-	if err := storage.SetDeviceWebhookURL(deviceID, urlPtr); err != nil {
-		return fmt.Errorf("failed to set device webhook: %w", err)
-	}
-
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_WEBHOOK_UPDATED",
-		Message: fmt.Sprintf("Device %s webhook updated", deviceID),
-		Result: map[string]any{
-			"device_id":   deviceID,
-			"webhook_url": webhookURL,
-		},
-	}
-
-	return nil
-}
-
-// GetDeviceWebhook retrieves the webhook URL for a specific device.
-func (s *serviceDevice) GetDeviceWebhook(ctx context.Context, deviceID string) (string, error) {
-	if s.manager == nil {
-		return "", fmt.Errorf("device manager not initialized")
-	}
-
-	_, ok := s.manager.GetDevice(deviceID)
-	if !ok {
-		return "", fmt.Errorf("device %s not found", deviceID)
-	}
-
-	storage := s.manager.GetStorage()
-	if storage == nil {
-		return "", fmt.Errorf("storage not available")
-	}
-
-	// Use deviceID (the actual device identifier) for webhook retrieval
-	webhookURL, err := storage.GetDeviceWebhookURL(deviceID)
+func (s *serviceDevice) PatchDeviceWebhookConfig(ctx context.Context, deviceID string, patch chatstorage.DeviceWebhookPatch) (*chatstorage.DeviceWebhookConfig, error) {
+	storage, err := s.deviceStorage(deviceID)
 	if err != nil {
-		return "", fmt.Errorf("failed to get device webhook: %w", err)
+		return nil, err
 	}
-
-	if webhookURL == nil {
-		return "", nil
+	if patch.WebhookURL == nil && patch.WebhookSecret == nil && patch.WebhookEvents == nil && patch.WebhookInsecureSkipVerify == nil && patch.WebhookHeaders == nil {
+		return nil, pkgError.ValidationError("at least one webhook field is required")
 	}
-
-	return *webhookURL, nil
-}
-
-// SetDeviceWebhookConfig sets the complete webhook configuration for a specific device.
-func (s *serviceDevice) SetDeviceWebhookConfig(ctx context.Context, deviceID string, config *chatstorage.DeviceWebhookConfig) error {
-	if s.manager == nil {
-		return fmt.Errorf("device manager not initialized")
+	if err := validations.ValidateDeviceWebhookConfig(&chatstorage.DeviceWebhookConfig{WebhookURL: patch.WebhookURL, WebhookHeaders: patch.WebhookHeaders}); err != nil {
+		return nil, err
 	}
-
-	_, ok := s.manager.GetDevice(deviceID)
-	if !ok {
-		return pkgError.ErrDeviceNotFound
-	}
-
-	if err := validations.ValidateDeviceWebhookConfig(config); err != nil {
-		return err
-	}
-
-	storage := s.manager.GetStorage()
-	if storage == nil {
-		return fmt.Errorf("storage not available")
-	}
-
-	if err := storage.SetDeviceWebhookConfig(deviceID, config); err != nil {
-		return fmt.Errorf("failed to set device webhook config: %w", err)
-	}
-
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_WEBHOOK_CONFIG_UPDATED",
-		Message: fmt.Sprintf("Device %s webhook config updated", deviceID),
-		Result: map[string]any{
-			"device_id": deviceID,
-		},
-	}
-
-	return nil
-}
-
-// GetDeviceWebhookConfig retrieves the complete webhook configuration for a specific device.
-func (s *serviceDevice) GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*chatstorage.DeviceWebhookConfig, error) {
-	if s.manager == nil {
-		return nil, fmt.Errorf("device manager not initialized")
-	}
-
-	_, ok := s.manager.GetDevice(deviceID)
-	if !ok {
-		return nil, pkgError.ErrDeviceNotFound
-	}
-
-	storage := s.manager.GetStorage()
-	if storage == nil {
-		return nil, fmt.Errorf("storage not available")
-	}
-
-	config, err := storage.GetDeviceWebhookConfig(ctx, deviceID)
+	config, err := storage.PatchDeviceWebhookConfig(ctx, deviceID, patch)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get device webhook config: %w", err)
+		return nil, fmt.Errorf("failed to update device webhook config: %w", err)
 	}
-
+	s.notify.send("DEVICE_WEBHOOK_CONFIG_UPDATED", fmt.Sprintf("Device %s webhook config updated", deviceID), deviceID)
 	return config, nil
+}
+
+func (s *serviceDevice) GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*chatstorage.DeviceWebhookConfig, error) {
+	storage, err := s.deviceStorage(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return storage.GetDeviceWebhookConfig(ctx, deviceID)
 }
 
 func convertInstance(inst *whatsapp.DeviceInstance) domainDevice.Device {

@@ -69,7 +69,7 @@ func TestScheduleStaleSkipKeepsPendingAssets(t *testing.T) {
 }
 
 type scheduleCleanupErrorRepo struct {
-	domainChatStorage.IChatStorageRepository
+	scheduleStore
 	failErr error
 	readErr error
 }
@@ -78,14 +78,14 @@ func (r *scheduleCleanupErrorRepo) FailScheduledSend(id, token, reason string) e
 	if r.failErr != nil {
 		return r.failErr
 	}
-	return r.IChatStorageRepository.FailScheduledSend(id, token, reason)
+	return r.scheduleStore.FailScheduledSend(id, token, reason)
 }
 
 func (r *scheduleCleanupErrorRepo) GetScheduledSend(deviceID, id string) (*domainChatStorage.ScheduledSend, error) {
 	if r.readErr != nil {
 		return nil, r.readErr
 	}
-	return r.IChatStorageRepository.GetScheduledSend(deviceID, id)
+	return r.scheduleStore.GetScheduledSend(deviceID, id)
 }
 
 func TestScheduleTerminalCleanupKeepsAssetsOnDatabaseError(t *testing.T) {
@@ -96,7 +96,7 @@ func TestScheduleTerminalCleanupKeepsAssetsOnDatabaseError(t *testing.T) {
 				service, repo := newScheduleTestService(t, base)
 				job := claimScheduleTestJob(t, service, repo, newScheduleTestJob("db-error", "once", scheduleTestNow))
 				dbErr := errors.New("database unavailable")
-				wrapper := &scheduleCleanupErrorRepo{IChatStorageRepository: repo}
+				wrapper := &scheduleCleanupErrorRepo{scheduleStore: repo}
 				if operation == "write" {
 					wrapper.failErr = dbErr
 				} else {

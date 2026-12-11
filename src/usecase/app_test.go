@@ -10,12 +10,19 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 )
 
 func TestLockLogin_SerializesPerDevice(t *testing.T) {
-	svc := &serviceApp{}
+	manager := whatsapp.NewDeviceManager(nil, nil, nil)
+	manager.AddDevice(whatsapp.NewDeviceInstance("dev1", nil, nil))
+	manager.AddDevice(whatsapp.NewDeviceInstance("dev2", nil, nil))
+	svc := &serviceApp{deviceManager: manager}
+	_, err := svc.Login(t.Context(), "missing")
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
 	unlock, err := svc.lockLogin(context.Background(), "dev1")
 	if err != nil {
 		t.Fatalf("first lock: %v", err)
@@ -78,9 +85,42 @@ func TestFetchDevicesStillReturnsEverySessionSlot(t *testing.T) {
 	for i := range 26 {
 		manager.AddDevice(whatsapp.NewDeviceInstance(fmt.Sprintf("device-%02d", i), nil, nil))
 	}
-	service := NewAppService(nil, manager)
+	service := NewAppService(manager, nil)
 	full, err := service.FetchDevices(t.Context())
 	require.NoError(t, err)
 	require.Len(t, full, 26)
+}
 
+func TestDeviceSessionEventsExcludeSiblingDevices(t *testing.T) {
+	manager := whatsapp.NewDeviceManager(nil, nil, nil)
+	manager.AddDevice(whatsapp.NewDeviceInstance("slot-a", nil, nil))
+	manager.AddDevice(whatsapp.NewDeviceInstance("slot-b", nil, nil))
+	var events []string
+	notify := func(code, message, deviceID string) { events = append(events, code+" "+deviceID) }
+	app := NewAppService(manager, notify)
+	devices := NewDeviceService(manager, app, notify)
+
+	require.NoError(t, devices.LogoutDevice(t.Context(), "slot-a"))
+	require.NoError(t, app.Logout(t.Context(), "slot-b"))
+	require.Equal(t, []string{"DEVICE_LOGGED_OUT slot-a", "DEVICE_LOGGED_OUT slot-b"}, events)
+	for _, slot := range []string{"slot-a", "slot-b"} {
+		_, _, err := devices.GetStatus(t.Context(), slot)
+		require.NoError(t, err, "logout must keep the slot")
+	}
+	require.ErrorIs(t, devices.ReconnectDevice(t.Context(), "unknown"), pkgError.ErrDeviceNotFound)
+}
+
+func TestLoginQRIsASnapshotOfTheFirstCode(t *testing.T) {
+	events := make(chan whatsmeow.QRChannelItem, 8)
+	first := make(chan whatsmeow.QRChannelItem, 1)
+	go forwardFirstQR(t.Context(), events, first)
+	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyRequest}
+	qr := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "first", Timeout: time.Minute}
+	events <- qr
+	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "second", Timeout: 20 * time.Second}
+	events <- whatsmeow.QRChannelSuccess
+	close(events)
+	require.Equal(t, qr, <-first)
+	_, ok := <-first
+	require.False(t, ok)
 }

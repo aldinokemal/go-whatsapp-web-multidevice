@@ -70,7 +70,7 @@ func interactiveNodes(buttonNames ...string) []waBinary.Node {
 }
 
 // SendInteractive validates, uploads carousel images, and sends an immediate experimental message.
-func (service serviceSend) SendInteractive(ctx context.Context, req domainSend.InteractiveRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendInteractive(ctx context.Context, req domainSend.InteractiveRequest) (response domainSend.GenericResponse, err error) {
 	if err = validations.ValidateInteractive(ctx, req); err != nil {
 		return response, err
 	}

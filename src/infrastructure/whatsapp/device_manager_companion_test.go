@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -22,10 +23,11 @@ import (
 type registryStubStorage struct {
 	keepSlotStubStorage
 	records []*domainChatStorage.DeviceRecord
+	listErr error
 }
 
 func (s *registryStubStorage) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
-	return s.records, nil
+	return s.records, s.listErr
 }
 
 func (s *registryStubStorage) GetDeviceWebhookConfig(_ context.Context, id string) (*domainChatStorage.DeviceWebhookConfig, error) {
@@ -390,6 +392,22 @@ func TestLoadFromRegistry_AutoCreatedDuplicateSkippedNotDeleted(t *testing.T) {
 	}
 }
 
+func TestLoadExistingDevicesStopsOnRegistryFailure(t *testing.T) {
+	store := newTestSQLStore(t)
+	jid := types.NewADJID("6281777000003", types.WhatsAppDomain, 28)
+	if err := newTestStoreDevice(store, jid, "companion").Save(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	registry := &registryStubStorage{listErr: errors.New("registry unavailable")}
+	manager := NewDeviceManager(store, nil, registry)
+	if err := manager.LoadExistingDevices(t.Context()); !errors.Is(err, registry.listErr) {
+		t.Errorf("expected registry error, got %v", err)
+	}
+	if len(manager.ListDevices()) != 0 {
+		t.Error("adopted a session without knowing its registered slot")
+	}
+}
+
 // LoadExistingDevices must backfill the AD JID for a legacy slot that only stored the
 // bare number, and persist the enriched record.
 func TestLoadExistingDevices_BackfillsADJIDForLegacySlot(t *testing.T) {
@@ -488,9 +506,9 @@ func TestLoadExistingDevices_AdoptsUnclaimedRowWithPreciseADJID(t *testing.T) {
 	}
 }
 
-// syncKeysDevice must distinguish sibling companions: a keys row for companion :32
+// configureKeysStore must distinguish sibling companions: a keys row for companion :32
 // does not satisfy companion :28, whose keys row must still be synced.
-func TestSyncKeysDevice_DistinguishesSiblingCompanions(t *testing.T) {
+func TestConfigureKeysStore_DistinguishesSiblingCompanions(t *testing.T) {
 	ctx := context.Background()
 	primaryStore := newTestSQLStore(t)
 	keysStore := newTestSQLStore(t)
@@ -507,7 +525,13 @@ func TestSyncKeysDevice_DistinguishesSiblingCompanions(t *testing.T) {
 		t.Fatalf("save keys 32: %v", err)
 	}
 
-	syncKeysDevice(ctx, primaryStore, keysStore, adA)
+	device, err := primaryStore.GetDevice(ctx, adA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDeviceManager(primaryStore, keysStore, nil).configureKeysStore(ctx, device); err != nil {
+		t.Fatal(err)
+	}
 
 	devices, err := keysStore.GetAllDevices(ctx)
 	if err != nil {

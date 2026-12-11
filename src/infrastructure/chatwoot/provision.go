@@ -66,7 +66,7 @@ func EnsureInbox(client *Client) error {
 	if config.ChatwootWebhookURL == "" {
 		logrus.Warnf("Chatwoot auto-create: created inbox %q (id=%d) WITHOUT a webhook URL — set CHATWOOT_WEBHOOK_URL so Chatwoot agent replies reach WhatsApp", created.Name, created.ID)
 	} else {
-		logrus.Infof("Chatwoot auto-create: created inbox %q (id=%d) with webhook %s", created.Name, created.ID, config.ChatwootWebhookURL)
+		logrus.Infof("Chatwoot auto-create: created inbox %q (id=%d) with webhook configured", created.Name, created.ID)
 	}
 	return nil
 }

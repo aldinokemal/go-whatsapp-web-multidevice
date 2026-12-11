@@ -56,7 +56,7 @@ func ParseWebhookHeaders(entries []string) (map[string]string, error) {
 		name = strings.TrimSpace(name)
 		if !ok || !httpguts.ValidHeaderFieldName(name) {
 			if previous == "" {
-				return nil, pkgError.ValidationError(fmt.Sprintf("webhook header %q must look like \"Name: value\"", entry))
+				return nil, pkgError.ValidationError("webhook header must look like \"Name: value\"")
 			}
 			headers[previous] += ", " + entry
 			continue

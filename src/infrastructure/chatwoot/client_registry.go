@@ -26,6 +26,20 @@ type ResolvedConfig struct {
 	Client   *Client
 }
 
+// LinkMatchesRoute checks both directions of a Chatwoot message link. An
+// account number alone cannot distinguish servers. Only the env route may
+// accept legacy links whose account has not been backfilled.
+func LinkMatchesRoute(link *domainChatStorage.ChatwootMessageLink, configID int64, accountID int) bool {
+	return link != nil && link.ChatwootConfigID == configID &&
+		(configID != 0 || link.ChatwootAccountID == 0 || link.ChatwootAccountID == accountID)
+}
+
+type registryStore interface {
+	GetChatwootDeviceConfigByIdentifier(identifier string) (*domainChatStorage.ChatwootDeviceConfig, error)
+	GetChatwootDeviceConfigByInbox(accountID, inboxID int) (*domainChatStorage.ChatwootDeviceConfig, error)
+	CountChatwootDeviceConfigs() (int, error)
+}
+
 // ClientRegistry resolves a per-device Chatwoot *Client (plus its scope) from
 // the chatwoot_device_configs table, caching built clients. It replaces the
 // process-global GetDefaultClient singleton.
@@ -37,11 +51,11 @@ type ResolvedConfig struct {
 type ClientRegistry struct {
 	mu         sync.Mutex
 	cache      map[string]*ResolvedConfig
-	repo       domainChatStorage.IChatStorageRepository
+	repo       registryStore
 	generation uint64
 }
 
-func NewClientRegistry(repo domainChatStorage.IChatStorageRepository) *ClientRegistry {
+func NewClientRegistry(repo registryStore) *ClientRegistry {
 	return &ClientRegistry{
 		cache: make(map[string]*ResolvedConfig),
 		repo:  repo,
@@ -70,7 +84,7 @@ func (r *ClientRegistry) Resolve(identifier string) (*ResolvedConfig, error) {
 		gen := r.generation
 		r.mu.Unlock()
 
-		rc, err := r.loadResolved(identifier)
+		rc, err := r.ResolveFresh(identifier)
 		if err != nil {
 			return nil, err
 		}
@@ -80,11 +94,13 @@ func (r *ClientRegistry) Resolve(identifier string) (*ResolvedConfig, error) {
 	}
 	// Invalidation is still racing the load. Return the current row without
 	// caching it; the next Resolve reads again.
-	return r.loadResolved(identifier)
+	return r.ResolveFresh(identifier)
 }
 
-func (r *ClientRegistry) loadResolved(identifier string) (*ResolvedConfig, error) {
-	if r.repo == nil {
+// ResolveFresh bypasses the client cache for webhook routing decisions.
+// An agent-supplied override must not select a disabled destination.
+func (r *ClientRegistry) ResolveFresh(identifier string) (*ResolvedConfig, error) {
+	if r == nil || r.repo == nil {
 		return nil, nil
 	}
 
@@ -93,15 +109,7 @@ func (r *ClientRegistry) loadResolved(identifier string) (*ResolvedConfig, error
 		return nil, err
 	}
 	if cfg != nil {
-		if !cfg.Enabled {
-			// Explicitly disabled for this device: do not forward, do not fall back.
-			return nil, nil
-		}
-		return &ResolvedConfig{
-			ConfigID: cfg.ID,
-			DeviceID: cfg.DeviceID,
-			Client:   NewClientFromConfig(cfg.ChatwootURL, cfg.APIToken, cfg.AccountID, cfg.InboxID),
-		}, nil
+		return resolveStoredConfig(cfg), nil
 	}
 
 	// No per-device row. Fall back to the env config ONLY while the table is
@@ -141,14 +149,22 @@ func (r *ClientRegistry) ResolveByInbox(accountID, inboxID int) (*ResolvedConfig
 	if err != nil {
 		return nil, err
 	}
+	return resolveStoredConfig(cfg), nil
+}
+
+func resolveStoredConfig(cfg *domainChatStorage.ChatwootDeviceConfig) *ResolvedConfig {
 	if cfg == nil || !cfg.Enabled {
-		return nil, nil
+		return nil
+	}
+	client := NewClientFromConfig(cfg.ChatwootURL, cfg.APIToken, cfg.AccountID, cfg.InboxID)
+	if client == nil {
+		return nil
 	}
 	return &ResolvedConfig{
 		ConfigID: cfg.ID,
 		DeviceID: cfg.DeviceID,
-		Client:   NewClientFromConfig(cfg.ChatwootURL, cfg.APIToken, cfg.AccountID, cfg.InboxID),
-	}, nil
+		Client:   client,
+	}
 }
 
 // Invalidate drops every cached entry for a device so the next Resolve rebuilds
@@ -181,7 +197,7 @@ var (
 )
 
 // InitClientRegistry installs the process-wide registry. Call once at startup.
-func InitClientRegistry(repo domainChatStorage.IChatStorageRepository) {
+func InitClientRegistry(repo registryStore) {
 	globalRegistryMu.Lock()
 	defer globalRegistryMu.Unlock()
 	globalRegistry = NewClientRegistry(repo)

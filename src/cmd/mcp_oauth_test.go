@@ -10,6 +10,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -100,9 +101,9 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 			startActive := func() {
 				t.Helper()
 				config.McpEnabled, config.McpOAuthEnabled = true, true
-				srv, registered, err := registerMcpOAuth(fiber.New(), nil, all)
+				srv, err := registerMcpOAuth(fiber.New(), nil, uimcp.Deps{}, all)
 				require.NoError(t, err)
-				require.True(t, registered)
+				require.NotNil(t, srv)
 				require.NoError(t, srv.Close())
 			}
 			startActive()
@@ -137,7 +138,7 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 			}
 			config.McpEnabled, config.McpOAuthEnabled = tc.mcp, tc.oauth
 			app := fiber.New()
-			srv, registered, err := registerMcpOAuth(app, nil, tc.accounts)
+			srv, err := registerMcpOAuth(app, nil, uimcp.Deps{}, tc.accounts)
 			require.Empty(t, app.GetRoutes())
 			if tc.failRevoke {
 				require.ErrorContains(t, err, "fixture revoke failure")
@@ -147,7 +148,6 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			require.False(t, registered)
 			require.Nil(t, srv)
 
 			// Restore both names before checking, without using any pending grant.
@@ -173,7 +173,7 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 		require.NoError(t, err)
 
 		app := fiber.New()
-		_, _, err = registerMcpOAuth(app, nil, remaining)
+		_, err = registerMcpOAuth(app, nil, uimcp.Deps{}, remaining)
 		require.NoError(t, err)
 		require.Empty(t, app.GetRoutes())
 		var objects string
@@ -185,9 +185,8 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "storages")
 		config.McpOAuthDBURI = "file:" + filepath.ToSlash(filepath.Join(dir, "oauth.db"))
 		config.McpEnabled, config.McpOAuthEnabled = true, false
-		srv, registered, err := registerMcpOAuth(fiber.New(), nil, nil)
+		srv, err := registerMcpOAuth(fiber.New(), nil, uimcp.Deps{}, nil)
 		require.NoError(t, err)
-		require.False(t, registered)
 		require.Nil(t, srv)
 		_, err = os.Stat(dir)
 		require.ErrorIs(t, err, os.ErrNotExist)

@@ -12,45 +12,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// --- Fakes implementing the structural interfaces extractStructuredMessageContent
-// matches against. The production code asserts payload values against anonymous
-// interfaces (interface{ GetDegreesLatitude()... }), so a test type only needs the
-// matching method set — it does NOT need to be the real protobuf type. Each fake is
-// given a unique name (ccTest* prefix) to avoid colliding with helpers in sibling
-// test files in this package.
-
-// ccTestLocation satisfies the location interface (lat/long/name) used by the
-// data["location"] branch.
-type ccTestLocation struct {
-	lat  float64
-	long float64
-	name string
-}
-
-func (l ccTestLocation) GetDegreesLatitude() float64  { return l.lat }
-func (l ccTestLocation) GetDegreesLongitude() float64 { return l.long }
-func (l ccTestLocation) GetName() string              { return l.name }
-
-// ccTestLiveLocation satisfies the live_location interface, which deliberately
-// lacks GetName — exercising the separate live-location branch.
-type ccTestLiveLocation struct {
-	lat  float64
-	long float64
-}
-
-func (l ccTestLiveLocation) GetDegreesLatitude() float64  { return l.lat }
-func (l ccTestLiveLocation) GetDegreesLongitude() float64 { return l.long }
-
-// ccTestList satisfies the list interface (GetTitle).
-type ccTestList struct{ title string }
-
-func (l ccTestList) GetTitle() string { return l.title }
-
-// ccTestOrder satisfies the order interface (GetOrderTitle).
-type ccTestOrder struct{ title string }
-
-func (o ccTestOrder) GetOrderTitle() string { return o.title }
-
 // ccTestContactIface satisfies the GetDisplayName/GetVcard interface branch in
 // extractContactDetails — the path the real waE2E.ContactMessage takes.
 type ccTestContactIface struct {
@@ -371,7 +332,7 @@ func TestBuildChatwootMessageContent(t *testing.T) {
 		// the content instead of leaving it blank.
 		content, _ := buildChatwootMessageContent(map[string]any{
 			"body":     "",
-			"location": ccTestLocation{lat: 1.5, long: 2.5, name: "Office"},
+			"location": map[string]any{"latitude": 1.5, "longitude": 2.5, "name": "Office"},
 		}, false, "")
 		if content != "Location: Office (1.500000, 2.500000)" {
 			t.Fatalf("expected structured location content, got %q", content)
@@ -791,7 +752,7 @@ func TestExtractStructuredMessageContentVariants(t *testing.T) {
 
 	t.Run("location with name", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
-			"location": ccTestLocation{lat: -6.2, long: 106.8, name: "HQ"},
+			"location": map[string]any{"degreesLatitude": -6.2, "degreesLongitude": 106.8, "name": "HQ"},
 		})
 		if got != "Location: HQ (-6.200000, 106.800000)" {
 			t.Fatalf("got %q", got)
@@ -801,16 +762,14 @@ func TestExtractStructuredMessageContentVariants(t *testing.T) {
 	t.Run("location without name omits the label", func(t *testing.T) {
 		// Empty name → the coordinates-only form (no "Name (" wrapper).
 		got := extractStructuredMessageContent(map[string]any{
-			"location": ccTestLocation{lat: -6.2, long: 106.8},
+			"location": map[string]any{"latitude": -6.2, "longitude": 106.8},
 		})
 		if got != "Location: -6.200000, 106.800000" {
 			t.Fatalf("got %q", got)
 		}
 	})
 
-	t.Run("location value not implementing interface yields generic", func(t *testing.T) {
-		// A non-nil location that does not satisfy the interface still produces a
-		// readable sentinel rather than crashing.
+	t.Run("location without coordinates yields generic", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
 			"location": "raw string location",
 		})
@@ -821,14 +780,14 @@ func TestExtractStructuredMessageContentVariants(t *testing.T) {
 
 	t.Run("live_location", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
-			"live_location": ccTestLiveLocation{lat: 1.1, long: 2.2},
+			"live_location": map[string]any{"degreesLatitude": 1.1, "degreesLongitude": 2.2},
 		})
 		if got != "Live Location: 1.100000, 2.200000" {
 			t.Fatalf("got %q", got)
 		}
 	})
 
-	t.Run("live_location not implementing interface yields generic", func(t *testing.T) {
+	t.Run("live_location with invalid shape yields generic", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
 			"live_location": 123,
 		})
@@ -839,7 +798,7 @@ func TestExtractStructuredMessageContentVariants(t *testing.T) {
 
 	t.Run("list with title", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
-			"list": ccTestList{title: "Menu"},
+			"list": map[string]any{"title": "Menu"},
 		})
 		if got != "List: Menu" {
 			t.Fatalf("got %q", got)
@@ -847,16 +806,15 @@ func TestExtractStructuredMessageContentVariants(t *testing.T) {
 	})
 
 	t.Run("list with empty title yields generic", func(t *testing.T) {
-		// Implements the interface but title is empty → generic "List message".
 		got := extractStructuredMessageContent(map[string]any{
-			"list": ccTestList{title: ""},
+			"list": map[string]any{"title": ""},
 		})
 		if got != "List message" {
 			t.Fatalf("got %q", got)
 		}
 	})
 
-	t.Run("list not implementing interface yields generic", func(t *testing.T) {
+	t.Run("list with invalid shape yields generic", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
 			"list": "raw",
 		})
@@ -867,7 +825,7 @@ func TestExtractStructuredMessageContentVariants(t *testing.T) {
 
 	t.Run("order with title", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
-			"order": ccTestOrder{title: "Pizza"},
+			"order": map[string]any{"orderTitle": "Pizza"},
 		})
 		if got != "Order: Pizza" {
 			t.Fatalf("got %q", got)
@@ -876,14 +834,14 @@ func TestExtractStructuredMessageContentVariants(t *testing.T) {
 
 	t.Run("order with empty title yields generic", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
-			"order": ccTestOrder{title: ""},
+			"order": map[string]any{"orderTitle": ""},
 		})
 		if got != "Order message" {
 			t.Fatalf("got %q", got)
 		}
 	})
 
-	t.Run("order not implementing interface yields generic", func(t *testing.T) {
+	t.Run("order with invalid shape yields generic", func(t *testing.T) {
 		got := extractStructuredMessageContent(map[string]any{
 			"order": 42,
 		})
@@ -897,7 +855,7 @@ func TestExtractStructuredMessageContentVariants(t *testing.T) {
 		// `&& contact != nil` guard), so a sibling location branch still wins.
 		got := extractStructuredMessageContent(map[string]any{
 			"contact":  nil,
-			"location": ccTestLocation{lat: 1, long: 2, name: "X"},
+			"location": map[string]any{"latitude": 1.0, "longitude": 2.0, "name": "X"},
 		})
 		if got != "Location: X (1.000000, 2.000000)" {
 			t.Fatalf("got %q", got)

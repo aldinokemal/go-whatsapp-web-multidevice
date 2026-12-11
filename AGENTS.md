@@ -54,12 +54,16 @@ enabled; both transports share the same device manager and usecases.
   whatsmeow structs. Webhook event names are the `EventType*` constants.
 - Startup and configuration: `src/cmd/root.go`, `src/cmd/rest.go`,
   `src/cmd/helpers.go`, `src/config/settings.go`, and `src/.env.example`. Configuration
-  and service wiring use package globals; flags override env/Viper and `.env` defaults.
+  uses package globals. Explicit flags override environment and `.env` values.
+  `initApp` assembles services for REST and MCP. Use `buildApp` to exercise the
+  production routes with injected dependencies without reconnecting devices.
 - Packaging: `docker/golang.Dockerfile`, `docker/entrypoint.sh`, and `.github/workflows/`.
   Read toolchain versions from those files and `src/go.mod`. `AppVersion` is a source
   constant in `src/config/settings.go`; release builds do not inject it with ldflags.
   Release jobs require a pushed tag and generate GoReleaser configuration in `/tmp`;
-  there is no committed `.goreleaser.yml`. Docker image publication is tag/manual driven.
+  there is no committed `.goreleaser.yml`. Both release workflows require the
+  reusable Go checks. A manual branch build publishes a commit-based Docker tag.
+  Keep the Docker context restricted to build inputs when adding embedded files.
 - Publishing a stable release: use [new-release](.agents/skills/new-release/SKILL.md)
   only when explicitly invoked. For an existing release's notes, use
   [update-release-note](.agents/skills/update-release-note/SKILL.md).
@@ -70,9 +74,10 @@ enabled; both transports share the same device manager and usecases.
   in `domains/`. Preserve JSON/form fields used by REST, MCP, and browser clients.
 - User-facing chat/message access must carry device scope. After login, storage
   uses `client.Store.ID.ToNonAD().String()`, not the user-facing device alias.
-- Repository interface changes must reach all three layers:
-  `src/domains/chatstorage/interfaces.go`, `src/infrastructure/chatstorage/sqlite_repository.go`,
-  and `src/infrastructure/whatsapp/chatstorage_wrapper.go`.
+- For repository changes, check `src/domains/chatstorage/interfaces.go`, the matching
+  `src/infrastructure/chatstorage/sqlite_repository*.go` and the device wrapper
+  `src/infrastructure/whatsapp/chatstorage_wrapper.go`. The wrapper embeds the base
+  repository. Override methods only when they need device-specific behavior.
 - Tests that mutate config, package globals, or scheduler state stay serial and
   restore that state. Use existing colocated test helpers and stubs.
 

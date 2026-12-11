@@ -171,17 +171,17 @@ func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
 	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
 
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return nil, errors.New("temporary") }
-	processDueChatwootForwardRetries(repo)
+	processDueChatwootForwardRetries(t.Context(), repo)
 	require.FileExists(t, path, "a pending retry keeps its staged copy")
 
 	// The destination changed, so the job completes by dropping the mirror.
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
 	repo.doneErr = errors.New("database is locked")
-	processDueChatwootForwardRetries(repo)
+	processDueChatwootForwardRetries(t.Context(), repo)
 	require.FileExists(t, path, "a job still due after a failed completion write can replay the upload")
 
 	repo.doneErr = nil
-	processDueChatwootForwardRetries(repo)
+	processDueChatwootForwardRetries(t.Context(), repo)
 	require.NoFileExists(t, path)
 }
 

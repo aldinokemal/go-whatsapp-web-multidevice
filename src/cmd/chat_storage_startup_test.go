@@ -22,7 +22,7 @@ func TestStartupStopsWhenChatSchemaIsUnreadable(t *testing.T) {
 
 	// A read-only, missing WhatsApp database also makes a regressed startup exit
 	// promptly. The schema failure must be the fatal error, before that point.
-	_, stderr, rc := runVersionHelper(t, dir, nil, "rest", "--db-uri=file:storages/missing.db?mode=ro")
+	_, stderr, rc := runVersionHelper(t, dir, nil, "rest", "--host=127.0.0.1", "--db-uri=file:storages/missing.db?mode=ro")
 	require.Equal(t, 1, rc)
 	require.Regexp(t, `(?m)level=fatal.*Failed to initialize chat storage schema`, stderr)
 	require.Contains(t, stderr, "version")

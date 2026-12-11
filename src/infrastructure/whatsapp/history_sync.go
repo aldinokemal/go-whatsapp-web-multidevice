@@ -1,56 +1,26 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
-	"fmt"
-	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
-
-var historySyncID int32
 
 func handleHistorySync(ctx context.Context, evt *events.HistorySync, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
 	if client == nil || client.Store == nil || client.Store.ID == nil {
 		log.Warnf("Skipping history sync handling: WhatsApp client not initialized")
 		return
 	}
-	id := atomic.AddInt32(&historySyncID, 1)
-	fileName := fmt.Sprintf("%s/history-%d-%s-%d-%s.json",
-		config.PathStorages,
-		startupTime,
-		client.Store.ID.String(),
-		id,
-		evt.Data.SyncType.String(),
-	)
 
-	file, err := os.OpenFile(fileName, os.O_WRONLY|os.O_CREATE, 0600)
-	if err != nil {
-		log.Errorf("Failed to open file to write history sync: %v", err)
-		return
-	}
-	defer file.Close()
-
-	enc := json.NewEncoder(file)
-	enc.SetIndent("", "  ")
-	if err = enc.Encode(evt.Data); err != nil {
-		log.Errorf("Failed to write history sync: %v", err)
-		return
-	}
-
-	log.Infof("Wrote history sync to %s", fileName)
-
-	// Process history sync data to database
 	if chatStorageRepo != nil {
 		if err := processHistorySync(ctx, evt.Data, chatStorageRepo, client); err != nil {
 			log.Errorf("Failed to process history sync to database: %v", err)
@@ -89,18 +59,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 	conversations := data.GetConversations()
 	log.Infof("Processing %d conversations from history sync", len(conversations))
 
-	// Prioritize device JID from context (set by event handler with correct device instance)
-	// over client.Store.ID which may point to a different device in multi-device scenarios
-	deviceID := ""
-	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
-		deviceID = inst.JID()
-		if deviceID == "" {
-			deviceID = inst.ID()
-		}
-	}
-	if deviceID == "" && client != nil && client.Store != nil && client.Store.ID != nil {
-		deviceID = client.Store.ID.ToNonAD().String()
-	}
+	deviceID := StorageDeviceID(ctx, client)
 
 	// The contact store is authoritative for chat names; the conversation's own
 	// DisplayName is not. The resolver caches contacts, so build it once.
@@ -137,73 +96,16 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		var latestTimestamp time.Time
 
 		for _, histMsg := range messages {
-			if histMsg == nil || histMsg.Message == nil {
-				continue
-			}
-
-			msg := histMsg.Message
-			msgKey := msg.GetKey()
-			if msgKey == nil {
-				continue
-			}
-
-			// Skip messages without ID
-			messageID := msgKey.GetID()
+			msg := histMsg.GetMessage()
+			messageID := msg.GetKey().GetID()
 			if messageID == "" {
 				continue
 			}
-
-			// Determine sender
-			sender := ""
-			senderJID := types.EmptyJID
-			isFromMe := msgKey.GetFromMe()
-			if isFromMe {
-				// For self-messages, use the full JID format to match regular message processing
-				if client != nil && client.Store.ID != nil {
-					senderJID = client.Store.ID.ToNonAD()
-					sender = senderJID.String() // Use full JID instead of just User part
-				} else {
-					// Skip messages where we can't determine the sender to avoid NOT NULL violations
-					log.Warnf("Skipping self-message %s: client ID unavailable", messageID)
-					continue
-				}
-			} else {
-				participant := msgKey.GetParticipant()
-				if participant == "" {
-					// History-sync group messages carry the sender in the
-					// WebMessageInfo-level `participant` (usually a @lid), NOT in
-					// key.participant (which is empty for synced group messages).
-					// Without this fallback, every inbound group message in a
-					// history sync is dropped below as "no participant info".
-					participant = msg.GetParticipant()
-				}
-				if participant != "" {
-					// For group messages, participant contains the actual sender
-					if parsedSenderJID, err := types.ParseJID(participant); err == nil {
-						// Normalize sender JID (convert @lid to @s.whatsapp.net if possible)
-						senderJID = NormalizeJIDFromLID(ctx, parsedSenderJID, client)
-						sender = senderJID.ToNonAD().String() // Use full JID format for consistency
-					} else {
-						// Fallback to participant string, but ensure it's not empty
-						if participant != "" {
-							sender = participant
-						} else {
-							log.Warnf("Skipping message %s: empty participant", messageID)
-							continue
-						}
-					}
-				} else {
-					// Check if this is a group chat — group messages must have a participant
-					// to identify the actual sender. Without it, we'd incorrectly store the
-					// group JID as the sender (see GitHub issue #609).
-					if jid.Server == "g.us" {
-						log.Warnf("Skipping group message %s in chat %s: no participant info available", messageID, chatJID)
-						continue
-					}
-					// For individual chats, use the chat JID as sender with full format
-					senderJID = jid
-					sender = senderJID.String() // Use full JID format for consistency
-				}
+			isFromMe := msg.GetKey().GetFromMe()
+			senderJID, sender := historySender(ctx, client, jid, msg)
+			if sender == "" {
+				log.Warnf("Skipping history message %s in chat %s: sender unavailable", sanitizeLogText(messageID), chatJID)
+				continue
 			}
 
 			// Convert timestamp from Unix seconds to time.Time
@@ -212,30 +114,19 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 			if msg.GetMessage().GetReactionMessage() != nil {
 				if senderJID.IsEmpty() {
-					parsed, err := types.ParseJID(sender)
-					if err != nil {
-						log.Warnf("Skipping reaction %s: failed to parse sender %q: %v", messageID, sender, err)
-						continue
-					}
-					senderJID = parsed
+					log.Warnf("Skipping reaction %s with invalid sender %q", sanitizeLogText(messageID), sender)
+					continue
 				}
 
-				reactionEvt := &events.Message{
-					Info: types.MessageInfo{
-						MessageSource: types.MessageSource{
-							Chat:     jid,
-							Sender:   senderJID,
-							IsFromMe: isFromMe,
-							IsGroup:  jid.Server == types.GroupServer,
-						},
-						ID:        messageID,
-						PushName:  msg.GetPushName(),
-						Timestamp: timestamp,
-					},
-					Message: msg.GetMessage(),
-				}
-				if err := chatStorageRepo.CreateReaction(ctx, reactionEvt); err != nil {
-					log.Warnf("Failed to store history reaction %s for chat %s: %v", messageID, chatJID, err)
+				reaction := msg.GetMessage().GetReactionMessage()
+				if targetID := reaction.GetKey().GetID(); targetID != "" {
+					err := chatStorageRepo.StoreReaction(&domainChatStorage.Reaction{
+						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: senderJID.ToNonAD().String(),
+						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: timestamp,
+					})
+					if err != nil {
+						log.Warnf("Failed to store history reaction %s for chat %s: %v", messageID, chatJID, err)
+					}
 				}
 				if timestamp.After(latestTimestamp) {
 					latestTimestamp = timestamp
@@ -250,110 +141,109 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				}
 			}
 
-			// Extract message content and media info
-			content := utils.ExtractMessageTextFromProto(msg.GetMessage())
-			mediaType, filename, mediaURL, directPath, mediaKey, fileSHA256, fileEncSHA256, fileLength := utils.ExtractMediaInfo(msg.GetMessage())
-
-			// Skip if there's no content and no media
-			if content == "" && mediaType == "" {
+			message := &domainChatStorage.Message{
+				ID: messageID, ChatJID: chatJID, DeviceID: deviceID, Sender: sender, Timestamp: timestamp,
+				IsFromMe: isFromMe, Content: utils.ExtractMessageTextFromProto(msg.GetMessage()),
+			}
+			messageMetadata(message, msg.GetMessage())
+			if message.Content == "" && message.MediaType == "" {
 				continue
 			}
-
-			// Track latest timestamp
 			if timestamp.After(latestTimestamp) {
 				latestTimestamp = timestamp
 			}
-
-			// Create message object and add to batch
-			message := &domainChatStorage.Message{
-				ID:              messageID,
-				ChatJID:         chatJID,
-				DeviceID:        deviceID,
-				Sender:          sender,
-				Content:         content,
-				Timestamp:       timestamp,
-				IsFromMe:        isFromMe,
-				MediaType:       mediaType,
-				Filename:        filename,
-				URL:             mediaURL,
-				DirectPath:      directPath,
-				MediaKey:        mediaKey,
-				FileSHA256:      fileSHA256,
-				FileEncSHA256:   fileEncSHA256,
-				FileLength:      fileLength,
-				ContextMetadata: utils.ExtractContextMetadata(msg.GetMessage()),
-			}
-
 			messageBatch = append(messageBatch, message)
 		}
 
-		// Store or update the chat with latest message time
-		if len(messageBatch) > 0 {
-			chat := &domainChatStorage.Chat{
-				DeviceID:            deviceID,
-				JID:                 chatJID,
-				Name:                chatName,
-				LastMessageTime:     latestTimestamp,
-				EphemeralExpiration: ephemeralExpiration,
-			}
+		if len(messageBatch) == 0 {
+			continue
+		}
+		chat := &domainChatStorage.Chat{
+			DeviceID:            deviceID,
+			JID:                 chatJID,
+			Name:                chatName,
+			LastMessageTime:     latestTimestamp,
+			EphemeralExpiration: ephemeralExpiration,
+		}
 
-			storeChat := true
-			if data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
-				// ON_DEMAND delivers messages older than the local anchor, so its
-				// batch timestamp must never move the chat's activity time backward
-				// or clobber flags (e.g. archived) that live history didn't touch.
-				// If the current state cannot be read, leave the chat row alone.
-				if existing, err := chatStorageRepo.GetChatByDevice(deviceID, chatJID); err != nil {
-					log.Warnf("Failed to load existing chat %s for on-demand merge, keeping stored metadata: %v", chatJID, err)
-					storeChat = false
-				} else if existing != nil {
-					if existing.LastMessageTime.After(chat.LastMessageTime) {
-						chat.LastMessageTime = existing.LastMessageTime
-					}
-					chat.Archived = existing.Archived
-					// An on-demand chunk carries no ephemeral setting, so a zero
-					// here means "not reported", not "disappearing messages off".
-					// Same rule the live message path uses.
-					if chat.EphemeralExpiration == 0 {
-						chat.EphemeralExpiration = existing.EphemeralExpiration
-					}
-				}
+		if data.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND || mergeOnDemandChat(chatStorageRepo, chat) {
+			if err := StoreChatWithGroupSubject(ctx, chatStorageRepo, chat); err != nil {
+				log.Warnf("Failed to store chat %s: %v", chatJID, err)
+				continue
 			}
+		}
 
-			// Store or update the chat
-			if storeChat {
-				if err := StoreChatWithGroupSubject(ctx, chatStorageRepo, chat); err != nil {
-					log.Warnf("Failed to store chat %s: %v", chatJID, err)
-					continue
-				}
-			}
-
-			// Store messages in batch
-			if err := chatStorageRepo.StoreMessagesBatch(messageBatch); err != nil {
-				log.Warnf("Failed to store messages batch for chat %s: %v", chatJID, err)
-			} else {
-				log.Debugf("Stored %d messages for chat %s", len(messageBatch), chatJID)
-			}
+		// Store messages in batch
+		if err := chatStorageRepo.StoreMessagesBatch(messageBatch); err != nil {
+			log.Warnf("Failed to store messages batch for chat %s: %v", chatJID, err)
+		} else {
+			log.Debugf("Stored %d messages for chat %s", len(messageBatch), chatJID)
 		}
 	}
 
 	return nil
 }
 
+// historySender keeps an unparsable participant as text for history, but
+// reactions require a valid sender JID. A group itself is never its sender.
+func historySender(ctx context.Context, client *whatsmeow.Client, chat types.JID, msg *waWeb.WebMessageInfo) (types.JID, string) {
+	if msg.GetKey().GetFromMe() {
+		if client == nil || client.Store.GetJID().IsEmpty() {
+			return types.EmptyJID, ""
+		}
+		own := client.Store.GetJID().ToNonAD()
+		return own, own.String()
+	}
+	// Synced groups often carry participant on WebMessageInfo instead of its key.
+	participant := cmp.Or(msg.GetKey().GetParticipant(), msg.GetParticipant())
+	if participant == "" {
+		if chat.Server == types.GroupServer {
+			return types.EmptyJID, ""
+		}
+		return chat, chat.String()
+	}
+	sender, err := types.ParseJID(participant)
+	if err != nil {
+		return types.EmptyJID, participant
+	}
+	sender = NormalizeJIDFromLID(ctx, sender, client)
+	return sender, sender.ToNonAD().String()
+}
+
+// Older on-demand batches must preserve current chat metadata. A failed
+// lookup skips the chat update while still importing the messages.
+func mergeOnDemandChat(repo domainChatStorage.IChatStorageRepository, chat *domainChatStorage.Chat) bool {
+	existing, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
+	if err != nil {
+		log.Warnf("Failed to load existing chat %s for on-demand merge, keeping stored metadata: %v", chat.JID, err)
+		return false
+	}
+	if existing != nil {
+		if existing.LastMessageTime.After(chat.LastMessageTime) {
+			chat.LastMessageTime = existing.LastMessageTime
+		}
+		chat.Archived = existing.Archived
+		// A zero expiration in an older batch means the setting was omitted.
+		chat.EphemeralExpiration = cmp.Or(chat.EphemeralExpiration, existing.EphemeralExpiration)
+	}
+	return true
+}
+
 func historyChatName(ctx context.Context, repo domainChatStorage.IChatStorageRepository, resolver *ChatDisplayNameResolver, deviceID string, jid types.JID, conv *waHistorySync.Conversation) string {
 	chatJID := jid.String()
 	displayName := conv.GetDisplayName()
+	existing, _ := repo.GetChatByDevice(deviceID, chatJID)
 	if isPrivateChat(jid) {
 		// A conversation's display name can belong to the account owner. Use
 		// it only when neither this device's contacts nor its chat has a name.
-		storedName := repo.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, "", "")
+		storedName := chatNameFallback(existing, jid, "", "")
 		name := resolver.PrivateChatName(ctx, jid, "", storedName)
 		if name == "" || name == jid.User || name == chatJID {
 			return firstDisplayName(displayName, name)
 		}
 		return name
 	}
-	name := repo.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, "", displayName)
+	name := chatNameFallback(existing, jid, "", displayName)
 	if jid.Server == types.GroupServer {
 		// A synced group can carry its subject in Name alone.
 		for _, candidate := range []string{name, conv.GetName(), displayName} {
@@ -372,17 +262,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 	pushnames := data.GetPushnames()
 	log.Infof("Processing %d push names from history sync", len(pushnames))
 
-	// Extract device ID from context (same pattern as processConversationMessages)
-	deviceID := ""
-	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
-		deviceID = inst.JID()
-		if deviceID == "" {
-			deviceID = inst.ID()
-		}
-	}
-	if deviceID == "" && client != nil && client.Store != nil && client.Store.ID != nil {
-		deviceID = client.Store.ID.ToNonAD().String()
-	}
+	deviceID := StorageDeviceID(ctx, client)
 
 	resolver := NewChatDisplayNameResolver(ctx, client)
 	for _, pushname := range pushnames {

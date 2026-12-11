@@ -71,7 +71,7 @@ func (suite *SQLiteRepositoryEditTestSuite) TestCreateMessageStoresEditHistoryAn
 				},
 			}
 
-			require.NoError(t, suite.repo.CreateMessage(suite.ctx, original))
+			require.NoError(t, whatsapp.StoreMessageEvent(suite.ctx, suite.repo, original))
 
 			edited := &events.Message{
 				Info: types.MessageInfo{
@@ -98,9 +98,9 @@ func (suite *SQLiteRepositoryEditTestSuite) TestCreateMessageStoresEditHistoryAn
 				},
 			}
 
-			require.NoError(t, suite.repo.CreateMessage(suite.ctx, edited))
+			require.NoError(t, whatsapp.StoreMessageEvent(suite.ctx, suite.repo, edited))
 
-			got, err := suite.repo.GetMessageByID(tc.originalMessageID)
+			got, err := suite.repo.GetMessageByIDAndDevice("device-1", tc.originalMessageID)
 			require.NoError(t, err)
 			require.NotNil(t, got)
 			assert.Equal(t, tc.editedContent, got.Content)
@@ -159,7 +159,7 @@ func TestCreateMessageEditRejectsOtherAuthor(t *testing.T) {
 		},
 		Message: &waE2E.Message{Conversation: editProtoString("hello")},
 	}
-	require.NoError(t, repo.CreateMessage(ctx, original))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, original))
 
 	edited := &events.Message{
 		Info: types.MessageInfo{
@@ -179,9 +179,9 @@ func TestCreateMessageEditRejectsOtherAuthor(t *testing.T) {
 			EditedMessage: &waE2E.Message{Conversation: editProtoString("pwned")},
 		}},
 	}
-	require.NoError(t, repo.CreateMessage(ctx, edited))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, edited))
 
-	got, err := repo.GetMessageByID("MSG-1")
+	got, err := repo.GetMessageByIDAndDevice(deviceID, "MSG-1")
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.Equal(t, "hello", got.Content)
@@ -195,8 +195,8 @@ func TestCreateMessageEditRejectsOtherAuthor(t *testing.T) {
 		EphemeralMessage: &waE2E.FutureProofMessage{Message: edited.Message},
 	}}
 	wrapped.Info.ID = "EDIT-FOREIGN-WRAPPED"
-	require.NoError(t, repo.CreateMessage(ctx, wrapped))
-	got, err = repo.GetMessageByID("MSG-1")
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, wrapped))
+	got, err = repo.GetMessageByIDAndDevice(deviceID, "MSG-1")
 	require.NoError(t, err)
 	assert.Equal(t, "hello", got.Content)
 	authorized, ok = whatsapp.MessageEventAuthorized(deviceID, "EDIT-FOREIGN-WRAPPED")
@@ -245,7 +245,7 @@ func TestCreateMessageEditAllowsOwnAccountAcrossSenderStrings(t *testing.T) {
 			EditedMessage: &waE2E.Message{Conversation: editProtoString("edited by us")},
 		}},
 	}
-	require.NoError(t, repo.CreateMessage(ctx, edited))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, edited))
 
 	got, err := repo.GetMessageByIDAndDevice(deviceID, "MSG-OWN")
 	require.NoError(t, err)

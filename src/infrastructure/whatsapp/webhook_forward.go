@@ -24,7 +24,8 @@ import (
 )
 
 var (
-	submitWebhookFn = submitWebhook
+	chatwootForwardSlots = make(chan struct{}, 16)
+	submitWebhookFn      = submitWebhook
 	// getChatwootClientFn resolves the per-device Chatwoot destination for the
 	// forward path. Returns (nil, nil) when the device simply has no usable config
 	// (caller skips silently). Returns ErrClientRegistryUnavailable when the
@@ -78,16 +79,11 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	device := webhookDeviceIdentity{payloadID: deviceJID}
 	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
 		inst.mu.RLock()
-		device.slotID, device.ad, device.bare = inst.id, inst.adJID, inst.jid
+		device.slotID, device.ad, device.bare, device.repo = inst.id, inst.adJID, inst.jid, inst.chatStorageRepo
 		inst.mu.RUnlock()
 	}
-	webhookConfig, err := device.webhookConfig(false)
-	if errors.Is(err, errAmbiguousWebhookDevice) {
-		// Sibling companion slots share the bare account JID. Delivering with the
-		// global policy would replace the originating slot's event filter.
-		logrus.Warnf("Skipping event %s: %v (device_id=%s)", eventName, err, deviceJID)
-		return nil
-	}
+	webhookConfig, err := device.webhookConfig(ctx, false)
+	ambiguous := errors.Is(err, errAmbiguousWebhookDevice)
 
 	// Finish enriching the shared map before Chatwoot or either webhook leg can read it.
 	// The emitting slot is exact; the JID lookup cannot tell sibling slots on one number apart.
@@ -95,13 +91,23 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		payload["device_id"] = device.slotID
 	}
 	addWebhookDeviceID(payload)
-	if toChatwoot && config.ChatwootEnabled && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
-		go forwardToChatwoot(ctx, payload, eventName)
+	// Chatwoot has its own policy. An exact emitting slot is enough to route it
+	// even if the webhook registry lost the companion record.
+	if toChatwoot && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
+		// The parent already holds a webhook slot. Use a separate pool so
+		// Chatwoot can finish after webhook delivery releases its context.
+		startMessageTask(ctx, chatwootForwardSlots, 30*time.Second, func(forwardCtx context.Context) {
+			forwardToChatwoot(forwardCtx, payload, eventName)
+		})
 	}
 
+	if ambiguous {
+		logrus.Warnf("Skipping webhook %s: %v (device_jid=%s)", eventName, err, deviceJID)
+		return nil
+	}
 	if err != nil {
-		webhookConfig, err = retryWebhookConfig(ctx, err, func(context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
-			return device.webhookConfig(true)
+		webhookConfig, err = retryWebhookConfig(ctx, err, func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
+			return device.webhookConfig(ctx, true)
 		})
 		if err != nil {
 			return err
@@ -217,14 +223,23 @@ func webhookDeviceRecordByJID(deviceJID string) (*domainChatStorage.DeviceRecord
 // errAmbiguousWebhookDevice means the event's account JID is shared by more
 // than one companion slot and the originating slot could not be selected.
 var errAmbiguousWebhookDevice = errors.New("webhook device identity is ambiguous across companion slots")
+var errMissingWebhookDevice = errors.New("original webhook device could not be resolved")
 
 type webhookDeviceIdentity struct {
 	payloadID, slotID, ad, bare string
+	repo                        domainChatStorage.IChatStorageRepository
 }
 
-// webhookConfig prefers the exact companion. On retry, a bare JID may now
-// identify a sibling, so require the original slot when one was captured.
-func (device webhookDeviceIdentity) webhookConfig(retry bool) (*domainChatStorage.DeviceWebhookConfig, error) {
+// A registered slot owns its policy even while pairing or after logout.
+// Only events without a registry record (e.g. the temporary startup client)
+// need JID resolution, where a bare JID might identify a sibling.
+func (device webhookDeviceIdentity) webhookConfig(ctx context.Context, retry bool) (*domainChatStorage.DeviceWebhookConfig, error) {
+	if device.repo != nil && device.slotID != "" {
+		cfg, err := slotWebhookConfig(ctx, device.repo, device.slotID, true)
+		if err != errMissingWebhookDevice {
+			return cfg, err
+		}
+	}
 	ad := strings.TrimSpace(device.ad)
 	if ad != "" && ad != device.payloadID {
 		rec, err := webhookDeviceRecordByJID(ad)
@@ -242,8 +257,11 @@ func (device webhookDeviceIdentity) webhookConfig(retry bool) (*domainChatStorag
 	if err != nil {
 		return nil, fmt.Errorf("failed to get device record: %w", err)
 	}
+	if record != nil && device.slotID != "" && record.DeviceID != device.slotID {
+		return nil, errAmbiguousWebhookDevice
+	}
 	if retry && !device.matchesBareRecord(record) {
-		return nil, errors.New("original webhook device could not be resolved")
+		return nil, errMissingWebhookDevice
 	}
 	return webhookConfigFromRecord(record), nil
 }
@@ -587,11 +605,9 @@ func lookupContactDisplayName(ctx context.Context, jid string) string {
 	if err != nil || parsed.IsEmpty() {
 		return ""
 	}
-	// The incoming context may already be canceled (this runs from a goroutine,
-	// mirroring getGroupName); use a fresh short deadline for the local read.
-	freshCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	contact, err := client.Store.Contacts.GetContact(freshCtx, parsed)
+	contact, err := client.Store.Contacts.GetContact(lookupCtx, parsed)
 	if err != nil || !contact.Found {
 		return ""
 	}
@@ -957,52 +973,54 @@ func extractStructuredMessageContent(data map[string]any) string {
 		}
 	}
 
-	if location, ok := data["location"]; ok && location != nil {
-		if lm, ok := location.(interface {
-			GetDegreesLatitude() float64
-			GetDegreesLongitude() float64
-			GetName() string
-		}); ok {
-			name := lm.GetName()
-			if name != "" {
-				return fmt.Sprintf("Location: %s (%.6f, %.6f)", name, lm.GetDegreesLatitude(), lm.GetDegreesLongitude())
-			}
-			return fmt.Sprintf("Location: %.6f, %.6f", lm.GetDegreesLatitude(), lm.GetDegreesLongitude())
-		}
-		return "Location shared"
+	if location := data["location"]; location != nil {
+		return chatwootLocation(location, false)
 	}
-
-	if liveLocation, ok := data["live_location"]; ok && liveLocation != nil {
-		if lm, ok := liveLocation.(interface {
-			GetDegreesLatitude() float64
-			GetDegreesLongitude() float64
-		}); ok {
-			return fmt.Sprintf("Live Location: %.6f, %.6f", lm.GetDegreesLatitude(), lm.GetDegreesLongitude())
-		}
-		return "Live location shared"
+	if live := data["live_location"]; live != nil {
+		return chatwootLocation(live, true)
 	}
-
-	if list, ok := data["list"]; ok && list != nil {
-		if lm, ok := list.(interface{ GetTitle() string }); ok {
-			title := lm.GetTitle()
-			if title != "" {
-				return "List: " + title
-			}
+	if list := data["list"]; list != nil {
+		fields, _ := list.(map[string]any)
+		if title, _ := fields["title"].(string); title != "" {
+			return "List: " + title
 		}
 		return "List message"
 	}
-
-	if order, ok := data["order"]; ok && order != nil {
-		if om, ok := order.(interface{ GetOrderTitle() string }); ok {
-			title := om.GetOrderTitle()
-			if title != "" {
-				return "Order: " + title
-			}
+	if order := data["order"]; order != nil {
+		fields, _ := order.(map[string]any)
+		title, _ := fields["title"].(string)
+		if title == "" {
+			title, _ = fields["orderTitle"].(string) // Queued before v10.
+		}
+		if title != "" {
+			return "Order: " + title
 		}
 		return "Order message"
 	}
-
 	return ""
+}
+
+func chatwootLocation(location any, live bool) string {
+	fields, _ := location.(map[string]any)
+	lat, hasLat := fields["latitude"].(float64)
+	lon, hasLon := fields["longitude"].(float64)
+	if !hasLat && !hasLon { // Queued before v10.
+		lat, hasLat = fields["degreesLatitude"].(float64)
+		lon, hasLon = fields["degreesLongitude"].(float64)
+	}
+	if !hasLat || !hasLon {
+		if live {
+			return "Live location shared"
+		}
+		return "Location shared"
+	}
+	if live {
+		return fmt.Sprintf("Live Location: %.6f, %.6f", lat, lon)
+	}
+	if name, _ := fields["name"].(string); name != "" {
+		return fmt.Sprintf("Location: %s (%.6f, %.6f)", name, lat, lon)
+	}
+	return fmt.Sprintf("Location: %.6f, %.6f", lat, lon)
 }
 
 func extractContactDetails(contact any) (name string, phone string, ok bool) {
@@ -1132,7 +1150,7 @@ func syncMessageToChatwoot(resolved *chatwoot.ResolvedConfig, info *chatwootCont
 	if err != nil {
 		return nil, fmt.Errorf("failed to forward message: %w", err)
 	}
-	chatwoot.MarkMessageAsSent(cw.AccountID, msgID)
+	chatwoot.MarkMessageAsSent(resolved.ConfigID, cw.AccountID, msgID)
 
 	logrus.Infof("Chatwoot: Message synced successfully for %s", info.Identifier)
 	return &chatwootSyncResult{
@@ -1290,27 +1308,6 @@ func chatwootJIDExcluded(jid string) bool {
 	return utils.MatchesIgnoredJID(jid, config.ChatwootIgnoreJids)
 }
 
-// MessageAuthorMatches reports whether an edit or revoke was sent by the stored
-// message's author. whatsmeow sets IsFromMe from the authenticated account, so
-// the account may rewrite its own messages even when companion devices differ
-// in the sender string. Otherwise the event sender — or the pre-normalization
-// alias, when one was kept — must equal the stored sender.
-func MessageAuthorMatches(storedSender string, storedFromMe bool, eventSender, eventAlias string, eventFromMe bool) bool {
-	if storedFromMe && eventFromMe {
-		return true
-	}
-	storedSender = strings.TrimSpace(storedSender)
-	if storedSender == "" {
-		return false
-	}
-	for _, candidate := range []string{eventSender, eventAlias} {
-		if s := strings.TrimSpace(candidate); s != "" && s == storedSender {
-			return true
-		}
-	}
-	return false
-}
-
 // IsGroupAdmin reports whether any of one user's addresses (LID or phone) is
 // currently an admin of group, asking WhatsApp as client. A failed lookup is
 // not an admin.
@@ -1359,7 +1356,7 @@ func sweepAuthNotes() {
 }
 
 // ForgetMessageAuthorizationsForTest drops every decision noted for deviceID,
-// so tests in other packages can clean up the decisions CreateMessage records.
+// so tests in other packages can clean up the decisions StoreMessageEvent records.
 func ForgetMessageAuthorizationsForTest(deviceID string) {
 	dropAuthNotes(func(key string, _ revokeAuthRecord) bool { return strings.HasPrefix(key, deviceID+"\n") })
 }
@@ -1503,7 +1500,7 @@ func chatwootRevokeAuthorized(deviceID string, linkRepo domainChatStorage.IChatS
 	from, _ := data["from"].(string)
 	alias, _ := data["from_lid"].(string)
 	isFromMe, _ := data["is_from_me"].(bool)
-	return MessageAuthorMatches(msg.Sender, msg.IsFromMe, from, alias, isFromMe)
+	return domainChatStorage.MessageAuthorMatches(msg.Sender, msg.IsFromMe, from, alias, isFromMe)
 }
 
 func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, data map[string]any) {
@@ -1602,22 +1599,8 @@ func deleteLinkedChatwootMessage(cw *chatwoot.Client, deviceID string, linkRepo 
 	return true
 }
 
-// chatwootLinkMatchesClient reports whether a stored message link belongs to
-// the Chatwoot destination the client is bound to. Account numbers collide
-// across servers, so a per-device client (configID != 0) must match the link's
-// configuration id. The legacy env client (configID 0) accepts only legacy
-// links, and then only when the account id matches or was never backfilled.
 func chatwootLinkMatchesClient(link *domainChatStorage.ChatwootMessageLink, cw *chatwoot.Client, configID int64) bool {
-	if link == nil || cw == nil {
-		return false
-	}
-	if configID != 0 {
-		return link.ChatwootConfigID == configID
-	}
-	if link.ChatwootConfigID != 0 {
-		return false
-	}
-	return link.ChatwootAccountID == 0 || link.ChatwootAccountID == cw.AccountID
+	return cw != nil && chatwoot.LinkMatchesRoute(link, configID, cw.AccountID)
 }
 
 func chatwootForwardMessageID(payload map[string]any) string {
@@ -1888,7 +1871,7 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 }
 
 // isAlbumHeaderPayload reports whether a message event is the AlbumMessage that
-// precedes the items of a media album (see buildAlbumFields).
+// precedes the items of a media album.
 func isAlbumHeaderPayload(eventName string, data map[string]any) bool {
 	if eventName != EventTypeMessage {
 		return false
@@ -1916,23 +1899,16 @@ func processChatwootForwardRetryEvent(repo domainChatStorage.IChatStorageReposit
 	if err := json.Unmarshal([]byte(event.PayloadJSON), &payload); err != nil {
 		return fmt.Errorf("decode retry payload %d: %w", event.ID, err)
 	}
-	// Rebuild the device context the live path had: group-name and avatar
-	// lookups resolve the WhatsApp client from the context and would otherwise
-	// fall back to the global default device — the wrong client in multi-device
-	// deployments.
+	// resolveChatwootMessageRoute restores and verifies the original slot.
+	// Only older jobs need a JID lookup: a shared account is ambiguous.
 	ctx := context.Background()
-	dm := GetDeviceManager()
-	if dm == nil {
-		return fmt.Errorf("chatwoot retry: device manager unavailable, not replaying %s for device %s", event.EventName, event.DeviceID)
-	}
-	instance, _, err := dm.ResolveDevice(event.DeviceID)
-	if err != nil || instance == nil {
-		if err == nil {
-			err = errors.New("device not found")
+	if slot, _ := chatwootEventSlot(payload); slot == "" {
+		instance, _, err := GetDeviceManager().ResolveDevice(event.DeviceID)
+		if err != nil {
+			return fmt.Errorf("chatwoot retry: device %s is not available: %w", event.DeviceID, err)
 		}
-		return fmt.Errorf("chatwoot retry: device %s is not available: %w", event.DeviceID, err)
+		ctx = ContextWithDevice(ctx, instance)
 	}
-	ctx = ContextWithDevice(ctx, instance)
 	if event.EventName == EventTypeMessageEdited || event.EventName == EventTypeMessageRevoked {
 		// The in-memory decision may be gone after a restart or its TTL. Restore
 		// the one queued with the event; a queued edit or revoke without one is denied.
@@ -1964,8 +1940,8 @@ func removeQueuedRESTDocument(payloadJSON string) {
 	}
 }
 
-func processDueChatwootForwardRetries(repo domainChatStorage.IChatStorageRepository) {
-	if repo == nil {
+func processDueChatwootForwardRetries(ctx context.Context, repo domainChatStorage.IChatStorageRepository) {
+	if repo == nil || ctx.Err() != nil {
 		return
 	}
 	events, err := repo.ListDueChatwootForwardEvents(time.Now(), 20)
@@ -1974,6 +1950,9 @@ func processDueChatwootForwardRetries(repo domainChatStorage.IChatStorageReposit
 		return
 	}
 	for _, event := range events {
+		if ctx.Err() != nil {
+			return
+		}
 		if err := processChatwootForwardRetryEvent(repo, event); err != nil {
 			nextAttempt := time.Now().Add(chatwootForwardRetryDelay(event.Attempts + 1))
 			if markErr := repo.MarkChatwootForwardEventFailed(event.ID, truncateChatwootForwardError(err), nextAttempt); markErr != nil {
@@ -1990,22 +1969,19 @@ func processDueChatwootForwardRetries(repo domainChatStorage.IChatStorageReposit
 	}
 }
 
-var chatwootForwardRetryWorkerOnce sync.Once
-
-func StartChatwootForwardRetryWorker(repo domainChatStorage.IChatStorageRepository) {
-	if repo == nil || !config.ChatwootEnabled {
-		return
+// RunChatwootForwardRetryWorker stops between jobs so an in-flight delivery
+// can be recorded before chat storage closes.
+func RunChatwootForwardRetryWorker(ctx context.Context, repo domainChatStorage.IChatStorageRepository) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		processDueChatwootForwardRetries(ctx, repo)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
-	chatwootForwardRetryWorkerOnce.Do(func() {
-		go func() {
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
-			for {
-				processDueChatwootForwardRetries(repo)
-				<-ticker.C
-			}
-		}()
-	})
 }
 
 // buildEditDeleteChatwootContent renders a WhatsApp edit or delete event into a
@@ -2058,5 +2034,5 @@ func getGroupName(ctx context.Context, groupJID string) string {
 	if err != nil {
 		return ""
 	}
-	return ResolveGroupSubject(context.WithoutCancel(ctx), jid)
+	return ResolveGroupSubject(ctx, jid)
 }

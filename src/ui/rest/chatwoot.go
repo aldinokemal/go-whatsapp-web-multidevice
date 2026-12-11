@@ -153,6 +153,9 @@ func chatwootStorageDeviceID(instance *whatsapp.DeviceInstance, fallback string)
 type chatwootWebhookRoute struct {
 	DeviceID    string
 	Destination string
+	// Older direct imports used Chatwoot's internal conversation ID. Verify
+	// these links against the webhook contact before using their destination.
+	LegacyMirror *domainChatStorage.ChatwootMessageLink
 	// Scope of the Chatwoot side this reply belongs to, used to store the
 	// outbound link with the right config/account so future reverse lookups are
 	// account-scoped. ConfigID 0 means the legacy/env config.
@@ -181,6 +184,28 @@ func chatwootContactAttrString(attrs map[string]any, key string) string {
 		return ""
 	}
 	return strings.TrimSpace(strVal)
+}
+
+func chatwootContactDestination(contact chatwoot.Contact) string {
+	if jid := chatwootContactAttrString(contact.CustomAttributes, "gowa_whatsapp_jid"); jid != "" {
+		return jid
+	}
+	if contact.PhoneNumber != "" {
+		return contact.PhoneNumber
+	}
+	return contact.Identifier
+}
+
+func (route chatwootWebhookRoute) matchesLegacyContact(ctx context.Context, conversation chatwoot.ConversationWebhook) bool {
+	link := route.LegacyMirror
+	if link == nil {
+		return true
+	}
+	if link.ChatwootInboxID != 0 && link.ChatwootInboxID != conversation.InboxID {
+		return false
+	}
+	destination := chatwootContactDestination(conversation.Meta.Sender)
+	return destination != "" && whatsapp.ChatwootSameChat(ctx, route.Destination, destination)
 }
 
 // resolveChatwootWebhookRoute resolves which WhatsApp device (and destination)
@@ -234,11 +259,14 @@ func (h *ChatwootHandler) resolveChatwootWebhookRoute(payload chatwoot.WebhookPa
 		link, err := h.ChatStorageRepo.GetLatestChatwootMessageLinkByConversation(payload.Conversation.ID, payload.Account.ID, legacy, scopeConfigID)
 		if err != nil {
 			logrus.Errorf("Chatwoot Webhook: Failed to lookup conversation route %d: %v", payload.Conversation.ID, err)
-		} else if link != nil && strings.TrimSpace(link.DeviceID) != "" && strings.TrimSpace(link.WhatsAppChatJID) != "" {
+		} else if chatwoot.LinkMatchesRoute(link, scopeConfigID, payload.Account.ID) &&
+			strings.TrimSpace(link.DeviceID) != "" && strings.TrimSpace(link.WhatsAppChatJID) != "" {
 			route.DeviceID = strings.TrimSpace(link.DeviceID)
 			route.Destination = strings.TrimSpace(link.WhatsAppChatJID)
 			if !legacy {
 				route.ConfigID = link.ChatwootConfigID
+			} else if strings.HasPrefix(link.SourceID, "WAID:") {
+				route.LegacyMirror = link
 			}
 			if link.ChatwootAccountID != 0 {
 				route.AccountID = link.ChatwootAccountID
@@ -249,14 +277,7 @@ func (h *ChatwootHandler) resolveChatwootWebhookRoute(payload chatwoot.WebhookPa
 
 	// Destination is needed regardless of how the device is resolved below.
 	contact := payload.Conversation.Meta.Sender
-	route.Destination = chatwootContactAttrString(contact.CustomAttributes, "gowa_whatsapp_jid")
-	if route.Destination == "" {
-		if contact.PhoneNumber != "" {
-			route.Destination = contact.PhoneNumber
-		} else if contact.Identifier != "" {
-			route.Destination = contact.Identifier
-		}
-	}
+	route.Destination = chatwootContactDestination(contact)
 
 	// 2) Explicit contact override. In per-device mode the named device must be
 	// bound to the payload's own account+inbox: contact attributes are editable
@@ -267,7 +288,7 @@ func (h *ChatwootHandler) resolveChatwootWebhookRoute(payload chatwoot.WebhookPa
 			route.DeviceID = deviceID
 			return route
 		}
-		if rc := h.resolveChatwootForDevice(deviceID); rc != nil && rc.Client != nil &&
+		if rc, err := chatwoot.GetClientRegistry().ResolveFresh(deviceID); err == nil && rc != nil && rc.ConfigID != 0 &&
 			rc.Client.AccountID == payload.Account.ID && rc.Client.InboxID == payload.Conversation.InboxID {
 			route.DeviceID = deviceID
 			route.ConfigID = rc.ConfigID
@@ -529,15 +550,10 @@ func (h *ChatwootHandler) processChatwootWebhook(c fiber.Ctx, payload chatwoot.W
 		return c.SendStatus(fiber.StatusOK)
 	}
 
-	if chatwoot.IsMessageSentByUs(payload.Account.ID, payload.ID) {
-		logrus.Debugf("Chatwoot Webhook: Skipping echo message %d (created by our API)", payload.ID)
-		return c.SendStatus(fiber.StatusOK)
-	}
-
-	// Belt-and-suspenders echo guard: our live forwarder stamps mirrored
+	// Our live forwarder stamps mirrored
 	// outgoing messages with source_id "WAID:<id>". Skipping them here closes
 	// the race where Chatwoot delivers this webhook before MarkMessageAsSent
-	// has recorded the new message id in the in-memory cache above.
+	// has recorded the new message id.
 	if isEchoOfForwardedMessage(payload) {
 		logrus.Debugf("Chatwoot Webhook: Skipping echo message %d (source_id=%s)", payload.ID, payload.SourceID)
 		return c.SendStatus(fiber.StatusOK)
@@ -564,6 +580,10 @@ func (h *ChatwootHandler) processChatwootWebhook(c fiber.Ctx, payload chatwoot.W
 		// WhatsApp account.
 		return c.SendStatus(fiber.StatusOK)
 	}
+	if chatwoot.IsMessageSentByUs(route.ConfigID, route.AccountID, payload.ID) {
+		logrus.Debugf("Chatwoot Webhook: Skipping echo message %d (created by our API)", payload.ID)
+		return c.SendStatus(fiber.StatusOK)
+	}
 	if !h.chatwootRouteEnabled(route) {
 		logrus.Warnf("Chatwoot Webhook: configuration for device %s is disabled; not sending", route.DeviceID)
 		return c.SendStatus(fiber.StatusOK)
@@ -587,14 +607,13 @@ func (h *ChatwootHandler) deliverChatwootReply(c fiber.Ctx, payload chatwoot.Web
 	logrus.Debugf("Chatwoot Webhook: Using device %s", resolvedID)
 	storageDeviceID := chatwootStorageDeviceID(instance, resolvedID)
 
-	// Build the device-bearing context once and reuse it for the send
-	// operations below. The send usecases resolve the WhatsApp client from this
-	// context (whatsapp.ClientFromContext), so without it the reply goes out
-	// from the global default device instead of the routed one — a cross-account
-	// mis-delivery in multi-device deployments. It is also stored on the Fiber
-	// request context because the read/revoke paths read c.Context().
+	// Send and read usecases require the routed device on c.Context().
 	ctx := whatsapp.ContextWithDevice(c.Context(), instance)
 	c.SetContext(ctx)
+	if !route.matchesLegacyContact(ctx, payload.Conversation) {
+		logrus.Warnf("Chatwoot Webhook: cannot verify contact on legacy link for conversation %d; not sending", payload.Conversation.ID)
+		return c.SendStatus(fiber.StatusOK)
+	}
 
 	destination := route.Destination
 	if destination == "" {
@@ -771,7 +790,10 @@ func (h *ChatwootHandler) handleDeletedChatwootMessage(c fiber.Ctx, payload chat
 	}
 
 	ctx := whatsapp.ContextWithDevice(c.Context(), instance)
-	legacy := h.legacyChatwootMode()
+	if !route.matchesLegacyContact(ctx, payload.Conversation) {
+		logrus.Warnf("Chatwoot Webhook: cannot verify contact on legacy link for conversation %d; not revoking", payload.Conversation.ID)
+		return c.SendStatus(fiber.StatusOK)
+	}
 	total, failed := 0, 0
 	var firstErr error
 	for _, link := range links {
@@ -779,14 +801,7 @@ func (h *ChatwootHandler) handleDeletedChatwootMessage(c fiber.Ctx, payload chat
 			logrus.Debugf("Chatwoot Webhook: Not revoking inbound WhatsApp message %s for Chatwoot delete %d", link.WhatsAppMessageID, payload.ID)
 			continue
 		}
-		// The link must belong to this route's configuration, the rule
-		// chatwootLinkMatchesClient applies in the other direction: a link stored
-		// through another Chatwoot server names an unrelated customer's message.
-		linkMatches := link.ChatwootConfigID == route.ConfigID
-		if legacy {
-			linkMatches = link.ChatwootConfigID == 0 && (link.ChatwootAccountID == 0 || link.ChatwootAccountID == route.AccountID)
-		}
-		if !linkMatches {
+		if !chatwoot.LinkMatchesRoute(link, route.ConfigID, route.AccountID) {
 			logrus.Warnf("Chatwoot Webhook: Not revoking WhatsApp message %s for Chatwoot delete %d: its link belongs to another Chatwoot configuration", link.WhatsAppMessageID, payload.ID)
 			continue
 		}

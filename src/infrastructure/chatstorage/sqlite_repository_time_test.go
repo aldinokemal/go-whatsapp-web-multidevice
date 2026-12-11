@@ -83,7 +83,7 @@ func TestMixedOffsetMessageTimestamps(t *testing.T) {
 		require.NoError(t, err)
 		assertMessages(got, []string{"live", "old-history"})
 	}
-	found, err := repo.SearchMessages(device, chat, "hello", 4)
+	found, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: device, ChatJID: chat, Search: "hello", Limit: 4})
 	require.NoError(t, err)
 	assertMessages(found, want)
 	oldest, err := repo.GetOldestMessageByDevice(device, chat)

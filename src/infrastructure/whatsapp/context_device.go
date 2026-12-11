@@ -70,16 +70,12 @@ func IdempotencyKeyFromContext(ctx context.Context) string {
 	return key
 }
 
-// ClientFromContext returns the client stored in the device context.
-// If a device was explicitly set in context but has no client (not logged in), returns nil.
-// Only falls back to global client when no device was set in context (backward compatibility).
+// ClientFromContext returns only the selected device's client, never another session.
 func ClientFromContext(ctx context.Context) *whatsmeow.Client {
 	if inst, ok := DeviceFromContext(ctx); ok && inst != nil {
-		// Device was explicitly set - return its client (may be nil if not logged in)
 		return inst.GetClient()
 	}
-	// No device in context - fall back to global client for backward compatibility
-	return GetClient()
+	return nil
 }
 
 // pollSecretContextKey carries a durable scheduled occurrence's poll secret.
@@ -100,4 +96,22 @@ func PollSecretFromContext(ctx context.Context) []byte {
 	}
 	secret, _ := ctx.Value(pollSecretContextKey{}).([]byte)
 	return append([]byte(nil), secret...)
+}
+
+// StorageDeviceID keeps the event's original account after a slot is re-paired.
+// The slot alias is a fallback only while the account identity is unavailable.
+func StorageDeviceID(ctx context.Context, client *whatsmeow.Client) string {
+	instance, _ := DeviceFromContext(ctx)
+	if instance != nil {
+		if jid := instance.JID(); jid != "" {
+			return jid
+		}
+	}
+	if jid := OwnSenderJID(client); jid != "" {
+		return jid
+	}
+	if instance != nil {
+		return instance.ID()
+	}
+	return ""
 }

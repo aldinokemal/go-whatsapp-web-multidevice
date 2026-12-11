@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	AppVersion             = "v9.12.0"
+	AppVersion             = "v10.0.0"
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
@@ -209,3 +209,18 @@ var (
 	// Chatwoot.
 	ChatwootRevokeOnDelete = false
 )
+
+// MediaUploadLimit returns the maximum bytes per send input across REST,
+// MCP and URL downloads. Non-media fields have no upload allowance.
+func MediaUploadLimit(field string) int64 {
+	switch field {
+	case "image", "sticker":
+		return WhatsappSettingMaxImageSize
+	case "audio", "file":
+		return WhatsappSettingMaxFileSize
+	case "video":
+		return WhatsappSettingMaxVideoSize
+	default:
+		return 0
+	}
+}

@@ -35,6 +35,9 @@ func TestParseWebhookHeaders(t *testing.T) {
 	if err := ValidateWebhookHeaders(map[string]string{"X-Ok": "line\r\nInjected: 1"}); err == nil {
 		t.Error("header value with CRLF accepted")
 	}
+	if _, err := ParseWebhookHeaders([]string{"Authorization Bearer test-token"}); err == nil || strings.Contains(err.Error(), "test-token") {
+		t.Fatalf("malformed header should fail without exposing its value: %v", err)
+	}
 }
 
 func TestValidateWebhookURLs(t *testing.T) {

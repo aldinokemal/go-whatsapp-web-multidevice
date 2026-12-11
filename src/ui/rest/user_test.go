@@ -35,25 +35,12 @@ func (s *detailedContactsServiceStub) MyListContactsDetailed(ctx context.Context
 	}}, nil
 }
 
-type userServiceWithoutDetailedContacts struct {
-	domainUser.IUserUsecase
-}
-
-func TestUserMyListContactsDetailedIsNotRegisteredWithoutTheCapability(t *testing.T) {
-	app := fiber.New()
-	InitRestUser(app, userServiceWithoutDetailedContacts{})
-
-	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/user/my/contacts/detailed", nil))
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
-}
-
 func TestUserMyListContactsDetailedUsesTheRequestDevice(t *testing.T) {
 	device := whatsapp.NewDeviceInstance("device-a", nil, nil)
-	service := &detailedContactsServiceStub{}
+	service := &detailedContactsServiceStub{IUserUsecase: usecase.NewUserService(nil)}
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		c.Locals("device", device)
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
 		return c.Next()
 	})
 	InitRestUser(app, service)
@@ -108,10 +95,10 @@ func (s *blocklistServiceStub) Unblock(ctx context.Context, request domainUser.B
 
 func TestBlocklistRoutesUseSelectedDeviceAndReturnOperationResult(t *testing.T) {
 	device := whatsapp.NewDeviceInstance("device-b", nil, nil)
-	service := &blocklistServiceStub{}
+	service := &blocklistServiceStub{IUserUsecase: usecase.NewUserService(nil)}
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		c.Locals("device", device)
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
 		return c.Next()
 	})
 	InitRestUser(app, service)
@@ -161,4 +148,16 @@ func TestBlocklistRoutesRejectInvalidRequests(t *testing.T) {
 			resp.Body.Close()
 		}
 	}
+}
+
+func TestUserChangeAvatarRejectsMissingUpload(t *testing.T) {
+	app := fiber.New()
+	app.Use(middleware.Recovery())
+	InitRestUser(app, usecase.NewUserService(nil))
+	req := httptest.NewRequest(http.MethodPost, "/user/avatar", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }

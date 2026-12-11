@@ -319,6 +319,16 @@ func (r *retryWorkerTestRepo) MarkChatwootForwardEventDone(id int64) error {
 	return nil
 }
 
+func TestCancelledChatwootRetryWorkerLeavesQueueUntouched(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	repo := &retryWorkerTestRepo{due: []*chatstorage.ChatwootForwardEvent{{ID: 7}}}
+	RunChatwootForwardRetryWorker(ctx, repo)
+	if len(repo.doneIDs)+len(repo.failedIDs) != 0 {
+		t.Fatal("retry worker started another job after cancellation")
+	}
+}
+
 func TestProcessDueChatwootForwardRetriesReschedulesOnRegistryUnavailable(t *testing.T) {
 	// Reproduces the P1 data-loss bug: when the registry is uninitialized, a due
 	// retry must be rescheduled, NOT marked done (which deletes it without ever
@@ -335,7 +345,7 @@ func TestProcessDueChatwootForwardRetriesReschedulesOnRegistryUnavailable(t *tes
 		},
 	}
 
-	processDueChatwootForwardRetries(repo)
+	processDueChatwootForwardRetries(t.Context(), repo)
 
 	if len(repo.doneIDs) != 0 {
 		t.Fatalf("retry job must not be marked done on nil registry, got done=%v", repo.doneIDs)
@@ -404,7 +414,7 @@ func TestGetWebhookConfigForDevice_NoDeviceID(t *testing.T) {
 	config.WhatsappWebhook = []string{"https://global-webhook.com"}
 	defer func() { config.WhatsappWebhook = originalWebhooks }()
 
-	config, err := (webhookDeviceIdentity{payloadID: ""}).webhookConfig(false)
+	config, err := (webhookDeviceIdentity{payloadID: ""}).webhookConfig(t.Context(), false)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -424,7 +434,7 @@ func TestGetWebhookConfigForDevice_DeviceNotFound(t *testing.T) {
 	}
 	defer func() { webhookStorageForTest = originalStorageForTest }()
 
-	config, err := (webhookDeviceIdentity{payloadID: "unknown-device-jid@s.whatsapp.net"}).webhookConfig(false)
+	config, err := (webhookDeviceIdentity{payloadID: "unknown-device-jid@s.whatsapp.net"}).webhookConfig(t.Context(), false)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -448,7 +458,7 @@ func TestGetWebhookConfigForDevice_FallbackToGlobal(t *testing.T) {
 	}
 	defer func() { webhookStorageForTest = originalStorageForTest }()
 
-	config, err := (webhookDeviceIdentity{payloadID: "6289600000000@s.whatsapp.net"}).webhookConfig(false)
+	config, err := (webhookDeviceIdentity{payloadID: "6289600000000@s.whatsapp.net"}).webhookConfig(t.Context(), false)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -472,7 +482,7 @@ func TestGetWebhookConfigForDevice_DeviceSpecificOverride(t *testing.T) {
 	}
 	defer func() { webhookStorageForTest = originalStorageForTest }()
 
-	config, err := (webhookDeviceIdentity{payloadID: "6289600000000@s.whatsapp.net"}).webhookConfig(false)
+	config, err := (webhookDeviceIdentity{payloadID: "6289600000000@s.whatsapp.net"}).webhookConfig(t.Context(), false)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}

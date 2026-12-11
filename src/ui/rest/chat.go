@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 )
@@ -41,7 +40,7 @@ func (controller *Chat) ListChats(c fiber.Ctx) error {
 	}
 	request.Archived = optionalQueryBool(c, "archived")
 
-	response, err := controller.Service.ListChats(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.ListChats(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -86,7 +85,7 @@ func (controller *Chat) GetChatMessages(c fiber.Ctx) error {
 	// Parse is_from_me filter
 	request.IsFromMe = optionalQueryBool(c, "is_from_me")
 
-	response, err := controller.Service.GetChatMessages(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.GetChatMessages(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -110,7 +109,6 @@ func (controller *Chat) PinChat(c fiber.Ctx) error {
 			Results: nil,
 		})
 	}
-	request.ChatJID = chatJID
 
 	// Parse JSON body
 	if err := c.Bind().Body(&request); err != nil {
@@ -121,8 +119,9 @@ func (controller *Chat) PinChat(c fiber.Ctx) error {
 			Results: nil,
 		})
 	}
+	request.ChatJID = chatJID
 
-	response, err := controller.Service.PinChat(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.PinChat(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -146,7 +145,6 @@ func (controller *Chat) SetDisappearingTimer(c fiber.Ctx) error {
 			Results: nil,
 		})
 	}
-	request.ChatJID = chatJID
 
 	// Parse JSON body
 	if err := c.Bind().Body(&request); err != nil {
@@ -157,8 +155,9 @@ func (controller *Chat) SetDisappearingTimer(c fiber.Ctx) error {
 			Results: nil,
 		})
 	}
+	request.ChatJID = chatJID
 
-	response, err := controller.Service.SetDisappearingTimer(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.SetDisappearingTimer(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -182,7 +181,6 @@ func (controller *Chat) ArchiveChat(c fiber.Ctx) error {
 			Results: nil,
 		})
 	}
-	request.ChatJID = chatJID
 
 	// Parse JSON body
 	if err := c.Bind().Body(&request); err != nil {
@@ -193,8 +191,9 @@ func (controller *Chat) ArchiveChat(c fiber.Ctx) error {
 			Results: nil,
 		})
 	}
+	request.ChatJID = chatJID
 
-	response, err := controller.Service.ArchiveChat(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.ArchiveChat(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -231,7 +230,7 @@ func (controller *Chat) MarkChatAsRead(c fiber.Ctx) error {
 	// Route JID is authoritative; a body chat_jid must never override it.
 	request.ChatJID = chatJID
 
-	response, err := controller.Service.MarkChatAsRead(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.MarkChatAsRead(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -272,7 +271,7 @@ func (controller *Chat) RequestChatHistory(c fiber.Ctx) error {
 	// Route JID is authoritative; a body chat_jid must never override it.
 	request.ChatJID = chatJID
 
-	response, err := controller.Service.RequestChatHistory(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.RequestChatHistory(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

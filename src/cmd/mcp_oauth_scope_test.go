@@ -15,6 +15,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
@@ -34,9 +35,9 @@ func TestMcpOAuthScopesLimitTools(t *testing.T) {
 	config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))}).String()
 
 	app := fiber.New()
-	srv, registered, err := registerMcpOAuth(app, nil, basicAuthAccounts{"user": "secret"})
+	srv, err := registerMcpOAuth(app, nil, uimcp.Deps{}, basicAuthAccounts{"user": "secret"})
 	require.NoError(t, err)
-	require.True(t, registered)
+	require.NotNil(t, srv)
 	t.Cleanup(func() { require.NoError(t, srv.Close()) })
 	token := grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:read"}, "all_devices": {"1"}}, "whatsapp:read")
 
@@ -90,23 +91,24 @@ func TestMcpOAuthScopesLimitTools(t *testing.T) {
 // A token limited to one device cannot act on another, whether chosen by device_id or X-Device-Id.
 func TestMcpOAuthDeviceRestriction(t *testing.T) {
 	oldMCP, oldOAuth, oldURI := config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI
-	oldIssuer, oldResource, oldApp := config.McpOAuthIssuerURL, config.McpOAuthResourceURL, appUsecase
+	oldIssuer, oldResource := config.McpOAuthIssuerURL, config.McpOAuthResourceURL
+	oldAuth, oldUI := config.AppBasicAuthCredential, config.AppUIEnabled
 	t.Cleanup(func() {
 		config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI = oldMCP, oldOAuth, oldURI
-		config.McpOAuthIssuerURL, config.McpOAuthResourceURL, appUsecase = oldIssuer, oldResource, oldApp
+		config.McpOAuthIssuerURL, config.McpOAuthResourceURL = oldIssuer, oldResource
+		config.AppBasicAuthCredential, config.AppUIEnabled = oldAuth, oldUI
 	})
+	config.AppBasicAuthCredential, config.AppUIEnabled = []string{"user:secret"}, false
 	config.McpEnabled, config.McpOAuthEnabled = true, true
 	config.McpOAuthIssuerURL, config.McpOAuthResourceURL = "https://issuer.example", "https://issuer.example/mcp"
 	config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))}).String()
 	dm := whatsapp.NewDeviceManager(nil, nil, nil)
 	dm.AddDevice(whatsapp.NewDeviceInstance("dev-a", nil, nil))
 	dm.AddDevice(whatsapp.NewDeviceInstance("dev-b", nil, nil))
-	appUsecase = usecase.NewAppService(nil, dm)
-
-	app := fiber.New()
-	srv, _, err := registerMcpOAuth(app, dm, basicAuthAccounts{"user": "secret"})
+	svc := services{dm: dm, Deps: uimcp.Deps{App: usecase.NewAppService(dm, nil)}}
+	app, err := buildApp(t.Context(), svc)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, srv.Close()) })
+	t.Cleanup(func() { require.NoError(t, app.Shutdown()) })
 	token := grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:read"}, "grant_device": {"dev-a"}}, "whatsapp:read device:dev-a")
 
 	status := func(header, argument string) string {

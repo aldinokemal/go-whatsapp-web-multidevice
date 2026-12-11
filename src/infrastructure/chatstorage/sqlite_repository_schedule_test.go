@@ -276,12 +276,12 @@ func TestSQLiteRepositoryDeviceCleanupRemovesScheduledSends(t *testing.T) {
 	require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture("a", "device-a", "active", now)))
 	require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture("b", "device-b", "active", now)))
 
-	require.NoError(t, repo.DeleteDeviceData("device-a"))
+	require.NoError(t, repo.PurgeDeviceData("device-a", "device-a"))
 	ids, err := repo.ListScheduledSendIDs()
 	require.NoError(t, err)
 	require.Equal(t, []string{"b"}, ids)
 
-	require.NoError(t, repo.TruncateAllChats())
+	require.NoError(t, repo.PurgeDeviceData("device-b", "device-b"))
 	ids, err = repo.ListScheduledSendIDs()
 	require.NoError(t, err)
 	require.Empty(t, ids)

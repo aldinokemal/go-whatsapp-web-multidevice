@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
@@ -113,7 +112,7 @@ func (g *idempotencyGuard) remember(id, recipient string, resp whatsmeow.SendRes
 // priorIdempotentSend finds an earlier send with this id: in memory first,
 // then in chat storage, which also covers sends from before a restart. The
 // recipient is known only for sends remembered in memory.
-func priorIdempotentSend(repo domainChatStorage.IChatStorageRepository, account string, id types.MessageID) (whatsmeow.SendResponse, string, bool) {
+func priorIdempotentSend(repo messageLookup, account string, id types.MessageID) (whatsmeow.SendResponse, string, bool) {
 	if rec, ok := sendIdempotency.lookup(account+"/"+string(id), time.Now()); ok {
 		return rec.resp, rec.recipient, true
 	}
@@ -132,7 +131,7 @@ func priorIdempotentSend(repo domainChatStorage.IChatStorageRepository, account 
 // send with the same key already succeeded it returns that result and
 // replayed=true; otherwise it returns ctx pinned to the derived id and a
 // finish func the caller must call with the send's outcome.
-func beginIdempotentSend(ctx context.Context, repo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client, recipient types.JID) (context.Context, whatsmeow.SendResponse, bool, func(*whatsmeow.SendResponse), error) {
+func beginIdempotentSend(ctx context.Context, repo messageLookup, client *whatsmeow.Client, recipient types.JID) (context.Context, whatsmeow.SendResponse, bool, func(*whatsmeow.SendResponse), error) {
 	key := whatsapp.IdempotencyKeyFromContext(ctx)
 	if key == "" || client == nil || client.Store == nil || client.Store.ID == nil {
 		return ctx, whatsmeow.SendResponse{}, false, func(*whatsmeow.SendResponse) {}, nil

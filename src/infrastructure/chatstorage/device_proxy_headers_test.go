@@ -15,7 +15,7 @@ func TestSQLiteRepositoryStoresDeviceWebhookHeadersAndProxy(t *testing.T) {
 
 	urls := "https://a.example.com/hook,https://b.example.com/hook"
 	headers := map[string]string{"Authorization": "Bearer tenant-a"}
-	if err := repo.SetDeviceWebhookConfig("session-a", &domainChatStorage.DeviceWebhookConfig{WebhookURL: &urls, WebhookHeaders: headers}); err != nil {
+	if _, err := repo.PatchDeviceWebhookConfig(t.Context(), "session-a", domainChatStorage.DeviceWebhookPatch{WebhookURL: &urls, WebhookHeaders: headers}); err != nil {
 		t.Fatalf("set webhook config: %v", err)
 	}
 	cfg, err := repo.GetDeviceWebhookConfig(context.Background(), "session-a")
@@ -31,7 +31,7 @@ func TestSQLiteRepositoryStoresDeviceWebhookHeadersAndProxy(t *testing.T) {
 	}
 
 	// Clearing the headers stores none.
-	if err := repo.SetDeviceWebhookConfig("session-a", &domainChatStorage.DeviceWebhookConfig{WebhookURL: &urls}); err != nil {
+	if _, err := repo.PatchDeviceWebhookConfig(t.Context(), "session-a", domainChatStorage.DeviceWebhookPatch{WebhookHeaders: map[string]string{}}); err != nil {
 		t.Fatalf("clear headers: %v", err)
 	}
 	if cfg, _ = repo.GetDeviceWebhookConfig(context.Background(), "session-a"); cfg.WebhookHeaders != nil {

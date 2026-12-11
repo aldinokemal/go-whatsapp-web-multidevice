@@ -127,7 +127,7 @@ func TestPinMessageAfterLIDResolvesToPhone(t *testing.T) {
 }
 
 type failingPinLookup struct {
-	domainChatStorage.IChatStorageRepository
+	messageStore
 }
 
 func (failingPinLookup) GetMessageByIDChatAndDevice(string, string, string) (*domainChatStorage.Message, error) {
@@ -140,11 +140,11 @@ func TestPinMessageRejectsUnresolvedTargetsBeforeSend(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		row     *domainChatStorage.Message
-		repo    domainChatStorage.IChatStorageRepository
+		repo    messageStore
 		wantErr string
 	}{
 		{name: "no storage", wantErr: "without chat storage"},
-		{name: "storage error", repo: failingPinLookup{}, wantErr: "lookup failed"},
+		{name: "storage error", repo: failingPinLookup{newScopeFixture(t).repo}, wantErr: "lookup failed"},
 		{name: "wrong device", row: &domainChatStorage.Message{DeviceID: "device-b@s.whatsapp.net", ChatJID: chat, IsFromMe: true}, wantErr: "not found"},
 		{name: "wrong chat", row: &domainChatStorage.Message{DeviceID: device, ChatJID: "628555123@s.whatsapp.net", IsFromMe: true}, wantErr: "not found"},
 		{name: "missing sender", row: &domainChatStorage.Message{DeviceID: device, ChatJID: chat}, wantErr: "invalid sender"},

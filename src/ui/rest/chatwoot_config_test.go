@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,10 +38,11 @@ func TestMaskAPIToken(t *testing.T) {
 // the config handlers use; the rest is the embedded (nil) interface.
 type fakeConfigStore struct {
 	domainChatStorage.IChatStorageRepository
-	configs            map[string]*domainChatStorage.ChatwootDeviceConfig
-	linkCount          map[int64]int
-	nextID             int64
-	deletedLinkConfigs []int64
+	configs   map[string]*domainChatStorage.ChatwootDeviceConfig
+	linkCount map[int64]int
+	nextID    int64
+	deleteErr error
+	readErr   error
 }
 
 func newFakeConfigStore() *fakeConfigStore {
@@ -58,6 +60,9 @@ func (f *fakeConfigStore) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatwo
 }
 
 func (f *fakeConfigStore) GetChatwootDeviceConfig(deviceID string) (*domainChatStorage.ChatwootDeviceConfig, error) {
+	if f.readErr != nil {
+		return nil, f.readErr
+	}
 	if cfg, ok := f.configs[deviceID]; ok {
 		clone := *cfg
 		return &clone, nil
@@ -94,18 +99,18 @@ func (f *fakeConfigStore) ListChatwootDeviceConfigsPage(_ context.Context, reque
 }
 
 func (f *fakeConfigStore) DeleteChatwootDeviceConfig(deviceID string) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	if cfg := f.configs[deviceID]; cfg != nil {
+		delete(f.linkCount, cfg.ID)
+	}
 	delete(f.configs, deviceID)
 	return nil
 }
 
 func (f *fakeConfigStore) CountChatwootMessageLinksByConfig(configID int64) (int, error) {
 	return f.linkCount[configID], nil
-}
-
-func (f *fakeConfigStore) DeleteChatwootMessageLinksByConfig(configID int64) error {
-	f.deletedLinkConfigs = append(f.deletedLinkConfigs, configID)
-	delete(f.linkCount, configID)
-	return nil
 }
 
 func (f *fakeConfigStore) CountChatwootDeviceConfigs() (int, error) {
@@ -138,6 +143,15 @@ func doJSON(t *testing.T, app *fiber.App, method, path, body string) (*http.Resp
 	}
 	b, _ := io.ReadAll(resp.Body)
 	return resp, string(b)
+}
+
+func TestChatwootConfigStorageFailure(t *testing.T) {
+	store := newFakeConfigStore()
+	store.readErr = errors.New("private database diagnostics")
+	resp, body := doJSON(t, newConfigTestApp(t, store), http.MethodGet, "/devices/dev/chatwoot/config", "")
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.Contains(t, body, "INTERNAL_SERVER_ERROR")
+	require.NotContains(t, body, store.readErr.Error())
 }
 
 func TestChatwootConfigCRUDFlow(t *testing.T) {
@@ -183,19 +197,20 @@ func TestChatwootConfigCRUDFlow(t *testing.T) {
 		t.Fatal("enabled=false should have been applied")
 	}
 
-	// Delete removes the config AND its message links: stale links would keep
-	// winning the account-scoped reverse lookup after a delete-and-recreate
-	// rebind and hijack reply destinations.
-	configID := store.configs["dev"].ID
+	// Link and config deletion is one repository operation.
+	store.deleteErr = errors.New("failed to delete links")
+	resp, body = doJSON(t, app, http.MethodDelete, "/devices/dev/chatwoot/config", "")
+	require.Equal(t, fiber.StatusInternalServerError, resp.StatusCode)
+	require.NotContains(t, body, store.deleteErr.Error())
+	require.NotNil(t, store.configs["dev"])
+
+	store.deleteErr = nil
 	resp, _ = doJSON(t, app, http.MethodDelete, "/devices/dev/chatwoot/config", "")
 	if resp.StatusCode != fiber.StatusOK {
 		t.Fatalf("delete status = %d", resp.StatusCode)
 	}
 	if _, ok := store.configs["dev"]; ok {
 		t.Fatal("config not deleted")
-	}
-	if len(store.deletedLinkConfigs) != 1 || store.deletedLinkConfigs[0] != configID {
-		t.Fatalf("delete must remove the config's message links, got %v", store.deletedLinkConfigs)
 	}
 }
 

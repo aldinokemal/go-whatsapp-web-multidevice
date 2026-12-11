@@ -12,8 +12,8 @@ const redactedSecret = "***"
 
 // sensitiveKeySubstrings mark a setting as secret from its name alone.
 // "webhook" is intentionally absent: destination URLs are useful at startup,
-// and only webhook signing secrets (keys that also match "secret" or "token")
-// are fully redacted. "proxy" is handled separately because a proxy without
+// while signing secrets and custom headers are fully redacted.
+// "proxy" is handled separately because a proxy without
 // userinfo is safe to print. "basic_auth" stands in for a bare "auth", which
 // would also hide the non-secret mcp_oauth_* flags and URLs.
 var sensitiveKeySubstrings = []string{
@@ -24,6 +24,7 @@ var sensitiveKeySubstrings = []string{
 	"api_key",
 	"apikey",
 	"authorization",
+	"header",
 	"basic_auth",
 	"credential",
 	"private",

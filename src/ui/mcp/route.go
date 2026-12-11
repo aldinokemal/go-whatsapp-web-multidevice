@@ -67,6 +67,11 @@ func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
 		// would all be pinned forever through the fasthttp adaptor.
 		server.WithDisableStreaming(true),
 		server.WithHTTPContextFunc(func(ctx context.Context, r *http.Request) context.Context {
+			// Fiber stores the validated key in c.Context(), separate from
+			// the request context holding the OAuth grant and Basic Auth user.
+			if local, ok := adaptor.LocalContextFromHTTPRequest(r); ok {
+				ctx = whatsapp.ContextWithIdempotencyKey(ctx, whatsapp.IdempotencyKeyFromContext(local))
+			}
 			if inlineMediaAuthenticated(ctx) {
 				ctx = context.WithValue(ctx, inlineMediaAuthKey{}, true)
 			}
@@ -85,7 +90,7 @@ func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
 		}),
 	)
 
-	handler := adaptor.HTTPHandler(httpServer)
+	handler := adaptor.HTTPHandlerWithContext(httpServer)
 	// Let mcp-go reject standalone SSE probes with 405 before they reach
 	// the REST device middleware.
 	router.Get("/mcp", handler)

@@ -40,7 +40,8 @@ func TestDeviceEventSQLRepairedSlotKeepsWebhook(t *testing.T) {
 	const slot = "628123:3@s.whatsapp.net"
 	ownURL, siblingURL := "https://own.test/hook", "https://sibling.test/hook"
 	require.NoError(t, repo.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: slot}))
-	require.NoError(t, repo.SetDeviceWebhookConfig(slot, &domain.DeviceWebhookConfig{WebhookURL: &ownURL}))
+	_, err := repo.PatchDeviceWebhookConfig(t.Context(), slot, domain.DeviceWebhookPatch{WebhookURL: &ownURL})
+	require.NoError(t, err)
 	require.NoError(t, repo.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: "sibling", JID: "628123@s.whatsapp.net", ADJID: "628123:9@s.whatsapp.net", WebhookURL: &siblingURL}))
 	jid := types.NewADJID("628123", 0, 7)
 	inst := wa.NewDeviceInstance(slot, whatsmeow.NewClient(&store.Device{ID: &jid}, nil), repo)
@@ -67,7 +68,8 @@ func TestDeviceEventSQLBlockedLookupDoesNotHoldLogout(t *testing.T) {
 	db, repo, got := eventSQLFixture(t)
 	require.NoError(t, repo.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: "slot", JID: "628123@s.whatsapp.net"}))
 	ownURL := "https://device.test/hook"
-	require.NoError(t, repo.SetDeviceWebhookConfig("slot", &domain.DeviceWebhookConfig{WebhookURL: &ownURL}))
+	_, err := repo.PatchDeviceWebhookConfig(t.Context(), "slot", domain.DeviceWebhookPatch{WebhookURL: &ownURL})
+	require.NoError(t, err)
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(context.Background())
 	require.NoError(t, err)
@@ -107,7 +109,8 @@ func TestDeviceEventSQLWebhookPolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, repo, _ := eventSQLFixture(t)
 			require.NoError(t, repo.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: "slot"}))
-			require.NoError(t, repo.SetDeviceWebhookConfig("slot", &domain.DeviceWebhookConfig{WebhookURL: &tc.url, WebhookEvents: tc.events, WebhookSecret: "device-secret", WebhookInsecureSkipVerify: true}))
+			_, err := repo.PatchDeviceWebhookConfig(t.Context(), "slot", domain.DeviceWebhookPatch{WebhookURL: &tc.url, WebhookEvents: &tc.events, WebhookSecret: new("device-secret"), WebhookInsecureSkipVerify: new(true)})
+			require.NoError(t, err)
 			type delivery struct {
 				url string
 				cfg *domain.DeviceWebhookConfig

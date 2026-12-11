@@ -26,17 +26,14 @@ type WebhookEvent struct {
 }
 
 type webhookContactPayload struct {
-	DisplayName string `json:"displayName"`
+	DisplayName string `json:"display_name"`
 	VCard       string `json:"vcard"`
 	PhoneNumber string `json:"phone_number,omitempty"`
 }
 
 // forwardMessageToWebhook is a helper function to forward message event to webhook url
 func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) error {
-	webhookEvent, err := createWebhookEvent(ctx, client, evt, preparedPoll...)
-	if err != nil {
-		return err
-	}
+	webhookEvent := createWebhookEvent(ctx, client, evt, preparedPoll...)
 
 	return forwardPayloadToConfiguredWebhooks(ctx, webhookEvent.body(), webhookEvent.Event)
 }
@@ -63,10 +60,7 @@ func ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient
 		},
 		Message: msg,
 	}
-	webhookEvent, err := createWebhookEvent(ctx, client, evt)
-	if err != nil {
-		return err
-	}
+	webhookEvent := createWebhookEvent(ctx, client, evt)
 	webhookEvent.Payload["source"] = "api"
 	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, false)
 }
@@ -90,31 +84,17 @@ func isReactionMessage(evt *events.Message) bool {
 	return utils.UnwrapMessage(evt.Message).GetReactionMessage() != nil
 }
 
-func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) (*WebhookEvent, error) {
-	webhookEvent := &WebhookEvent{
-		Event:   EventTypeMessage,
-		Payload: make(map[string]any),
-	}
-
-	// Set device_id
+func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) *WebhookEvent {
+	event := &WebhookEvent{}
 	if client != nil && client.Store != nil && client.Store.ID != nil {
 		deviceJID := NormalizeJIDFromLID(ctx, client.Store.ID.ToNonAD(), client)
-		webhookEvent.DeviceJID = deviceJID.ToNonAD().String()
+		event.DeviceJID = deviceJID.ToNonAD().String()
 	}
-
-	// Determine event type and build payload
-	eventType, payload, err := buildEventPayload(ctx, client, evt, preparedPoll...)
-	if err != nil {
-		return nil, err
-	}
-
-	webhookEvent.Event = eventType
-	webhookEvent.Payload = payload
-
-	return webhookEvent, nil
+	event.Event, event.Payload = buildEventPayload(ctx, client, evt, preparedPoll...)
+	return event
 }
 
-func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) (string, map[string]any, error) {
+func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) (string, map[string]any) {
 	payload := make(map[string]any)
 
 	msg := utils.UnwrapMessage(evt.Message)
@@ -134,21 +114,6 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 	}
 	buildBusinessFields(evt, payload)
 
-	// Modern WhatsApp clients (LID-migrated accounts on recent app builds) wrap
-	// message edits in a SecretEncryptedMessage with encType=MESSAGE_EDIT instead
-	// of sending them as a plain ProtocolMessage{MESSAGE_EDIT}. Decrypt those
-	// here using whatsmeow's existing helper, then fall through to the standard
-	// MESSAGE_EDIT extraction path using the decrypted inner Message.
-	if sem := msg.GetSecretEncryptedMessage(); sem != nil &&
-		sem.GetSecretEncType() == waE2E.SecretEncryptedMessage_MESSAGE_EDIT &&
-		client != nil {
-		if decrypted, err := client.DecryptSecretEncryptedMessage(ctx, evt); err != nil {
-			logrus.Warnf("Failed to decrypt SecretEncryptedMessage(MESSAGE_EDIT) for %s: %v", evt.Info.ID, err)
-		} else if decrypted != nil {
-			msg = utils.UnwrapMessage(decrypted)
-		}
-	}
-
 	// Check for protocol messages (revoke, edit)
 	if protocolMessage := msg.GetProtocolMessage(); protocolMessage != nil {
 		protocolType := protocolMessage.GetType().String()
@@ -162,7 +127,7 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 					payload["revoked_chat"] = key.GetRemoteJID()
 				}
 			}
-			return EventTypeMessageRevoked, payload, nil
+			return EventTypeMessageRevoked, payload
 
 		case "MESSAGE_EDIT":
 			if key := protocolMessage.GetKey(); key != nil {
@@ -175,7 +140,7 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 					payload["body"] = editedConv
 				}
 			}
-			return EventTypeMessageEdited, payload, nil
+			return EventTypeMessageEdited, payload
 		}
 	}
 
@@ -190,18 +155,12 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 		if key := reactionMessage.GetKey(); key != nil {
 			payload["reacted_message_id"] = key.GetID()
 		}
-		return EventTypeMessageReaction, payload, nil
+		return EventTypeMessageReaction, payload
 	}
 
 	// Regular message - build body and media fields
-	if err := buildMessageBody(ctx, client, evt, payload); err != nil {
-		return "", nil, err
-	}
-
-	// Add optional fields
-	if err := buildOptionalFields(ctx, client, evt, msg, payload); err != nil {
-		return "", nil, err
-	}
+	buildMessageBody(ctx, client, evt, payload)
+	recognized := buildMessageContent(ctx, client, evt, msg, payload)
 
 	if len(preparedPoll) > 0 && preparedPoll[0] != nil {
 		payload["poll"] = preparedPoll[0]
@@ -210,80 +169,13 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 		}
 	}
 
-	if payloadHasNoRenderableContent(payload) && !hasRecognizedMessageType(msg) {
-		// Neither a recognized message type nor any renderable payload field:
-		// this is genuinely an unhandled kind (e.g. group invites, payment
-		// requests).
-		// Downstream (Chatwoot) will render it as "(Unsupported message
-		// type)" with no way to tell which WhatsApp message kind caused it.
-		// Log which proto field is populated — never its value, since that
-		// can carry customer message content, media URLs, and decryption
-		// keys — so a future occurrence is diagnosable from logs alone.
-		logrus.Warnf("Unrecognized message type from %s (id=%s): populated proto fields=%v", evt.Info.Sender.String(), evt.Info.ID, populatedMessageFields(msg))
+	if !recognized && payload["body"] == nil {
+		// Field names identify unsupported kinds without disclosing message
+		// contents, media URLs or decryption keys.
+		logrus.Warnf("Unrecognized message type from %s (id=%s): populated proto fields=%v", sanitizeLogText(evt.Info.Sender.String()), sanitizeLogText(evt.Info.ID), populatedMessageFields(msg))
 	}
 
-	return EventTypeMessage, payload, nil
-}
-
-// payloadHasNoRenderableContent reports whether none of the fields
-// buildMessageBody/buildOptionalFields/buildMediaFields/buildOtherMessageTypes
-// populate for a recognized message type are present. Kept in sync with the
-// field names those functions write to payload.
-//
-// This alone is not sufficient to conclude the message type is unrecognized:
-// a known media type (image/audio/video/document/sticker/video_note) with a
-// failed/expired download leaves its field unset here too, even though
-// buildMediaFields correctly identified it. Callers must also check
-// hasRecognizedMessageType before treating this as "unhandled type".
-func payloadHasNoRenderableContent(payload map[string]any) bool {
-	renderableKeys := []string{
-		"body",
-		"image", "audio", "video", "video_note", "document", "sticker",
-		"contact", "contacts_array", "list", "live_location", "location", "order",
-		"template", "buttons", "product", "selection", "interactive",
-		"album",
-		"interactive_reply",
-	}
-	for _, key := range renderableKeys {
-		if _, ok := payload[key]; ok {
-			return false
-		}
-	}
-	return true
-}
-
-// hasRecognizedMessageType reports whether msg is one of the kinds
-// buildMediaFields/buildOtherMessageTypes know how to handle, independent of
-// whether extraction actually produced payload content (e.g. a media
-// download can fail while the type itself is still recognized). Keep this in
-// sync with the Get*Message() checks in those two functions.
-func hasRecognizedMessageType(msg *waE2E.Message) bool {
-	switch {
-	case msg.GetAudioMessage() != nil,
-		msg.GetDocumentMessage() != nil,
-		msg.GetImageMessage() != nil,
-		msg.GetStickerMessage() != nil,
-		msg.GetVideoMessage() != nil,
-		msg.GetPtvMessage() != nil,
-		msg.GetContactMessage() != nil,
-		msg.GetContactsArrayMessage() != nil,
-		msg.GetListMessage() != nil,
-		msg.GetLiveLocationMessage() != nil,
-		msg.GetLocationMessage() != nil,
-		msg.GetOrderMessage() != nil,
-		msg.GetInteractiveMessage() != nil,
-		msg.GetTemplateMessage() != nil,
-		msg.GetButtonsMessage() != nil,
-		msg.GetProductMessage() != nil,
-		msg.GetAlbumMessage() != nil,
-		msg.GetListResponseMessage() != nil,
-		msg.GetButtonsResponseMessage() != nil,
-		msg.GetTemplateButtonReplyMessage() != nil,
-		msg.GetInteractiveResponseMessage() != nil:
-		return true
-	default:
-		return false
-	}
+	return EventTypeMessage, payload
 }
 
 // populatedMessageFields lists the proto field names set on msg (e.g.
@@ -335,7 +227,7 @@ func buildBusinessFields(evt *events.Message, payload map[string]any) {
 	}
 }
 
-func buildMessageBody(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) error {
+func buildMessageBody(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {
 	message := utils.BuildEventMessage(evt)
 
 	// Replace LID mentions with phone numbers in text
@@ -364,8 +256,6 @@ func buildMessageBody(ctx context.Context, client *whatsmeow.Client, evt *events
 	}
 
 	buildMentionFields(ctx, client, evt, payload)
-
-	return nil
 }
 
 // replaceLIDMentions rewrites @<lid> tags in text to @<phone> where the LID
@@ -449,7 +339,19 @@ func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *even
 	}
 }
 
-func buildOptionalFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, msg *waE2E.Message, payload map[string]any) error {
+// Content builders register a type as they handle it. A failed download
+// still identifies the message, without exposing a broken attachment.
+func buildMessageContent(ctx context.Context, client *whatsmeow.Client, evt *events.Message, msg *waE2E.Message, payload map[string]any) bool {
+	recognized := false
+	put := func(key string, value any) {
+		recognized = true
+		if value != nil {
+			payload[key] = value
+		}
+	}
+	buildMediaFields(ctx, client, msg, put, evt.Info.ID)
+	buildOtherMessageTypes(msg, put)
+
 	if evt.IsViewOnce {
 		payload["view_once"] = true
 	}
@@ -462,33 +364,16 @@ func buildOptionalFields(ctx context.Context, client *whatsmeow.Client, evt *eve
 		payload["referral"] = referral
 	}
 
-	if err := buildMediaFields(ctx, client, msg, payload, evt.Info.ID); err != nil {
-		return err
-	}
-
-	buildOtherMessageTypes(msg, payload)
-	buildAlbumFields(evt, msg, payload)
-
+	addAlbumAssociation(evt, msg, payload)
 	addMessageMetadataFields(ctx, client, msg, payload)
-
-	return nil
+	return recognized
 }
 
-// buildAlbumFields exposes WhatsApp's media album grouping. When several photos or
-// videos are sent together, WhatsApp first sends an AlbumMessage carrying only the
-// expected counts, then each item as a regular image/video message linked to it
-// through messageContextInfo.messageAssociation (type MEDIA_ALBUM). Without this the
-// album header reaches consumers as an empty, unsupported message and the items
-// cannot be grouped.
-func buildAlbumFields(evt *events.Message, msg *waE2E.Message, payload map[string]any) {
-	if album := msg.GetAlbumMessage(); album != nil {
-		payload["album"] = map[string]any{
-			"expected_image_count": album.GetExpectedImageCount(),
-			"expected_video_count": album.GetExpectedVideoCount(),
-		}
+// Each album item carries its parent ID separately from the album header.
+func addAlbumAssociation(evt *events.Message, msg *waE2E.Message, payload map[string]any) {
+	if msg.GetAlbumMessage() != nil {
 		return
 	}
-
 	association := evt.Message.GetMessageContextInfo().GetMessageAssociation()
 	if association == nil {
 		association = msg.GetMessageContextInfo().GetMessageAssociation()
@@ -501,117 +386,39 @@ func buildAlbumFields(evt *events.Message, msg *waE2E.Message, payload map[strin
 	}
 }
 
-func buildMediaFields(ctx context.Context, client *whatsmeow.Client, msg *waE2E.Message, payload map[string]any, messageID string) error {
-	if audioMedia := msg.GetAudioMessage(); audioMedia != nil {
-		if config.WhatsappAutoDownloadMedia {
-			extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, audioMedia)
-			if err != nil {
-				// Media expired/unavailable: skip the attachment but keep
-				// forwarding the message so its body/caption still reaches
-				// downstream consumers, instead of dropping the whole event.
-				logrus.Errorf("Failed to download audio for message %s: %v", messageID, utils.MediaErrorForLog(err))
-			} else {
-				payload["audio"] = extracted.MediaPath
-			}
-		} else {
-			payload["audio"] = map[string]any{
-				"url": audioMedia.GetURL(),
-			}
+func buildMediaFields(ctx context.Context, client *whatsmeow.Client, msg *waE2E.Message, put func(string, any), messageID string) {
+	add := func(key string, media whatsmeow.DownloadableMessage, reference map[string]any) {
+		if !config.WhatsappAutoDownloadMedia {
+			put(key, reference)
+			return
 		}
+		// Keep the body and caption when an attachment has expired.
+		extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, media)
+		if err != nil {
+			logrus.Errorf("Failed to download %s for message %s: %v", key, sanitizeLogText(messageID), utils.MediaErrorForLog(err))
+			put(key, nil)
+			return
+		}
+		put(key, buildAutoDownloadPayload(extracted))
 	}
 
-	if documentMedia := msg.GetDocumentMessage(); documentMedia != nil {
-		if config.WhatsappAutoDownloadMedia {
-			extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, documentMedia)
-			if err != nil {
-				// Media expired/unavailable: skip the attachment but keep
-				// forwarding the message so its body/caption still reaches
-				// downstream consumers, instead of dropping the whole event.
-				logrus.Errorf("Failed to download document for message %s: %v", messageID, utils.MediaErrorForLog(err))
-			} else {
-				payload["document"] = buildAutoDownloadPayload(extracted)
-			}
-		} else {
-			payload["document"] = map[string]any{
-				"url":      documentMedia.GetURL(),
-				"filename": documentMedia.GetFileName(),
-			}
-		}
+	if media := msg.GetAudioMessage(); media != nil {
+		add("audio", media, map[string]any{"url": media.GetURL()})
 	}
-
-	if imageMedia := msg.GetImageMessage(); imageMedia != nil {
-		if config.WhatsappAutoDownloadMedia {
-			extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, imageMedia)
-			if err != nil {
-				// Media expired/unavailable: skip the attachment but keep
-				// forwarding the message so its body/caption still reaches
-				// downstream consumers, instead of dropping the whole event.
-				logrus.Errorf("Failed to download image for message %s: %v", messageID, utils.MediaErrorForLog(err))
-			} else {
-				payload["image"] = buildAutoDownloadPayload(extracted)
-			}
-		} else {
-			payload["image"] = map[string]any{
-				"url":     imageMedia.GetURL(),
-				"caption": imageMedia.GetCaption(),
-			}
-		}
+	if media := msg.GetDocumentMessage(); media != nil {
+		add("document", media, map[string]any{"url": media.GetURL(), "filename": media.GetFileName()})
 	}
-
-	if stickerMedia := msg.GetStickerMessage(); stickerMedia != nil {
-		if config.WhatsappAutoDownloadMedia {
-			extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, stickerMedia)
-			if err != nil {
-				// Media expired/unavailable: skip the attachment but keep
-				// forwarding the message so its body/caption still reaches
-				// downstream consumers, instead of dropping the whole event.
-				logrus.Errorf("Failed to download sticker for message %s: %v", messageID, utils.MediaErrorForLog(err))
-			} else {
-				payload["sticker"] = extracted.MediaPath
-			}
-		} else {
-			payload["sticker"] = map[string]any{
-				"url": stickerMedia.GetURL(),
-			}
-		}
+	if media := msg.GetImageMessage(); media != nil {
+		add("image", media, map[string]any{"url": media.GetURL(), "caption": media.GetCaption()})
 	}
-
-	if videoMedia := msg.GetVideoMessage(); videoMedia != nil {
-		if config.WhatsappAutoDownloadMedia {
-			extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, videoMedia)
-			if err != nil {
-				// Media expired/unavailable: skip the attachment but keep
-				// forwarding the message so its body/caption still reaches
-				// downstream consumers, instead of dropping the whole event.
-				logrus.Errorf("Failed to download video for message %s: %v", messageID, utils.MediaErrorForLog(err))
-			} else {
-				payload["video"] = buildAutoDownloadPayload(extracted)
-			}
-		} else {
-			payload["video"] = map[string]any{
-				"url":     videoMedia.GetURL(),
-				"caption": videoMedia.GetCaption(),
-			}
-		}
+	if media := msg.GetStickerMessage(); media != nil {
+		add("sticker", media, map[string]any{"url": media.GetURL()})
 	}
-
-	if ptvMedia := msg.GetPtvMessage(); ptvMedia != nil {
-		if config.WhatsappAutoDownloadMedia {
-			extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, ptvMedia)
-			if err != nil {
-				// Media expired/unavailable: skip the attachment but keep
-				// forwarding the message so its body/caption still reaches
-				// downstream consumers, instead of dropping the whole event.
-				logrus.Errorf("Failed to download video note for message %s: %v", messageID, utils.MediaErrorForLog(err))
-			} else {
-				payload["video_note"] = buildAutoDownloadPayload(extracted)
-			}
-		} else {
-			payload["video_note"] = map[string]any{
-				"url":     ptvMedia.GetURL(),
-				"caption": ptvMedia.GetCaption(),
-			}
-		}
+	if media := msg.GetVideoMessage(); media != nil {
+		add("video", media, map[string]any{"url": media.GetURL(), "caption": media.GetCaption()})
+	}
+	if media := msg.GetPtvMessage(); media != nil {
+		add("video_note", media, map[string]any{"url": media.GetURL(), "caption": media.GetCaption()})
 	}
 
 	if mediaPaths := collectInteractiveMedia(ctx, client, msg.GetInteractiveMessage(), messageID); len(mediaPaths) > 0 {
@@ -622,10 +429,8 @@ func buildMediaFields(ctx context.Context, client *whatsmeow.Client, msg *waE2E.
 		// the last image. []string (not a proto or map) survives the JSON
 		// round-trip the Chatwoot forward retry queue performs, same
 		// reasoning as the "interactive" field below.
-		payload["interactive_media"] = mediaPaths
+		put("interactive_media", mediaPaths)
 	}
-
-	return nil
 }
 
 // collectInteractiveMedia extracts every image/video/document reachable from
@@ -647,39 +452,25 @@ func collectInteractiveMedia(ctx context.Context, client *whatsmeow.Client, im *
 	}
 
 	var paths []string
-	paths = append(paths, extractInteractiveHeaderMediaPaths(ctx, client, im.GetHeader(), messageID)...)
+	header := im.GetHeader()
+	var media whatsmeow.DownloadableMessage
+	switch {
+	case header.GetImageMessage() != nil:
+		media = header.GetImageMessage()
+	case header.GetVideoMessage() != nil:
+		media = header.GetVideoMessage()
+	case header.GetDocumentMessage() != nil:
+		media = header.GetDocumentMessage()
+	}
+	if media != nil {
+		if extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, media); err != nil {
+			logrus.Errorf("Failed to download interactive header for message %s: %v", sanitizeLogText(messageID), utils.MediaErrorForLog(err))
+		} else {
+			paths = append(paths, extracted.MediaPath)
+		}
+	}
 	for _, card := range im.GetCarouselMessage().GetCards() {
 		paths = append(paths, collectInteractiveMedia(ctx, client, card, messageID)...)
-	}
-	return paths
-}
-
-func extractInteractiveHeaderMediaPaths(ctx context.Context, client *whatsmeow.Client, header *waE2E.InteractiveMessage_Header, messageID string) []string {
-	if header == nil {
-		return nil
-	}
-
-	var paths []string
-	if imageMedia := header.GetImageMessage(); imageMedia != nil {
-		if extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, imageMedia); err != nil {
-			logrus.Errorf("Failed to download interactive header image for message %s: %v", messageID, utils.MediaErrorForLog(err))
-		} else {
-			paths = append(paths, extracted.MediaPath)
-		}
-	}
-	if videoMedia := header.GetVideoMessage(); videoMedia != nil {
-		if extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, videoMedia); err != nil {
-			logrus.Errorf("Failed to download interactive header video for message %s: %v", messageID, utils.MediaErrorForLog(err))
-		} else {
-			paths = append(paths, extracted.MediaPath)
-		}
-	}
-	if documentMedia := header.GetDocumentMessage(); documentMedia != nil {
-		if extracted, err := utils.ExtractMedia(ctx, client, config.PathMedia, documentMedia); err != nil {
-			logrus.Errorf("Failed to download interactive header document for message %s: %v", messageID, utils.MediaErrorForLog(err))
-		} else {
-			paths = append(paths, extracted.MediaPath)
-		}
 	}
 	return paths
 }
@@ -696,42 +487,59 @@ func buildAutoDownloadPayload(extracted utils.ExtractedMedia) any {
 	return extracted.MediaPath
 }
 
-func buildOtherMessageTypes(msg *waE2E.Message, payload map[string]any) {
+func buildOtherMessageTypes(msg *waE2E.Message, put func(string, any)) {
+	if album := msg.GetAlbumMessage(); album != nil {
+		put("album", map[string]any{
+			"expected_image_count": album.GetExpectedImageCount(),
+			"expected_video_count": album.GetExpectedVideoCount(),
+		})
+	}
+
 	if contactMessage := msg.GetContactMessage(); contactMessage != nil {
-		payload["contact"] = buildWebhookContactPayload(contactMessage)
+		put("contact", buildWebhookContactPayload(contactMessage))
 	}
 
 	if contactsArrayMessage := msg.GetContactsArrayMessage(); contactsArrayMessage != nil {
-		payload["contacts_array"] = buildWebhookContactsArrayPayload(contactsArrayMessage.GetContacts())
+		put("contacts_array", buildWebhookContactsArrayPayload(contactsArrayMessage.GetContacts()))
 	}
 
-	if listMessage := msg.GetListMessage(); listMessage != nil {
-		payload["list"] = listMessage
+	if list := msg.GetListMessage(); list != nil {
+		put("list", buildWebhookList(list))
 	}
 
-	if liveLocationMessage := msg.GetLiveLocationMessage(); liveLocationMessage != nil {
-		payload["live_location"] = liveLocationMessage
+	if live := msg.GetLiveLocationMessage(); live != nil {
+		fields := webhookCoordinates(live.DegreesLatitude, live.DegreesLongitude, live.AccuracyInMeters, live.SpeedInMps, live.DegreesClockwiseFromMagneticNorth)
+		putWebhookField(fields, "caption", live.Caption)
+		putWebhookField(fields, "sequence_number", live.SequenceNumber)
+		putWebhookField(fields, "time_offset", live.TimeOffset)
+		put("live_location", fields)
 	}
 
-	if locationMessage := msg.GetLocationMessage(); locationMessage != nil {
-		payload["location"] = locationMessage
+	if loc := msg.GetLocationMessage(); loc != nil {
+		fields := webhookCoordinates(loc.DegreesLatitude, loc.DegreesLongitude, loc.AccuracyInMeters, loc.SpeedInMps, loc.DegreesClockwiseFromMagneticNorth)
+		putWebhookField(fields, "name", loc.Name)
+		putWebhookField(fields, "address", loc.Address)
+		putWebhookField(fields, "url", loc.URL)
+		putWebhookField(fields, "is_live", loc.IsLive)
+		putWebhookField(fields, "comment", loc.Comment)
+		put("location", fields)
 	}
 
-	if orderMessage := msg.GetOrderMessage(); orderMessage != nil {
-		payload["order"] = orderMessage
+	if order := utils.ExtractOrder(msg); order != nil {
+		put("order", order)
 	}
 
 	if template := utils.BuildTemplatePayload(msg); template != nil {
-		payload["template"] = *template
+		put("template", *template)
 	}
 	if buttons := utils.BuildButtonsPayload(msg); buttons != nil {
-		payload["buttons"] = *buttons
+		put("buttons", *buttons)
 	}
 	if product := utils.BuildProductPayload(msg); product != nil {
-		payload["product"] = *product
+		put("product", *product)
 	}
 	if selection := utils.BuildSelectionPayload(msg); selection != nil {
-		payload["selection"] = *selection
+		put("selection", *selection)
 	}
 
 	if interactiveMessage := msg.GetInteractiveMessage(); interactiveMessage != nil {
@@ -745,7 +553,7 @@ func buildOtherMessageTypes(msg *waE2E.Message, payload map[string]any) {
 		// live forward gets re-marshaled through JSON for the retry queue
 		// (see enqueueChatwootForwardRetry/replayChatwootForwardEvent), which
 		// turns *waE2E.InteractiveMessage into a generic map[string]any.
-		payload["interactive"] = utils.FormatInteractiveMessageSummary(interactiveMessage)
+		put("interactive", utils.FormatInteractiveMessageSummary(interactiveMessage))
 	}
 }
 

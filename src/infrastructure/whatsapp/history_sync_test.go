@@ -2,9 +2,11 @@ package whatsapp
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/stretchr/testify/assert"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -16,6 +18,45 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestHistorySyncImportsWithoutPlaintextDump(t *testing.T) {
+	originalLog, originalPath := log, config.PathStorages
+	t.Cleanup(func() { log, config.PathStorages = originalLog, originalPath })
+	log, config.PathStorages = waLog.Noop, t.TempDir()
+
+	client := clientWithID(types.NewJID("628111111111", types.DefaultUserServer))
+	evt := &events.HistorySync{Data: &waHistorySync.HistorySync{
+		SyncType: waHistorySync.HistorySync_PUSH_NAME.Enum(),
+		Pushnames: []*waHistorySync.Pushname{{
+			ID: proto.String("628222222222@s.whatsapp.net"), Pushname: proto.String("Alice"),
+		}},
+	}}
+	repo := &historyMessageBatchRepoSpy{}
+	handleHistorySync(t.Context(), evt, repo, client)
+	if repo.lastStoredChat == nil || repo.lastStoredChat.Name != "Alice" {
+		t.Fatalf("expected imported chat, got %+v", repo.lastStoredChat)
+	}
+	files, err := os.ReadDir(config.PathStorages)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("history sync should leave storage directory empty, got %v (%v)", files, err)
+	}
+}
+
+func TestHistorySenderUsesParticipantForGroupsAndBareJIDForSelf(t *testing.T) {
+	group := types.NewJID("123", types.GroupServer)
+	msg := &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{}}
+	_, sender := historySender(t.Context(), nil, group, msg)
+	assert.Empty(t, sender)
+	msg.Participant = proto.String("628111111111:4@s.whatsapp.net")
+	_, sender = historySender(t.Context(), nil, group, msg)
+	assert.Equal(t, "628111111111@s.whatsapp.net", sender)
+
+	msg.Key.FromMe = proto.Bool(true)
+	own := types.JID{User: "628222222222", Device: 10, Server: types.DefaultUserServer}
+	jid, sender := historySender(t.Context(), clientWithID(own), group, msg)
+	assert.Equal(t, own.ToNonAD(), jid)
+	assert.Equal(t, jid.String(), sender)
+}
 
 func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 	originalLog := log
@@ -70,10 +111,10 @@ func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 	if repo.lastReaction == nil {
 		t.Fatal("expected reaction event to be passed to repository")
 	}
-	if got := repo.lastReaction.Message.GetReactionMessage().GetText(); got != "\U0001f44d" {
+	if got := repo.lastReaction.Emoji; got != "\U0001f44d" {
 		t.Fatalf("expected thumbs-up reaction, got %q", got)
 	}
-	if got := repo.lastReaction.Message.GetReactionMessage().GetKey().GetID(); got != "msg-1" {
+	if got := repo.lastReaction.MessageID; got != "msg-1" {
 		t.Fatalf("expected target message id msg-1, got %q", got)
 	}
 }
@@ -310,17 +351,10 @@ func (r *historyMessageBatchRepoSpy) StoreMessagesBatch(messages []*domainChatSt
 	return nil
 }
 
-func (r *historyMessageBatchRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _ string, pushName string) string {
-	if pushName != "" {
-		return pushName
-	}
-	return jid.String()
-}
-
 type historyReactionRepoSpy struct {
 	domainChatStorage.IChatStorageRepository
 	createReactionCalls int
-	lastReaction        *events.Message
+	lastReaction        *domainChatStorage.Reaction
 }
 
 type historyPollRepoSpy struct {
@@ -333,22 +367,16 @@ func (r *historyPollRepoSpy) UpsertPollDefinition(definition *domainChatStorage.
 	return nil
 }
 
-func (r *historyPollRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _ string, pushName string) string {
-	if pushName != "" {
-		return pushName
-	}
-	return jid.String()
+func (r *historyPollRepoSpy) GetChatByDevice(string, string) (*domainChatStorage.Chat, error) {
+	return nil, nil
 }
 
-func (r *historyReactionRepoSpy) CreateReaction(_ context.Context, evt *events.Message) error {
+func (r *historyReactionRepoSpy) StoreReaction(evt *domainChatStorage.Reaction) error {
 	r.createReactionCalls++
 	r.lastReaction = evt
 	return nil
 }
 
-func (r *historyReactionRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _ string, pushName string) string {
-	if pushName != "" {
-		return pushName
-	}
-	return jid.String()
+func (r *historyReactionRepoSpy) GetChatByDevice(string, string) (*domainChatStorage.Chat, error) {
+	return nil, nil
 }

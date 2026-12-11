@@ -191,7 +191,8 @@ func TestChatwootWebhookBindsConfigToLiveDevice(t *testing.T) {
 			{name: "per-device URL rejects other server's secret", path: "/current", secret: "old-secret", conversation: 7, status: 401},
 			{name: "disabled per-device config cannot act", path: "/current", secret: "current-secret", disabled: true, conversation: 7, status: 200},
 			{name: "cached account and inbox cannot authorize changed config", path: "/current", secret: "current-secret", movedInbox: true, conversation: 7, status: 401},
-			{name: "current conversation remains bound to original slot", secret: "old-secret", disabled: true, conversation: 8, wantDevice: "old", wantRevokes: []string{"old revokes old-current"}, status: 200},
+			{name: "disabled sibling leaves shared endpoint ambiguous", secret: "old-secret", disabled: true, conversation: 8, status: 401},
+			{name: "current conversation remains bound to original slot", path: "/old", secret: "old-secret", disabled: true, conversation: 8, wantDevice: "old", wantRevokes: []string{"old revokes old-current"}, status: 200},
 			{name: "paired slot authenticates before config JID is stamped", path: "/current", secret: "current-secret", unstamped: true, conversation: 7, wantDevice: "current", wantRevokes: []string{"current revokes current-1", "current revokes current-2"}, status: 200},
 		} {
 			for _, event := range []string{"message_updated", "message_created"} {
@@ -305,7 +306,7 @@ func TestChatwootWebhookMissingManagerReportsFailureToOwnConfig(t *testing.T) {
 	f.current.Enabled = false
 	f.save(t, f.current)
 	before := f.linkCount(t)
-	status := f.post(t, "/chatwoot/webhook", "message_created", "old-secret", "", 8)
+	status := f.post(t, "/chatwoot/webhook/old", "message_created", "old-secret", "", 8)
 	if status != 200 || f.notes.Load() != 1 || f.notePath.Load() != "/old/api/v1/accounts/3/conversations/8/messages" || len(f.send.taken()) != 0 || len(f.message.revoked) != 0 || f.linkCount(t) != before {
 		t.Fatalf("missing manager: status = %d, failure notes = %d, links = %d", status, f.notes.Load(), f.linkCount(t))
 	}

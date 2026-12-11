@@ -14,7 +14,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mau.fi/whatsmeow/types"
 )
 
 type newsletterServiceStub struct {
@@ -34,14 +33,14 @@ func (stub *newsletterServiceStub) Follow(ctx context.Context, request domainNew
 	return nil
 }
 
-func (stub *newsletterServiceStub) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (types.NewsletterMetadata, error) {
+func (stub *newsletterServiceStub) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (domainNewsletter.Metadata, error) {
 	stub.infoRequest = &request
-	return types.NewsletterMetadata{ID: types.NewJID("120363123456789", types.NewsletterServer)}, nil
+	return domainNewsletter.Metadata{ID: "120363123456789@newsletter"}, nil
 }
 
 func (stub *newsletterServiceStub) Directory(ctx context.Context, request domainNewsletter.DirectoryRequest) (domainNewsletter.DirectoryResponse, error) {
 	stub.directoryRequest = &request
-	return domainNewsletter.DirectoryResponse{Data: []types.NewsletterMetadata{}}, nil
+	return domainNewsletter.DirectoryResponse{Data: []domainNewsletter.Metadata{}}, nil
 }
 
 func (stub *newsletterServiceStub) GetMessageUpdates(ctx context.Context, request domainNewsletter.GetMessageUpdatesRequest) (domainNewsletter.GetMessagesResponse, error) {
@@ -85,7 +84,7 @@ func TestDownloadNewsletterMediaRoute(t *testing.T) {
 	service := &newsletterServiceStub{}
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		c.Locals("device", device)
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
 		return c.Next()
 	})
 	InitRestNewsletter(app, service)
@@ -114,7 +113,7 @@ func TestDownloadNewsletterMediaRoute(t *testing.T) {
 func newNewsletterTestApp(service *newsletterServiceStub, device *whatsapp.DeviceInstance) *fiber.App {
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		c.Locals("device", device)
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
 		return c.Next()
 	})
 	InitRestNewsletter(app, service)

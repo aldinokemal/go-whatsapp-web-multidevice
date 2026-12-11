@@ -15,13 +15,17 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
+type contactLister interface {
+	MyListContacts(context.Context, pagination.Request) (domainUser.MyListContactsResponse, error)
+}
+
 type ChatHandler struct {
 	chatService domainChat.IChatUsecase
-	userService domainUser.IUserUsecase
+	userService contactLister
 	resolver    deviceResolver
 }
 
-func InitMcpChat(chatService domainChat.IChatUsecase, userService domainUser.IUserUsecase, resolver deviceResolver) *ChatHandler {
+func InitMcpChat(chatService domainChat.IChatUsecase, userService contactLister, resolver deviceResolver) *ChatHandler {
 	return &ChatHandler{chatService: chatService, userService: userService, resolver: resolver}
 }
 
@@ -34,9 +38,6 @@ func (h *ChatHandler) AddChatTools(mcpServer *server.MCPServer) {
 		mcpg.WithIdempotentHintAnnotation(false),
 		mcpg.WithRawInputSchema(json.RawMessage(chatSchema)),
 	)
-	// NewTool defaults InputSchema.Type to "object"; clear it so only
-	// RawInputSchema is set, or MarshalJSON rejects the tool as conflicting.
-	tool.InputSchema = mcpg.ToolInputSchema{}
 	mcpServer.AddTool(tool, h.handleChat)
 }
 

@@ -1,6 +1,6 @@
 # Migrasi ke GOWA v10 — paginasi daftar
 
-**Status:** Branch `v10` mencakup 17 dari 17 operasi daftar pada server. Tahap keenam menambahkan daftar perangkat dan konfigurasi Chatwoot. Migrasi klien, verifikasi versi UI, n8n, dan SDK, serta rilis v10 masih merupakan tahap berikutnya.
+Branch `v10` mencakup 17 operasi daftar pada server. Versi klien dan SDK perlu dicocokkan sebelum rilis.
 
 ## Perubahan bagi pengguna v9
 
@@ -24,7 +24,7 @@ Rute dan tindakan utama langsung memakai kontrak v10. Versi server menjadi batas
 | Grup yang diikuti, anggota grup, permintaan bergabung | Daftar lengkap; daftar grup menyertakan roster | Tetap lengkap secara bawaan, dalam daftar terpisah. Ringkasan grup berisi `jid`, `name`, `participant_count`, dan `created_at`. |
 | Kontak, kontak terperinci, daftar blokir | Daftar lengkap | Tetap lengkap secara bawaan. Identitas PN/LID yang terbukti berpasangan digabung sebelum menghitung total dan mengambil halaman. |
 | Kanal yang diikuti, langganan pembaruan kanal aktif | Daftar lengkap | Tetap lengkap secara bawaan dalam perangkat yang dipilih. |
-| Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot | Daftar lengkap | Tetap lengkap secara bawaan dalam kewenangan operasi masing-masing. |
+| Registrasi perangkat dan konfigurasi Chatwoot | Daftar lengkap | Tetap lengkap secara bawaan dalam kewenangan operasi masing-masing. |
 
 ## Migrasi tahap pertama
 
@@ -136,7 +136,7 @@ v10 memakai satu API siklus perangkat, yaitu `/devices/{device_id}/...`, dengan 
 | Rute v9 (dihapus) | Pengganti di v10 |
 |---|---|
 | `GET /app/login` | `GET /devices/{device_id}/login` |
-| `GET /app/login-with-code?phone=` | `POST /devices/{device_id}/login/code?phone=` |
+| `GET /app/login-with-code?phone=` | `POST /devices/{device_id}/login/code` dengan JSON `{"phone":"628912344551"}` |
 | `GET /app/logout` | `POST /devices/{device_id}/logout` |
 | `GET /app/reconnect` | `POST /devices/{device_id}/reconnect` |
 | `GET /app/status` | `GET /devices/{device_id}/status` (kini juga memuat `jid`) |
@@ -153,6 +153,10 @@ Setiap entri `devices` pada `GET /user/info` kini memakai `user`, `agent`, `devi
 
 **Identitas webhook berubah.** `device_id` pada webhook kini berisi ID perangkat yang sama dengan REST (`X-Device-Id` dan `/devices/{device_id}`), sedangkan JID akun pindah ke `device_jid`. `session_id` dihapus. Nama `device_id` tetap ada tetapi nilainya berubah, jadi konsumen yang membaca `device_id` sebagai JID tidak akan mendapat error; ganti pembacaannya ke `device_jid` sebelum memakai server v10. Event yang JID-nya belum terpetakan ke perangkat tidak memuat `device_id`, sedangkan event perangkat selalu memuatnya.
 
+Pesan kontak memakai `display_name` dan lokasi memakai `latitude` serta `longitude`. Untuk pesan daftar, baca `button_text`, `footer_text`, `list_type` dan `sections[].rows[].id`. Pesanan hanya mengirim bidang snake_case, termasuk `order_id`, `item_count` dan `currency`. Lihat [contoh payload](webhook-payload.md) untuk bentuk lengkap. Konteks protokol dan kunci media kutipan tidak disertakan.
+
+Saat sesi WhatsApp belum siap atau koneksi terputus, tangani HTTP 409 `DEVICE_NOT_READY` dengan memeriksa status perangkat. HTTP 401 tetap menandakan masalah autentikasi API.
+
 Setiap webhook kini memuat `timestamp` di tingkat atas, termasuk event `message`, `message.reaction`, `message.revoked`, `message.edited`, dan `message.deleted`. Event pesan tetap menyimpan salinannya di `payload.timestamp`.
 
 ## Scope MCP OAuth
@@ -165,10 +169,10 @@ GOWA v9 mengabaikan scope tersebut sehingga token v10 yang terbatas mendapat aks
 
 ## Webhook dan perangkat
 
-- `webhook_url` perangkat (`POST /devices`, `PATCH /devices/{device_id}/webhook`) kini harus berupa URL `http` atau `https` dan boleh berisi beberapa URL yang dipisah koma. Nilai lain ditolak dengan `VALIDATION_ERROR`. `webhook_headers` baru dikirim hanya ke URL perangkat; header global `WHATSAPP_WEBHOOK_HEADERS` hanya ke URL global. `PATCH` tetap mengganti seluruh konfigurasi, jadi kirim ulang `webhook_headers` bila ingin mempertahankannya.
+- `webhook_url` perangkat (`POST /devices`, `PATCH /devices/{device_id}/webhook`) kini harus berupa URL `http` atau `https` dan boleh berisi beberapa URL yang dipisah koma. Nilai lain ditolak dengan `VALIDATION_ERROR`. `webhook_headers` baru dikirim hanya ke URL perangkat; header global `WHATSAPP_WEBHOOK_HEADERS` hanya ke URL global. Respons hanya mengembalikan penanda `webhook_secret_set` dan `webhook_headers_set`. `PATCH` mempertahankan kolom yang tidak dikirim. Saat daftar URL berubah, kirim ulang kredensial yang diperlukan karena server menghapus kredensial lama. Untuk menghapus salah satunya, kirim `"webhook_secret":""` atau `"webhook_headers":{}`.
 - Setiap URL webhook dikirim paralel. Retry mengikuti `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`, `WHATSAPP_WEBHOOK_RETRY_DELAY`, dan `WHATSAPP_WEBHOOK_TIMEOUT` (bawaan 5 kali, 1s berlipat, 10s), tidak lagi berhenti setelah 30 detik. Penerima kini melihat `X-Webhook-Request-Id`, `X-Webhook-Attempt`, `X-Webhook-Timestamp`, dan `X-Webhook-Signature-256` di samping `X-Hub-Signature-256` yang tidak berubah.
 - Proxy per perangkat (`PUT /devices/{device_id}/proxy`) mengalahkan `WHATSAPP_PROXY`. Kolom ini baru di v10; setelah downgrade ke v9 perangkat kembali memakai `WHATSAPP_PROXY`.
-- Header `Idempotency-Key` pada endpoint kirim REST mencegah pesan ganda saat permintaan diulang. Server v9 mengabaikan header itu, jadi klien jangan mengandalkannya sebelum server v10 terpasang.
+- Header `Idempotency-Key` pada endpoint kirim REST mencegah pesan ganda saat permintaan diulang. Untuk jadwal, kunci yang sama pada slot yang sama mengembalikan jadwal semula. Server v9 mengabaikan header itu, jadi klien jangan mengandalkannya sebelum server v10 terpasang.
 
 ## Cara membaca hasil
 
@@ -204,7 +208,7 @@ Perubahan server ditujukan ke branch `v10`. Repositori UI, n8n, dokumentasi publ
 | 3 · Server | Kontak, kontak terperinci, blokir (3) | Pertahankan semantik PN/LID dan hak akses; buktikan deduplikasi lintas batas halaman. |
 | 4 · Server | Kanal yang diikuti dan langganan aktif (2) | Scope perangkat, urutan stabil, pengayaan mahal hanya pada halaman terpilih jika tidak memengaruhi seleksi. |
 | 5 · Server | Direktori, pesan kanal, pembaruan pesan kanal (3) | Verifikasi arah kelanjutan, halaman akhir, batas direktori dan field yang tersedia dari versi whatsmeow terpasang. |
-| 6 · Server | Perangkat sesi, registrasi perangkat, konfigurasi Chatwoot (3) | Pertahankan perbedaan inventaris dan akses, uji konfigurasi dengan token tersamarkan. |
+| 6 · Server | Registrasi perangkat dan konfigurasi Chatwoot (2) | Pertahankan perbedaan inventaris dan akses, uji konfigurasi dengan token tersamarkan. |
 | 7 · UI | Tampilan dan pemilih yang membaca daftar | Perangkat dan grup ke-26 dapat ditemukan; mengganti filter atau perangkat kembali ke halaman awal. Uji UI yang dapat diperbarui otomatis terhadap versi server yang didukung. |
 | 8 · n8n | Versi node dan migrasi workflow | Daftar lengkap membaca seluruh item secara bawaan (Page Size 0), daftar lain satu halaman 25; pilihan ambil semua meneruskan halaman sampai tuntas. Kesalahan halaman kedua tidak menghasilkan sukses parsial. Workflow yang butuh roster memakai operasi anggota atau ekspor. |
 | 9 · Dokumentasi dan SDK | OpenAPI, dokumentasi REST/MCP, SDK Go, Node, PHP | Setiap operasi berubah memiliki contoh v9/v10, bidang yang pindah/hilang, ukuran lama/baru dan contoh halaman berikutnya. SDK kandidat dapat mendeserialisasi dan melanjutkan halaman. |
@@ -222,8 +226,17 @@ Pada tiap PR server, ubah DTO, use case, adapter yang tersedia, OpenAPI dan skem
 ## Verifikasi sebelum rilis
 
 - Untuk 13 operasi REST dan MCP, gunakan database sementara atau fixture WhatsApp deterministik dengan use case produksi. Kirim permintaan melalui Fiber dan MCP `tools/call` dengan skema aktif. Isi parameter bisnis wajib dan hilangkan ukuran halaman. Bandingkan dengan urutan ID dan isi yang sudah ditentukan dari fixture.
-- Dengan 26 entri pada perangkat A serta entri pengecoh di B, kedua transport harus mengembalikan 25 entri identik lalu satu entri. Uji nilai waktu/nama yang sama di batas halaman. Bandingkan tipe, nilai, nama bidang, urutan dan metadata, termasuk JSON dalam teks fallback MCP bila tersedia. Permintaan eksplisit 25 harus menghasilkan halaman yang sama.
-- Untuk lima operasi REST saja (log panggilan, daftar blokir, kedua daftar perangkat, konfigurasi Chatwoot), gunakan acuan dan asersi setara sesuai scope. Periksa token tersamarkan serta hak akses administratif.
+- Dengan 26 entri pada perangkat A serta entri pengecoh di B, uji ukuran eksplisit 25 pada kedua transport. Keduanya harus mengembalikan 25 entri identik lalu satu entri. Uji nilai waktu/nama yang sama di batas halaman. Bandingkan tipe, nilai, nama bidang, urutan dan metadata, termasuk JSON dalam teks fallback MCP bila tersedia. Saat ukuran dihilangkan, verifikasi hasil sesuai jenis daftar. Daftar lengkap harus mengembalikan 26 entri dan daftar berhalaman harus mengembalikan 25.
+- Untuk empat operasi yang hanya tersedia di REST (log panggilan, daftar blokir, registrasi perangkat, konfigurasi Chatwoot), gunakan acuan dan asersi setara sesuai scope. Periksa token tersamarkan serta hak akses administratif.
 - Uji kolom, pencarian, hasil kosong dan offset lewat akhir. Uji ukuran 1, 25, 100, 101 dan batas direktori 50/51, selain input salah tipe atau negatif. Untuk sumber berkursor, uji kelanjutan dan terminasi sesuai kontrak asli pada sumber tetap.
 - Uji 450 grup dan anggota dengan nomor penanda. Ukur hasil REST serta kedua representasi MCP, pastikan nomor penanda tidak terserialisasi dalam ringkasan, dan verifikasi ekspor serta pembacaan semua halaman klien lengkap.
 - Jalankan tes, vet, dan build dari `src/`, validasi OpenAPI dan skema MCP, serta jalankan pengujian UI, n8n, dan SDK yang terdampak. Dokumentasikan apa yang diverifikasi dengan fixture dan apa yang diverifikasi terhadap WhatsApp.
+
+## Pemeriksaan sebelum memperbarui server
+
+- Pastikan flag yang diatur eksplisit memang diinginkan. Flag kini mengalahkan variabel lingkungan. Gunakan satuan waktu, misalnya `1h` atau `300s`. Nilai interval tanpa satuan menghentikan startup.
+- Rotasi kredensial yang pernah masuk ke log melalui `WHATSAPP_WEBHOOK_HEADERS`. Periksa juga arsip log dan berkas lama `storages/history-*.json`. Server tidak lagi membuat dump tersebut dan tidak menghapus berkas lama.
+- Untuk instalasi yang pernah mengimpor riwayat langsung ke PostgreSQL Chatwoot, jalankan ulang impor untuk rentang terdampak agar tautan percakapan lama memakai `display_id`. Lakukan pencadangan dan verifikasi pemetaan akun, inbox, serta kontak terlebih dahulu. Impor membaca maksimal 500 pesan per chat. Periksa tautan lama di luar batas tersebut secara terpisah.
+- Jika memakai `DB_KEYS_URI`, uji sesi yang dulu dipasangkan saat server sudah berjalan. Perbaikan pemasangan baru tidak memindahkan kunci lama secara otomatis.
+- Pilih slot yang akan dipasangkan di `/ws?device_id=...` sebelum meminta kode. `/app/info` menandai dukungan nomor telepon dalam badan permintaan melalui `login_code_body`.
+- Untuk meneruskan media dengan referensi kedaluwarsa, aktifkan `force_reupload` sebelum pengiriman. Handler forward tidak mengirim ulang dengan ID baru bila konfirmasi WhatsApp belum diterima. Aksi bintang dan hapus untuk diri sendiri memerlukan salinan pesan pada chat serta akun yang dipilih.

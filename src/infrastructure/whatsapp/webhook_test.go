@@ -80,6 +80,26 @@ func TestSubmitWebhookSendsContentLength(t *testing.T) {
 	}
 }
 
+func TestSubmitWebhookReusesConnection(t *testing.T) {
+	peers := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peers <- r.RemoteAddr
+		_, _ = io.WriteString(w, "accepted")
+	}))
+	defer srv.Close()
+	for range 2 {
+		if err := submitWebhook(t.Context(), map[string]any{"event": "message"}, srv.URL, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if <-peers != <-peers {
+		t.Fatal("consecutive deliveries opened separate connections")
+	}
+	if webhookTransport.Proxy == nil || !webhookTransport.ForceAttemptHTTP2 {
+		t.Fatal("webhook transport lost the default proxy or HTTP/2 settings")
+	}
+}
+
 func TestSubmitWebhookRetryKeepsFullBody(t *testing.T) {
 	srv, captured := startCapturingWebhookServer(t, http.StatusInternalServerError, http.StatusOK)
 

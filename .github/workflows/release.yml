@@ -7,18 +7,24 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+"
 
 jobs:
+  checks:
+    uses: ./.github/workflows/go-checks.yml
+
   build-linux-windows:
+    needs: checks
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.x"
+          check-latest: true
+          cache-dependency-path: src/go.sum
 
       - name: Install cross-compilation toolchains
         run: |
@@ -32,7 +38,7 @@ jobs:
             gcc-i686-linux-gnu
 
       - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           version: "~> v2"
           install-only: true
@@ -153,20 +159,23 @@ jobs:
         run: goreleaser release --config /tmp/.goreleaser-linux-windows.yml --clean --timeout 60m --skip=validate
 
   build-macos:
+    needs: checks
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.x"
+          check-latest: true
+          cache-dependency-path: src/go.sum
 
       - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           version: "~> v2"
           install-only: true

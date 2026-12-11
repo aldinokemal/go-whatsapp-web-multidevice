@@ -134,11 +134,7 @@ func fetchFromMediaHost(ctx context.Context, downloader mediaDownloader, mediaUR
 	}
 	defer response.Body.Close()
 
-	maxPlainSize := config.WhatsappSettingMaxDownloadSize
-	if inlineMediaType(ctx) != "" {
-		maxPlainSize = min(maxPlainSize, InlineMediaMaxBytes)
-	}
-	maxEncryptedSize := maxPlainSize + aesBlockSize + mediaHMACLength
+	maxEncryptedSize := downloadWireLimit(ctx, true)
 	encrypted, err := io.ReadAll(io.LimitReader(response.Body, maxEncryptedSize+1))
 	if err != nil {
 		return nil, err

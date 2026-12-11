@@ -194,8 +194,14 @@ func (*separatorOnlyWebhookRepo) GetDeviceWebhookConfig(context.Context, string)
 // A device URL list of only separators must not count as a device webhook, or the
 // device's headers would be sent to the global URLs.
 func TestSlotWebhookConfigIgnoresSeparatorOnlyURLs(t *testing.T) {
-	cfg, err := slotWebhookConfig(context.Background(), &separatorOnlyWebhookRepo{}, "org_2")
+	cfg, err := slotWebhookConfig(context.Background(), &separatorOnlyWebhookRepo{}, "org_2", false)
 	if err != nil || cfg != nil {
 		t.Fatalf("expected no device webhook, got %v, %v", cfg, err)
+	}
+}
+
+func TestSlotWebhookRetryRejectsDeletedSlot(t *testing.T) {
+	if _, err := slotWebhookConfig(t.Context(), deviceEventConfigRepo{}, "gone", true); err != errMissingWebhookDevice {
+		t.Fatalf("missing slot should fail closed on retry: %v", err)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/fasthttp/websocket"
 	fiberws "github.com/gofiber/contrib/v3/websocket"
 	"github.com/gofiber/fiber/v3"
@@ -144,6 +146,7 @@ func TestHubDoesNotBlockWhenClientStopsReading(t *testing.T) {
 	})
 
 	for _, sub := range subs {
+		sub.deviceID = "slot"
 		Register <- sub
 	}
 	waitForClients(t, 2)
@@ -153,7 +156,7 @@ func TestHubDoesNotBlockWhenClientStopsReading(t *testing.T) {
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
-		if !Publish(ctx, BroadcastMessage{Code: "PING", Message: "still going"}) {
+		if !Publish(ctx, BroadcastMessage{DeviceID: "slot", Code: "PING", Message: "still going"}) {
 			t.Fatal("publish blocked or was cancelled while a client was stalled")
 		}
 		return time.Since(start)
@@ -175,9 +178,16 @@ func TestHubDoesNotBlockWhenClientStopsReading(t *testing.T) {
 	}
 }
 
-func TestWebsocketRejectsUntrustedOrigin(t *testing.T) {
+func websocketTestServer(t *testing.T, service deviceReader) string {
+	t.Helper()
 	app := fiber.New()
-	RegisterRoutes(app, nil)
+	app.Use(func(c fiber.Ctx) error {
+		if id := c.Get("X-Device-Id"); id != "" {
+			c.Locals("device_id", id)
+		}
+		return c.Next()
+	})
+	RegisterRoutes(app, service)
 
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -194,10 +204,16 @@ func TestWebsocketRejectsUntrustedOrigin(t *testing.T) {
 		})
 	}()
 
-	endpoint := "ws://" + ln.Addr().String() + "/ws"
+	return ln.Addr().String()
+}
+
+func TestWebsocketRejectsUntrustedOrigin(t *testing.T) {
+	addr := websocketTestServer(t, nil)
+	endpoint := "ws://" + addr + "/ws"
 	dialer := websocket.Dialer{HandshakeTimeout: time.Second}
 	var untrusted *websocket.Conn
 	var resp *http.Response
+	var err error
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		untrusted, resp, err = dialer.Dial(endpoint, http.Header{"Origin": []string{"https://evil.example"}})
@@ -214,7 +230,7 @@ func TestWebsocketRejectsUntrustedOrigin(t *testing.T) {
 	require.Equal(t, fiber.StatusForbidden, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	trustedOrigin := "http://" + ln.Addr().String()
+	trustedOrigin := "http://" + addr
 	conn, resp, err := dialer.Dial(endpoint, http.Header{"Origin": []string{trustedOrigin}})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -223,7 +239,7 @@ func TestWebsocketRejectsUntrustedOrigin(t *testing.T) {
 	require.NotNil(t, conn)
 
 	// A TLS-terminating proxy forwards the dashboard's https origin over http.
-	proxied, resp, err := dialer.Dial(endpoint, http.Header{"Origin": []string{"https://" + ln.Addr().String()}})
+	proxied, resp, err := dialer.Dial(endpoint, http.Header{"Origin": []string{"https://" + addr}})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
@@ -244,4 +260,58 @@ func TestWebsocketRejectsUntrustedOrigin(t *testing.T) {
 	_ = proxied.Close()
 	_ = missing.Close()
 	waitForSockets(t, 0)
+}
+
+type testDevices struct{}
+
+func (testDevices) GetDevice(_ context.Context, id string) (*device.Device, error) {
+	return &device.Device{ID: id}, nil
+}
+
+func TestDeviceEventsAndInventoryStayOnTheirSocket(t *testing.T) {
+	endpoint := "ws://" + websocketTestServer(t, testDevices{}) + "/ws"
+	_, resp, err := websocket.DefaultDialer.Dial(endpoint+"?device_id=b", http.Header{"X-Device-Id": []string{"a"}})
+	require.Error(t, err)
+	require.NotNil(t, resp)
+	resp.Body.Close()
+	require.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
+	dial := func(id string) *websocket.Conn {
+		conn, resp, err := websocket.DefaultDialer.Dial(endpoint+"?device_id="+id, nil)
+		require.NoError(t, err)
+		resp.Body.Close()
+		t.Cleanup(func() { conn.Close() })
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+		return conn
+	}
+	t.Cleanup(func() { waitForSockets(t, 0) })
+	a, b, empty := dial("a"), dial("b"), dial("")
+	waitForSockets(t, 3)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.True(t, Publish(ctx, BroadcastMessage{Code: "UNSCOPED"}))
+	require.True(t, Publish(ctx, BroadcastMessage{DeviceID: "a", Code: "PASSKEY_CONFIRMATION", Result: map[string]string{"code": "secret"}}))
+	var prompt BroadcastMessage
+	require.NoError(t, a.ReadJSON(&prompt))
+	require.Equal(t, "PASSKEY_CONFIRMATION", prompt.Code)
+	require.Equal(t, "secret", prompt.Result.(map[string]any)["code"])
+
+	// Each reply follows all previously queued messages on its own connection.
+	// Any leaked code or third-party inventory reply will be read here first.
+	for _, check := range []struct {
+		conn *websocket.Conn
+		id   string
+	}{{a, "a"}, {b, "b"}, {empty, ""}, {a, "a"}} {
+		require.NoError(t, check.conn.WriteJSON(BroadcastMessage{Code: "FETCH_DEVICES"}))
+		var reply struct {
+			Code   string
+			Result []domainApp.DevicesResponse
+		}
+		require.NoError(t, check.conn.ReadJSON(&reply))
+		require.Equal(t, "LIST_DEVICES", reply.Code)
+		if check.id == "" {
+			require.Empty(t, reply.Result)
+		} else {
+			require.Equal(t, []domainApp.DevicesResponse{{Device: check.id}}, reply.Result)
+		}
+	}
 }

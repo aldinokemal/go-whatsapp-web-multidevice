@@ -20,6 +20,7 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 		"db_keys_uri":                          "postgresql://keyuser:keypass@keys.internal:5432/keys",
 		"whatsapp_webhook":                     "https://hooks.example/a,https://user:pass@hooks.example/b",
 		"whatsapp_webhook_secret":              "super-secret-key",
+		"whatsapp_webhook_headers":             "Authorization: Bearer test-access-key,X-Tenant: 42",
 		"whatsapp_webhook_events":              "message,message.ack",
 		"whatsapp_account_validation":          "true",
 		"whatsapp_proxy":                       "socks5://user:pass@proxy.internal:1080",
@@ -78,6 +79,7 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 		"db_uri",
 		"db_keys_uri",
 		"whatsapp_webhook_secret",
+		"whatsapp_webhook_headers",
 		"whatsapp_proxy",
 		"chatwoot_api_token",
 		"chatwoot_import_db_uri",
@@ -102,7 +104,7 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 	}
 
 	for _, leaked := range []string{
-		"pass1", "pass2", "ghp_supersecret", "dbpass", "keypass", "super-secret-key",
+		"pass1", "pass2", "ghp_supersecret", "dbpass", "keypass", "super-secret-key", "test-access-key",
 		"user:pass@", "cw_token_value", "cwpass", "cw-wh-secret", "plain-api-key", "hunter2",
 	} {
 		if strings.Contains(printed, leaked) {

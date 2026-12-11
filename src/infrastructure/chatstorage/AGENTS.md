@@ -1,17 +1,25 @@
 # Chat storage
 
-`sqlite_repository.go` implements `domains/chatstorage.IChatStorageRepository`.
-For a contract change, update the domain interface and WhatsApp wrapper together.
+`sqlite_repository.go` defines the repository and constructor. Find queries by
+topic in `sqlite_repository_*.go`. Chatwoot links, configs and the retry queue
+live in `sqlite_repository_chatwoot.go`, `sqlite_repository_chatwoot_config.go`
+and `sqlite_repository_chatwoot_queue.go`. Schema changes belong in
+`sqlite_repository_migrations.go`.
+For a contract change, update `domains/chatstorage.IChatStorageRepository`
+and check whether the WhatsApp wrapper needs a device-scoped override.
 
 ## Identity and queries
 
 - `chats` uses `(jid, device_id)`; `messages` uses `(id, chat_jid, device_id)`.
   Use device-scoped chat, message, delete, and count methods for user-facing flows.
-- `GetMessages` and `SearchMessages` require device IDs. Quote lookups use
-  `GetMessageByIDAndDevice`; use `GetMessageByIDChatAndDevice` when chat identity
-  is part of the request. Do not copy legacy global lookups into scoped flows.
-- Event/sent-message storage derives device identity from the whatsmeow client
-  context. `status@broadcast` must display as `Status`.
+- Use `GetMessages` with `MessageFilter.Search` for text searches. Always pass
+  the device ID. Use `GetMessageByIDChatAndDevice` when the chat is known and
+  `GetMessageByIDAndDevice` when only the account and message ID are available.
+- Keep SQL independent of WhatsApp clients and protocol events. The WhatsApp
+  adapter in [chatstorage_messages.go](../whatsapp/chatstorage_messages.go) resolves
+  the account, chat name and permissions before passing domain records to storage.
+  `ApplyMessageEdit` checks authorship against the locked row and commits the
+  content and edit history together. `StoreSentMessage` preserves earlier edits.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `scheduled_sends.pending_message_id` is the WhatsApp id of the occurrence being
@@ -32,10 +40,16 @@ For a contract change, update the domain interface and WhatsApp wrapper together
 - `chatwoot_message_links` uses `(device_id, wa_message_id)`; reverse conversation
   lookup also needs account/config scope. Legacy account `0` is allowed only in
   legacy single-account mode, never as a wildcard for per-device routing.
+- Reject ambiguous Chatwoot account/inbox lookups even when a matching config
+  is disabled. Delete each config and its owned links in one transaction.
 - `chatwoot_forward_queue` uniqueness is `(device_id, event_name, wa_message_id)`.
-  Device deletion/truncation must clean up related links and retry jobs. Config
-  deletion removes its owned links so stale rows cannot route a rebound destination.
-- `DeleteDeviceData` and `TruncateAllChats` delete `scheduled_sends`. Scheduled media
+  Clean up related links and retry jobs only for the partitions being purged.
+- `CreateDeviceRecord` inserts a slot with proxy and webhook settings before
+  it can be selected. `SaveDeviceRecord` updates session metadata only. Keep
+  partial webhook updates atomic and clear credentials when URLs change.
+- `PurgeDeviceData` deletes the slot, its `scheduled_sends`, Chatwoot config
+  and unshared history in one transaction. Recheck persisted sibling slots
+  before deleting account data. Scheduled media
   under `storages/scheduled/<id>` is removed on completion, failure, or cancel, and
   by the startup GC.
 - Preserve device registry operations during purge/load changes. Poll definitions

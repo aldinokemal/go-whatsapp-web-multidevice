@@ -26,12 +26,6 @@ type IUserListing interface {
 	MyListGroups(ctx context.Context, request MyListGroupsRequest) (response MyListGroupsResponse, err error)
 	MyListNewsletter(ctx context.Context, request pagination.Request) (response MyListNewsletterResponse, err error)
 	MyListContacts(ctx context.Context, request pagination.Request) (response MyListContactsResponse, err error)
-}
-
-// IUserContactsDetailed is an optional capability of a user usecase: it is kept
-// out of IUserListing so existing implementations of IUserUsecase still compile.
-// GET /user/my/contacts/detailed is registered only when the service has it.
-type IUserContactsDetailed interface {
 	MyListContactsDetailed(ctx context.Context, request pagination.Request) (response MyListContactsDetailedResponse, err error)
 }
 
@@ -47,10 +41,11 @@ type IUserBlocklist interface {
 	Unblock(ctx context.Context, request BlockRequest) (response BlocklistResponse, err error)
 }
 
-// IUserUsecase combines all user interfaces for backward compatibility
+// IUserUsecase is the full account service required by the v10 routes.
 type IUserUsecase interface {
 	IUserInfo
 	IUserProfile
 	IUserListing
 	IUserPrivacy
+	IUserBlocklist
 }

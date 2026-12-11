@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -113,6 +114,89 @@ func TestWebhookPolicyStopsWhenBareJIDIsAmbiguous(t *testing.T) {
 	}
 	if called {
 		t.Fatal("ambiguous bare account JID used the global webhook policy")
+	}
+}
+
+func TestForwardUsesEmittingSlotWhenCompanionsShareNumber(t *testing.T) {
+	deliveries := captureDeviceWebhooks(t)
+	oldDM, oldEnabled := deviceManager, config.ChatwootEnabled
+	oldResolve, oldName := getChatwootClientFn, contactDisplayNameFn
+	t.Cleanup(func() {
+		deviceManager, config.ChatwootEnabled = oldDM, oldEnabled
+		getChatwootClientFn, contactDisplayNameFn = oldResolve, oldName
+	})
+	deviceManager = NewDeviceManager(nil, nil, nil)
+	slot := companionInstance("support", "6281777000021", 28)
+	url := "https://support.example/hook"
+	// The slot has a policy even before its companion JID has been persisted.
+	slot.SetChatStorage(deviceEventConfigRepo{
+		records: []*chatstorage.DeviceRecord{{DeviceID: slot.ID(), WebhookURL: &url}},
+		IChatStorageRepository: &authzLinkRepo{link: &chatstorage.ChatwootMessageLink{
+			DeviceID: slot.JID(), WhatsAppMessageID: "m1", ChatwootMessageID: 1,
+		}},
+	})
+	deviceManager.AddDevice(slot)
+	deviceManager.AddDevice(companionInstance("sales", "6281777000021", 32))
+	config.ChatwootEnabled = true
+	release := make(chan struct{})
+	getChatwootClientFn = func(id string) (*chatwoot.ResolvedConfig, error) {
+		<-release
+		if id != slot.ID() {
+			t.Errorf("Chatwoot lookup %q, want emitting slot", id)
+			return nil, nil
+		}
+		return &chatwoot.ResolvedConfig{DeviceID: id, ConfigID: 1, Client: &chatwoot.Client{
+			BaseURL: "https://support.invalid", APIToken: "test", AccountID: 1, InboxID: 2,
+		}}, nil
+	}
+	checked := false
+	contactDisplayNameFn = func(ctx context.Context, _ string) string {
+		_, bounded := ctx.Deadline()
+		if ctx.Err() != nil || !bounded {
+			t.Errorf("Chatwoot context canceled or unbounded: %v", ctx.Err())
+		}
+		checked = true
+		return ""
+	}
+	ctx, cancel := context.WithCancel(ContextWithDevice(t.Context(), slot))
+	payload := map[string]any{"device_jid": slot.JID(), "payload": map[string]any{
+		"id": "m1", "from": "6281111@s.whatsapp.net", "chat_id": "6281111@s.whatsapp.net", "body": "test",
+	}}
+	err := forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeMessage)
+	cancel()
+	close(release)
+	incomingMessageTasks.Wait()
+	if err != nil || !checked {
+		t.Fatalf("Chatwoot forward did not finish: %v", err)
+	}
+	if got := recvWebhook(t, deliveries); got.url != url || got.body["device_id"] != slot.ID() {
+		t.Fatalf("wrong webhook destination: %+v", got)
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replaySlot string
+	getChatwootClientFn = func(id string) (*chatwoot.ResolvedConfig, error) {
+		replaySlot = id
+		return nil, nil
+	}
+	err = processChatwootForwardRetryEvent(slot.GetChatStorage(), &chatstorage.ChatwootForwardEvent{
+		DeviceID: slot.JID(), EventName: EventTypeMessage, PayloadJSON: string(body),
+	})
+	if err != nil || replaySlot != slot.ID() {
+		t.Fatalf("retry resolved %q instead of the emitting slot: %v", replaySlot, err)
+	}
+
+	// A missing webhook record must neither select the global policy nor
+	// prevent Chatwoot from resolving its independent configuration.
+	slot.SetChatStorage(deviceEventConfigRepo{})
+	replaySlot = ""
+	err = forwardPayloadToConfiguredWebhooks(ContextWithDevice(t.Context(), slot), payload, EventTypeMessage)
+	incomingMessageTasks.Wait()
+	if err != nil || replaySlot != slot.ID() || len(deliveries) != 0 {
+		t.Fatalf("missing webhook record: Chatwoot=%q deliveries=%d err=%v", replaySlot, len(deliveries), err)
 	}
 }
 
@@ -317,10 +401,10 @@ func TestChatwootRevokeRequiresAuthor(t *testing.T) {
 }
 
 func TestMessageAuthorMatchesRejectsEmptyStoredSender(t *testing.T) {
-	if MessageAuthorMatches("", false, "6281@s.whatsapp.net", "6281@s.whatsapp.net", false) {
+	if chatstorage.MessageAuthorMatches("", false, "6281@s.whatsapp.net", "6281@s.whatsapp.net", false) {
 		t.Fatal("empty stored sender matched a peer")
 	}
-	if !MessageAuthorMatches("628000@s.whatsapp.net", true, "628999@s.whatsapp.net", "", true) {
+	if !chatstorage.MessageAuthorMatches("628000@s.whatsapp.net", true, "628999@s.whatsapp.net", "", true) {
 		t.Fatal("same-account IsFromMe edit should match")
 	}
 }

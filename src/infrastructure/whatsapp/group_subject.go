@@ -27,13 +27,13 @@ type groupNameCacheEntry struct {
 }
 
 type groupRenameWrite struct {
-	repo domainChatStorage.IChatStorageRepository
+	repo domainChatStorage.ChatEventStore
 }
 
 type groupSubjectLookup struct {
 	done chan struct{}
-	name string                                   // set before done is closed
-	repo domainChatStorage.IChatStorageRepository // guarded by the key's lock
+	name string                           // set before done is closed
+	repo domainChatStorage.ChatEventStore // guarded by the key's lock
 }
 
 var (
@@ -96,7 +96,7 @@ func invalidateCachedGroupName(deviceID, groupJID string) {
 
 // StoreChatWithGroupSubject serializes a group's first insert with rename events.
 // Save the row immediately, even when WhatsApp is slow or cannot supply a name.
-func StoreChatWithGroupSubject(ctx context.Context, repo domainChatStorage.IChatStorageRepository, chat *domainChatStorage.Chat) error {
+func StoreChatWithGroupSubject(ctx context.Context, repo domainChatStorage.ChatEventStore, chat *domainChatStorage.Chat) error {
 	if !strings.HasSuffix(chat.JID, "@g.us") || chat.DeviceID == "" {
 		return repo.StoreChat(chat)
 	}
@@ -149,7 +149,7 @@ func StoreChatWithGroupSubject(ctx context.Context, repo domainChatStorage.IChat
 
 // A delayed join must not replace a rename. The same worker serializes both
 // events with the first chat insert, without waiting for SQLite on the event loop.
-func rememberJoinedGroup(repo domainChatStorage.IChatStorageRepository, deviceID string, group *types.GroupInfo) {
+func rememberJoinedGroup(repo domainChatStorage.ChatEventStore, deviceID string, group *types.GroupInfo) {
 	name := strings.TrimSpace(group.Name)
 	if deviceID == "" || name == "" || group.JID.Server != types.GroupServer || group.JID.User == "" {
 		return
@@ -172,7 +172,7 @@ func rememberJoinedGroup(repo domainChatStorage.IChatStorageRepository, deviceID
 	}
 }
 
-func recordGroupSubject(deviceID, groupJID, name string, repo domainChatStorage.IChatStorageRepository) {
+func recordGroupSubject(deviceID, groupJID, name string, repo domainChatStorage.ChatEventStore) {
 	key := groupNameCacheKey{deviceID, groupJID}
 	if repo == nil {
 		setCachedGroupName(deviceID, groupJID, name)
@@ -213,7 +213,7 @@ func runGroupRenameWorker() {
 	}
 }
 
-func (key groupNameCacheKey) fill(repo domainChatStorage.IChatStorageRepository, name string) {
+func (key groupNameCacheKey) fill(repo domainChatStorage.ChatEventStore, name string) {
 	if err := repo.FillGroupSubject(key.deviceID, key.groupJID, name); err != nil {
 		logrus.Warnf("Failed to fill group subject for %s: %v", key.groupJID, err)
 	}
@@ -221,7 +221,7 @@ func (key groupNameCacheKey) fill(repo domainChatStorage.IChatStorageRepository,
 
 // Caller serializes database writes under the key lock. A newer event can be
 // published while SQLite is busy; only acknowledge the exact event we wrote.
-func (key groupNameCacheKey) persistSubject(repo domainChatStorage.IChatStorageRepository, entry groupNameCacheEntry) {
+func (key groupNameCacheKey) persistSubject(repo domainChatStorage.ChatEventStore, entry groupNameCacheEntry) {
 	next := groupNameCacheEntry{name: entry.name}
 	if entry.awaitingStore {
 		applied, err := repo.UpdateGroupSubject(key.deviceID, key.groupJID, entry.name)
@@ -242,7 +242,7 @@ func (key groupNameCacheKey) persistSubject(repo domainChatStorage.IChatStorageR
 
 // reserveLookup is called under the key's lock, after checking for a cached name.
 // Storage can join a lookup already started by a webhook and receive the result.
-func (key groupNameCacheKey) reserveLookup(repo domainChatStorage.IChatStorageRepository) (*groupSubjectLookup, bool) {
+func (key groupNameCacheKey) reserveLookup(repo domainChatStorage.ChatEventStore) (*groupSubjectLookup, bool) {
 	lookup := &groupSubjectLookup{done: make(chan struct{}), repo: repo}
 	entry, exists := groupNameCache.LoadOrStore(key, groupNameCacheEntry{pending: lookup})
 	if !exists {

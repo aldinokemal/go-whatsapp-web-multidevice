@@ -277,7 +277,7 @@ func TestLiveUpdatesConnectedRenewsReconciledStartupSlot(t *testing.T) {
 		{DeviceID: "slot-b", JID: adB.ToNonAD().String(), ADJID: adB.String()},
 	}}
 	globalStateMu.Lock()
-	oldManager, oldClient, oldDB, oldKeys := deviceManager, cli, db, keysDB
+	oldManager := deviceManager
 	deviceManager = nil
 	globalStateMu.Unlock()
 	oldNewsletter := newsletterLiveUpdates
@@ -292,15 +292,15 @@ func TestLiveUpdatesConnectedRenewsReconciledStartupSlot(t *testing.T) {
 		config.ChatwootEnabled = oldChatwoot
 		store.DeviceProps.Os, store.DeviceProps.PlatformType = oldOS, oldPlatform
 		globalStateMu.Lock()
-		deviceManager, cli, db, keysDB = oldManager, oldClient, oldDB, oldKeys
+		deviceManager = oldManager
 		globalStateMu.Unlock()
 	})
-	client := InitWaCLI(ctx, container, nil, storage)
-	dispatch := registeredNewsletterEventHandler(t, client)
-	require.NoError(t, newTestStoreDevice(container, adB, "").Save(ctx))
-	manager := GetDeviceManager()
+	manager := InitWaCLI(ctx, container, nil, storage)
 	startup, ok := manager.GetDevice(adA.String())
 	require.True(t, ok)
+	client := startup.GetClient()
+	dispatch := registeredNewsletterEventHandler(t, client)
+	require.NoError(t, newTestStoreDevice(container, adB, "").Save(ctx))
 	require.NoError(t, manager.LoadExistingDevices(ctx))
 	current, ok := manager.GetDevice("slot-a")
 	require.True(t, ok)

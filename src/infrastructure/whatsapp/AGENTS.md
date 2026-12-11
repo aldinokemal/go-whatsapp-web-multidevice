@@ -3,11 +3,23 @@
 This package owns clients, device lifecycle, JIDs, events, presence, and forwarding.
 
 - Lifecycle: `device_manager.go`, `device_instance.go`, `client_lifecycle.go`.
+  `EnsureClient` only initializes an existing slot by its exact ID. Use
+  `PurgeDevice` for persistent deletion. `RemoveDevice` only detaches the slot.
   Registry aliases differ from logged-in storage identities: use
   `client.Store.ID.ToNonAD().String()` for chat/message `device_id`, not `instance.ID()`.
+- Shutdown: cancel the boot and retry workers, drain HTTP, then call
+  `DeviceManager.DisconnectAll` before closing chat storage. Keep client lookup
+  scoped to the context. whatsmeow owns reconnects after startup.
 - Events: register event types in `event_handler.go` and carry
   `ContextWithDevice(ctx, instance)` downstream. Keep event-side storage access
-  behind `chatstorage_wrapper.go`, including new repository methods.
+  behind `chatstorage_wrapper.go`. It embeds the base repository and binds each
+  event to an account snapshot. Keep caller filters reusable across devices.
+  Map events to domain records in `chatstorage_messages.go`, `event_call.go` and
+  `reaction_removal.go`. Use `StorageDeviceID(ctx, client)` for the account and
+  preserve the wrapper snapshot in delayed writes. Keep group admin verification
+  here, outside SQLite transactions. Display `status@broadcast` as `Status`.
+  Use `startMessageTask` for asynchronous message delivery and auto-reply.
+  It bounds concurrency and tracks admitted work for shutdown. Log metadata only.
 - JIDs: use `NormalizeJIDFromLID` in `jid_utils.go` before phone-JID lookups/storage
   and `ToNonAD()` for stable identities. LID lookup may fail or have nil client,
   store, or LID store; preserve the original JID fallback.
@@ -16,26 +28,29 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   Keep work bounded and failures observable without blocking the event loop.
   Preserve the `shouldForwardReceipt` guard: linked-device delivery receipts stay
   dropped to prevent duplicates; read and played receipts pass from any device.
-  Device events (`event_device.go`) take the webhook config by stable slot ID with a
-  bounded context-aware SQL lookup. They capture the session id before returning,
+  Resolve webhook and Chatwoot policy by the emitting slot ID, including when
+  companions share a bare JID. Keep the bare JID for message links and queue keys.
+  Device events (`event_device.go`) capture the session id before returning,
   since `handleLoggedOut` forwards
   just before `TriggerLoggedOut` clears the JID; delivery starts before the bounded
   websocket broadcast.
 - Webhook delivery: `forwardToWebhooks` delivers URLs in parallel on
   `webhookDeliveryBudget`, detached from the event handler's deadline; retry and
   header settings live in `config`. Global headers go only to global URLs, device
-  headers only to device URLs. Test stubs of `submitWebhookFn` must be goroutine-safe.
+  headers only to device URLs. Keep connection pools separate by TLS verification
+  policy. Test stubs of `submitWebhookFn` must be goroutine-safe.
 - Proxy: `applyClientProxy` uses the device's stored `proxy_url`, else
   `WHATSAPP_PROXY`. whatsmeow reads it on `Connect`, so a change reconnects a
   connected client (`DeviceManager.ApplyDeviceProxy`).
-- Chatwoot retries: `StartChatwootForwardRetryWorker` uses durable chat-storage jobs
+- Chatwoot retries: `RunChatwootForwardRetryWorker` uses durable chat-storage jobs
   keyed by device, event name, and WhatsApp message ID. Initialize the client registry
   before the retry worker; preserve device routing when replaying queued events.
 - Presence: `presence_pulse.go` targets connected, logged-in devices, then returns
   them to unavailable. `../../cmd/helpers.go` guards process-wide startup with
   `sync.Once`; do not introduce a second scheduler.
-- Session keys: `key_cache.go` redirects selected key stores. Leave privacy tokens
-  in durable primary WhatsApp storage rather than moving them to a volatile keys DB.
+- Session keys: `key_cache.go` redirects selected stores on the first `Device.Save`.
+  The phone identity is written before `PairSuccess`. Leave privacy tokens in
+  durable primary WhatsApp storage.
 - Expired media: `media_retry.go` routes `events.MediaRetry` to the downloads
   waiting for it; `media_recovery.go` is the recovery shared by stored-media
   download paths. It waits up to `DefaultMediaRetryTimeout` for the phone, so call
@@ -43,6 +58,7 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - History: `history_sync.go` reads group subjects from `Conversation.Name` before
   `DisplayName`. Only a rename event may replace a saved subject. Joins and
   `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.
+  Import sync data directly into storage. Never dump raw history to disk.
 
 Tests commonly exercise unexported helpers and replace package globals. Restore
 replacements and keep scheduler tests serial; use fake clients/clocks and bounded

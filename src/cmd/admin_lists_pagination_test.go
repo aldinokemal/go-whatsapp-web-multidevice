@@ -10,14 +10,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	storage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
-	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -59,15 +58,22 @@ func TestAdminListsPagination(t *testing.T) {
 		}))
 	}
 
-	app := fiber.New()
-	app.Use(middleware.Recovery())
-	accounts, err := parseBasicAuthAccounts([]string{"operator:fixture"})
+	// Exercise the production route order. A root DeviceMiddleware registered too
+	// early intercepts admin and MCP requests on multi-device installations (#837).
+	oldAuth, oldChatwoot, oldUI := config.AppBasicAuthCredential, config.ChatwootEnabled, config.AppUIEnabled
+	oldMCP, oldOAuth, oldURI := config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI
+	t.Cleanup(func() {
+		config.AppBasicAuthCredential, config.ChatwootEnabled, config.AppUIEnabled = oldAuth, oldChatwoot, oldUI
+		config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI = oldMCP, oldOAuth, oldURI
+	})
+	config.AppBasicAuthCredential, config.ChatwootEnabled, config.AppUIEnabled = []string{"operator:fixture"}, true, false
+	config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI = true, false, "file:"+filepath.Join(t.TempDir(), "oauth.db")
+	session := usecase.NewAppService(dm, nil)
+	svc := services{dm: dm, repo: repo, Device: usecase.NewDeviceService(dm, session, nil)}
+	svc.App = session
+	app, err := buildApp(t.Context(), svc)
 	require.NoError(t, err)
-	app.Use(newBasicAuthMiddleware(accounts))
-	session := usecase.NewAppService(repo, dm)
-	rest.InitRestDevice(app, usecase.NewDeviceService(dm, session))
-	chatwoot := rest.NewChatwootHandler(session, nil, nil, dm, repo)
-	app.Get("/chatwoot/configs", chatwoot.ListChatwootConfigs)
+	t.Cleanup(func() { require.NoError(t, app.Shutdown()) })
 
 	read := func(t *testing.T, path, selected string, authenticated bool, status int) map[string]any {
 		t.Helper()
@@ -141,6 +147,12 @@ func TestAdminListsPagination(t *testing.T) {
 		})
 	}
 
+	read(t, "/app/info", "missing", true, http.StatusOK)
+	metrics := read(t, "/app/metrics", "", true, http.StatusOK)
+	require.EqualValues(t, len(slots), metrics["devices"].(map[string]any)["total"])
+	read(t, "/mcp", "", true, http.StatusMethodNotAllowed)
+	read(t, "/chats", "", true, http.StatusBadRequest)
+	read(t, "/chats", "missing", true, http.StatusNotFound)
 	// /devices is the only device inventory and lifecycle API.
 	read(t, "/app/devices", "page", true, http.StatusNotFound)
 	status := read(t, "/devices/slot-00/status", "", true, http.StatusOK)

@@ -5,10 +5,6 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
-
-	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
 )
 
 // DeliveredReplyLookup is an optional reverse route for repositories that
@@ -18,42 +14,81 @@ type DeliveredReplyLookup interface {
 	GetLatestOutgoingChatwootMessageLinkByChat(deviceID, waChatJID string, configID int64, accountID, inboxID int) (*ChatwootMessageLink, error)
 }
 
-type IChatStorageRepository interface {
-	// Chat operations
-	CreateMessage(ctx context.Context, evt *events.Message) error
-	CreateReaction(ctx context.Context, evt *events.Message) error
-	// GetReactionForEvent returns the stored reaction addressed by an event, or nil if absent.
-	GetReactionForEvent(ctx context.Context, evt *events.Message) (*Reaction, error)
-	// CreateIncomingCallRecord persists an incoming call as a synthetic message (media_type "call") for chat history.
-	CreateIncomingCallRecord(ctx context.Context, evt *events.CallOffer, autoRejected bool) error
+// ScheduledSendRepository persists scheduled sends and leases their occurrences.
+type ScheduledSendRepository interface {
+	CreateScheduledSend(job *ScheduledSend) error
+	ListScheduledSends(filter ScheduledSendFilter) ([]*ScheduledSend, error)
+	CountScheduledSends(filter ScheduledSendFilter) (int, error)
+	GetScheduledSend(deviceID, id string) (*ScheduledSend, error)
+	// ClaimNextScheduledSend atomically leases the earliest due active job, or
+	// returns nil when nothing is due.
+	ClaimNextScheduledSend(now, leaseUntil time.Time, leaseToken string) (*ScheduledSend, error)
+	// ClaimExpiredScheduledSend atomically takes over one expired lease and returns
+	// its current occurrence state, fencing writes from the previous worker.
+	ClaimExpiredScheduledSend(now, leaseUntil time.Time, leaseToken string) (*ScheduledSend, error)
+	// ListScheduledSendIDs returns every job that may still need its media.
+	ListScheduledSendIDs() ([]string, error)
+	// SetScheduledSendPendingAttempt atomically records the identity and poll
+	// secret before dispatch, or validates the existing pair. It reports false
+	// when the lease expired, ownership changed, or the pair differs.
+	SetScheduledSendPendingAttempt(id, leaseToken, messageID string, pollSecret []byte, now time.Time) (bool, error)
+	// ClearScheduledSendPendingMessageID forgets the message id of a paused
+	// job's occurrence and its poll secret when moving to another occurrence.
+	ClearScheduledSendPendingMessageID(deviceID, id string) error
+	// RetryScheduledSend returns a claimed job to the queue. attempts 0 means
+	// nothing of the occurrence that follows has been sent (a new occurrence,
+	// or one that never got to send): its pending message id is cleared.
+	RetryScheduledSend(id, leaseToken, lastError string, attempts int, nextRunAt time.Time) error
+	CompleteScheduledSend(id, leaseToken, status, lastMessageID string, occurrenceCount int, nextRunAt *time.Time) error
+	FailScheduledSend(id, leaseToken, lastError string) error
+	// SetScheduledSendStatus moves a job to status only from one of the given
+	// statuses, and reports whether a row changed.
+	SetScheduledSendStatus(deviceID, id string, from []string, status string, nextRunAt *time.Time) (bool, error)
+}
+
+// ChatEventStore persists chat activity and fills missing group subjects.
+type ChatEventStore interface {
 	StoreChat(chat *Chat) error
+	GetChatByDevice(deviceID, jid string) (*Chat, error)
+	GetChats(filter *ChatFilter) ([]*Chat, error)
 	// UpdateGroupSubject renames an existing group for one device and reports whether the row exists.
 	UpdateGroupSubject(deviceID, groupJID, subject string) (bool, error)
 	// FillGroupSubject replaces a generated or empty name after a background lookup.
 	FillGroupSubject(deviceID, groupJID, subject string) error
-	// GetChat matches a JID on any device. Not for user-facing flows: use
-	// GetChatByDevice.
-	GetChat(jid string) (*Chat, error)
-	GetChatByDevice(deviceID, jid string) (*Chat, error)
-	GetPrivateChatNames(deviceID string) (map[string]string, error)
-	GetChats(filter *ChatFilter) ([]*Chat, error)
-	DeleteChat(jid string) error
-	DeleteChatByDevice(deviceID, jid string) error
+}
 
-	// Message operations
+type MessageEventStore interface {
+	ChatEventStore
 	StoreMessage(message *Message) error
-	StoreMessageEdit(edit *MessageEdit) error
-	StoreMessagesBatch(messages []*Message) error
+	GetMessageByIDChatAndDevice(deviceID, chatJID, id string) (*Message, error)
+	DeleteMessageByDevice(deviceID, id, chatJID string) error
+	// ApplyMessageEdit changes the row and appends its history in one transaction.
+	ApplyMessageEdit(ctx context.Context, message *Message, eventID, senderAlias string) (applied bool, err error)
+}
+
+type SentMessageStore interface {
+	ChatEventStore
+	// A delayed outgoing write must preserve edits recorded before its acknowledgement.
+	StoreSentMessage(ctx context.Context, message *Message) error
+}
+
+type MediaUpdater interface {
 	// UpdateMessageMedia replaces only the media location and integrity fields of
 	// one device's stored message, leaving content and every other field as is.
 	UpdateMessageMedia(deviceID, chatJID, messageID string, media MessageMedia) error
-	// GetMessageByID matches an ID on any device and returns an arbitrary one of
-	// the rows. Each device stores its own copy (with its own "from me" flag and
-	// media keys), so user-facing flows must use the device-scoped lookups below.
-	GetMessageByID(id string) (*Message, error)
-	GetMessageByIDAndDevice(deviceID, id string) (*Message, error)              // Device-scoped ID lookup for device-isolated flows
-	GetMessageByIDChatAndDevice(deviceID, chatJID, id string) (*Message, error) // Full storage identity lookup for chat-scoped flows
-	GetMessageEdits(originalMessageID, deviceID string) ([]*MessageEdit, error)
+}
+
+type IChatStorageRepository interface {
+	ScheduledSendRepository
+	MessageEventStore
+	SentMessageStore
+	MediaUpdater
+
+	GetPrivateChatNames(deviceID string) (map[string]string, error)
+
+	// Message operations
+	StoreMessagesBatch(messages []*Message) error
+	GetMessageByIDAndDevice(deviceID, id string) (*Message, error)
 	GetMessages(filter *MessageFilter) ([]*Message, error)
 	GetFilteredMessageCount(filter *MessageFilter) (int64, error)
 	// GetOldestMessageByDevice returns the earliest stored message for a chat,
@@ -62,12 +97,10 @@ type IChatStorageRepository interface {
 	GetOldestMessageByDevice(deviceID, chatJID string) (*Message, error)
 	// GetNewestMessageAnchor returns only the identity, sender, direction and time of the newest non-call message.
 	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*Message, error)
-	SearchMessages(deviceID, chatJID, searchText string, limit int) ([]*Message, error) // Database-level search with device isolation
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
-	DeleteMessage(id, chatJID string) error
-	DeleteMessageByDevice(deviceID, id, chatJID string) error
-	StoreSentMessageWithContext(ctx context.Context, messageID string, senderJID string, recipientJID string, content string, timestamp time.Time, msg *waE2E.Message) error
+	StoreReaction(reaction *Reaction) error
+	GetReaction(ctx context.Context, target *Reaction) (*Reaction, error)
 
 	// Poll definition operations
 	UpsertPollDefinition(definition *PollDefinition) error
@@ -102,10 +135,6 @@ type IChatStorageRepository interface {
 	GetLatestChatwootMessageLinkByConversation(conversationID, accountID int, allowLegacyZero bool, configID int64) (*ChatwootMessageLink, error)
 	GetLatestUnreadChatwootMessageLinkByChat(deviceID, waChatJID string) (*ChatwootMessageLink, error)
 	CountChatwootMessageLinksByConfig(configID int64) (int, error)
-	// DeleteChatwootMessageLinksByConfig removes every link written under a
-	// device config. Called when the config is deleted so stale links cannot
-	// hijack reverse-route lookups after a delete-and-recreate rebind.
-	DeleteChatwootMessageLinksByConfig(configID int64) error
 	// BackfillChatwootMessageLinkAccount stamps the given account id onto legacy
 	// links whose account id is still 0, so they resolve under exact-account
 	// scoping instead of relying on the legacy-zero wildcard. Idempotent.
@@ -114,36 +143,6 @@ type IChatStorageRepository interface {
 	ListDueChatwootForwardEvents(now time.Time, limit int) ([]*ChatwootForwardEvent, error)
 	MarkChatwootForwardEventFailed(id int64, lastError string, nextAttemptAt time.Time) error
 	MarkChatwootForwardEventDone(id int64) error
-
-	// Scheduled send operations.
-	CreateScheduledSend(job *ScheduledSend) error
-	ListScheduledSends(filter ScheduledSendFilter) ([]*ScheduledSend, error)
-	CountScheduledSends(filter ScheduledSendFilter) (int, error)
-	GetScheduledSend(deviceID, id string) (*ScheduledSend, error)
-	// ClaimNextScheduledSend atomically leases the earliest due active job, or
-	// returns nil when nothing is due.
-	ClaimNextScheduledSend(now, leaseUntil time.Time, leaseToken string) (*ScheduledSend, error)
-	// ClaimExpiredScheduledSend atomically takes over one expired lease and returns
-	// its current occurrence state, fencing writes from the previous worker.
-	ClaimExpiredScheduledSend(now, leaseUntil time.Time, leaseToken string) (*ScheduledSend, error)
-	// ListScheduledSendIDs returns every job that may still need its media.
-	ListScheduledSendIDs() ([]string, error)
-	// SetScheduledSendPendingAttempt atomically records the identity and poll
-	// secret before dispatch, or validates the existing pair. It reports false
-	// when the lease expired, ownership changed, or the pair differs.
-	SetScheduledSendPendingAttempt(id, leaseToken, messageID string, pollSecret []byte, now time.Time) (bool, error)
-	// ClearScheduledSendPendingMessageID forgets the message id of a paused
-	// job's occurrence and its poll secret when moving to another occurrence.
-	ClearScheduledSendPendingMessageID(deviceID, id string) error
-	// RetryScheduledSend returns a claimed job to the queue. attempts 0 means
-	// nothing of the occurrence that follows has been sent (a new occurrence,
-	// or one that never got to send): its pending message id is cleared.
-	RetryScheduledSend(id, leaseToken, lastError string, attempts int, nextRunAt time.Time) error
-	CompleteScheduledSend(id, leaseToken, status, lastMessageID string, occurrenceCount int, nextRunAt *time.Time) error
-	FailScheduledSend(id, leaseToken, lastError string) error
-	// SetScheduledSendStatus moves a job to status only from one of the given
-	// statuses, and reports whether a row changed.
-	SetScheduledSendStatus(deviceID, id string, from []string, status string, nextRunAt *time.Time) (bool, error)
 
 	// Chatwoot per-device configuration (multi-device / multi-inbox routing)
 	SaveChatwootDeviceConfig(cfg *ChatwootDeviceConfig) error
@@ -158,39 +157,26 @@ type IChatStorageRepository interface {
 	GetChatwootDeviceConfigByInbox(accountID, inboxID int) (*ChatwootDeviceConfig, error)
 	ListChatwootDeviceConfigs() ([]*ChatwootDeviceConfig, error)
 	ListChatwootDeviceConfigsPage(ctx context.Context, request pagination.Request) (pagination.Page[*ChatwootDeviceConfig], error)
+	// DeleteChatwootDeviceConfig removes the config and its owned message links atomically.
 	DeleteChatwootDeviceConfig(deviceID string) error
 	CountChatwootDeviceConfigs() (int, error)
 
-	// Statistics
-	GetChatMessageCount(chatJID string) (int64, error)
-	GetChatMessageCountByDevice(deviceID, chatJID string) (int64, error)
-	GetTotalMessageCount() (int64, error)
-	GetTotalChatCount() (int64, error)
+	// Chat summaries
 	GetFilteredChatCount(filter *ChatFilter) (int64, error)
-	GetChatNameWithPushName(jid types.JID, chatJID string, senderUser string, pushName string) string
-	GetChatNameWithPushNameByDevice(deviceID string, jid types.JID, chatJID string, senderUser string, pushName string) string
-	GetStorageStatistics() (chatCount int64, messageCount int64, err error)
 
-	// Cleanup operations
-	TruncateAllChats() error
-	TruncateAllDataWithLogging(logPrefix string) error
-	DeleteDeviceData(deviceID string) error
+	// PurgeDeviceData removes a slot and its unshared storage partitions atomically.
+	PurgeDeviceData(deviceID string, partitions ...string) error
 
 	// Device registry operations
 	SaveDeviceRecord(record *DeviceRecord) error
 	ListDeviceRecords() ([]*DeviceRecord, error)
-	GetDeviceRecord(deviceID string) (*DeviceRecord, error)
 	// GetDeviceRecordByJID fetches a device record by its JID. A full AD JID resolves
 	// the exact slot; a bare-number JID resolves only while unambiguous — when several
 	// slots share the number it returns nil rather than an arbitrary sibling's record.
 	GetDeviceRecordByJID(jid string) (*DeviceRecord, error)
-	DeleteDeviceRecord(deviceID string) error
-	// SetDeviceWebhookURL sets the webhook URL for a device.
-	SetDeviceWebhookURL(deviceID string, webhookURL *string) error
-	// GetDeviceWebhookURL retrieves the webhook URL for a device.
-	GetDeviceWebhookURL(deviceID string) (*string, error)
-	// SetDeviceWebhookConfig sets the full webhook configuration for a device.
-	SetDeviceWebhookConfig(deviceID string, config *DeviceWebhookConfig) error
+	// CreateDeviceRecord inserts the unpaired slot and its settings in one statement.
+	CreateDeviceRecord(ctx context.Context, id string, createdAt time.Time, webhook *DeviceWebhookConfig, proxyURL string) error
+	PatchDeviceWebhookConfig(ctx context.Context, deviceID string, patch DeviceWebhookPatch) (*DeviceWebhookConfig, error)
 	// GetDeviceWebhookConfig retrieves the full webhook configuration for a device.
 	GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*DeviceWebhookConfig, error)
 	// SetDeviceProxyURL stores the device's outbound proxy; empty uses WHATSAPP_PROXY.

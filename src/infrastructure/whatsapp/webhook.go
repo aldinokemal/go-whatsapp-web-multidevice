@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -63,7 +64,6 @@ func submitWebhook(ctx context.Context, payload map[string]any, url string, webh
 	}
 
 	client := newWebhookHTTPClient(webhookConfig)
-	defer client.CloseIdleConnections()
 
 	postBody, err := json.Marshal(payload)
 	if err != nil {
@@ -112,6 +112,9 @@ func submitWebhook(ctx context.Context, payload map[string]any, url string, webh
 
 		resp, err := client.Do(req)
 		if err == nil {
+			// Drain small acknowledgements for HTTP/1 connection reuse. A
+			// webhook receiver must not force an unbounded response read.
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
 			resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				logrus.Infof("Successfully submitted webhook on attempt %d", attempt+1)
@@ -165,17 +168,23 @@ func effectiveWebhookInsecureSkipVerify(webhookConfig *chatstorage.DeviceWebhook
 	return config.WhatsappWebhookInsecureSkipVerify
 }
 
-func webhookTLSConfig(webhookConfig *chatstorage.DeviceWebhookConfig) *tls.Config {
-	return &tls.Config{
-		InsecureSkipVerify: effectiveWebhookInsecureSkipVerify(webhookConfig),
-	}
+// Pool connections across deliveries, keeping verified TLS separate from
+// explicitly unverified connections even when the target host is the same.
+var (
+	webhookTransport         = newWebhookTransport(false)
+	insecureWebhookTransport = newWebhookTransport(true)
+)
+
+func newWebhookTransport(skipVerify bool) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: skipVerify}
+	return transport
 }
 
 func newWebhookHTTPClient(webhookConfig *chatstorage.DeviceWebhookConfig) *http.Client {
-	return &http.Client{
-		Timeout: config.WhatsappWebhookTimeout,
-		Transport: &http.Transport{
-			TLSClientConfig: webhookTLSConfig(webhookConfig),
-		},
+	transport := webhookTransport
+	if effectiveWebhookInsecureSkipVerify(webhookConfig) {
+		transport = insecureWebhookTransport
 	}
+	return &http.Client{Timeout: config.WhatsappWebhookTimeout, Transport: transport}
 }

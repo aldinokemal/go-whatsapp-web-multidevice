@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/gofiber/contrib/v3/websocket"
 	"github.com/gofiber/fiber/v3"
 )
@@ -23,12 +25,13 @@ type wsConn interface {
 }
 
 type subscriber struct {
-	conn   wsConn
-	send   chan []byte
-	mu     sync.Mutex
-	closed bool
-	once   sync.Once
-	done   chan struct{} // closed when writeLoop returns
+	deviceID string
+	conn     wsConn
+	send     chan []byte
+	mu       sync.Mutex
+	closed   bool
+	once     sync.Once
+	done     chan struct{} // closed when writeLoop returns
 }
 
 // clientQueueSize bounds how many messages may wait for one client. A full
@@ -102,9 +105,10 @@ func (s *subscriber) writeLoop() {
 }
 
 type BroadcastMessage struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Result  any    `json:"result"`
+	DeviceID string `json:"-"` // server-side routing only
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Result   any    `json:"result"`
 }
 
 var (
@@ -117,8 +121,7 @@ var (
 
 // Publish delivers message to the hub or returns false when ctx ends first.
 // A full per-client queue cannot block this send: the hub drops that client
-// and keeps broadcasting to the others. Existing callers may also send on
-// Broadcast; the hub no longer writes sockets on its own goroutine.
+// and keeps broadcasting to the others.
 func Publish(ctx context.Context, message BroadcastMessage) bool {
 	if ctx == nil {
 		ctx = context.Background()
@@ -147,6 +150,10 @@ func handleUnregister(sub *subscriber) {
 }
 
 func broadcastMessage(message BroadcastMessage) {
+	// An absent device selection is never a wildcard, even for legacy clients.
+	if message.DeviceID == "" {
+		return
+	}
 	marshalMessage, err := json.Marshal(message)
 	if err != nil {
 		logrus.Println("marshal error:", err)
@@ -156,7 +163,9 @@ func broadcastMessage(message BroadcastMessage) {
 	clientsMu.Lock()
 	subs := make([]*subscriber, 0, len(clients))
 	for sub := range clients {
-		subs = append(subs, sub)
+		if sub.deviceID == message.DeviceID {
+			subs = append(subs, sub)
+		}
 	}
 	clientsMu.Unlock()
 
@@ -179,13 +188,32 @@ func RunHub() {
 			handleUnregister(conn)
 
 		case message := <-Broadcast:
-			logrus.Println("message received:", message)
 			broadcastMessage(message)
 		}
 	}
 }
 
-func RegisterRoutes(app fiber.Router, service domainApp.IAppUsecase) {
+type deviceReader interface {
+	GetDevice(context.Context, string) (*device.Device, error)
+}
+
+// FETCH_DEVICES replies to the requester only. GET /devices has the full inventory.
+func (s *subscriber) replyDevices(service deviceReader) bool {
+	devices := []domainApp.DevicesResponse{}
+	if s.deviceID != "" {
+		slot, err := service.GetDevice(context.Background(), s.deviceID)
+		if err != nil || slot == nil || slot.ID != s.deviceID {
+			return false
+		}
+		devices = append(devices, domainApp.DevicesResponse{
+			Name: cmp.Or(slot.DisplayName, slot.PhoneNumber), Device: slot.ID, JID: slot.JID,
+		})
+	}
+	reply, err := json.Marshal(BroadcastMessage{Code: "LIST_DEVICES", Message: "Device found", Result: devices})
+	return err == nil && s.trySend(reply)
+}
+
+func RegisterRoutes(app fiber.Router, service deviceReader) {
 	app.Use("/ws", func(c fiber.Ctx) error {
 		if websocket.IsWebSocketUpgrade(c) {
 			return c.Next()
@@ -194,6 +222,12 @@ func RegisterRoutes(app fiber.Router, service domainApp.IAppUsecase) {
 	})
 
 	app.Get("/ws", func(c fiber.Ctx) error {
+		// A header or JID alias may have resolved to a different slot. Never
+		// subscribe a socket to a device the middleware did not select.
+		selected := c.Query("device_id")
+		if resolved, ok := c.Locals("device_id").(string); ok && selected != "" && selected != resolved {
+			return c.SendStatus(fiber.StatusBadRequest)
+		}
 		// Reject before the upgrade so an untrusted browser never joins the hub.
 		// The upgrader repeats the same allowlist, and non-browser clients that
 		// omit Origin stay allowed.
@@ -210,6 +244,7 @@ func RegisterRoutes(app fiber.Router, service domainApp.IAppUsecase) {
 		}
 		return websocket.New(func(conn *websocket.Conn) {
 			sub := newSubscriber(conn)
+			sub.deviceID = conn.Query("device_id")
 			defer func() {
 				sub.failSlow()
 				// The adapter recycles conn once this handler returns, so the
@@ -237,13 +272,8 @@ func RegisterRoutes(app fiber.Router, service domainApp.IAppUsecase) {
 						return
 					}
 
-					if messageData.Code == "FETCH_DEVICES" {
-						devices, _ := service.FetchDevices(context.Background())
-						Broadcast <- BroadcastMessage{
-							Code:    "LIST_DEVICES",
-							Message: "Device found",
-							Result:  devices,
-						}
+					if messageData.Code == "FETCH_DEVICES" && !sub.replyDevices(service) {
+						return
 					}
 				} else {
 					logrus.Println("unsupported message type:", messageType)

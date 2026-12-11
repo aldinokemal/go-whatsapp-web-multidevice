@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -20,10 +21,17 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
+type historyStore interface {
+	GetChats(*domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error)
+	GetMessages(*domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error)
+	GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID string) (*domainChatStorage.ChatwootMessageLink, error)
+	UpsertChatwootMessageLink(*domainChatStorage.ChatwootMessageLink) error
+}
+
 // SyncService handles message history synchronization to Chatwoot
 type SyncService struct {
 	client          *Client
-	chatStorageRepo domainChatStorage.IChatStorageRepository
+	chatStorageRepo historyStore
 
 	// Track sync progress per device
 	progressMap map[string]*SyncProgress
@@ -48,13 +56,13 @@ type SyncService struct {
 	configID int64
 
 	// downloadFn is a test seam; nil downloads through the WhatsApp client.
-	downloadFn func(ctx context.Context, waClient *whatsmeow.Client, media whatsmeow.DownloadableMessage) ([]byte, error)
+	downloadFn func(ctx context.Context, waClient *whatsmeow.Client, media whatsmeow.DownloadableMessage, file *os.File) error
 }
 
 // NewSyncService creates a new sync service instance
 func NewSyncService(
 	client *Client,
-	chatStorageRepo domainChatStorage.IChatStorageRepository,
+	chatStorageRepo historyStore,
 ) *SyncService {
 	return &SyncService{
 		client:          client,
@@ -169,6 +177,7 @@ func (s *SyncService) IsRunning(deviceID string) bool {
 func (s *SyncService) SyncHistory(ctx context.Context, deviceID string, waClient *whatsmeow.Client, opts SyncOptions) (*SyncProgress, error) {
 	// Atomic check-and-set to prevent race condition
 	progress := NewSyncProgress(deviceID)
+	progress.SetRunning()
 	s.progressMu.Lock()
 	if existing, ok := s.progressMap[deviceID]; ok && existing.IsRunning() {
 		s.progressMu.Unlock()
@@ -177,8 +186,6 @@ func (s *SyncService) SyncHistory(ctx context.Context, deviceID string, waClient
 	}
 	s.progressMap[deviceID] = progress
 	s.progressMu.Unlock()
-
-	progress.SetRunning()
 
 	// Per-run group-name cache — local so concurrent SyncHistory calls
 	// for different devices don't share and invalidate each other's
@@ -484,7 +491,7 @@ func (s *SyncService) findOrCreateHistoryConversation(ctx context.Context, chat 
 	}
 
 	var contact *Contact
-	err := retrySyncOp(ctx, 3, "", func() error {
+	err := retrySyncOp(ctx, Retryable, func() error {
 		var createErr error
 		contact, createErr = s.client.FindOrCreateContact(contactName, chat.JID, isGroup)
 		return createErr
@@ -494,7 +501,7 @@ func (s *SyncService) findOrCreateHistoryConversation(ctx context.Context, chat 
 	}
 
 	var conversation *Conversation
-	err = retrySyncOp(ctx, 3, "", func() error {
+	err = retrySyncOp(ctx, Retryable, func() error {
 		var createErr error
 		conversation, createErr = s.client.FindOrCreateConversation(contact.ID, chat.JID)
 		return createErr
@@ -676,9 +683,6 @@ func (s *SyncService) syncMessageWithOptions(
 		return fmt.Errorf("required media attachment is unavailable")
 	}
 
-	// Send to Chatwoot with retry on transient errors (429, 5xx). Register
-	// the returned ID in the dedup cache so the resulting webhook event is
-	// recognized as "ours" and not forwarded back to WhatsApp.
 	// Stamp source_id = WAID:<id> so the REST-imported row shares the importer's
 	// dedup key and gives later replies a stable thread anchor.
 	var msgOpts MessageOptions
@@ -687,9 +691,9 @@ func (s *SyncService) syncMessageWithOptions(
 	}
 
 	var msgID int
-	err := retrySyncOp(ctx, 3, msg.ID, func() error {
+	err := retrySyncOp(ctx, rateLimited, func() error {
 		var createErr error
-		msgID, createErr = s.client.CreateMessage(conversationID, content, messageType, attachments, msgOpts)
+		msgID, createErr = s.client.createMessage(ctx, conversationID, content, messageType, attachments, msgOpts)
 		return createErr
 	})
 
@@ -703,7 +707,7 @@ func (s *SyncService) syncMessageWithOptions(
 		return fmt.Errorf("failed to create message: %w", err)
 	}
 
-	MarkMessageAsSent(s.client.AccountID, msgID)
+	MarkMessageAsSent(s.configID, s.client.AccountID, msgID)
 	if msgID != 0 && msg.ID != "" && msg.DeviceID != "" && s.chatStorageRepo != nil {
 		if err := s.chatStorageRepo.UpsertChatwootMessageLink(&domainChatStorage.ChatwootMessageLink{
 			DeviceID:                     msg.DeviceID,
@@ -749,25 +753,7 @@ func (s *SyncService) downloadMedia(ctx context.Context, msg *domainChatStorage.
 		return "", fmt.Errorf("unsupported media type: %s", msg.MediaType)
 	}
 
-	// Download
-	var data []byte
-	if s.downloadFn != nil {
-		data, err = s.downloadFn(ctx, waClient, downloadable)
-	} else {
-		data, err = waClient.Download(ctx, downloadable)
-	}
-	if utils.IsExpiredMediaError(err) && recoverMedia != nil {
-		recovered, recoverErr := recoverMedia(ctx, waClient, msg, os.TempDir(), err)
-		if recoverErr != nil {
-			return "", fmt.Errorf("download failed: %w", recoverErr)
-		}
-		return recovered.MediaPath, nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("download failed: %w", err)
-	}
-
-	// Write to temp file
+	// Use an opaque temporary name to keep the sender's filename private.
 	mimeType := ""
 	if typed, ok := downloadable.(interface{ GetMimetype() string }); ok {
 		mimeType = typed.GetMimetype()
@@ -777,14 +763,26 @@ func (s *SyncService) downloadMedia(ctx context.Context, msg *domainChatStorage.
 	if err != nil {
 		return "", fmt.Errorf("failed to create temp file: %w", err)
 	}
-	defer tmpFile.Close()
-
-	if _, err := tmpFile.Write(data); err != nil {
-		os.Remove(tmpFile.Name())
-		return "", fmt.Errorf("failed to write media: %w", err)
+	download := s.downloadFn
+	if download == nil {
+		download = utils.DownloadMediaToFile
 	}
-
-	return tmpFile.Name(), nil
+	err = download(ctx, waClient, downloadable, tmpFile)
+	if closeErr := tmpFile.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		return tmpFile.Name(), nil
+	}
+	_ = os.Remove(tmpFile.Name())
+	if utils.IsExpiredMediaError(err) && recoverMedia != nil {
+		recovered, recoverErr := recoverMedia(ctx, waClient, msg, os.TempDir(), err)
+		if recoverErr != nil {
+			return "", fmt.Errorf("download failed: %w", recoverErr)
+		}
+		return recovered.MediaPath, nil
+	}
+	return "", fmt.Errorf("download failed: %w", err)
 }
 
 // getExtensionForMediaType returns the file extension for a media type
@@ -811,11 +809,15 @@ func getExtensionForMediaType(mediaType, filename, mimeType string) string {
 	}
 }
 
-// retrySyncOp retries fn up to maxAttempts times with exponential backoff
-// (1s, 2s, 4s). Retries only transient errors — Retryable() returns true
-// for network/IO failures and for HTTP 429 / 5xx responses, and false for
-// 4xx validation errors so we don't hammer Chatwoot on misconfiguration.
-func retrySyncOp(ctx context.Context, maxAttempts int, messageID string, fn func() error) error {
+// A message POST may have committed before a timeout or 5xx. Only repeat
+// it after an explicit rate-limit rejection. source_id is not a unique key.
+func rateLimited(err error) bool {
+	status, ok := errors.AsType[*HTTPStatusError](err)
+	return ok && status.StatusCode == http.StatusTooManyRequests
+}
+
+func retrySyncOp(ctx context.Context, retryable func(error) bool, fn func() error) error {
+	const maxAttempts = 3
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -825,16 +827,12 @@ func retrySyncOp(ctx context.Context, maxAttempts int, messageID string, fn func
 		if lastErr == nil {
 			return nil
 		}
-		if !Retryable(lastErr) {
+		if !retryable(lastErr) {
 			return lastErr
 		}
 		if attempt < maxAttempts-1 {
 			backoff := time.Duration(1<<uint(attempt)) * time.Second
-			if messageID != "" {
-				logrus.Debugf("Chatwoot Sync: retry attempt %d/%d for message %s after %v: %v", attempt+1, maxAttempts, messageID, backoff, utils.MediaErrorForLog(lastErr))
-			} else {
-				logrus.Debugf("Chatwoot Sync: retry attempt %d/%d after %v: %v", attempt+1, maxAttempts, backoff, utils.MediaErrorForLog(lastErr))
-			}
+			logrus.Debugf("Chatwoot Sync: retry attempt %d/%d after %v: %v", attempt+1, maxAttempts, backoff, utils.MediaErrorForLog(lastErr))
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -874,12 +872,12 @@ var (
 func GetSyncServiceForDevice(
 	key string,
 	client *Client,
-	chatStorageRepo domainChatStorage.IChatStorageRepository,
+	chatStorageRepo historyStore,
 	allowPgImport bool,
 	configID int64,
 ) *SyncService {
 	syncServicesMu.RLock()
-	if s, ok := syncServices[key]; ok && sameChatwootClient(s.client, client) {
+	if s, ok := syncServices[key]; ok && s.configID == configID && sameChatwootClient(s.client, client) {
 		syncServicesMu.RUnlock()
 		return s
 	}
@@ -887,7 +885,7 @@ func GetSyncServiceForDevice(
 
 	syncServicesMu.Lock()
 	defer syncServicesMu.Unlock()
-	if s, ok := syncServices[key]; ok && sameChatwootClient(s.client, client) {
+	if s, ok := syncServices[key]; ok && s.configID == configID && sameChatwootClient(s.client, client) {
 		return s
 	}
 	s := NewSyncService(client, chatStorageRepo)
@@ -969,7 +967,7 @@ var autoSyncTriggered sync.Map
 // storage JID is available), and latches per device so it runs only once per
 // process. The sync runs in the background and never blocks the caller.
 // recoverMedia becomes the run's SyncOptions.RecoverExpiredMedia.
-func TriggerAutoSync(chatStorageRepo domainChatStorage.IChatStorageRepository, waClient *whatsmeow.Client, recoverMedia ExpiredMediaRecoverer) {
+func TriggerAutoSync(chatStorageRepo historyStore, waClient *whatsmeow.Client, recoverMedia ExpiredMediaRecoverer) {
 	if !config.ChatwootEnabled || !config.ChatwootImportMessages {
 		return
 	}

@@ -10,10 +10,16 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
-    branches-ignore:
-      - "*"
+
+env:
+  # A manual run on a branch must never overwrite a release or a major tag.
+  IMAGE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('sha-{0}', github.sha) }}
 
 jobs:
+  checks:
+    if: ${{ !inputs.check_only }}
+    uses: ./.github/workflows/go-checks.yml
+
   check-registry-access:
     name: Check 1Password and registry access
     if: github.event_name == 'workflow_dispatch' && inputs.check_only
@@ -24,7 +30,7 @@ jobs:
       packages: write
     steps:
       - name: Load Docker Hub credentials from 1Password
-        uses: 1password/load-secrets-action@v5
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5
         with:
           export-env: true
         env:
@@ -32,12 +38,12 @@ jobs:
           REGISTRY_USERNAME: op://GOWA-OSS/RegistryGithub/username
           REGISTRY_PASSWORD: op://GOWA-OSS/RegistryGithub/token
       - name: Login Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ env.REGISTRY_PASSWORD }}
       - name: Login GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -47,16 +53,16 @@ jobs:
           echo "1Password access and Docker Hub/GHCR login succeeded. No images were built or published." >> "$GITHUB_STEP_SUMMARY"
 
   build-and-push-amd:
-    if: (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !inputs.check_only
+    needs: checks
     environment: production
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Load Docker Hub credentials from 1Password
-        uses: 1password/load-secrets-action@v5
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5
         with:
           export-env: true
         env:
@@ -64,31 +70,31 @@ jobs:
           REGISTRY_USERNAME: op://GOWA-OSS/RegistryGithub/username
           REGISTRY_PASSWORD: op://GOWA-OSS/RegistryGithub/token
       - name: Login Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ env.REGISTRY_PASSWORD }}
       - name: Login GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build and push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           push: true
           context: .
           file: ./docker/golang.Dockerfile
           platforms: linux/amd64
           tags: |
-            ${{ env.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice:${{ github.ref_name }}-amd
-            ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice:${{ github.ref_name }}-amd
+            ${{ env.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice:${{ env.IMAGE_TAG }}-amd
+            ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice:${{ env.IMAGE_TAG }}-amd
 
   build-and-push-arm:
-    if: (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !inputs.check_only
+    needs: checks
     name: Build and Push ARM (${{ matrix.suffix }})
     environment: production
     runs-on: ubuntu-24.04-arm
@@ -106,9 +112,9 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Load Docker Hub credentials from 1Password
-        uses: 1password/load-secrets-action@v5
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5
         with:
           export-env: true
         env:
@@ -116,37 +122,36 @@ jobs:
           REGISTRY_USERNAME: op://GOWA-OSS/RegistryGithub/username
           REGISTRY_PASSWORD: op://GOWA-OSS/RegistryGithub/token
       - name: Login Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ env.REGISTRY_PASSWORD }}
       - name: Login GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Set up QEMU
         if: matrix.qemu_platforms != ''
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: ${{ matrix.qemu_platforms }}
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build and push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           push: true
           context: .
           file: ./docker/golang.Dockerfile
           platforms: ${{ matrix.platform }}
           tags: |
-            ${{ env.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice:${{ github.ref_name }}-${{ matrix.suffix }}
-            ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice:${{ github.ref_name }}-${{ matrix.suffix }}
+            ${{ env.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice:${{ env.IMAGE_TAG }}-${{ matrix.suffix }}
+            ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice:${{ env.IMAGE_TAG }}-${{ matrix.suffix }}
 
   merge-manifest:
     environment: production
-    if: (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !inputs.check_only
     runs-on: ubuntu-latest
     needs: [build-and-push-amd, build-and-push-arm]
     permissions:
@@ -154,7 +159,7 @@ jobs:
       packages: write
     steps:
       - name: Load Docker Hub credentials from 1Password
-        uses: 1password/load-secrets-action@v5
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5
         with:
           export-env: true
         env:
@@ -162,21 +167,21 @@ jobs:
           REGISTRY_USERNAME: op://GOWA-OSS/RegistryGithub/username
           REGISTRY_PASSWORD: op://GOWA-OSS/RegistryGithub/token
       - name: Login Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ env.REGISTRY_PASSWORD }}
       - name: Login GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Create versioned manifests
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.IMAGE_TAG }}
           DOCKERHUB_IMAGE: ${{ env.REGISTRY_USERNAME }}/go-whatsapp-web-multidevice
           GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/go-whatsapp-web-multidevice
         run: |

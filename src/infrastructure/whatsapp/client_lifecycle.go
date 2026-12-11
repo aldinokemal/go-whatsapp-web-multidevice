@@ -1,23 +1,12 @@
 package whatsapp
 
 import (
+	"sync"
+
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 )
-
-// GetClient returns the current global client instance (alias for GetGlobalClient)
-func GetClient() *whatsmeow.Client {
-	globalStateMu.RLock()
-	defer globalStateMu.RUnlock()
-	return cli
-}
-
-func getStoreContainers() (*sqlstore.Container, *sqlstore.Container) {
-	globalStateMu.RLock()
-	defer globalStateMu.RUnlock()
-	return db, keysDB
-}
 
 // InitializeDeviceManager creates the global DeviceManager if it doesn't exist.
 func InitializeDeviceManager(storeContainer, keysStoreContainer *sqlstore.Container, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceManager {
@@ -34,4 +23,36 @@ func GetDeviceManager() *DeviceManager {
 	globalStateMu.RLock()
 	defer globalStateMu.RUnlock()
 	return deviceManager
+}
+
+// DisconnectAll stops every socket without logging out. Only call it at process
+// shutdown. RemoveEventHandlers also waits for callbacks already in progress,
+// so their synchronous message writes finish before chat storage is closed.
+func (m *DeviceManager) DisconnectAll() {
+	if m == nil {
+		return
+	}
+
+	// Do not hold the registry lock while waiting for an event handler.
+	m.mu.RLock()
+	clients := make([]*whatsmeow.Client, 0, len(m.devices)+1)
+	for _, inst := range m.devices {
+		clients = append(clients, inst.GetClient())
+	}
+	if m.transient != nil {
+		clients = append(clients, m.transient.GetClient())
+	}
+	m.mu.RUnlock()
+
+	var wg sync.WaitGroup
+	for _, client := range clients {
+		if client != nil {
+			wg.Go(func() {
+				client.Disconnect()
+				client.RemoveEventHandlers()
+			})
+		}
+	}
+	wg.Wait()
+	incomingMessageTasks.Wait()
 }

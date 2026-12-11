@@ -17,11 +17,15 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-type serviceCall struct {
-	chatStorageRepo domainChatStorage.IChatStorageRepository
+type callStore interface {
+	GetCallRecords(*domainChatStorage.CallRecordFilter) ([]*domainChatStorage.Message, int64, error)
 }
 
-func NewCallService(chatStorageRepo domainChatStorage.IChatStorageRepository) domainCall.ICallUsecase {
+type serviceCall struct {
+	chatStorageRepo callStore
+}
+
+func NewCallService(chatStorageRepo callStore) domainCall.ICallUsecase {
 	return &serviceCall{
 		chatStorageRepo: chatStorageRepo,
 	}
@@ -62,7 +66,7 @@ func (service serviceCall) ListCallLogs(ctx context.Context, request domainCall.
 		return response, err
 	}
 
-	deviceID := deviceIDFromContext(ctx)
+	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
 		return response, fmt.Errorf("device identification required")
 	}

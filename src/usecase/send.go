@@ -17,10 +17,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -203,8 +203,8 @@ func parseVideoMetadata(data []byte) (videoMetadata, error) {
 	return metadata, nil
 }
 
-func getVideoMetadata(videoPath string) videoMetadata {
-	output, err := runFFProbe(
+func getVideoMetadata(ctx context.Context, videoPath string) videoMetadata {
+	output, err := runFFProbe(ctx,
 		"-v", "error",
 		"-select_streams", "v:0",
 		"-show_entries", "stream=width,height,duration:format=duration",
@@ -223,9 +223,16 @@ func getVideoMetadata(videoPath string) videoMetadata {
 	return metadata
 }
 
+type sendStore interface {
+	messageLookup
+	domainChatStorage.SentMessageStore
+	domainChatStorage.MediaUpdater
+	UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error
+}
+
 type serviceSend struct {
-	appService      app.IAppUsecase
-	chatStorageRepo domainChatStorage.IChatStorageRepository
+	chatStorageRepo sendStore
+	pending         sync.WaitGroup
 
 	validateRecipient func(*whatsmeow.Client, string) (types.JID, error)
 	sendMessage       func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
@@ -237,14 +244,16 @@ type serviceSend struct {
 	uploadMediaFn          func(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, media []byte, recipient types.JID) (whatsmeow.UploadResponse, error)
 }
 
-func NewSendService(appService app.IAppUsecase, chatStorageRepo domainChatStorage.IChatStorageRepository) domainSend.ISendUsecase {
+func NewSendService(chatStorageRepo sendStore) *serviceSend {
 	return &serviceSend{
-		appService:        appService,
 		validateRecipient: utils.ValidateJidWithLogin,
 		sendMessage:       (*whatsmeow.Client).SendMessage,
 		chatStorageRepo:   chatStorageRepo,
 	}
 }
+
+// Wait drains acknowledged sends after the HTTP server and scheduler stop.
+func (s *serviceSend) Wait() { s.pending.Wait() }
 
 // sendRequestExtras returns the options a send carries in its context, merged
 // with any caller-supplied extra. whatsmeow accepts only one SendRequestExtra.
@@ -271,22 +280,21 @@ func sendRequestExtras(ctx context.Context, extra ...whatsmeow.SendRequestExtra)
 // Snapshot the sender before network I/O. The slot can be re-paired while
 // SendMessage is running or before the background writer acquires SQLite.
 func sentMessageDevice(ctx context.Context, client *whatsmeow.Client) *whatsapp.DeviceInstance {
-	var slotID string
 	if slot, ok := whatsapp.DeviceFromContext(ctx); ok && slot != nil {
-		slotID = slot.ID()
+		return whatsapp.NewDeviceInstance(slot.ID(), client, slot.GetChatStorage())
 	}
-	return whatsapp.NewDeviceInstance(slotID, client, nil)
+	return whatsapp.NewDeviceInstance("", client, nil)
 }
 
 // wrapSendMessage sends the message and stores it asynchronously on success.
 // whatsmeow handles the trusted-contact (tctoken) lifecycle internally; a 463
 // "reach-out timelock" rejection is a WhatsApp server-side restriction that the
 // client cannot retry around, so it is surfaced as-is via normalizeSendError.
-func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+func (service *serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	return service.sendAndStore(ctx, client, recipient, msg, content, nil, extra...)
 }
 
-func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	sender := sentMessageDevice(ctx, client)
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
 	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, client, recipient)
@@ -308,11 +316,11 @@ func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.C
 
 	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
 	// also report a chat update error after saving the message for quotes.
-	go func() {
+	service.pending.Go(func() {
 		store := func() error {
 			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
 			defer cancel()
-			return service.chatStorageRepo.StoreSentMessageWithContext(storeCtx, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg)
+			return whatsapp.StoreSentMessage(storeCtx, service.chatStorageRepo, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg)
 		}
 		err := store()
 		if err != nil && mirror != nil {
@@ -324,12 +332,12 @@ func (service serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.C
 		if mirror != nil {
 			mirror()
 		}
-		webhookCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 30*time.Second)
+		webhookCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), whatsapp.MessageWebhookTimeout)
 		defer cancel()
 		if err := whatsapp.ForwardSentMessage(webhookCtx, client, recipient, msg, ts); err != nil {
 			logrus.Warnf("Failed to forward sent message %s to webhook: %v", ts.ID, err)
 		}
-	}()
+	})
 
 	return ts, nil
 }
@@ -360,18 +368,34 @@ func normalizeStoredSender(ctx context.Context, sender string) string {
 	return whatsapp.NormalizeJIDFromLID(ctx, parsed, whatsapp.ClientFromContext(ctx)).ToNonAD().String()
 }
 
+// sendContext applies the same device-scoped chat timer to every message type.
+// An explicit zero overrides the chat timer, including for scheduled sends.
+func (service *serviceSend) sendContext(ctx context.Context, recipient types.JID, request domainSend.BaseRequest, replyID *string) *waE2E.ContextInfo {
+	info := &waE2E.ContextInfo{}
+	if request.Duration != nil {
+		info.Expiration = proto.Uint32(uint32(*request.Duration))
+	} else if expiration := service.getDefaultEphemeralExpiration(ctx, chatKeys(request.Phone, recipient)...); expiration != 0 {
+		info.Expiration = proto.Uint32(expiration)
+	}
+	if request.IsForwarded {
+		info.IsForwarded = proto.Bool(true)
+		info.ForwardingScore = proto.Uint32(100)
+	}
+	return service.mergeReplyContext(ctx, info, replyID, recipient)
+}
+
 // mergeReplyContext quotes a stored message. When that message lives in a group
 // and the reply goes to another chat ("reply privately" in WhatsApp), the quote
 // also carries the group as RemoteJID, so the recipient's client labels it with
 // the group and tapping it opens the original message there.
-func (service serviceSend) mergeReplyContext(ctx context.Context, contextInfo *waE2E.ContextInfo, replyMessageID *string, recipient types.JID) *waE2E.ContextInfo {
+func (service *serviceSend) mergeReplyContext(ctx context.Context, contextInfo *waE2E.ContextInfo, replyMessageID *string, recipient types.JID) *waE2E.ContextInfo {
 	if replyMessageID == nil || *replyMessageID == "" {
 		return contextInfo
 	}
 
 	// Scope the reply lookup to the active device so a message ID from another
 	// device cannot be bound as quote context (see usecase AGENTS.md).
-	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(deviceIDFromContext(ctx), *replyMessageID)
+	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(storageDeviceID(ctx), *replyMessageID)
 	if err != nil {
 		logrus.Warnf("Error retrieving reply message ID %s: %v, continuing without reply context", *replyMessageID, err)
 		return contextInfo
@@ -438,7 +462,7 @@ func normalizeSendError(err error) error {
 	return err
 }
 
-func (service serviceSend) SendText(ctx context.Context, request domainSend.MessageRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendText(ctx context.Context, request domainSend.MessageRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendMessage(ctx, request)
 	if err != nil {
 		return response, err
@@ -454,33 +478,14 @@ func (service serviceSend) SendText(ctx context.Context, request domainSend.Mess
 		return response, err
 	}
 
-	// Create base message
+	info := service.sendContext(ctx, dataWaRecipient, request.BaseRequest, request.ReplyMessageID)
+	info.MentionedJID = service.resolveMentions(ctx, request.Message, request.Mentions, dataWaRecipient)
 	msg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text:        proto.String(request.Message),
-			ContextInfo: &waE2E.ContextInfo{},
+			ContextInfo: withAllowReshare(info, request.AllowReshare),
 		},
 	}
-
-	// Add forwarding context if IsForwarded is true
-	if request.BaseRequest.IsForwarded {
-		msg.ExtendedTextMessage.ContextInfo.IsForwarded = proto.Bool(true)
-		msg.ExtendedTextMessage.ContextInfo.ForwardingScore = proto.Uint32(100)
-	}
-
-	// Set disappearing message duration if provided
-	if request.BaseRequest.Duration != nil { // an explicit 0 turns expiry off
-		msg.ExtendedTextMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	} else {
-		msg.ExtendedTextMessage.ContextInfo.Expiration = proto.Uint32(service.getDefaultEphemeralExpiration(ctx, chatKeys(request.BaseRequest.Phone, dataWaRecipient)...))
-	}
-
-	if mentionedJIDs := service.resolveMentions(ctx, request.Message, request.Mentions, dataWaRecipient); len(mentionedJIDs) > 0 {
-		msg.ExtendedTextMessage.ContextInfo.MentionedJID = mentionedJIDs
-	}
-
-	msg.ExtendedTextMessage.ContextInfo = service.mergeReplyContext(ctx, msg.ExtendedTextMessage.ContextInfo, request.ReplyMessageID, dataWaRecipient)
-	msg.ExtendedTextMessage.ContextInfo = withAllowReshare(msg.ExtendedTextMessage.ContextInfo, request.AllowReshare)
 
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message)
 	if err != nil {
@@ -493,7 +498,7 @@ func (service serviceSend) SendText(ctx context.Context, request domainSend.Mess
 	return response, nil
 }
 
-func (service serviceSend) SendImage(ctx context.Context, request domainSend.ImageRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendImage(ctx context.Context, request domainSend.ImageRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendImage(ctx, request)
 	if err != nil {
 		return response, err
@@ -504,7 +509,7 @@ func (service serviceSend) SendImage(ctx context.Context, request domainSend.Ima
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -618,28 +623,9 @@ func (service serviceSend) SendImage(ctx context.Context, request domainSend.Ima
 	imageMsg.FileSHA256 = uploadedImage.FileSHA256
 	msg := &waE2E.Message{ImageMessage: imageMsg}
 
-	if request.BaseRequest.IsForwarded {
-		msg.ImageMessage.ContextInfo = &waE2E.ContextInfo{
-			IsForwarded:     proto.Bool(true),
-			ForwardingScore: proto.Uint32(100),
-		}
-	}
-
-	// Set duration expiration
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.ImageMessage.ContextInfo == nil {
-			msg.ImageMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.ImageMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
-	if mentionedJIDs := service.resolveMentions(ctx, request.Caption, request.Mentions, dataWaRecipient); len(mentionedJIDs) > 0 {
-		if msg.ImageMessage.ContextInfo == nil {
-			msg.ImageMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.ImageMessage.ContextInfo.MentionedJID = mentionedJIDs
-	}
-	msg.ImageMessage.ContextInfo = service.mergeReplyContext(ctx, msg.ImageMessage.ContextInfo, request.ReplyMessageID, dataWaRecipient)
-	msg.ImageMessage.ContextInfo = withAllowReshare(msg.ImageMessage.ContextInfo, request.AllowReshare)
+	info := service.sendContext(ctx, dataWaRecipient, request.BaseRequest, request.ReplyMessageID)
+	info.MentionedJID = service.resolveMentions(ctx, request.Caption, request.Mentions, dataWaRecipient)
+	msg.ImageMessage.ContextInfo = withAllowReshare(info, request.AllowReshare)
 
 	caption := "🖼️ Image"
 	if request.Caption != "" {
@@ -684,7 +670,7 @@ func encodeJPEGThumbnail(src image.Image) ([]byte, error) {
 	return encoded.Bytes(), nil
 }
 
-func (service serviceSend) SendFile(ctx context.Context, request domainSend.FileRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendFile(ctx context.Context, request domainSend.FileRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendFile(ctx, request)
 	if err != nil {
 		return response, err
@@ -727,26 +713,9 @@ func (service serviceSend) SendFile(ctx context.Context, request domainSend.File
 
 	msg := &waE2E.Message{DocumentMessage: buildDocumentMessage(request, fileName, fileBytes, uploadedFile)}
 
-	if request.BaseRequest.IsForwarded {
-		msg.DocumentMessage.ContextInfo = &waE2E.ContextInfo{
-			IsForwarded:     proto.Bool(true),
-			ForwardingScore: proto.Uint32(100),
-		}
-	}
-
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.DocumentMessage.ContextInfo == nil {
-			msg.DocumentMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.DocumentMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
-	if mentionedJIDs := service.resolveMentions(ctx, request.Caption, request.Mentions, dataWaRecipient); len(mentionedJIDs) > 0 {
-		if msg.DocumentMessage.ContextInfo == nil {
-			msg.DocumentMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.DocumentMessage.ContextInfo.MentionedJID = mentionedJIDs
-	}
-	msg.DocumentMessage.ContextInfo = service.mergeReplyContext(ctx, msg.DocumentMessage.ContextInfo, request.ReplyMessageID, dataWaRecipient)
+	info := service.sendContext(ctx, dataWaRecipient, request.BaseRequest, request.ReplyMessageID)
+	info.MentionedJID = service.resolveMentions(ctx, request.Caption, request.Mentions, dataWaRecipient)
+	msg.DocumentMessage.ContextInfo = info
 
 	caption := "📄 Document"
 	if fileName != "" {
@@ -906,28 +875,16 @@ func resolveAudioMIME(filename string, audioBytes []byte) string {
 	return detectedMime
 }
 
-// runFFProbe executes ffprobe with the given arguments and returns the output.
-// Returns empty output and error if ffprobe is not available or fails.
-func runFFProbe(args ...string) ([]byte, error) {
-	if _, err := exec.LookPath("ffprobe"); err != nil {
-		return nil, fmt.Errorf("ffprobe not found: %w", err)
-	}
-	return exec.Command("ffprobe", args...).Output()
-}
-
-// runFFMpeg executes ffmpeg with the given arguments and returns the output.
-// Returns empty output and error if ffmpeg is not available or fails.
-func runFFMpeg(args ...string) ([]byte, error) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		return nil, fmt.Errorf("ffmpeg not found: %w", err)
-	}
-	return exec.Command("ffmpeg", args...).Output()
+func runFFProbe(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return runExternalOutput(ctx, "ffprobe", args...)
 }
 
 // getAudioDuration returns the duration of an audio file in seconds using ffprobe.
 // If ffprobe is not available or fails, it returns 0.
-func getAudioDuration(audioPath string) uint32 {
-	output, err := runFFProbe(
+func getAudioDuration(ctx context.Context, audioPath string) uint32 {
+	output, err := runFFProbe(ctx,
 		"-hide_banner",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
@@ -951,7 +908,7 @@ func getAudioDuration(audioPath string) uint32 {
 
 // generateWaveform generates a waveform visualization for voice notes using ffmpeg.
 // Returns a []byte with 64 amplitude samples (0-100) for WhatsApp UI visualization.
-func generateWaveform(audioPath string, durationSeconds uint32) []byte {
+func generateWaveform(ctx context.Context, audioPath string, durationSeconds uint32) []byte {
 	// Extract signed 8-bit PCM sized to span the whole note. The reader keeps
 	// at most waveformMaxPCMBytes so a highly compressed recording cannot
 	// expand into an unbounded buffer.
@@ -959,7 +916,7 @@ func generateWaveform(audioPath string, durationSeconds uint32) []byte {
 		logrus.Warnf("Failed to generate waveform: %v", err)
 		return generateDefaultWaveform()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ffmpeg", waveformFFmpegArgs(audioPath, durationSeconds)...)
 	cmd.Stderr = io.Discard
@@ -1072,14 +1029,9 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 	var oriVideoPath string
 	// Determine source of video (URL or uploaded file)
 	if request.VideoURL != nil && *request.VideoURL != "" {
-		// Download video bytes
-		videoBytes, fileName, errDownload := utils.DownloadVideoFromURL(ctx, *request.VideoURL)
-		if errDownload != nil {
-			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to download video from URL %v", errDownload))
-		}
-		oriVideoPath = filepath.Join(directory, "source"+filepath.Ext(fileName))
-		if errWrite := os.WriteFile(oriVideoPath, videoBytes, 0600); errWrite != nil {
-			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to store downloaded video in server %v", errWrite))
+		oriVideoPath = filepath.Join(directory, "source")
+		if err := utils.DownloadVideoToFile(ctx, *request.VideoURL, oriVideoPath); err != nil {
+			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to download video from URL %v", err))
 		}
 	} else if request.Video != nil {
 		// Save uploaded video to server
@@ -1099,12 +1051,13 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 		return nil, pkgError.InternalServerError("ffmpeg not installed")
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
 	// Generate thumbnail using ffmpeg. The scale filter fits the frame inside
 	// the thumbnail box without stretching a tiny edge into a tall raster.
 	thumbnailVideoPath := filepath.Join(directory, "frame.png")
-	cmdThumbnail := exec.Command("ffmpeg", videoThumbnailFFmpegArgs(oriVideoPath, thumbnailVideoPath)...)
-	err = cmdThumbnail.Run()
-	if err != nil {
+	if err := runExternal(ctx, "ffmpeg", videoThumbnailFFmpegArgs(oriVideoPath, thumbnailVideoPath)...); err != nil {
 		return nil, pkgError.InternalServerError(fmt.Sprintf("failed to create thumbnail %v", err))
 	}
 
@@ -1123,14 +1076,10 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 	videoPath := oriVideoPath
 	transcodeArgs, shouldTranscode := buildVideoTranscodeArgs(oriVideoPath, transcodedVideoPath, request.Compress, request.HD)
 	if shouldTranscode {
-		cmdTranscode := exec.Command("ffmpeg", transcodeArgs...)
-		output, err := cmdTranscode.CombinedOutput()
-		if err != nil {
+		if err := runExternal(ctx, "ffmpeg", transcodeArgs...); err != nil {
 			if request.HD {
-				logrus.Errorf("ffmpeg HD conversion failed: %v, output: %s", err, string(output))
 				return nil, pkgError.InternalServerError(fmt.Sprintf("failed to convert video to HD: %v", err))
 			}
-			logrus.Errorf("ffmpeg compression failed: %v, output: %s", err, string(output))
 			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to compress video: %v", err))
 		}
 		videoPath = transcodedVideoPath
@@ -1145,10 +1094,10 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return &preparedVideo{data: video, thumbnail: thumbnail.Bytes(), metadata: getVideoMetadata(videoPath)}, nil
+	return &preparedVideo{data: video, thumbnail: thumbnail.Bytes(), metadata: getVideoMetadata(ctx, videoPath)}, nil
 }
 
-func (service serviceSend) SendVideo(ctx context.Context, request domainSend.VideoRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.VideoRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendVideo(ctx, request)
 	if err != nil {
 		return response, err
@@ -1159,7 +1108,7 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1199,27 +1148,9 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 		msg.VideoMessage.Seconds = proto.Uint32(video.metadata.Seconds)
 	}
 
-	if request.BaseRequest.IsForwarded {
-		msg.VideoMessage.ContextInfo = &waE2E.ContextInfo{
-			IsForwarded:     proto.Bool(true),
-			ForwardingScore: proto.Uint32(100),
-		}
-	}
-
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.VideoMessage.ContextInfo == nil {
-			msg.VideoMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.VideoMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
-	if mentionedJIDs := service.resolveMentions(ctx, request.Caption, request.Mentions, dataWaRecipient); len(mentionedJIDs) > 0 {
-		if msg.VideoMessage.ContextInfo == nil {
-			msg.VideoMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.VideoMessage.ContextInfo.MentionedJID = mentionedJIDs
-	}
-	msg.VideoMessage.ContextInfo = service.mergeReplyContext(ctx, msg.VideoMessage.ContextInfo, request.ReplyMessageID, dataWaRecipient)
-	msg.VideoMessage.ContextInfo = withAllowReshare(msg.VideoMessage.ContextInfo, request.AllowReshare)
+	info := service.sendContext(ctx, dataWaRecipient, request.BaseRequest, request.ReplyMessageID)
+	info.MentionedJID = service.resolveMentions(ctx, request.Caption, request.Mentions, dataWaRecipient)
+	msg.VideoMessage.ContextInfo = withAllowReshare(info, request.AllowReshare)
 
 	caption := "🎥 Video"
 	if request.Caption != "" {
@@ -1236,7 +1167,7 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 	return response, nil
 }
 
-func (service serviceSend) SendContact(ctx context.Context, request domainSend.ContactRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendContact(ctx context.Context, request domainSend.ContactRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendContact(ctx, request)
 	if err != nil {
 		return response, err
@@ -1247,7 +1178,7 @@ func (service serviceSend) SendContact(ctx context.Context, request domainSend.C
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1261,19 +1192,7 @@ func (service serviceSend) SendContact(ctx context.Context, request domainSend.C
 		Vcard:       proto.String(msgVCard),
 	}}
 
-	if request.BaseRequest.IsForwarded {
-		msg.ContactMessage.ContextInfo = &waE2E.ContextInfo{
-			IsForwarded:     proto.Bool(true),
-			ForwardingScore: proto.Uint32(100),
-		}
-	}
-
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.ContactMessage.ContextInfo == nil {
-			msg.ContactMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.ContactMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
+	msg.ContactMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
 	content := "👤 " + contactName
 	if contactPhone != "" {
@@ -1290,7 +1209,7 @@ func (service serviceSend) SendContact(ctx context.Context, request domainSend.C
 	return response, nil
 }
 
-func (service serviceSend) SendLink(ctx context.Context, request domainSend.LinkRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendLink(ctx context.Context, request domainSend.LinkRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendLink(ctx, request)
 	if err != nil {
 		return response, err
@@ -1301,7 +1220,7 @@ func (service serviceSend) SendLink(ctx context.Context, request domainSend.Link
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1313,19 +1232,7 @@ func (service serviceSend) SendLink(ctx context.Context, request domainSend.Link
 		return response, err
 	}
 
-	if request.BaseRequest.IsForwarded {
-		msg.ExtendedTextMessage.ContextInfo = &waE2E.ContextInfo{
-			IsForwarded:     proto.Bool(true),
-			ForwardingScore: proto.Uint32(100),
-		}
-	}
-
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.ExtendedTextMessage.ContextInfo == nil {
-			msg.ExtendedTextMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.ExtendedTextMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
+	msg.ExtendedTextMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, messageText)
 	if err != nil {
@@ -1395,7 +1302,7 @@ func buildLinkMessageText(caption, link string) string {
 	return fmt.Sprintf("%s\n%s", caption, link)
 }
 
-func (service serviceSend) SendLocation(ctx context.Context, request domainSend.LocationRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendLocation(ctx context.Context, request domainSend.LocationRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendLocation(ctx, request)
 	if err != nil {
 		return response, err
@@ -1406,7 +1313,7 @@ func (service serviceSend) SendLocation(ctx context.Context, request domainSend.
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1419,19 +1326,7 @@ func (service serviceSend) SendLocation(ctx context.Context, request domainSend.
 		},
 	}
 
-	if request.BaseRequest.IsForwarded {
-		msg.LocationMessage.ContextInfo = &waE2E.ContextInfo{
-			IsForwarded:     proto.Bool(true),
-			ForwardingScore: proto.Uint32(100),
-		}
-	}
-
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.LocationMessage.ContextInfo == nil {
-			msg.LocationMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.LocationMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
+	msg.LocationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
 	content := "📍 " + request.Latitude + ", " + request.Longitude
 
@@ -1446,7 +1341,7 @@ func (service serviceSend) SendLocation(ctx context.Context, request domainSend.
 	return response, nil
 }
 
-func (service serviceSend) SendAudio(ctx context.Context, request domainSend.AudioRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.AudioRequest) (response domainSend.GenericResponse, err error) {
 	// Validate request
 	err = validations.ValidateSendAudio(ctx, request)
 	if err != nil {
@@ -1458,125 +1353,52 @@ func (service serviceSend) SendAudio(ctx context.Context, request domainSend.Aud
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
 
-	var (
-		audioBytes     []byte
-		audioMimeType  string
-		audioFilename  string
-		audioDuration  uint32
-		tempAudioPath  string
-		deleteTempFile bool
-		deletedItems   []string
-	)
-
-	// Cleanup temporary files on exit
-	defer func() {
-		for _, path := range deletedItems {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				logrus.Warnf("Failed to cleanup temporary audio file %s: %v", path, err)
-			}
-		}
-	}()
-
-	// Handle audio from URL or file
+	var audioBytes []byte
+	var audioFilename, audioMimeType string
 	if request.AudioURL != nil && *request.AudioURL != "" {
 		audioBytes, audioFilename, err = utils.DownloadAudioFromURL(ctx, *request.AudioURL)
 		if err != nil {
 			return response, pkgError.InternalServerError(fmt.Sprintf("failed to download audio from URL %v", err))
 		}
-		audioMimeType = resolveAudioMIME(audioFilename, audioBytes)
-
-		// Save to temp file to get duration
-		tempAudioPath = fmt.Sprintf("%s/temp_audio_%s", config.PathSendItems, fiberUtils.UUIDv4()+filepath.Ext(audioFilename))
-		if err = os.WriteFile(tempAudioPath, audioBytes, 0644); err == nil {
-			deleteTempFile = true
-			audioDuration = getAudioDuration(tempAudioPath)
-		}
-	} else if request.Audio != nil {
+	} else {
 		audioBytes, err = utils.ReadMultipartFile(request.Audio)
 		if err != nil {
 			return response, pkgError.InternalServerError(fmt.Sprintf("failed to read uploaded audio: %v", err))
 		}
+		audioFilename = request.Audio.Filename
 		audioMimeType = request.MIMEType
-		// Voice notes must determine whether conversion to Ogg Opus is needed.
-		if audioMimeType == "" || request.PTT {
-			audioMimeType = resolveAudioMIME(request.Audio.Filename, audioBytes)
-		}
-
-		// Save to temp file to get duration
-		tempAudioPath = fmt.Sprintf("%s/temp_audio_%s", config.PathSendItems, fiberUtils.UUIDv4()+filepath.Ext(request.Audio.Filename))
-		if err = os.WriteFile(tempAudioPath, audioBytes, 0644); err == nil {
-			deleteTempFile = true
-			audioDuration = getAudioDuration(tempAudioPath)
-		}
+	}
+	if audioMimeType == "" || request.PTT {
+		audioMimeType = resolveAudioMIME(audioFilename, audioBytes)
 	}
 
-	// Clean up temp file
-	if deleteTempFile {
-		defer os.Remove(tempAudioPath)
-	}
-
-	// For PTT (voice notes), WhatsApp requires "audio/ogg; codecs=opus"
-	// Check if it's an OGG file and add codec info for PTT
-	if request.PTT && strings.HasPrefix(audioMimeType, "audio/ogg") {
-		audioMimeType = "audio/ogg; codecs=opus"
-	}
-
-	// Generate waveform for PTT voice notes
+	// Probe, generate the waveform and convert from the same private input file.
+	inputPath := filepath.Join(config.PathSendItems, "temp_audio_"+fiberUtils.UUIDv4()+filepath.Ext(audioFilename))
+	defer os.Remove(inputPath)
+	var audioDuration uint32
 	var waveformData []byte
-	if request.PTT && tempAudioPath != "" {
-		waveformData = generateWaveform(tempAudioPath, audioDuration)
+	if err := os.WriteFile(inputPath, audioBytes, 0600); err != nil {
+		if request.PTT {
+			return response, pkgError.InternalServerError(fmt.Sprintf("failed to save voice note: %v", err))
+		}
+		logrus.Warnf("Could not probe audio duration: %v", err)
+	} else {
+		audioDuration = getAudioDuration(ctx, inputPath)
 	}
 
-	// If PTT is requested, convert audio to OGG Opus format for WhatsApp voice note compatibility
-	// WhatsApp clients require OGG Opus format for voice notes to play correctly
 	if request.PTT {
-		// Check if already OGG format - skip conversion
-		isAlreadyOgg := strings.HasPrefix(audioMimeType, "audio/ogg") ||
-			strings.HasPrefix(audioMimeType, "application/ogg")
-
-		if !isAlreadyOgg {
-			// Check if ffmpeg is installed
-			_, err := exec.LookPath("ffmpeg")
-			if err != nil {
-				return response, pkgError.InternalServerError("ffmpeg not installed (required for PTT voice notes)")
-			}
-
-			// Get absolute base directory for temporary files
-			absBaseDir, err := filepath.Abs(config.PathSendItems)
-			if err != nil {
-				return response, pkgError.InternalServerError(fmt.Sprintf("failed to resolve base directory: %v", err))
-			}
-
-			generateUUID := fiberUtils.UUIDv4()
-
-			// Save input audio to temporary file
-			inputPath := filepath.Join(absBaseDir, fmt.Sprintf("audio_input_%s", generateUUID))
-			if err := os.WriteFile(inputPath, audioBytes, 0644); err != nil {
-				return response, pkgError.InternalServerError(fmt.Sprintf("failed to save audio for conversion: %v", err))
-			}
-			deletedItems = append(deletedItems, inputPath)
-
-			// Output path for converted OGG Opus file
-			outputPath := filepath.Join(absBaseDir, fmt.Sprintf("audio_ptt_%s.ogg", generateUUID))
-			deletedItems = append(deletedItems, outputPath)
-
-			// Convert to OGG Opus using ffmpeg
-			// Opus codec is required for WhatsApp voice notes
-			// -c:a libopus: Use Opus codec
-			// -b:a 64k: Bitrate (64kbps is good quality for voice)
-			// -vbr on: Variable bitrate for better quality
-			// -application voip: Optimize for voice
-			// -ar 48000: Sample rate (Opus requires 48kHz)
-			// -ac 1: Mono (WhatsApp voice notes are mono)
-			convCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		waveformData = generateWaveform(ctx, inputPath, audioDuration)
+		if !strings.HasPrefix(audioMimeType, "audio/ogg") && !strings.HasPrefix(audioMimeType, "application/ogg") {
+			outputPath := inputPath + ".ogg"
+			defer os.Remove(outputPath)
+			convCtx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
-
-			cmdConvert := exec.CommandContext(convCtx, "ffmpeg",
+			cmd := exec.CommandContext(convCtx, "ffmpeg",
 				"-i", inputPath,
 				"-c:a", "libopus",
 				"-b:a", "64k",
@@ -1584,32 +1406,17 @@ func (service serviceSend) SendAudio(ctx context.Context, request domainSend.Aud
 				"-application", "voip",
 				"-ar", "48000",
 				"-ac", "1",
-				"-y", // Overwrite output if exists
-				outputPath,
+				"-y", outputPath,
 			)
-
-			var stderr bytes.Buffer
-			cmdConvert.Stderr = &stderr
-
-			if err := cmdConvert.Run(); err != nil {
-				logrus.Errorf("ffmpeg PTT conversion failed: %v, stderr: %s", err, stderr.String())
+			if err := cmd.Run(); err != nil {
 				return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert audio to OGG Opus for PTT: %v", err))
 			}
-
-			// Read converted audio
 			audioBytes, err = os.ReadFile(outputPath)
 			if err != nil {
 				return response, pkgError.InternalServerError(fmt.Sprintf("failed to read converted audio: %v", err))
 			}
-
-			// Update MIME type to OGG Opus
-			audioMimeType = "audio/ogg; codecs=opus"
-
-			logrus.Infof("Converted audio to OGG Opus for PTT: %d bytes", len(audioBytes))
-		} else {
-			// Already OGG format, ensure MIME type is correctly set
-			audioMimeType = "audio/ogg; codecs=opus"
 		}
+		audioMimeType = "audio/ogg; codecs=opus"
 	}
 
 	// upload to WhatsApp servers
@@ -1634,20 +1441,7 @@ func (service serviceSend) SendAudio(ctx context.Context, request domainSend.Aud
 		},
 	}
 
-	if request.BaseRequest.IsForwarded {
-		msg.AudioMessage.ContextInfo = &waE2E.ContextInfo{
-			IsForwarded:     proto.Bool(true),
-			ForwardingScore: proto.Uint32(100),
-		}
-	}
-
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.AudioMessage.ContextInfo == nil {
-			msg.AudioMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.AudioMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
-	msg.AudioMessage.ContextInfo = service.mergeReplyContext(ctx, msg.AudioMessage.ContextInfo, request.ReplyMessageID, dataWaRecipient)
+	msg.AudioMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, request.ReplyMessageID)
 
 	content := "🎵 Audio"
 
@@ -1672,7 +1466,7 @@ func buildPollCreation(ctx context.Context, client *whatsmeow.Client, request do
 	return msg
 }
 
-func (service serviceSend) SendPoll(ctx context.Context, request domainSend.PollRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendPoll(ctx context.Context, request domainSend.PollRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendPoll(ctx, request)
 	if err != nil {
 		return response, err
@@ -1683,7 +1477,7 @@ func (service serviceSend) SendPoll(ctx context.Context, request domainSend.Poll
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1692,12 +1486,7 @@ func (service serviceSend) SendPoll(ctx context.Context, request domainSend.Poll
 
 	msg := buildPollCreation(ctx, client, request)
 
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.PollCreationMessage.ContextInfo == nil {
-			msg.PollCreationMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.PollCreationMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
+	msg.PollCreationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)
 	if err != nil {
@@ -1714,11 +1503,11 @@ func (service serviceSend) SendPoll(ctx context.Context, request domainSend.Poll
 	return response, nil
 }
 
-func (service serviceSend) persistSentPollDefinition(ctx context.Context, recipient types.JID, pollID string, request domainSend.PollRequest, sentAt ...time.Time) error {
+func (service *serviceSend) persistSentPollDefinition(ctx context.Context, recipient types.JID, pollID string, request domainSend.PollRequest, sentAt ...time.Time) error {
 	if service.chatStorageRepo == nil {
 		return fmt.Errorf("chat storage repository is not configured")
 	}
-	deviceID := deviceIDFromContext(ctx)
+	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
 		return domainChatStorage.ErrMissingDeviceContext
 	}
@@ -1746,7 +1535,7 @@ func (service serviceSend) persistSentPollDefinition(ctx context.Context, recipi
 	return service.chatStorageRepo.UpsertPollDefinition(definition)
 }
 
-func (service serviceSend) SendPresence(ctx context.Context, request domainSend.PresenceRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendPresence(ctx context.Context, request domainSend.PresenceRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendPresence(ctx, request)
 	if err != nil {
 		return response, err
@@ -1767,7 +1556,7 @@ func (service serviceSend) SendPresence(ctx context.Context, request domainSend.
 	return response, nil
 }
 
-func (service serviceSend) SendChatPresence(ctx context.Context, request domainSend.ChatPresenceRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendChatPresence(ctx context.Context, request domainSend.ChatPresenceRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendChatPresence(ctx, request)
 	if err != nil {
 		return response, err
@@ -1810,7 +1599,7 @@ func (service serviceSend) SendChatPresence(ctx context.Context, request domainS
 	return response, nil
 }
 
-func (service serviceSend) getMentionFromText(ctx context.Context, messages string) (result []string) {
+func (service *serviceSend) getMentionFromText(ctx context.Context, messages string) (result []string) {
 	client := whatsapp.ClientFromContext(ctx)
 	if client == nil {
 		return result
@@ -1819,7 +1608,7 @@ func (service serviceSend) getMentionFromText(ctx context.Context, messages stri
 	mentions := utils.ContainsMention(messages)
 	for _, mention := range mentions {
 		// Get JID from phone number
-		if dataWaRecipient, err := utils.ValidateJidWithLogin(client, mention); err == nil {
+		if dataWaRecipient, err := service.validateRecipient(client, mention); err == nil {
 			result = append(result, dataWaRecipient.String())
 		}
 	}
@@ -1828,7 +1617,7 @@ func (service serviceSend) getMentionFromText(ctx context.Context, messages stri
 
 // resolveMentions combines @phone mentions parsed from text with explicit (ghost)
 // mentions, deduplicated so the same person is not mentioned twice.
-func (service serviceSend) resolveMentions(ctx context.Context, text string, mentions []string, recipientJID types.JID) []string {
+func (service *serviceSend) resolveMentions(ctx context.Context, text string, mentions []string, recipientJID types.JID) []string {
 	result := service.getMentionFromText(ctx, text)
 	if len(mentions) > 0 {
 		result = utils.UniqueStrings(append(result, service.getMentionsFromList(ctx, mentions, recipientJID)...))
@@ -1838,7 +1627,7 @@ func (service serviceSend) resolveMentions(ctx context.Context, text string, men
 
 // getMentionsFromList converts a list of phone numbers to JIDs for ghost mentions
 // Special keyword "@everyone" will fetch all group participants
-func (service serviceSend) getMentionsFromList(ctx context.Context, mentions []string, recipientJID types.JID) (result []string) {
+func (service *serviceSend) getMentionsFromList(ctx context.Context, mentions []string, recipientJID types.JID) (result []string) {
 	client := whatsapp.ClientFromContext(ctx)
 	if client == nil {
 		return result
@@ -1859,14 +1648,14 @@ func (service serviceSend) getMentionsFromList(ctx context.Context, mentions []s
 		}
 
 		// Validate phone number/JID with WhatsApp check
-		if dataWaRecipient, err := utils.ValidateJidWithLogin(client, mention); err == nil {
+		if dataWaRecipient, err := service.validateRecipient(client, mention); err == nil {
 			result = append(result, dataWaRecipient.String())
 		}
 	}
 	return result
 }
 
-func (service serviceSend) SendSticker(ctx context.Context, request domainSend.StickerRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.StickerRequest) (response domainSend.GenericResponse, err error) {
 	// Validate request
 	err = validations.ValidateSendSticker(ctx, request)
 	if err != nil {
@@ -1878,7 +1667,7 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1905,64 +1694,58 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 	if err != nil {
 		return response, err
 	}
-	if stickerBytes != nil {
-		// Upload sticker to WhatsApp servers
-		stickerUploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaImage, stickerBytes, dataWaRecipient)
-		if err != nil {
-			return response, pkgError.WaUploadMediaError(fmt.Sprintf("failed to upload sticker: %v", err))
-		}
-
-		// Create animated sticker message
-		msg := &waE2E.Message{
-			StickerMessage: &waE2E.StickerMessage{
-				URL:           proto.String(stickerUploaded.URL),
-				DirectPath:    proto.String(stickerUploaded.DirectPath),
-				Mimetype:      proto.String("image/webp"),
-				FileLength:    proto.Uint64(stickerUploaded.FileLength),
-				FileSHA256:    stickerUploaded.FileSHA256,
-				FileEncSHA256: stickerUploaded.FileEncSHA256,
-				MediaKey:      stickerUploaded.MediaKey,
-				Width:         proto.Uint32(stickerMaxEdge),
-				Height:        proto.Uint32(stickerMaxEdge),
-				IsAnimated:    proto.Bool(true),
-			},
-		}
-
-		if request.BaseRequest.IsForwarded {
-			msg.StickerMessage.ContextInfo = &waE2E.ContextInfo{
-				IsForwarded:     proto.Bool(true),
-				ForwardingScore: proto.Uint32(100),
-			}
-		}
-
-		if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-			if msg.StickerMessage.ContextInfo == nil {
-				msg.StickerMessage.ContextInfo = &waE2E.ContextInfo{}
-			}
-			msg.StickerMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-		}
-
-		msg.StickerMessage.ContextInfo = service.mergeReplyContext(ctx, msg.StickerMessage.ContextInfo, request.ReplyMessageID, dataWaRecipient)
-
-		content := "🎨 Animated Sticker"
-
-		// Send the animated sticker message
-		ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
+	animated := stickerBytes != nil
+	size := image.Pt(stickerMaxEdge, stickerMaxEdge)
+	content, label := "🎨 Animated Sticker", "Animated sticker"
+	if !animated {
+		stickerBytes, size, err = staticStickerBytes(ctx, stickerPath)
 		if err != nil {
 			return response, err
 		}
-
-		response.MessageID = ts.ID
-		response.Status = fmt.Sprintf("Animated sticker sent to %s (server timestamp: %s)", request.Phone, ts.Timestamp.String())
-		return response, nil
+		content, label = "🎨 Sticker", "Sticker"
 	}
 
+	// Upload sticker to WhatsApp servers
+	stickerUploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaImage, stickerBytes, dataWaRecipient)
+	if err != nil {
+		return response, pkgError.WaUploadMediaError(fmt.Sprintf("failed to upload sticker: %v", err))
+	}
+
+	// Create sticker message
+	msg := &waE2E.Message{
+		StickerMessage: &waE2E.StickerMessage{
+			URL:           proto.String(stickerUploaded.URL),
+			DirectPath:    proto.String(stickerUploaded.DirectPath),
+			Mimetype:      proto.String("image/webp"),
+			FileLength:    proto.Uint64(stickerUploaded.FileLength),
+			FileSHA256:    stickerUploaded.FileSHA256,
+			FileEncSHA256: stickerUploaded.FileEncSHA256,
+			MediaKey:      stickerUploaded.MediaKey,
+			Width:         proto.Uint32(uint32(size.X)),
+			Height:        proto.Uint32(uint32(size.Y)),
+			IsAnimated:    proto.Bool(animated),
+			ContextInfo:   service.sendContext(ctx, dataWaRecipient, request.BaseRequest, request.ReplyMessageID),
+		},
+	}
+
+	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
+	if err != nil {
+		return response, err
+	}
+
+	response.MessageID = ts.ID
+	response.Status = fmt.Sprintf("%s sent to %s (server timestamp: %s)", label, request.Phone, ts.Timestamp.String())
+	return response, nil
+}
+
+func staticStickerBytes(ctx context.Context, stickerPath string) ([]byte, image.Point, error) {
+	dir := filepath.Dir(stickerPath)
 	// Convert image to WebP format for sticker (512x512 max size).
 	// Header dimensions are checked before the raster is allocated.
 	srcImage, err := openStickerImage(stickerPath)
 	if err != nil {
 		if errors.Is(err, utils.ErrImageTooLarge) {
-			return response, pkgError.InternalServerError(fmt.Sprintf("sticker image exceeds pixel budget: %v", err))
+			return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("sticker image exceeds pixel budget: %v", err))
 		}
 		// Fallback for animated WebP (the still decoder does not support it).
 		logrus.Warnf("sticker decode failed for %s: %v. Trying animated WebP fallback...", stickerPath, err)
@@ -1974,7 +1757,7 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 
 		// Check if context was already cancelled before starting conversion
 		if convertCtx.Err() != nil {
-			return response, pkgError.InternalServerError("request cancelled during sticker processing")
+			return nil, image.Point{}, pkgError.InternalServerError("request cancelled during sticker processing")
 		}
 
 		conversionSuccess := false
@@ -2006,12 +1789,12 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 		}
 
 		if !conversionSuccess {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to open image for sticker conversion: %v (animated WebP requires webpmux and dwebp tools)", err))
+			return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to open image for sticker conversion: %v (animated WebP requires webpmux and dwebp tools)", err))
 		}
 
 		srcImage, err = openStickerImage(fallbackPngPath)
 		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to open fallback PNG image: %v", err))
+			return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to open fallback PNG image: %v", err))
 		}
 		logrus.Info("Fallback conversion successful")
 	}
@@ -2028,7 +1811,7 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 
 	err = imaging.Save(srcImage, pngPath)
 	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to save temporary PNG: %v", err))
+		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to save temporary PNG: %v", err))
 	}
 
 	// Try to use ffmpeg first (most common), then cwebp
@@ -2047,71 +1830,23 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 		convertCmd = exec.CommandContext(convCtx, "cwebp", "-q", "60", "-o", webpPath, pngPath)
 	} else {
 		// If neither tool is available, return error
-		return response, pkgError.InternalServerError("neither ffmpeg nor cwebp is installed for WebP conversion")
+		return nil, image.Point{}, pkgError.InternalServerError("neither ffmpeg nor cwebp is installed for WebP conversion")
 	}
 
 	var stderr bytes.Buffer
 	convertCmd.Stderr = &stderr
 
 	if err := convertCmd.Run(); err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert sticker to WebP: %v, stderr: %s", err, stderr.String()))
+		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to convert sticker to WebP: %v, stderr: %s", err, stderr.String()))
 	}
 
 	// Read the WebP file
-	stickerBytes, err = os.ReadFile(webpPath)
+	stickerBytes, err := os.ReadFile(webpPath)
 	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to read WebP sticker: %v", err))
+		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to read WebP sticker: %v", err))
 	}
 
-	// Upload sticker to WhatsApp servers
-	stickerUploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaImage, stickerBytes, dataWaRecipient)
-	if err != nil {
-		return response, pkgError.WaUploadMediaError(fmt.Sprintf("failed to upload sticker: %v", err))
-	}
-
-	// Create sticker message
-	msg := &waE2E.Message{
-		StickerMessage: &waE2E.StickerMessage{
-			URL:           proto.String(stickerUploaded.URL),
-			DirectPath:    proto.String(stickerUploaded.DirectPath),
-			Mimetype:      proto.String("image/webp"),
-			FileLength:    proto.Uint64(stickerUploaded.FileLength),
-			FileSHA256:    stickerUploaded.FileSHA256,
-			FileEncSHA256: stickerUploaded.FileEncSHA256,
-			MediaKey:      stickerUploaded.MediaKey,
-			Width:         proto.Uint32(uint32(srcImage.Bounds().Dx())),
-			Height:        proto.Uint32(uint32(srcImage.Bounds().Dy())),
-			IsAnimated:    proto.Bool(false),
-		},
-	}
-
-	if request.BaseRequest.IsForwarded {
-		msg.StickerMessage.ContextInfo = &waE2E.ContextInfo{
-			IsForwarded:     proto.Bool(true),
-			ForwardingScore: proto.Uint32(100),
-		}
-	}
-
-	if request.BaseRequest.Duration != nil && *request.BaseRequest.Duration > 0 {
-		if msg.StickerMessage.ContextInfo == nil {
-			msg.StickerMessage.ContextInfo = &waE2E.ContextInfo{}
-		}
-		msg.StickerMessage.ContextInfo.Expiration = proto.Uint32(uint32(*request.BaseRequest.Duration))
-	}
-
-	msg.StickerMessage.ContextInfo = service.mergeReplyContext(ctx, msg.StickerMessage.ContextInfo, request.ReplyMessageID, dataWaRecipient)
-
-	content := "🎨 Sticker"
-
-	// Send the sticker message
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
-	if err != nil {
-		return response, err
-	}
-
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Sticker sent to %s (server timestamp: %s)", request.Phone, ts.Timestamp.String())
-	return response, nil
+	return stickerBytes, srcImage.Bounds().Size(), nil
 }
 
 func saveStickerInput(ctx context.Context, request domainSend.StickerRequest, path string) error {
@@ -2131,7 +1866,7 @@ func saveStickerInput(ctx context.Context, request domainSend.StickerRequest, pa
 
 // uploadMedia uploads media for a send to recipient, using the newsletter
 // upload for newsletter recipients.
-func (service serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, media []byte, recipient types.JID) (uploaded whatsmeow.UploadResponse, err error) {
+func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, media []byte, recipient types.JID) (uploaded whatsmeow.UploadResponse, err error) {
 	if service.uploadMediaFn != nil {
 		return service.uploadMediaFn(ctx, client, mediaType, media, recipient)
 	}
@@ -2193,7 +1928,7 @@ func parseWebPInfo(output []byte) (isAnimated bool, width int, height int, delay
 // getDefaultEphemeralExpiration returns the disappearing-message timer this
 // device has stored for the chat. Another device's timer for the same chat is
 // not this device's setting, so the lookup is device-scoped.
-func (service serviceSend) getDefaultEphemeralExpiration(ctx context.Context, jids ...string) (expiration uint32) {
+func (service *serviceSend) getDefaultEphemeralExpiration(ctx context.Context, jids ...string) (expiration uint32) {
 	expiration = 0
 	if service.chatStorageRepo == nil {
 		return expiration

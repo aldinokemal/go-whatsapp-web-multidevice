@@ -12,7 +12,7 @@ import "go.mau.fi/whatsmeow"
 // straight into ContextInfo.Participant, where a device-suffixed JID matches no
 // participant of the chat, so recipients cannot attribute the quoted message.
 //
-// Every other path already normalises: CreateMessage stores
+// Every other path already normalises: StoreMessageEvent stores
 // normalizedSender.ToNonAD(), history sync uses client.Store.ID.ToNonAD(), and
 // MarkAsRead uses client.Store.ID.ToNonAD(). This keeps the two sent-message
 // paths consistent with them.

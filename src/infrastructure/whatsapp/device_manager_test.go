@@ -7,8 +7,12 @@ import (
 	"testing"
 	"time"
 
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
+	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
@@ -209,6 +213,7 @@ func TestEnsureClientReusesPersistedADStoreDeviceFromNonADID(t *testing.T) {
 	manager := NewDeviceManager(storeContainer, nil, nil)
 	nonADJID := adJID.ToNonAD().String()
 
+	require.NoError(t, manager.LoadExistingDevices(ctx))
 	instance, err := manager.EnsureClient(ctx, nonADJID)
 	if err != nil {
 		t.Fatalf("ensure client: %v", err)
@@ -229,6 +234,8 @@ func TestEnsureClientReusesPersistedADStoreDeviceFromNonADID(t *testing.T) {
 func TestEnsureClientIgnoresEventsFromReplacedClient(t *testing.T) {
 	ctx := context.Background()
 	manager := NewDeviceManager(newTestSQLStore(t), nil, nil)
+	_, err := manager.CreateDevice(ctx, domainDevice.AddRequest{DeviceID: "dev1"})
+	require.NoError(t, err)
 	instance, err := manager.EnsureClient(ctx, "dev1")
 	if err != nil {
 		t.Fatalf("ensure client: %v", err)
@@ -267,7 +274,7 @@ func TestEnsureClientIgnoresEventsFromReplacedClient(t *testing.T) {
 	}
 }
 
-func TestSyncKeysDeviceDoesNotDeleteOtherDevices(t *testing.T) {
+func TestConfigureKeysStoreDoesNotDeleteOtherDevices(t *testing.T) {
 	ctx := context.Background()
 	primaryStore := newTestSQLStore(t)
 	keysStore := newTestSQLStore(t)
@@ -285,7 +292,9 @@ func TestSyncKeysDeviceDoesNotDeleteOtherDevices(t *testing.T) {
 		}
 	}
 
-	syncKeysDevice(ctx, primaryStore, keysStore, firstJID)
+	device, err := primaryStore.GetDevice(ctx, firstJID)
+	require.NoError(t, err)
+	require.NoError(t, NewDeviceManager(primaryStore, keysStore, nil).configureKeysStore(ctx, device))
 
 	devices, err := keysStore.GetAllDevices(ctx)
 	if err != nil {
@@ -298,7 +307,7 @@ func TestSyncKeysDeviceDoesNotDeleteOtherDevices(t *testing.T) {
 	assertStoreHasDevice(t, devices, secondJID.String())
 }
 
-func TestSyncKeysDeviceUsesValueEquality(t *testing.T) {
+func TestConfigureKeysStoreUsesValueEquality(t *testing.T) {
 	ctx := context.Background()
 	primaryStore := newTestSQLStore(t)
 	keysStore := newTestSQLStore(t)
@@ -313,7 +322,7 @@ func TestSyncKeysDeviceUsesValueEquality(t *testing.T) {
 		t.Fatalf("save keys device: %v", err)
 	}
 
-	syncKeysDevice(ctx, primaryStore, keysStore, jid)
+	require.NoError(t, NewDeviceManager(primaryStore, keysStore, nil).configureKeysStore(ctx, primaryDevice))
 
 	storedDevice, err := keysStore.GetDevice(ctx, jid)
 	if err != nil {
@@ -327,7 +336,7 @@ func TestSyncKeysDeviceUsesValueEquality(t *testing.T) {
 	}
 }
 
-func TestSyncKeysDeviceMatchesAcrossADAndNonADFormats(t *testing.T) {
+func TestConfigureKeysStorePreservesLegacyRowAndSupportsADForeignKeys(t *testing.T) {
 	ctx := context.Background()
 	primaryStore := newTestSQLStore(t)
 	keysStore := newTestSQLStore(t)
@@ -343,15 +352,16 @@ func TestSyncKeysDeviceMatchesAcrossADAndNonADFormats(t *testing.T) {
 		t.Fatalf("save keys device: %v", err)
 	}
 
-	syncKeysDevice(ctx, primaryStore, keysStore, adJID)
+	require.NoError(t, NewDeviceManager(primaryStore, keysStore, nil).configureKeysStore(ctx, primaryDevice))
 
 	devices, err := keysStore.GetAllDevices(ctx)
 	if err != nil {
 		t.Fatalf("get keys devices: %v", err)
 	}
-	if len(devices) != 1 {
-		t.Fatalf("expected keys DB to avoid duplicating AD and non-AD JIDs, got %d devices", len(devices))
-	}
+	require.Len(t, devices, 2)
+	assertStoreHasDevice(t, devices, nonADJID.String())
+	assertStoreHasDevice(t, devices, adJID.String())
+	require.NoError(t, primaryDevice.Identities.PutIdentity(ctx, "peer", [32]byte{1}))
 }
 
 func newTestSQLStore(t *testing.T) *sqlstore.Container {
@@ -389,4 +399,94 @@ func assertStoreHasDevice(t *testing.T, devices []*store.Device, jid string) {
 		}
 	}
 	t.Fatalf("expected store to contain device %s", jid)
+}
+
+func TestEnsureClientRequiresExactSlot(t *testing.T) {
+	manager := NewDeviceManager(newTestSQLStore(t), nil, nil)
+	ad := types.NewADJID("628111111111", types.WhatsAppDomain, 9)
+	slot, err := manager.CreateDevice(t.Context(), domainDevice.AddRequest{DeviceID: "sales"})
+	require.NoError(t, err)
+	manager.applyStoreJID(slot, ad)
+	for _, id := range []string{"missing", ad.String(), ad.ToNonAD().String()} {
+		_, err := manager.EnsureClient(t.Context(), id)
+		require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	}
+	require.Len(t, manager.ListDevices(), 1)
+	require.Nil(t, slot.GetClient())
+	require.Equal(t, ad.String(), slot.ADJID())
+}
+
+func TestEnsureClientConcurrentInitialization(t *testing.T) {
+	manager := NewDeviceManager(newTestSQLStore(t), nil, nil)
+	ctx := t.Context()
+	slot, err := manager.CreateDevice(ctx, domainDevice.AddRequest{DeviceID: "sales"})
+	require.NoError(t, err)
+	start := make(chan struct{})
+	clients := make(chan *whatsmeow.Client, 16)
+	for range cap(clients) {
+		go func() {
+			<-start
+			_, err := manager.EnsureClient(ctx, slot.ID())
+			if err != nil {
+				t.Error(err)
+			}
+			clients <- slot.GetClient()
+		}()
+	}
+	close(start)
+	for range cap(clients) {
+		client := <-clients
+		require.NotNil(t, client)
+		require.Same(t, client, slot.GetClient())
+	}
+}
+
+func TestPairingStoresFirstIdentityAndMessageSecretsInKeysDatabase(t *testing.T) {
+	ctx := t.Context()
+	primary, keys := newTestSQLStore(t), newTestSQLStore(t)
+	manager := NewDeviceManager(primary, keys, nil)
+	_, err := manager.CreateDevice(ctx, domainDevice.AddRequest{DeviceID: "sales"})
+	require.NoError(t, err)
+	slot, err := manager.EnsureClient(ctx, "sales")
+	require.NoError(t, err)
+	device := slot.GetClient().Store
+	ad := types.NewADJID("628111111111", types.WhatsAppDomain, 9)
+	device.ID = &ad
+	device.Account = newTestStoreDevice(primary, ad, "").Account
+	require.NoError(t, device.Save(ctx))
+	require.NoError(t, device.Identities.PutIdentity(ctx, "peer", [32]byte{1}))
+	chat := types.NewJID("628222222222", types.DefaultUserServer)
+	require.NoError(t, device.MsgSecrets.PutMessageSecret(ctx, chat, chat, "poll", []byte("secret")))
+	require.NoError(t, device.Save(ctx))
+	require.Same(t, primary, device.PrivacyTokens.(*sqlstore.SQLStore).Container)
+	require.Same(t, keys, device.Sessions.(*sqlstore.SQLStore).Container)
+
+	restarted := NewDeviceManager(primary, keys, nil)
+	require.NoError(t, restarted.LoadExistingDevices(ctx))
+	loaded, err := restarted.EnsureClient(ctx, ad.ToNonAD().String())
+	require.NoError(t, err)
+	store := loaded.GetClient().Store
+	trusted, err := store.Identities.IsTrustedIdentity(ctx, "peer", [32]byte{2})
+	require.NoError(t, err)
+	require.False(t, trusted, "identity was not retained in the keys database")
+	secret, _, err := store.MsgSecrets.GetMessageSecret(ctx, chat, chat, "poll")
+	require.NoError(t, err)
+	require.Equal(t, []byte("secret"), secret)
+	require.NoError(t, device.Delete(ctx))
+	assertStoreLacksJID(t, ctx, primary, ad.ToNonAD().String())
+	assertStoreLacksJID(t, ctx, keys, ad.ToNonAD().String())
+}
+
+func TestPairingFailsIfKeysDatabaseUnavailable(t *testing.T) {
+	ctx := t.Context()
+	primary, keys := newTestSQLStore(t), newTestSQLStore(t)
+	manager := NewDeviceManager(primary, keys, nil)
+	device := primary.NewDevice()
+	require.NoError(t, manager.configureKeysStore(ctx, device))
+	require.NoError(t, keys.Close())
+	ad := types.NewADJID("628111111111", types.WhatsAppDomain, 9)
+	device.ID = &ad
+	device.Account = newTestStoreDevice(primary, ad, "").Account
+	require.Error(t, device.Save(ctx))
+	assertStoreLacksJID(t, ctx, primary, ad.ToNonAD().String())
 }

@@ -3,12 +3,30 @@ package middleware
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"testing"
 
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestDeviceStateFailuresDoNotChallengeCredentials(t *testing.T) {
+	for _, failure := range []error{pkgError.ErrNotConnected, pkgError.ErrNotLoggedIn, pkgError.ErrWaCLI, pkgError.ErrReconnect} {
+		app := fiber.New()
+		app.Use(Recovery())
+		app.Get("/device", func(fiber.Ctx) error { panic(failure) })
+		resp, err := app.Test(httptest.NewRequest("GET", "/device", nil))
+		require.NoError(t, err)
+		require.Equal(t, fiber.StatusConflict, resp.StatusCode)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
+		require.Contains(t, string(body), "DEVICE_NOT_READY")
+	}
+}
 
 func TestRecoveryMapsWrappedDeadlineToGatewayTimeout(t *testing.T) {
 	app := fiber.New()

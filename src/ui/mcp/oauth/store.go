@@ -356,6 +356,9 @@ func (s *store) exchangeAuthorizationCode(
 		return TokenPair{}, err
 	}
 
+	// The code is a random secret. Its hash identifies this grant across
+	// refreshes so a verified replay can revoke just the tokens it issued.
+	codeHash := hashSecret(req.Code)
 	var (
 		clientID      string
 		subject       string
@@ -369,8 +372,8 @@ func (s *store) exchangeAuthorizationCode(
 	err = tx.QueryRowContext(ctx, `
 SELECT client_id, subject, redirect_uri, code_challenge, resource, scope,
        expires_at, used_at
-FROM oauth_authorization_codes
-WHERE code_hash = ?`, hashSecret(req.Code)).Scan(
+FROM oauth_authorization_codes JOIN oauth_clients USING (client_id)
+WHERE code_hash = ?`, codeHash).Scan(
 		&clientID,
 		&subject,
 		&redirectURI,
@@ -386,7 +389,7 @@ WHERE code_hash = ?`, hashSecret(req.Code)).Scan(
 	if err != nil {
 		return TokenPair{}, err
 	}
-	if !s.allowsSubject(subject) || usedAt.Valid || now.Unix() >= expiresAt || clientID != req.ClientID || redirectURI != req.RedirectURI {
+	if !s.allowsSubject(subject) || clientID != req.ClientID || redirectURI != req.RedirectURI {
 		return TokenPair{}, ErrInvalidGrant
 	}
 	if req.Resource != "" && resource != req.Resource {
@@ -395,11 +398,17 @@ WHERE code_hash = ?`, hashSecret(req.Code)).Scan(
 	if !verifyPKCES256(req.CodeVerifier, codeChallenge) {
 		return TokenPair{}, ErrInvalidGrant
 	}
+	if usedAt.Valid {
+		return TokenPair{}, revokeReplayedGrant(ctx, tx, codeHash, now, ErrInvalidGrant)
+	}
+	if now.Unix() >= expiresAt {
+		return TokenPair{}, ErrInvalidGrant
+	}
 
 	result, err := tx.ExecContext(ctx, `
 UPDATE oauth_authorization_codes
 SET used_at = ?
-WHERE code_hash = ? AND used_at IS NULL`, now.Unix(), hashSecret(req.Code))
+WHERE code_hash = ? AND used_at IS NULL`, now.Unix(), codeHash)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -408,11 +417,7 @@ WHERE code_hash = ? AND used_at IS NULL`, now.Unix(), hashSecret(req.Code))
 		return TokenPair{}, ErrInvalidGrant
 	}
 
-	familyID, err := randomSecret("gowa_family_", 18)
-	if err != nil {
-		return TokenPair{}, err
-	}
-	pair, err := issueTokenPairTx(ctx, tx, familyID, clientID, subject, resource, scope, now, accessTTL, refreshTTL)
+	pair, err := issueTokenPairTx(ctx, tx, codeHash, clientID, subject, resource, scope, now, accessTTL, refreshTTL)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -450,7 +455,7 @@ func (s *store) rotateRefreshToken(
 	)
 	err = tx.QueryRowContext(ctx, `
 SELECT family_id, client_id, subject, resource, scope, expires_at, revoked_at
-FROM oauth_tokens
+FROM oauth_tokens JOIN oauth_clients USING (client_id)
 WHERE token_hash = ? AND token_type = 'refresh'`, hashSecret(req.RefreshToken)).Scan(
 		&familyID,
 		&clientID,
@@ -471,13 +476,7 @@ WHERE token_hash = ? AND token_type = 'refresh'`, hashSecret(req.RefreshToken)).
 	// that was never consumed is not an ancestor and is rejected below without
 	// revoking any family.
 	if revokedAt.Valid {
-		if err := revokeRefreshFamilyTx(ctx, tx, familyID, now); err != nil {
-			return TokenPair{}, err
-		}
-		if err := tx.Commit(); err != nil {
-			return TokenPair{}, err
-		}
-		return TokenPair{}, ErrRefreshReuse
+		return TokenPair{}, revokeReplayedGrant(ctx, tx, familyID, now, ErrRefreshReuse)
 	}
 	if !s.allowsSubject(subject) || now.Unix() >= expiresAt || clientID != req.ClientID {
 		return TokenPair{}, ErrInvalidGrant
@@ -512,14 +511,27 @@ WHERE token_hash = ? AND token_type = 'refresh' AND revoked_at IS NULL`,
 	return pair, nil
 }
 
-func revokeRefreshFamilyTx(ctx context.Context, tx *sql.Tx, familyID string, now time.Time) error {
+func revokeReplayedGrant(ctx context.Context, tx *sql.Tx, familyID string, now time.Time, replayErr error) error {
 	if _, err := tx.ExecContext(ctx, `
 UPDATE oauth_tokens
 SET revoked_at = ?
 WHERE family_id = ? AND revoked_at IS NULL`, now.Unix(), familyID); err != nil {
 		return err
 	}
-	return nil
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return replayErr
+}
+
+func (s *store) revokeToken(ctx context.Context, clientID, token string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `
+UPDATE oauth_tokens SET revoked_at = ?
+WHERE revoked_at IS NULL AND family_id = (
+    SELECT family_id FROM oauth_tokens
+    WHERE token_hash = ? AND client_id = ? AND revoked_at IS NULL AND expires_at > ?
+)`, now.Unix(), hashSecret(token), clientID, now.Unix())
+	return err
 }
 
 // cleanupExpiredTx drops expired authorization codes and tokens. A consumed
@@ -531,7 +543,13 @@ func cleanupExpiredTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_consents WHERE expires_at <= ?`, now.Unix()); err != nil {
 		return fmt.Errorf("delete expired consents: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_authorization_codes WHERE expires_at <= ?`, now.Unix()); err != nil {
+	// Keep consumed codes only while a replay could revoke a live family.
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM oauth_authorization_codes
+WHERE expires_at <= ? AND (used_at IS NULL OR NOT EXISTS (
+    SELECT 1 FROM oauth_tokens
+    WHERE family_id = oauth_authorization_codes.code_hash AND revoked_at IS NULL AND expires_at > ?
+))`, now.Unix(), now.Unix()); err != nil {
 		return fmt.Errorf("delete expired authorization codes: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -588,7 +606,7 @@ func (s *store) validateAccessToken(ctx context.Context, rawToken, resource stri
 	)
 	err := s.db.QueryRowContext(ctx, `
 SELECT subject, client_id, scope, resource, expires_at, revoked_at
-FROM oauth_tokens
+FROM oauth_tokens JOIN oauth_clients USING (client_id)
 WHERE token_hash = ? AND token_type = 'access'`, hashSecret(rawToken)).Scan(
 		&principal.Subject,
 		&principal.ClientID,

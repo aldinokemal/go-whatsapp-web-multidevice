@@ -13,17 +13,17 @@ import (
 
 // InitRestAppInfo registers /app/info outside the device-scoped group so
 // standalone UIs can read server metadata before any device exists.
-func InitRestAppInfo(app fiber.Router) {
+func InitRestAppInfo(app fiber.Router, dm *whatsapp.DeviceManager) {
 	app.Get("/app/info", AppInfo)
-	app.Get("/app/metrics", AppMetrics)
-	app.Get("/metrics", PrometheusMetrics)
+	app.Get("/app/metrics", func(c fiber.Ctx) error { return appMetrics(c, dm) })
+	app.Get("/metrics", func(c fiber.Ctx) error { return prometheusMetrics(c, dm) })
 }
 
-// PrometheusMetrics serves the instance and per-device state in the Prometheus
+// prometheusMetrics serves the instance and per-device state in the Prometheus
 // text format, for scraping with the same Basic Auth as the rest of the API.
-func PrometheusMetrics(c fiber.Ctx) error {
+func prometheusMetrics(c fiber.Ctx, dm *whatsapp.DeviceManager) error {
 	gauges := []metrics.Gauge{{Name: "gowa_info", Help: "GOWA version.", Labels: []string{"version", config.AppVersion}, Value: 1}}
-	if dm := whatsapp.GetDeviceManager(); dm != nil {
+	if dm != nil {
 		for _, device := range dm.ListDevices() {
 			labels := []string{"device_id", device.ID()}
 			gauges = append(gauges,
@@ -65,15 +65,15 @@ func boolGauge(v bool) float64 {
 	return 0
 }
 
-// AppMetrics reports the health of the instance itself — memory of the process and of
+// appMetrics reports the health of the instance itself — memory of the process and of
 // its container, disk used by media and storages, free space on the volume, and how
 // many devices are registered, logged in and connected — so a panel can show whether
 // the server needs attention before a phone stops receiving messages.
-func AppMetrics(c fiber.Ctx) error {
+func appMetrics(c fiber.Ctx, dm *whatsapp.DeviceManager) error {
 	snapshot := sysmetrics.Collect(metricsFolders(), config.PathStorages)
 
 	devices := map[string]int{"total": 0, "logged_in": 0, "connected": 0}
-	if dm := whatsapp.GetDeviceManager(); dm != nil {
+	if dm != nil {
 		for _, device := range dm.ListDevices() {
 			devices["total"]++
 			if device.IsLoggedIn() {
@@ -86,7 +86,7 @@ func AppMetrics(c fiber.Ctx) error {
 	}
 
 	sessionStore := "sqlite"
-	if strings.HasPrefix(strings.Trim(config.DBURI, "\"'"), "postgres:") {
+	if whatsapp.IsPostgresURI(config.DBURI) {
 		sessionStore = "postgres"
 	}
 
@@ -119,6 +119,7 @@ func AppInfo(c fiber.Ctx) error {
 			"scheduled_sends":  true,
 			"device_proxy":     true,
 			"webhook_headers":  true,
+			"login_code_body":  true,
 		},
 	})
 }

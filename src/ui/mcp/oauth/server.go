@@ -206,6 +206,7 @@ func (s *Server) RegisterPublic(app *fiber.App) {
 	app.Get(s.issuerEndpointPath("/oauth/authorize"), s.authorizeGET)
 	app.Post(s.issuerEndpointPath("/oauth/authorize"), s.authorizePOST)
 	app.Post(s.issuerEndpointPath("/oauth/token"), s.token)
+	app.Post(s.issuerEndpointPath("/oauth/revoke"), s.revoke)
 }
 
 // limitPublicPOSTBodies applies maxOAuthBodyBytes in fasthttp immediately after
@@ -218,6 +219,7 @@ func (s *Server) limitPublicPOSTBodies(app *fiber.App) {
 		routingPathKey(s.issuerEndpointPath("/oauth/register")),
 		routingPathKey(s.issuerEndpointPath("/oauth/authorize")),
 		routingPathKey(s.issuerEndpointPath("/oauth/token")),
+		routingPathKey(s.issuerEndpointPath("/oauth/revoke")),
 	}
 	previous := app.Server().HeaderReceived
 	app.Server().HeaderReceived = func(header *fasthttp.RequestHeader) fasthttp.RequestConfig {
@@ -286,8 +288,6 @@ func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 			}
 			c.Locals(mcpSubjectKey{}, principal.Subject)
 			c.Locals(mcpGrantKey{}, ParseScope(principal.Scope))
-			c.Locals("oauth_subject", principal.Subject)
-			c.Locals("oauth_client_id", principal.ClientID)
 			return c.Next()
 		case "basic":
 			if basic == nil {
@@ -308,9 +308,11 @@ func (s *Server) MCPAuthMiddleware(basic CredentialValidator) fiber.Handler {
 func (s *Server) authorizationServerMetadata(c fiber.Ctx) error {
 	s.setNoStore(c)
 	return c.JSON(fiber.Map{
-		"issuer":                                         s.issuer.String(),
-		"authorization_endpoint":                         s.issuerEndpointURL("/oauth/authorize"),
-		"token_endpoint":                                 s.issuerEndpointURL("/oauth/token"),
+		"issuer":                 s.issuer.String(),
+		"authorization_endpoint": s.issuerEndpointURL("/oauth/authorize"),
+		"token_endpoint":         s.issuerEndpointURL("/oauth/token"),
+		"revocation_endpoint":    s.issuerEndpointURL("/oauth/revoke"),
+		"revocation_endpoint_auth_methods_supported":     []string{"none"},
 		"registration_endpoint":                          s.issuerEndpointURL("/oauth/register"),
 		"response_types_supported":                       []string{"code"},
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
@@ -507,6 +509,24 @@ func (s *Server) authorizeConsent(c fiber.Ctx, req authorizationRequest, client 
 	redirectURL.RawQuery = query.Encode()
 	s.setNoStore(c)
 	return c.Redirect().Status(fiber.StatusFound).To(redirectURL.String())
+}
+
+// GOWA registers public clients only. RFC 7009 returns the same response
+// for a successful revocation and an unknown token.
+func (s *Server) revoke(c fiber.Ctx) error {
+	s.setNoStore(c)
+	if rejected, err := rejectCompressedOAuthBody(c); rejected {
+		return err
+	}
+	args := c.Request().PostArgs()
+	clientIDs, tokens := args.PeekMulti("client_id"), args.PeekMulti("token")
+	if len(clientIDs) != 1 || len(clientIDs[0]) == 0 || len(tokens) != 1 || len(tokens[0]) == 0 {
+		return oauthError(c, fiber.StatusBadRequest, "invalid_request", "client_id and token are required exactly once")
+	}
+	if err := s.store.revokeToken(c.Context(), string(clientIDs[0]), string(tokens[0]), s.now()); err != nil {
+		return oauthError(c, fiber.StatusServiceUnavailable, "server_error", "token revocation failed")
+	}
+	return c.Send(nil)
 }
 
 func (s *Server) token(c fiber.Ctx) error {

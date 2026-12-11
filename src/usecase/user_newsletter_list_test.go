@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow/types"
@@ -59,11 +60,11 @@ func TestMyListNewsletterEnrichesOnlyMissingCountsOnThePage(t *testing.T) {
 	page, err := service.MyListNewsletter(t.Context(), pagination.Request{Limit: 4, Offset: 1})
 	require.NoError(t, err)
 	require.Equal(t, pagination.Metadata{Limit: 4, Offset: 1, Total: 6}, page.Pagination)
-	require.Equal(t, []types.NewsletterMetadata{*channel("2", 71), *channel("3", 32), *channel("4", 0), *channel("5", 0)}, page.Data)
+	require.Equal(t, []domainNewsletter.Metadata{newsletterMetadata(channel("2", 71)), newsletterMetadata(channel("3", 32)), newsletterMetadata(channel("4", 0)), newsletterMetadata(channel("5", 0))}, page.Data)
 
 	empty, err := service.MyListNewsletter(t.Context(), pagination.Request{Offset: 6})
 	require.NoError(t, err)
-	require.Equal(t, []types.NewsletterMetadata{}, empty.Data)
+	require.Equal(t, []domainNewsletter.Metadata{}, empty.Data)
 	require.ElementsMatch(t, []string{"2", "4", "5"}, ids)
 	require.Equal(t, 0, channels[5].ThreadMeta.SubscriberCount, "enrichment mutated the upstream result")
 }

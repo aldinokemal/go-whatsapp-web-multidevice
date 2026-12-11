@@ -2,15 +2,15 @@ package rest
 
 import (
 	"fmt"
-	"go.mau.fi/whatsmeow/types"
+	"maps"
+	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
-	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow/types"
 )
 
 type Device struct {
@@ -69,54 +69,10 @@ func (handler *Device) GetDevice(c fiber.Ctx) error {
 }
 
 func (handler *Device) AddDevice(c fiber.Ctx) error {
-	var req struct {
-		DeviceID                  string            `json:"device_id"`
-		WebhookURL                string            `json:"webhook_url"`
-		WebhookSecret             string            `json:"webhook_secret"`
-		WebhookEvents             string            `json:"webhook_events"`
-		WebhookInsecureSkipVerify bool              `json:"webhook_insecure_skip_verify"`
-		WebhookHeaders            map[string]string `json:"webhook_headers"`
-		ProxyURL                  string            `json:"proxy_url"`
-	}
-
-	if err := c.Bind().Body(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "Invalid request body",
-			Results: nil,
-		})
-	}
-
-	var webhook *chatstorage.DeviceWebhookConfig
-	if req.WebhookURL != "" || req.WebhookSecret != "" || req.WebhookEvents != "" || req.WebhookInsecureSkipVerify || len(req.WebhookHeaders) > 0 {
-		webhook = &chatstorage.DeviceWebhookConfig{
-			WebhookURL:                &req.WebhookURL,
-			WebhookSecret:             req.WebhookSecret,
-			WebhookEvents:             req.WebhookEvents,
-			WebhookInsecureSkipVerify: req.WebhookInsecureSkipVerify,
-			WebhookHeaders:            req.WebhookHeaders,
-		}
-	}
-	// Reject a bad proxy before the device exists.
-	utils.PanicIfNeeded(validations.ValidateProxyURL(req.ProxyURL))
-
-	device, err := handler.Service.AddDevice(c.Context(), req.DeviceID, webhook)
+	var req device.AddRequest
+	utils.PanicIfNeeded(c.Bind().Body(&req))
+	device, err := handler.Service.AddDevice(c.Context(), req)
 	utils.PanicIfNeeded(err)
-
-	proxyURL := ""
-	if req.ProxyURL != "" {
-		settings, err := handler.Service.SetDeviceProxy(c.Context(), device.ID, req.ProxyURL)
-		if err != nil {
-			// Do not leave a device without the proxy it was created for; a retry
-			// of the same request must not fail as a duplicate either.
-			if removeErr := handler.Service.RemoveDevice(c.Context(), device.ID); removeErr != nil {
-				logrus.Warnf("Could not remove device %s after its proxy failed to save: %v", device.ID, removeErr)
-			}
-			utils.PanicIfNeeded(err)
-		}
-		proxyURL = settings.ProxyURL
-	}
 
 	result := map[string]any{
 		"id":           device.ID,
@@ -125,15 +81,11 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 		"state":        device.State,
 		"created_at":   device.CreatedAt,
 	}
-	if webhook != nil {
-		result["webhook_url"] = req.WebhookURL
-		result["webhook_secret"] = req.WebhookSecret
-		result["webhook_events"] = req.WebhookEvents
-		result["webhook_insecure_skip_verify"] = req.WebhookInsecureSkipVerify
-		result["webhook_headers"] = req.WebhookHeaders
+	if req.DeviceWebhookConfig != nil {
+		maps.Copy(result, webhookFields(req.DeviceWebhookConfig))
 	}
-	if proxyURL != "" {
-		result["proxy_url"] = proxyURL
+	if device.ProxyURL != "" {
+		result["proxy_url"] = device.ProxyURL
 	}
 
 	return c.JSON(utils.ResponseData{
@@ -169,14 +121,23 @@ func (handler *Device) LoginDevice(c fiber.Ctx) error {
 		Results: map[string]any{
 			"device_id":   deviceID,
 			"qr_link":     fmt.Sprintf("%s://%s%s/%s", c.Scheme(), c.Host(), config.AppBasePath, response.ImagePath),
-			"qr_duration": response.Duration,
+			"qr_duration": int(response.Duration.Seconds()),
 		},
 	})
 }
 
 func (handler *Device) LoginDeviceWithCode(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
-	code, err := handler.Service.LoginDeviceWithCode(c.Context(), deviceID, c.Query("phone"))
+	var req struct {
+		Phone string `json:"phone" form:"phone"`
+	}
+	if len(c.Body()) > 0 {
+		utils.PanicIfNeeded(c.Bind().Body(&req))
+	} else {
+		// Clients predating the login_code_body capability use a query parameter.
+		req.Phone = strings.Clone(c.Query("phone"))
+	}
+	code, err := handler.Service.LoginDeviceWithCode(c.Context(), deviceID, req.Phone)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -261,7 +222,7 @@ func (handler *Device) PasskeyResponse(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
 	var assertion types.WebAuthnResponse
 	if err := c.Bind().Body(&assertion); err != nil {
-		return fiber.NewError(fiber.StatusBadRequest, "invalid WebAuthn assertion payload: "+err.Error())
+		return utils.ResponseError(c, "Invalid WebAuthn assertion payload")
 	}
 	utils.PanicIfNeeded(handler.Service.PasskeyResponse(c.Context(), deviceID, &assertion))
 
@@ -285,105 +246,42 @@ func (handler *Device) PasskeyConfirm(c fiber.Ctx) error {
 	})
 }
 
-// UpdateDeviceWebhook handles PATCH /devices/:device_id/webhook.
-func (handler *Device) UpdateDeviceWebhook(c fiber.Ctx) error {
-	deviceID := pathDeviceID(c)
-	var req struct {
-		WebhookURL                *string           `json:"webhook_url"`
-		WebhookSecret             string            `json:"webhook_secret"`
-		WebhookEvents             string            `json:"webhook_events"`
-		WebhookInsecureSkipVerify bool              `json:"webhook_insecure_skip_verify"`
-		WebhookHeaders            map[string]string `json:"webhook_headers"`
+// Webhook credentials are write-only on every management route.
+func webhookFields(cfg *chatstorage.DeviceWebhookConfig) map[string]any {
+	if cfg == nil {
+		cfg = &chatstorage.DeviceWebhookConfig{}
 	}
-
-	if err := c.Bind().Body(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "Invalid request body",
-			Results: nil,
-		})
+	url := ""
+	if cfg.WebhookURL != nil {
+		url = *cfg.WebhookURL
 	}
-
-	if req.WebhookURL == nil {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "webhook_url is required",
-			Results: nil,
-		})
+	return map[string]any{
+		"webhook_url":                  url,
+		"webhook_secret_set":           cfg.WebhookSecret != "",
+		"webhook_headers_set":          len(cfg.WebhookHeaders) > 0,
+		"webhook_events":               cfg.WebhookEvents,
+		"webhook_insecure_skip_verify": cfg.WebhookInsecureSkipVerify,
 	}
-
-	config := &chatstorage.DeviceWebhookConfig{
-		WebhookURL:                req.WebhookURL,
-		WebhookSecret:             req.WebhookSecret,
-		WebhookEvents:             req.WebhookEvents,
-		WebhookInsecureSkipVerify: req.WebhookInsecureSkipVerify,
-		WebhookHeaders:            req.WebhookHeaders,
-	}
-
-	err := handler.Service.SetDeviceWebhookConfig(c.Context(), deviceID, config)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: "Device webhook updated",
-		Results: map[string]any{
-			"device_id":                    deviceID,
-			"webhook_url":                  *req.WebhookURL,
-			"webhook_secret":               req.WebhookSecret,
-			"webhook_events":               req.WebhookEvents,
-			"webhook_insecure_skip_verify": req.WebhookInsecureSkipVerify,
-			"webhook_headers":              req.WebhookHeaders,
-		},
-	})
 }
 
-// GetDeviceWebhook handles GET /devices/:device_id/webhook.
+func (handler *Device) UpdateDeviceWebhook(c fiber.Ctx) error {
+	deviceID := pathDeviceID(c)
+	var patch chatstorage.DeviceWebhookPatch
+	utils.PanicIfNeeded(c.Bind().Body(&patch))
+	cfg, err := handler.Service.PatchDeviceWebhookConfig(c.Context(), deviceID, patch)
+	utils.PanicIfNeeded(err)
+	result := webhookFields(cfg)
+	result["device_id"] = deviceID
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Device webhook updated", Results: result})
+}
+
 func (handler *Device) GetDeviceWebhook(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
-	config, err := handler.Service.GetDeviceWebhookConfig(c.Context(), deviceID)
+	cfg, err := handler.Service.GetDeviceWebhookConfig(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
-
-	webhookURL := ""
-	if config != nil && config.WebhookURL != nil {
-		webhookURL = *config.WebhookURL
-	}
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: "Device webhook retrieved",
-		Results: map[string]any{
-			"device_id":   deviceID,
-			"webhook_url": webhookURL,
-			"webhook_secret": func() string {
-				if config != nil {
-					return config.WebhookSecret
-				}
-				return ""
-			}(),
-			"webhook_events": func() string {
-				if config != nil {
-					return config.WebhookEvents
-				}
-				return ""
-			}(),
-			"webhook_insecure_skip_verify": func() bool {
-				if config != nil {
-					return config.WebhookInsecureSkipVerify
-				}
-				return false
-			}(),
-			"webhook_headers": func() map[string]string {
-				if config != nil {
-					return config.WebhookHeaders
-				}
-				return nil
-			}(),
-		},
-	})
+	result := webhookFields(cfg)
+	result["device_id"] = deviceID
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Device webhook retrieved", Results: result})
 }
 
 // GetDeviceProxy handles GET /devices/:device_id/proxy.

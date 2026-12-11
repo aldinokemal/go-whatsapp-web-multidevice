@@ -16,6 +16,16 @@ func Recovery() fiber.Handler {
 		defer func() {
 			err := recover()
 			if err != nil {
+				// Bind errors may contain user input and internal Go type names.
+				if binding, ok := err.(*fiber.BindError); ok {
+					_ = utils.ResponseError(ctx, "Invalid request "+binding.Source)
+					return
+				}
+				if err == fiber.ErrUnprocessableEntity {
+					_ = utils.ResponseError(ctx, "Invalid request body")
+					return
+				}
+
 				var res utils.ResponseData
 				res.Status = 500
 				res.Code = "INTERNAL_SERVER_ERROR"

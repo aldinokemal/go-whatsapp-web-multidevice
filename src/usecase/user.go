@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
-	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -32,14 +32,12 @@ type serviceUser struct {
 	contactStores           func(context.Context) (contactLister, pnLIDMapper, error)
 	getBlocklist            func(context.Context) (*types.Blocklist, error)
 	getJoinedGroups         func(context.Context) ([]*types.GroupInfo, error)
-	chatStorageRepo         domainChatStorage.IChatStorageRepository
+	chatStorageRepo         chatLookup
 	validateJIDFn           func(client *whatsmeow.Client, phone string) (types.JID, error)
 	getProfilePictureInfoFn func(ctx context.Context, client *whatsmeow.Client, jid types.JID, params *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error)
 }
 
-var _ domainUser.IUserContactsDetailed = (*serviceUser)(nil)
-
-func NewUserService(chatStorageRepo domainChatStorage.IChatStorageRepository) domainUser.IUserUsecase {
+func NewUserService(chatStorageRepo chatLookup) domainUser.IUserUsecase {
 	return &serviceUser{
 		chatStorageRepo:  chatStorageRepo,
 		getJoinedGroups:  fetchJoinedGroups,
@@ -74,15 +72,14 @@ func (service serviceUser) Info(ctx context.Context, request domainUser.InfoRequ
 		return response, pkgError.ErrWaCLI
 	}
 
-	var jids []types.JID
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
+	dataWaRecipient, err := service.validateJID(client, request.Phone)
 	if err != nil {
 		return response, err
 	}
 
 	// Parse original input to check if it was a LID
 	originalJID, _ := utils.ParseJID(request.Phone)
-	wasLID := originalJID.Server == "lid"
+	wasLID := originalJID.Server == types.HiddenUserServer
 
 	// If input was LID and resolved to phone, include resolved phone
 	if wasLID && dataWaRecipient.Server == types.DefaultUserServer {
@@ -97,26 +94,15 @@ func (service serviceUser) Info(ctx context.Context, request domainUser.InfoRequ
 		}
 	}
 
-	jids = append(jids, dataWaRecipient)
-	resp, err := client.GetUserInfo(ctx, jids)
+	resp, err := client.GetUserInfo(ctx, []types.JID{dataWaRecipient})
 	if err != nil {
 		return response, err
 	}
 
-	// Get device ID for scoped storage lookup
-	deviceID := ""
-	if inst, ok := whatsapp.DeviceFromContext(ctx); ok && inst != nil {
-		deviceID = inst.JID()
-		if deviceID == "" {
-			deviceID = inst.ID()
-		}
-	}
-	if deviceID == "" && client.Store != nil && client.Store.ID != nil {
-		deviceID = client.Store.ID.ToNonAD().String()
-	}
-
+	deviceID := storageDeviceID(ctx)
+	response.Data = make([]domainUser.InfoResponseData, 0, len(resp))
 	for jid, userInfo := range resp {
-		var device []domainUser.InfoResponseDataDevice
+		device := make([]domainUser.InfoResponseDataDevice, 0, len(userInfo.Devices))
 		for _, j := range userInfo.Devices {
 			device = append(device, domainUser.InfoResponseDataDevice{
 				User:   j.User,
@@ -128,9 +114,10 @@ func (service serviceUser) Info(ctx context.Context, request domainUser.InfoRequ
 		}
 
 		data := domainUser.InfoResponseData{
-			Status:    userInfo.Status,
-			PictureID: userInfo.PictureID,
-			Devices:   device,
+			Status:       userInfo.Status,
+			PictureID:    userInfo.PictureID,
+			Devices:      device,
+			VerifiedName: verifiedNameFromUserInfo(userInfo),
 		}
 
 		// Try to get name from storage if available (device-scoped to prevent data leak)
@@ -142,9 +129,6 @@ func (service serviceUser) Info(ctx context.Context, request domainUser.InfoRequ
 			}
 		}
 
-		if userInfo.VerifiedName != nil {
-			data.VerifiedName = fmt.Sprintf("%v", *userInfo.VerifiedName)
-		}
 		response.Data = append(response.Data, data)
 	}
 
@@ -317,9 +301,9 @@ func (service serviceUser) MyListNewsletter(ctx context.Context, request paginat
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID.String() < ordered[j].ID.String() })
 	page := pagination.Slice(ordered, request.Limit, request.Offset)
 	response.Pagination = page.Pagination
-	response.Data = make([]types.NewsletterMetadata, len(page.Data))
+	response.Data = make([]domainNewsletter.Metadata, len(page.Data))
 	for i, channel := range page.Data {
-		response.Data[i] = *channel
+		response.Data[i] = newsletterMetadata(channel)
 	}
 
 	// WhatsApp may omit subscriber counts from its bulk response. Enrich only
@@ -345,7 +329,7 @@ func (service serviceUser) MyListNewsletter(ctx context.Context, request paginat
 			detailCtx, cancel := context.WithTimeout(ctx, newsletterDetailTimeout)
 			defer cancel()
 
-			detail, err := client.GetNewsletterInfo(detailCtx, channel.ID)
+			detail, err := client.GetNewsletterInfo(detailCtx, page.Data[i].ID)
 			if err != nil {
 				logrus.Debugf("Could not fetch newsletter detail for %s: %v", channel.ID, err)
 				return
@@ -382,6 +366,9 @@ func (service serviceUser) MyPrivacySetting(ctx context.Context) (response domai
 }
 
 func (service serviceUser) ChangeAvatar(ctx context.Context, request domainUser.ChangeAvatarRequest) (err error) {
+	if err := validations.ValidateChangeAvatar(ctx, request); err != nil {
+		return err
+	}
 	client := whatsapp.ClientFromContext(ctx)
 	if client == nil {
 		return pkgError.ErrWaCLI
@@ -394,70 +381,42 @@ func (service serviceUser) ChangeAvatar(ctx context.Context, request domainUser.
 	}
 	defer file.Close()
 
-	// Read original image. Dimensions are checked before the raster is allocated.
-	srcImage, err := decodeAvatarImage(file)
+	avatar, err := decodeAvatarImage(file)
 	if err != nil {
-		return fmt.Errorf("failed to decode image: %v", err)
+		return pkgError.ValidationError("avatar: invalid or oversized image.")
 	}
 
-	// Get original dimensions
-	bounds := srcImage.Bounds()
-	width := bounds.Dx()
-	height := bounds.Dy()
-
-	// Calculate new dimensions for 1:1 aspect ratio
-	size := width
-	if height < width {
-		size = height
-	}
-	if size > 640 {
-		size = 640
-	}
-
-	// Create a square crop from the center
-	left := (width - size) / 2
-	top := (height - size) / 2
-	croppedImage := imaging.Crop(srcImage, image.Rect(left, top, left+size, top+size))
-
-	// Resize if needed
-	if size > 640 {
-		croppedImage = imaging.Resize(croppedImage, 640, 640, imaging.Lanczos)
-	}
-
-	// Convert to bytes
 	var buf bytes.Buffer
-	err = imaging.Encode(&buf, croppedImage, imaging.JPEG, imaging.JPEGQuality(80))
+	err = imaging.Encode(&buf, avatar, imaging.JPEG, imaging.JPEGQuality(80))
 	if err != nil {
 		return fmt.Errorf("failed to encode image: %v", err)
 	}
 
 	_, err = client.SetGroupPhoto(ctx, types.JID{}, buf.Bytes())
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return err
 }
 
-// decodeAvatarImage decodes an uploaded avatar only after its header dimensions
-// pass the shared pixel budget.
+// Keep the full centered square, scaling it down only when necessary.
 func decodeAvatarImage(r io.Reader) (image.Image, error) {
 	img, _, err := utils.DecodeImageWithinBudget(r)
-	return img, err
+	if err != nil {
+		return nil, err
+	}
+	size := min(img.Bounds().Dx(), img.Bounds().Dy(), 640)
+	return imaging.Fill(img, size, size, imaging.Center, imaging.Lanczos), nil
 }
 
 func (service serviceUser) ChangePushName(ctx context.Context, request domainUser.ChangePushNameRequest) (err error) {
+	if err := validations.ValidateChangePushName(ctx, request); err != nil {
+		return err
+	}
 	client := whatsapp.ClientFromContext(ctx)
 	if client == nil {
 		return pkgError.ErrWaCLI
 	}
 	utils.MustLogin(client)
 
-	err = client.SendAppState(ctx, appstate.BuildSettingPushName(request.PushName))
-	if err != nil {
-		return err
-	}
-	return nil
+	return client.SendAppState(ctx, appstate.BuildSettingPushName(request.PushName))
 }
 
 func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.CheckRequest) (response domainUser.CheckResponse, err error) {

@@ -18,24 +18,17 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
-func TestGroupNameLookupNeverFallsBackToTheGlobalAccount(t *testing.T) {
+func TestGroupNameLookupRequiresAnExplicitAccount(t *testing.T) {
 	const group = "120363000000000075@g.us"
-	globalClient, _ := groupNameTestDevice(t, "15550000041")
-	globalStateMu.Lock()
-	originalClient := cli
-	cli = globalClient
-	globalStateMu.Unlock()
+	otherClient, _ := groupNameTestDevice(t, "15550000041")
 	originalFetch := fetchGroupInfoFn
 	fetchGroupInfoFn = func(context.Context, *whatsmeow.Client, types.JID) (*types.GroupInfo, error) {
-		t.Error("unresolved device queried the global account")
+		t.Error("unresolved device queried another account")
 		return nil, nil
 	}
-	deviceID := groupNameCacheDeviceID(globalClient)
-	setCachedGroupName(deviceID, group, "Global account's group")
+	deviceID := groupNameCacheDeviceID(otherClient)
+	setCachedGroupName(deviceID, group, "Another account's group")
 	t.Cleanup(func() {
-		globalStateMu.Lock()
-		cli = originalClient
-		globalStateMu.Unlock()
 		fetchGroupInfoFn = originalFetch
 		invalidateCachedGroupName(deviceID, group)
 	})
@@ -49,7 +42,7 @@ func TestGroupNameLookupNeverFallsBackToTheGlobalAccount(t *testing.T) {
 		}
 		jid, _ := types.ParseJID(group)
 		if got := ResolveGroupSubject(ctx, jid); got != "" {
-			t.Fatalf("resolver used unscoped global account: %q", got)
+			t.Fatalf("resolver used an unscoped account: %q", got)
 		}
 	}
 }
@@ -207,7 +200,7 @@ func TestGroupNameCacheSkipsAnUnidentifiedClient(t *testing.T) {
 }
 
 type groupSubjectRepo struct {
-	domainChatStorage.IChatStorageRepository
+	deviceEventConfigRepo
 	updates []string
 	err     error
 }

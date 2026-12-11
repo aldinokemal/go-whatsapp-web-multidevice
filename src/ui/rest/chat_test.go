@@ -87,6 +87,7 @@ func TestChatJIDParamRejectsMalformedEscape(t *testing.T) {
 type requestChatHistorySpy struct {
 	lastRequest domainChat.RequestChatHistoryRequest
 	lastRead    domainChat.MarkChatAsReadRequest
+	lastJID     string
 	calls       int
 }
 
@@ -98,16 +99,36 @@ func (s *requestChatHistorySpy) GetChatMessages(context.Context, domainChat.GetC
 	return domainChat.GetChatMessagesResponse{}, nil
 }
 
-func (s *requestChatHistorySpy) PinChat(context.Context, domainChat.PinChatRequest) (domainChat.PinChatResponse, error) {
+func (s *requestChatHistorySpy) PinChat(_ context.Context, req domainChat.PinChatRequest) (domainChat.PinChatResponse, error) {
+	s.lastJID = req.ChatJID
 	return domainChat.PinChatResponse{}, nil
 }
 
-func (s *requestChatHistorySpy) SetDisappearingTimer(context.Context, domainChat.SetDisappearingTimerRequest) (domainChat.SetDisappearingTimerResponse, error) {
+func (s *requestChatHistorySpy) SetDisappearingTimer(_ context.Context, req domainChat.SetDisappearingTimerRequest) (domainChat.SetDisappearingTimerResponse, error) {
+	s.lastJID = req.ChatJID
 	return domainChat.SetDisappearingTimerResponse{}, nil
 }
 
-func (s *requestChatHistorySpy) ArchiveChat(context.Context, domainChat.ArchiveChatRequest) (domainChat.ArchiveChatResponse, error) {
+func (s *requestChatHistorySpy) ArchiveChat(_ context.Context, req domainChat.ArchiveChatRequest) (domainChat.ArchiveChatResponse, error) {
+	s.lastJID = req.ChatJID
 	return domainChat.ArchiveChatResponse{}, nil
+}
+
+func TestChatActionsUseRouteJID(t *testing.T) {
+	for _, action := range []string{"pin", "archive", "disappearing"} {
+		t.Run(action, func(t *testing.T) {
+			app := fiber.New()
+			spy := &requestChatHistorySpy{}
+			InitRestChat(app, spy)
+			req := httptest.NewRequest("POST", "/chat/123%40g.us/"+action, strings.NewReader(`{"chat_jid":"456@g.us"}`))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, fiber.StatusOK, resp.StatusCode)
+			require.Equal(t, "123@g.us", spy.lastJID)
+		})
+	}
 }
 
 func (s *requestChatHistorySpy) MarkChatAsRead(_ context.Context, request domainChat.MarkChatAsReadRequest) (domainChat.MarkChatAsReadResponse, error) {

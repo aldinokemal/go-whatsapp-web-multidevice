@@ -4,6 +4,7 @@ import (
 	"mime/multipart"
 	"time"
 
+	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 
 	"go.mau.fi/whatsmeow/types"
@@ -70,7 +71,7 @@ type GroupSummary struct {
 
 type MyListGroupsResponse = pagination.Page[GroupSummary]
 
-type MyListNewsletterResponse = pagination.Page[types.NewsletterMetadata]
+type MyListNewsletterResponse = pagination.Page[domainNewsletter.Metadata]
 
 type ChangeAvatarRequest struct {
 	Avatar *multipart.FileHeader `json:"avatar" form:"avatar"`

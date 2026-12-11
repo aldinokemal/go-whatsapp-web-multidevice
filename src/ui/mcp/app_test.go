@@ -56,6 +56,8 @@ func TestHandleAppDispatch(t *testing.T) {
 		res, err := h.handleApp(deviceCtx(), callReq(map[string]any{"action": "login_qr"}))
 		require.NoError(t, err)
 		assert.False(t, res.IsError) // falls back to structured result without image
+		assert.NotContains(t, res.StructuredContent, "qr_image_path")
+		assert.NotContains(t, resultText(t, res), "/nonexistent/")
 	})
 
 	t.Run("login_code", func(t *testing.T) {

@@ -37,9 +37,6 @@ func (h *MessageHandler) AddMessageTools(mcpServer *server.MCPServer) {
 		mcpg.WithIdempotentHintAnnotation(false),
 		mcpg.WithRawInputSchema(json.RawMessage(messageSchema)),
 	)
-	// NewTool defaults InputSchema.Type to "object"; clear it so only
-	// RawInputSchema is set, or MarshalJSON rejects the tool as conflicting.
-	tool.InputSchema = mcpg.ToolInputSchema{}
 	mcpServer.AddTool(tool, h.handleMessage)
 }
 
@@ -115,12 +112,15 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		}
 		return mcpg.NewToolResultText(fmt.Sprintf("Message %s star=%t", messageID, isStarred)), nil
 	case "pin", "unpin":
-		var pin domainMessage.PinRequest
-		if err := request.BindArguments(&pin); err != nil {
-			return mcpg.NewToolResultError(err.Error()), nil
+		pin := domainMessage.PinRequest{MessageID: messageID, Phone: phone, IsPinned: action == "pin"}
+		if _, ok := request.GetArguments()["duration"]; ok {
+			seconds := request.GetFloat("duration", -1)
+			duration := uint32(seconds)
+			if float64(duration) != seconds {
+				return mcpg.NewToolResultError("duration must be an unsigned integer"), nil
+			}
+			pin.Duration = &duration
 		}
-		pin.Phone = phone
-		pin.IsPinned = action == "pin"
 		resp, err := h.messageService.PinMessage(ctx, pin)
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
@@ -136,7 +136,7 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		}
 		resp, err := h.messageService.DownloadMedia(ctx, domainMessage.DownloadMediaRequest{MessageID: messageID, Phone: phone, Inline: mode == "content"})
 		if err != nil {
-			return mcpg.NewToolResultError(err.Error()), nil
+			return mcpg.NewToolResultError(utils.MediaErrorForLog(err).Error()), nil
 		}
 		if mode == "content" {
 			return inlineMediaResult(resp), nil
@@ -174,6 +174,8 @@ func inlineMediaResult(media domainMessage.DownloadMediaResponse) *mcpg.CallTool
 		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(len(data)), true).Error())
 	}
 	media.FileSize = int64(len(data))
+	media.FilePath = ""
+	media.Status = "Media downloaded successfully"
 	mimeType := media.MIMEType
 	if mimeType == "" || mimeType == "application/octet-stream" || media.MediaType == "image" {
 		// Stored images may be labelled JPEG even when their bytes are PNG.

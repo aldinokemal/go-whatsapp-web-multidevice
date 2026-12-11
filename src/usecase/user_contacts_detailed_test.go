@@ -171,7 +171,7 @@ func TestMyListContactsDetailedJSONOmitsEmptyOptionalFields(t *testing.T) {
 
 func TestMyListContactsDetailedRequiresTheDeviceClient(t *testing.T) {
 	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("device-a", nil, nil))
-	_, err := NewUserService(nil).(domainUser.IUserContactsDetailed).MyListContactsDetailed(ctx, pagination.Request{})
+	_, err := NewUserService(nil).MyListContactsDetailed(ctx, pagination.Request{})
 	assert.ErrorIs(t, err, pkgError.ErrWaCLI)
 }
 
