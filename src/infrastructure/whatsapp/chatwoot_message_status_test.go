@@ -178,7 +178,7 @@ func TestPendingChatwootStatusIsBounded(t *testing.T) {
 	// A full buffer still lets an existing entry move from delivered to read.
 	rememberPendingChatwootStatus("dev", "m0", "read")
 	pendingChatwootStatusMu.Lock()
+	defer pendingChatwootStatusMu.Unlock()
 	require.Len(t, pendingChatwootStatuses, pendingChatwootStatusMax)
 	require.Equal(t, "read", pendingChatwootStatuses[pendingChatwootStatusKey("dev", "m0")].status)
-	pendingChatwootStatusMu.Unlock()
 }
