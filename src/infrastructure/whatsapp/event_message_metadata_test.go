@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
@@ -70,6 +72,33 @@ func TestBuildEventPayloadAddsMetadataFields(t *testing.T) {
 		"caption": "look",
 	}, payload["image"])
 	assert.Equal(t, "look", payload["body"])
+}
+
+func TestBuildEventPayloadUnwrapsAssociatedChildMessage(t *testing.T) {
+	oldAutoDownload := config.WhatsappAutoDownloadMedia
+	config.WhatsappAutoDownloadMedia = false
+	defer func() { config.WhatsappAutoDownloadMedia = oldAutoDownload }()
+
+	// A motion photo's clip arrives as its own message, wrapped in
+	// associatedChildMessage and linked to the photo it belongs to.
+	msg := &waE2E.Message{
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  waE2E.MessageAssociation_MOTION_PHOTO.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: proto.String("PHOTO1")},
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			VideoMessage: &waE2E.VideoMessage{
+				URL:      proto.String("https://mmg.whatsapp.net/clip"),
+				Mimetype: proto.String("video/mp4"),
+			},
+		}},
+	}
+
+	eventType, payload, err := buildEventPayload(context.Background(), nil, interactiveTestEvent("CLIP1", msg))
+	require.NoError(t, err)
+	assert.Equal(t, EventTypeMessage, eventType)
+	assert.Equal(t, map[string]any{"url": "https://mmg.whatsapp.net/clip", "caption": ""}, payload["video"])
+	assert.True(t, hasRecognizedMessageType(utils.UnwrapMessage(msg)))
 }
 
 func TestBuildEventPayloadOmitsAbsentMetadataFields(t *testing.T) {

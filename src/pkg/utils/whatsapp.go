@@ -1549,7 +1549,9 @@ func GetMessageDigestOrSignature(msg, key []byte) (string, error) {
 
 // UnwrapMessage unwraps FutureProof wrappers (ephemeral, view-once, etc.)
 // to access the inner message content. WhatsApp wraps messages in these
-// containers when disappearing messages or view-once is enabled.
+// containers when disappearing messages or view-once is enabled, and wraps a
+// message tied to another one (associatedChildMessage, e.g. the video clip of a
+// motion photo, linked to its photo through messageContextInfo.messageAssociation).
 // The original message is not modified; the unwrapped inner message is returned.
 func UnwrapMessage(msg *waE2E.Message) *waE2E.Message {
 	if msg == nil {
@@ -1571,6 +1573,10 @@ func UnwrapMessage(msg *waE2E.Message) *waE2E.Message {
 		}
 		if vm2e := inner.GetViewOnceMessageV2Extension(); vm2e != nil && vm2e.GetMessage() != nil {
 			inner = vm2e.GetMessage()
+			continue
+		}
+		if ac := inner.GetAssociatedChildMessage(); ac != nil && ac.GetMessage() != nil {
+			inner = ac.GetMessage()
 			continue
 		}
 		break
