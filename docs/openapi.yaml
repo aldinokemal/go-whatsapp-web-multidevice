@@ -1478,9 +1478,11 @@ paths:
                 $ref: '#/components/schemas/ErrorBadRequest'
         '404':
           description: >-
-            BUSINESS_PROFILE_NOT_FOUND. WhatsApp has no business profile for the number:
-            it is a personal account, or it is not on WhatsApp. WhatsApp answers both
-            cases the same way.
+            BUSINESS_PROFILE_NOT_FOUND. WhatsApp has no business profile for the number,
+            which is a personal account. With WHATSAPP_ACCOUNT_VALIDATION off, a number
+            that is not on WhatsApp gets this 404 too, since WhatsApp answers both cases
+            the same way; with it on (the default), such a number gets 400 INVALID_JID
+            before the profile query.
           content:
             application/json:
               schema:

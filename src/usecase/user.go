@@ -578,14 +578,15 @@ func (service serviceUser) SubscribePresence(ctx context.Context, request domain
 // whatsmeowMissingBusinessProfile is the error whatsmeow's parseBusinessProfile
 // returns when WhatsApp's answer has no profile for the JID. Checked against
 // whatsmeow c9d56b97bb4c (user.go); it is a plain errors.New, so it can only be
-// matched by text.
+// matched by text. Contains rather than equality keeps the match if a caller
+// wraps it; if whatsmeow rewords it, the response falls back to a 500.
 const whatsmeowMissingBusinessProfile = "missing jid in business profile"
 
 // businessProfileError turns "no profile for this number" into a 404. WhatsApp
 // answers that way for personal accounts and for numbers not on WhatsApp alike.
 // Other errors (timeouts, IQ errors) pass through unchanged.
 func businessProfileError(jid types.JID, err error) error {
-	if err != nil && err.Error() == whatsmeowMissingBusinessProfile {
+	if err != nil && strings.Contains(err.Error(), whatsmeowMissingBusinessProfile) {
 		return pkgError.BusinessProfileNotFoundError(fmt.Sprintf("%s has no WhatsApp business profile (personal account or not on WhatsApp)", jid.ToNonAD().String()))
 	}
 	return err
