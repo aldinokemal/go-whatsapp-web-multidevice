@@ -171,8 +171,8 @@ func forwardJoinedGroupToWebhook(ctx context.Context, evt *events.JoinedGroup, d
 
 // recordJoinedGroupSubject keeps the subject that arrives with a join. A join can
 // be delivered late, after a rename, so it never overwrites a stored name: it only
-// fills a placeholder row (a rejoined group) and names the group's first chat
-// row if that row is written while the subject is cached.
+// fills a placeholder row (a rejoined group), and it is cached for the group's
+// first chat write unless a rename, a lookup result or a running lookup is known.
 func recordJoinedGroupSubject(ctx context.Context, evt *events.JoinedGroup, client *whatsmeow.Client) {
 	subject := strings.TrimSpace(evt.GroupName.Name)
 	storageID := groupNameCacheDeviceID(client)
@@ -183,10 +183,23 @@ func recordJoinedGroupSubject(ctx context.Context, evt *events.JoinedGroup, clie
 	forgetNamelessGroup(storageID, groupJID)
 	key := groupNameCacheKey{storageID, groupJID}
 	entry := groupNameCacheEntry{name: subject, expiresAt: time.Now().Add(groupNameCacheTTL)}
-	if _, loaded := groupNameCache.LoadOrStore(key, entry); loaded {
-		return // a rename or lookup result is newer than the join
+	for {
+		existing, loaded := groupNameCache.LoadOrStore(key, entry)
+		if !loaded {
+			key.evictAtExpiry(entry)
+			break
+		}
+		current := existing.(groupNameCacheEntry)
+		if current.name != "" || current.awaitingStore || current.pending != nil {
+			break // newer than the join, or about to be
+		}
+		// A lookup found no subject a moment ago; the join now has one.
+		if groupNameCache.CompareAndSwap(key, current, entry) {
+			key.evictAtExpiry(entry)
+			break
+		}
 	}
-	key.evictAtExpiry(entry)
+	// FillGroupSubject replaces only a placeholder, so this cannot undo a rename.
 	if instance, ok := DeviceFromContext(ctx); ok && instance != nil {
 		if repo := instance.GetChatStorage(); repo != nil {
 			if err := repo.FillGroupSubject(storageID, groupJID, subject); err != nil {

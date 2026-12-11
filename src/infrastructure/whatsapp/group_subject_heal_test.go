@@ -97,8 +97,9 @@ func TestJoinedGroupRecordsSubject(t *testing.T) {
 	group := types.NewJID("120363000000009933", types.GroupServer)
 	renamed := types.NewJID("120363000000009935", types.GroupServer)
 	empty := types.NewJID("120363000000009934", types.GroupServer)
+	blank := types.NewJID("120363000000009936", types.GroupServer)
 	t.Cleanup(func() {
-		for _, g := range []types.JID{group, renamed, empty} {
+		for _, g := range []types.JID{group, renamed, empty, blank} {
 			invalidateCachedGroupName(deviceID, g.String())
 		}
 	})
@@ -116,12 +117,24 @@ func TestJoinedGroupRecordsSubject(t *testing.T) {
 	if name, _ := getCachedGroupName(deviceID, renamed.String()); name != "Renamed" {
 		t.Fatalf("late join replaced the rename: %q", name)
 	}
+	// A lookup that just found no subject does not hide the join's subject.
+	setCachedGroupName(deviceID, blank.String(), "")
+	join(blank, "Now named")
+	if name, _ := getCachedGroupName(deviceID, blank.String()); name != "Now named" {
+		t.Fatalf("join subject after an empty lookup = %q", name)
+	}
 	join(empty, "")
 	if _, ok := getCachedGroupName(deviceID, empty.String()); ok {
 		t.Fatal("an empty subject was cached")
 	}
-	if want := []string{deviceID + "|" + group.String() + "|New group"}; !slices.Equal(repo.fills, want) {
-		t.Fatalf("fills = %v, want %v (placeholder-only fill for the new join alone)", repo.fills, want)
+	// Every subject-bearing join fills; FillGroupSubject replaces only a placeholder row.
+	want := []string{
+		deviceID + "|" + group.String() + "|New group",
+		deviceID + "|" + renamed.String() + "|Original",
+		deviceID + "|" + blank.String() + "|Now named",
+	}
+	if !slices.Equal(repo.fills, want) {
+		t.Fatalf("fills = %v, want %v", repo.fills, want)
 	}
 }
 
@@ -266,7 +279,9 @@ func TestGroupSubjectHealFillsPlaceholdersFromJoinedGroups(t *testing.T) {
 	}
 	repo := &healRepoSpy{placeholders: []string{"101@g.us", "102@g.us", "103@g.us", "105@g.us"}, filled: map[string]string{}}
 
-	// A burst of triggers costs one request.
+	// A burst of triggers costs one request. The delay keeps the timer pending
+	// until every trigger has queued.
+	groupHealDelay = 100 * time.Millisecond
 	for range 5 {
 		scheduleGroupSubjectHeal(client, repo, "")
 	}
@@ -422,5 +437,84 @@ func TestGroupSubjectHealNeedsALister(t *testing.T) {
 	scheduleGroupSubjectHeal(client, nil, "")
 	if _, ok := groupHeals.Load(deviceID); ok {
 		t.Fatal("scheduled without a repository that lists placeholders")
+	}
+}
+
+func TestGroupSubjectHealDoesNotRestoreInvalidatedSkips(t *testing.T) {
+	client, deviceID, done := setupGroupHeal(t, "15550000985")
+	release := make(chan struct{})
+	stub := &joinedGroupsStub{answer: func(int) ([]*types.GroupInfo, error) {
+		<-release
+		return []*types.GroupInfo{group("801", "")}, nil
+	}}
+	stub.install()
+	repo := &healRepoSpy{placeholders: []string{"801@g.us"}, filled: map[string]string{}}
+
+	scheduleGroupSubjectHeal(client, repo, "")
+	for stub.count() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// A new connection arrives while the pass waits for WhatsApp.
+	groupHealDelay = time.Hour
+	scheduleGroupSubjectHeal(client, repo, "")
+	close(release)
+	waitPass(t, done)
+
+	value, _ := groupHeals.Load(deviceID)
+	state := value.(*groupHealState)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if _, skipped := state.nameless["801@g.us"]; skipped {
+		t.Fatal("an older pass restored a skip the new connection cleared")
+	}
+}
+
+func TestGroupSubjectHealContinuesDeferredWork(t *testing.T) {
+	client, _, done := setupGroupHeal(t, "15550000984")
+	groupHealLookupLimit, groupHealMaxFailures = 1, 1
+	stub := &joinedGroupsStub{answer: func(int) ([]*types.GroupInfo, error) { return nil, nil }}
+	stub.install()
+	fetchGroupInfoFn = func(_ context.Context, _ *whatsmeow.Client, jid types.JID) (*types.GroupInfo, error) {
+		return group(jid.User, "Subject "+jid.User), nil
+	}
+	repo := &healRepoSpy{placeholders: []string{"901@g.us", "902@g.us", "903@g.us"}, filled: map[string]string{}}
+
+	// Each pass looks up one group; finishing early is not a failure.
+	scheduleGroupSubjectHeal(client, repo, "")
+	for range 3 {
+		waitPass(t, done)
+	}
+	if got := len(repo.filledCopy()); got != 3 {
+		t.Fatalf("filled %d groups, want 3", got)
+	}
+}
+
+func TestGroupSubjectHealRotatesPastFailingLookups(t *testing.T) {
+	client, _, done := setupGroupHeal(t, "15550000983")
+	groupHealLookupLimit = 1
+	stub := &joinedGroupsStub{answer: func(int) ([]*types.GroupInfo, error) { return nil, nil }}
+	stub.install()
+	fetchGroupInfoFn = func(_ context.Context, _ *whatsmeow.Client, jid types.JID) (*types.GroupInfo, error) {
+		if jid.User == "951" {
+			return nil, context.DeadlineExceeded
+		}
+		return group(jid.User, "Reachable"), nil
+	}
+	repo := &healRepoSpy{placeholders: []string{"951@g.us", "952@g.us"}, filled: map[string]string{}}
+
+	scheduleGroupSubjectHeal(client, repo, "")
+	waitPass(t, done) // 951 fails
+	waitPass(t, done) // the retry starts after it
+	if got := repo.filledCopy()["952@g.us"]; got != "Reachable" {
+		t.Fatalf("group after a failing one was not looked up: %v", repo.filledCopy())
+	}
+	// 951 keeps failing until the retry budget runs out; let those passes finish.
+	for {
+		select {
+		case <-done:
+			continue
+		case <-time.After(100 * time.Millisecond):
+		}
+		break
 	}
 }

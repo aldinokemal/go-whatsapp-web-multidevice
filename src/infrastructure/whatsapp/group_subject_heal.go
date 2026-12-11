@@ -54,7 +54,21 @@ type groupHealState struct {
 	// WhatsApp reports no subject for these groups, or the account has left them.
 	// They do not trigger passes until the next connection clears the set.
 	nameless map[string]struct{}
+	// generation changes whenever nameless entries are invalidated, so a pass
+	// that started earlier cannot restore them.
+	generation uint64
+	// lookupCursor is the last group looked up individually by a pass that hit
+	// groupHealLookupLimit; the next pass continues after it.
+	lookupCursor string
 }
+
+type healOutcome int
+
+const (
+	healDone     healOutcome = iota
+	healDeferred             // progress made, more groups left for the next pass
+	healFailed               // an error; retried up to groupHealMaxFailures times
+)
 
 // scheduleGroupSubjectHeal queues one heal pass for the client's account.
 // groupJID, when set, is the placeholder that prompted it; an empty groupJID
@@ -72,6 +86,7 @@ func scheduleGroupSubjectHeal(client *whatsmeow.Client, repo domainChatStorage.I
 	state.client, state.repo = client, repo
 	if groupJID == "" {
 		clear(state.nameless)
+		state.generation++
 		state.failures = 0
 	} else if _, skip := state.nameless[groupJID]; skip {
 		return
@@ -85,6 +100,7 @@ func forgetNamelessGroup(deviceID, groupJID string) {
 		state := value.(*groupHealState)
 		state.mu.Lock()
 		delete(state.nameless, groupJID)
+		state.generation++
 		state.mu.Unlock()
 	}
 }
@@ -104,6 +120,7 @@ func (state *groupHealState) run() {
 	state.timer = nil
 	state.lastRun = time.Now()
 	client, repo := state.client, state.repo
+	generation, cursor := state.generation, state.lookupCursor
 	skip := make(map[string]struct{}, len(state.nameless))
 	for jid := range state.nameless {
 		skip[jid] = struct{}{}
@@ -126,30 +143,37 @@ func (state *groupHealState) run() {
 		return // the next Connected event schedules a pass
 	}
 
-	complete := state.pass(client, repo, skip)
+	outcome, nextCursor := state.pass(client, repo, skip, cursor)
 
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	for jid := range skip {
-		state.nameless[jid] = struct{}{}
+	state.lookupCursor = nextCursor
+	if state.generation == generation {
+		for jid := range skip {
+			state.nameless[jid] = struct{}{}
+		}
 	}
-	if complete {
+	switch outcome {
+	case healDone:
 		state.failures = 0
-		return
-	}
-	if state.failures++; state.failures < groupHealMaxFailures {
-		state.armLocked(0) // retry after groupHealMinInterval
+	case healDeferred:
+		state.failures = 0
+		state.armLocked(0) // continue after groupHealMinInterval
+	case healFailed:
+		if state.failures++; state.failures < groupHealMaxFailures {
+			state.armLocked(0) // retry after groupHealMinInterval
+		}
 	}
 }
 
-// pass fills placeholders and adds groups without a subject to skip. It reports
-// false when work is left that a later pass should retry.
-func (state *groupHealState) pass(client *whatsmeow.Client, repo domainChatStorage.IChatStorageRepository, skip map[string]struct{}) bool {
+// pass fills placeholders and adds groups without a subject to skip. Missing
+// groups are looked up in order after cursor; it returns where to continue.
+func (state *groupHealState) pass(client *whatsmeow.Client, repo domainChatStorage.IChatStorageRepository, skip map[string]struct{}, cursor string) (healOutcome, string) {
 	deviceID := state.deviceID
 	placeholders, err := repo.(domainChatStorage.PlaceholderGroupLister).ListPlaceholderGroupChats(deviceID)
 	if err != nil {
 		logrus.Warnf("Failed to list unnamed group chats: %v", err)
-		return false
+		return healFailed, cursor
 	}
 	pending := make(map[string]struct{}, len(placeholders))
 	for _, jid := range placeholders {
@@ -158,7 +182,7 @@ func (state *groupHealState) pass(client *whatsmeow.Client, repo domainChatStora
 		}
 	}
 	if len(pending) == 0 {
-		return true
+		return healDone, ""
 	}
 
 	// Space requests, not passes: the database query above may have taken a while.
@@ -170,10 +194,10 @@ func (state *groupHealState) pass(client *whatsmeow.Client, repo domainChatStora
 	cancel()
 	if err != nil {
 		logrus.Warnf("Failed to list joined groups to name %d group chats: %v", len(pending), err)
-		return false
+		return healFailed, cursor
 	}
 
-	complete, filled := true, 0
+	failed, filled := false, 0
 	fill := func(jid, subject string) {
 		if strings.TrimSpace(subject) == "" {
 			skip[jid] = struct{}{}
@@ -182,7 +206,7 @@ func (state *groupHealState) pass(client *whatsmeow.Client, repo domainChatStora
 		// Only a placeholder is replaced, so a rename written meanwhile wins.
 		if err := repo.FillGroupSubject(deviceID, jid, strings.TrimSpace(subject)); err != nil {
 			logrus.Warnf("Failed to fill group subject for %s: %v", jid, err)
-			complete = false
+			failed = true
 			return
 		}
 		filled++
@@ -205,9 +229,16 @@ func (state *groupHealState) pass(client *whatsmeow.Client, repo domainChatStora
 		missing = append(missing, jid)
 	}
 	slices.Sort(missing)
+	// Start after the cursor, so groups that keep failing cannot use up every pass.
+	start, _ := slices.BinarySearch(missing, cursor)
+	if start < len(missing) && missing[start] == cursor {
+		start++
+	}
+	missing = append(missing[start:], missing[:start]...)
+	deferred, nextCursor := false, ""
 	for i, jid := range missing {
 		if i == groupHealLookupLimit {
-			complete = false
+			deferred, nextCursor = true, missing[i-1]
 			break
 		}
 		parsed, err := types.ParseJID(jid)
@@ -225,7 +256,7 @@ func (state *groupHealState) pass(client *whatsmeow.Client, repo domainChatStora
 			skip[jid] = struct{}{} // left or deleted: the subject can no longer be read
 		case err != nil:
 			logrus.Warnf("Failed to resolve group subject for %s: %v", jid, err)
-			complete = false
+			failed = true
 		case info == nil:
 			skip[jid] = struct{}{}
 		default:
@@ -235,5 +266,11 @@ func (state *groupHealState) pass(client *whatsmeow.Client, repo domainChatStora
 	if filled > 0 {
 		logrus.Infof("Named %d group chats from the joined-groups list", filled)
 	}
-	return complete
+	switch {
+	case failed:
+		return healFailed, nextCursor
+	case deferred:
+		return healDeferred, nextCursor
+	}
+	return healDone, ""
 }
