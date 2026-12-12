@@ -36,6 +36,17 @@ func (s *scheduleSendStub) SendFile(_ context.Context, req domainSend.FileReques
 	return domainSend.GenericResponse{}, nil
 }
 
+func TestPersistAssetRejectsExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	file, cleanup, err := utils.NewMultipartFile("file", "report.bin", "text/plain", bytes.NewBufferString("replacement"))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	path := filepath.Join(dir, "file-report.bin")
+	require.NoError(t, os.WriteFile(path, []byte("original"), 0600))
+	_, err = persistAsset(dir, "file", file)
+	require.ErrorIs(t, err, os.ErrExist)
+}
+
 func TestScheduledDocumentPreservesExplicitMIME(t *testing.T) {
 	data := bytes.Repeat([]byte("private fixture\n"), 100_000)
 	var dispatched *domainSend.FileRequest

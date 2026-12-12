@@ -1397,7 +1397,7 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 			defer os.Remove(outputPath)
 			convCtx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
-			cmd := exec.CommandContext(convCtx, "ffmpeg",
+			if err := runExternal(convCtx, "ffmpeg",
 				"-i", inputPath,
 				"-c:a", "libopus",
 				"-b:a", "64k",
@@ -1406,8 +1406,7 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 				"-ar", "48000",
 				"-ac", "1",
 				"-y", outputPath,
-			)
-			if err := cmd.Run(); err != nil {
+			); err != nil {
 				return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert audio to OGG Opus for PTT: %v", err))
 			}
 			audioBytes, err = os.ReadFile(outputPath)
@@ -1830,8 +1829,12 @@ func staticStickerBytes(ctx context.Context, stickerPath string) ([]byte, image.
 		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to convert sticker to WebP: %v", err))
 	}
 
-	// Read the WebP file
-	stickerBytes, err := os.ReadFile(webpPath)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to open sticker directory: %v", err))
+	}
+	defer root.Close()
+	stickerBytes, err := root.ReadFile(filepath.Base(webpPath))
 	if err != nil {
 		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to read WebP sticker: %v", err))
 	}

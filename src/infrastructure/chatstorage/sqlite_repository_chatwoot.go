@@ -162,13 +162,9 @@ func (r *SQLiteRepository) latestChatwootMessageLinkTx(tx *sql.Tx, conversationI
 	if allowLegacyZero {
 		legacyZero = 1
 	}
-	where := `chatwoot_conversation_id = ? AND (chatwoot_account_id = ? OR (? = 1 AND chatwoot_account_id = 0))`
-	args := []any{conversationID, accountID, legacyZero}
-	if configID != 0 {
-		where += ` AND chatwoot_config_id = ?`
-		args = append(args, configID)
-	} else {
-		configs, err := countDistinctChatwootConfigs(tx, where, args)
+	requireConfig := false
+	if configID == 0 {
+		configs, err := countDistinctChatwootConfigs(tx, conversationID, accountID, legacyZero)
 		if err != nil {
 			return nil, err
 		}
@@ -176,7 +172,7 @@ func (r *SQLiteRepository) latestChatwootMessageLinkTx(tx *sql.Tx, conversationI
 		// configuration that is now visible suppresses the row.
 		if chatwootLinkLookupBeforeSelect != nil {
 			chatwootLinkLookupBeforeSelect(tx)
-			configs, err = countDistinctChatwootConfigs(tx, where, args)
+			configs, err = countDistinctChatwootConfigs(tx, conversationID, accountID, legacyZero)
 			if err != nil {
 				return nil, err
 			}
@@ -184,34 +180,34 @@ func (r *SQLiteRepository) latestChatwootMessageLinkTx(tx *sql.Tx, conversationI
 		if configs > 1 {
 			return nil, nil
 		}
-		if configs == 1 {
-			where += ` AND chatwoot_config_id != 0`
-		}
+		requireConfig = configs == 1
 	}
-
-	query := `
+	const query = `
 		SELECT device_id, wa_message_id, wa_chat_jid, chatwoot_message_id,
 			chatwoot_conversation_id, chatwoot_inbox_id,
 			chatwoot_contact_inbox_source_id, source_id, direction,
 			is_read, created_at, updated_at, chatwoot_config_id, chatwoot_account_id
 		FROM chatwoot_message_links
-		WHERE ` + where + `
+		WHERE chatwoot_conversation_id = ?1 AND (chatwoot_account_id = ?2 OR (?3 = 1 AND chatwoot_account_id = 0))
+			AND (?4 = 0 OR chatwoot_config_id = ?4)
+			AND (NOT ?5 OR chatwoot_config_id != 0)
 		ORDER BY updated_at DESC, created_at DESC
 		LIMIT 1
 	`
-	link, err := r.scanChatwootMessageLink(tx.QueryRow(query, args...))
+	link, err := r.scanChatwootMessageLink(tx.QueryRow(query, conversationID, accountID, legacyZero, configID, requireConfig))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	return link, err
 }
 
-func countDistinctChatwootConfigs(tx *sql.Tx, where string, args []any) (int, error) {
+func countDistinctChatwootConfigs(tx *sql.Tx, conversationID, accountID, legacyZero int) (int, error) {
 	var configs int
 	err := tx.QueryRow(`
 		SELECT COUNT(DISTINCT chatwoot_config_id) FROM chatwoot_message_links
-		WHERE `+where+` AND chatwoot_config_id != 0
-	`, args...).Scan(&configs)
+		WHERE chatwoot_conversation_id = ? AND (chatwoot_account_id = ? OR (? = 1 AND chatwoot_account_id = 0))
+			AND chatwoot_config_id != 0
+	`, conversationID, accountID, legacyZero).Scan(&configs)
 	return configs, err
 }
 

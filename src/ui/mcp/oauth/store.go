@@ -134,8 +134,11 @@ func openStore(uri string) (*store, error) {
 	}
 	// Grants issued before permission scopes carry the all-access "mcp" scope.
 	// Revoke them so every client re-authorizes with explicit scopes.
-	for _, table := range []string{"oauth_authorization_codes", "oauth_tokens"} {
-		if _, err := db.ExecContext(ctx, "DELETE FROM "+table+" WHERE scope = ?", legacyScope); err != nil {
+	for _, query := range []string{
+		"DELETE FROM oauth_authorization_codes WHERE scope = ?",
+		"DELETE FROM oauth_tokens WHERE scope = ?",
+	} {
+		if _, err := db.ExecContext(ctx, query, legacyScope); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("revoke legacy oauth grants: %w", err)
 		}

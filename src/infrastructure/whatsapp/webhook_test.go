@@ -92,8 +92,9 @@ func TestSubmitWebhookReusesConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if <-peers != <-peers {
-		t.Fatal("consecutive deliveries opened separate connections")
+	first := <-peers
+	if second := <-peers; first != second {
+		t.Fatalf("consecutive deliveries opened separate connections: %s and %s", first, second)
 	}
 	if webhookTransport.Proxy == nil || !webhookTransport.ForceAttemptHTTP2 {
 		t.Fatal("webhook transport lost the default proxy or HTTP/2 settings")

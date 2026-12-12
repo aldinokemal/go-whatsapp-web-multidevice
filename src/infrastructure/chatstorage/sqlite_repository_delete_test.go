@@ -366,13 +366,17 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 	require.ErrorContains(t, repo.PurgeDeviceData(slot, slot, account), "injected failure")
 	checkRows := func(want int) {
 		t.Helper()
-		for table, n := range map[string]int{
-			"devices": 1, "chatwoot_device_configs": 1, "chatwoot_message_links": 1,
-			"scheduled_sends": 1, "messages": 2, "chats": 2,
+		for query, n := range map[string]int{
+			"SELECT count(*) FROM devices":                 1,
+			"SELECT count(*) FROM chatwoot_device_configs": 1,
+			"SELECT count(*) FROM chatwoot_message_links":  1,
+			"SELECT count(*) FROM scheduled_sends":         1,
+			"SELECT count(*) FROM messages":                2,
+			"SELECT count(*) FROM chats":                   2,
 		} {
 			var count int
-			require.NoError(t, repo.db.QueryRow("SELECT count(*) FROM "+table).Scan(&count))
-			require.Equal(t, n*want, count, table)
+			require.NoError(t, repo.db.QueryRow(query).Scan(&count))
+			require.Equal(t, n*want, count, query)
 		}
 	}
 	checkRows(1)

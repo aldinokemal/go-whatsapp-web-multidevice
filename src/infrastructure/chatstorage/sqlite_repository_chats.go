@@ -165,23 +165,14 @@ func filteredChatsQuery(columns string, filter *domainChatStorage.ChatFilter) (s
 func (r *SQLiteRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
 	query, args := filteredChatsQuery("c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived", filter)
 
-	query += " ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC"
+	query += " ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC LIMIT ? OFFSET ?"
 
-	// Safely add LIMIT and OFFSET using parameterized values
+	limit, offset := -1, 0
 	if filter.Limit > 0 {
-		if filter.Limit > 1000 {
-			filter.Limit = 1000
-		}
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-
-		if filter.Offset > 0 {
-			query += " OFFSET ?"
-			args = append(args, filter.Offset)
-		}
+		filter.Limit = min(filter.Limit, 1000)
+		limit, offset = filter.Limit, max(0, filter.Offset)
 	}
-
-	rows, err := r.db.Query(query, args...)
+	rows, err := r.db.Query(query, append(args, limit, offset)...)
 	if err != nil {
 		return nil, err
 	}

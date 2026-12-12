@@ -33,7 +33,9 @@ func TestIncludeOutgoingConfigPrecedence(t *testing.T) {
 		{"explicit true overrides environment false", "false", "true", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestIncludeOutgoingConfigPrecedence$")
+			binary, err := os.Executable()
+			require.NoError(t, err)
+			cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestIncludeOutgoingConfigPrecedence$")
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(),
 				"GOWA_OUTGOING_CONFIG_HELPER=1",

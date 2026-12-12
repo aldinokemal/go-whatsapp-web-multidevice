@@ -3,6 +3,7 @@ package chatstorage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -76,7 +77,9 @@ func (r *SQLiteRepository) StoreSentMessage(ctx context.Context, message *domain
 // An edit can arrive before the async sent-message write. Check for edits
 // inside the upsert so a delayed send can fill in metadata without reverting it.
 const upsertMessageSQL = `
-	INSERT INTO messages (` + messageListColumns + `)
+	INSERT INTO messages (id, chat_jid, device_id, sender, content, timestamp, is_from_me,
+	media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
+	file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id, chat_jid, device_id) DO UPDATE SET
 		sender = excluded.sender,
@@ -250,23 +253,15 @@ func (r *SQLiteRepository) GetMessages(filter *domainChatStorage.MessageFilter) 
 	if err != nil {
 		return nil, err
 	}
-	query := "SELECT " + messageListColumns + scope + " ORDER BY timestamp DESC, id DESC"
+	const selectMessages = "SELECT " + messageListColumns
+	query := selectMessages + scope + " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?"
 
-	// Safely add LIMIT and OFFSET using parameterized values
+	limit, offset := -1, 0
 	if filter.Limit > 0 {
-		if filter.Limit > 1000 {
-			filter.Limit = 1000
-		}
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-
-		if filter.Offset > 0 {
-			query += " OFFSET ?"
-			args = append(args, filter.Offset)
-		}
+		filter.Limit = min(filter.Limit, 1000)
+		limit, offset = filter.Limit, max(0, filter.Offset)
 	}
-
-	rows, err := r.db.Query(query, args...)
+	rows, err := r.db.Query(query, append(args, limit, offset)...)
 	if err != nil {
 		return nil, err
 	}
@@ -314,24 +309,19 @@ func (r *SQLiteRepository) loadMessageReactions(deviceID, chatJID string, messag
 			end = len(messageIDs)
 		}
 
-		batchIDs := messageIDs[start:end]
-		placeholders := make([]string, 0, len(batchIDs))
-		args := make([]any, 0, len(batchIDs)+2)
-		args = append(args, deviceID, chatJID)
-		for _, messageID := range batchIDs {
-			placeholders = append(placeholders, "?")
-			args = append(args, messageID)
+		ids, err := json.Marshal(messageIDs[start:end])
+		if err != nil {
+			return err
 		}
-
-		query := `
+		const query = `
 			SELECT message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
 				reaction_timestamp, created_at, updated_at
 			FROM message_reactions
-			WHERE device_id = ? AND chat_jid = ? AND message_id IN (` + strings.Join(placeholders, ",") + `)
+			WHERE device_id = ? AND chat_jid = ? AND message_id IN (SELECT value FROM json_each(?))
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
 
-		rows, err := r.db.Query(query, args...)
+		rows, err := r.db.Query(query, deviceID, chatJID, string(ids))
 		if err != nil {
 			return err
 		}

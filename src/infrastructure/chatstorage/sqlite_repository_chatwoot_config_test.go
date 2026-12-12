@@ -402,9 +402,11 @@ func TestSQLiteRepositoryDeletesConfigAndLinksAtomically(t *testing.T) {
 		}))
 	}
 	// A failure at either step must leave both the config and its links intact.
-	for _, table := range []string{"chatwoot_device_configs", "chatwoot_message_links"} {
-		_, err := repo.db.Exec("CREATE TRIGGER fail_delete BEFORE DELETE ON " + table +
-			" BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+	for _, trigger := range []string{
+		"CREATE TRIGGER fail_delete BEFORE DELETE ON chatwoot_device_configs BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+		"CREATE TRIGGER fail_delete BEFORE DELETE ON chatwoot_message_links BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+	} {
+		_, err := repo.db.Exec(trigger)
 		require.NoError(t, err)
 		require.ErrorContains(t, repo.DeleteChatwootDeviceConfig("dev-a"), "injected failure")
 		got, err := repo.GetChatwootDeviceConfig("dev-a")

@@ -183,7 +183,8 @@ func (r *SQLiteRepository) ListChatwootDeviceConfigsPage(ctx context.Context, re
 	if limit == 0 {
 		limit = -1 // SQLite: no row limit
 	}
-	rows, err := tx.QueryContext(ctx, listChatwootConfigsSQL+" LIMIT ? OFFSET ?", limit, request.Offset)
+	const query = listChatwootConfigsSQL + " LIMIT ? OFFSET ?"
+	rows, err := tx.QueryContext(ctx, query, limit, request.Offset)
 	if err != nil {
 		return page, err
 	}

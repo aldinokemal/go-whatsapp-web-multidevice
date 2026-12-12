@@ -23,10 +23,10 @@ func TestChatStoragePragmas(t *testing.T) {
 			db, err := sql.Open(DriverName, FormatChatStorageURI(tc.dsn, tc.wal, true))
 			require.NoError(t, err)
 			defer db.Close()
-			for key, want := range map[string]int{"busy_timeout": 30000, "synchronous": tc.sync, "foreign_keys": 1} {
+			for query, want := range map[string]int{"PRAGMA busy_timeout": 30000, "PRAGMA synchronous": tc.sync, "PRAGMA foreign_keys": 1} {
 				var got int
-				require.NoError(t, db.QueryRow("PRAGMA "+key).Scan(&got))
-				require.Equal(t, want, got, key)
+				require.NoError(t, db.QueryRow(query).Scan(&got))
+				require.Equal(t, want, got, query)
 			}
 		})
 	}

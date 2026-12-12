@@ -88,10 +88,12 @@ func TestAuthorizationReturnsSafeValidationErrorsToClient(t *testing.T) {
 	callback, err := url.Parse(resp.Header.Get("Location"))
 	require.NoError(t, err)
 	assert.Equal(t, testRedirect, callback.Scheme+"://"+callback.Host+callback.Path)
-	assert.Equal(t, "unsupported_response_type", callback.Query().Get("error"))
-	assert.Equal(t, "state-123", callback.Query().Get("state"))
-	assert.Equal(t, testIssuer, callback.Query().Get("iss"))
-	assert.Empty(t, callback.Query().Get("code"))
+	params, err := url.ParseQuery(callback.RawQuery)
+	require.NoError(t, err)
+	assert.Equal(t, "unsupported_response_type", params.Get("error"))
+	assert.Equal(t, "state-123", params.Get("state"))
+	assert.Equal(t, testIssuer, params.Get("iss"))
+	assert.Empty(t, params.Get("code"))
 }
 
 func TestWrongPKCEVerifierDoesNotConsumeAuthorizationCode(t *testing.T) {

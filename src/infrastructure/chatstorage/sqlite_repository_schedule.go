@@ -2,6 +2,7 @@ package chatstorage
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -38,27 +39,17 @@ func (r *SQLiteRepository) CreateScheduledSend(job *domainChatStorage.ScheduledS
 	return err
 }
 
-// scheduledSendScope builds the shared WHERE clause so the list and the count
-// can never drift out of agreement on what a page is counted against.
-func scheduledSendScope(filter domainChatStorage.ScheduledSendFilter) (string, []any) {
-	clause := " WHERE device_id = ?"
-	args := []any{filter.DeviceID}
-	if status := strings.TrimSpace(filter.Status); status != "" {
-		clause += " AND status = ?"
-		args = append(args, status)
+// Both queries use the same filters and parameter order.
+const scheduledSendScope = ` FROM scheduled_sends WHERE device_id = ?1
+		AND (?2 = '' OR status = ?2) AND (?3 = '' OR message_type = ?3)
+		AND (?4 = '' OR phone LIKE ?4 OR summary LIKE ?4)`
+
+func scheduledSendArgs(filter domainChatStorage.ScheduledSendFilter) []any {
+	search := strings.TrimSpace(filter.Search)
+	if search != "" {
+		search = "%" + search + "%"
 	}
-	if messageType := strings.TrimSpace(filter.MessageType); messageType != "" {
-		clause += " AND message_type = ?"
-		args = append(args, messageType)
-	}
-	// One box over both columns: people look for a schedule either by who it
-	// goes to or by what it says.
-	if search := strings.TrimSpace(filter.Search); search != "" {
-		pattern := "%" + search + "%"
-		clause += " AND (phone LIKE ? OR summary LIKE ?)"
-		args = append(args, pattern, pattern)
-	}
-	return clause, args
+	return []any{filter.DeviceID, strings.TrimSpace(filter.Status), strings.TrimSpace(filter.MessageType), search}
 }
 
 // A limit of zero or less returns every row; the usecase validates the API's
@@ -67,25 +58,16 @@ func (r *SQLiteRepository) ListScheduledSends(filter domainChatStorage.Scheduled
 	if strings.TrimSpace(filter.DeviceID) == "" {
 		return nil, fmt.Errorf("device id is required")
 	}
-	clause, args := scheduledSendScope(filter)
-	limit, offset := filter.Limit, filter.Offset
-	query := `SELECT ` + scheduledSendColumns + ` FROM scheduled_sends` + clause
 	// Upcoming work first by due time, then history newest first.
-	query += ` ORDER BY CASE WHEN status IN ('active', 'running', 'paused') THEN 0 ELSE 1 END,
+	const query = `SELECT ` + scheduledSendColumns + scheduledSendScope + `
+		ORDER BY CASE WHEN status IN ('active', 'running', 'paused') THEN 0 ELSE 1 END,
 		CASE WHEN status IN ('active', 'running', 'paused') THEN next_run_at END ASC,
-		updated_at DESC, id ASC`
-	if limit > 0 {
-		if limit > 1000 {
-			limit = 1000
-		}
-		// SQLite rejects a bare OFFSET, so it only rides along with a LIMIT.
-		query += " LIMIT ? OFFSET ?"
-		if offset < 0 {
-			offset = 0
-		}
-		args = append(args, limit, offset)
+		updated_at DESC, id ASC LIMIT ? OFFSET ?`
+	limit, offset := -1, 0
+	if filter.Limit > 0 {
+		limit, offset = min(filter.Limit, 1000), max(filter.Offset, 0)
 	}
-	rows, err := r.db.Query(query, args...)
+	rows, err := r.db.Query(query, append(scheduledSendArgs(filter), limit, offset)...)
 	if err != nil {
 		return nil, err
 	}
@@ -105,14 +87,15 @@ func (r *SQLiteRepository) CountScheduledSends(filter domainChatStorage.Schedule
 	if strings.TrimSpace(filter.DeviceID) == "" {
 		return 0, fmt.Errorf("device id is required")
 	}
-	clause, args := scheduledSendScope(filter)
+	const query = "SELECT COUNT(*)" + scheduledSendScope
 	var total int
-	err := r.db.QueryRow(`SELECT COUNT(*) FROM scheduled_sends`+clause, args...).Scan(&total)
+	err := r.db.QueryRow(query, scheduledSendArgs(filter)...).Scan(&total)
 	return total, err
 }
 
 func (r *SQLiteRepository) GetScheduledSend(deviceID, id string) (*domainChatStorage.ScheduledSend, error) {
-	row := r.db.QueryRow(`SELECT `+scheduledSendColumns+` FROM scheduled_sends WHERE device_id = ? AND id = ?`, deviceID, id)
+	const query = `SELECT ` + scheduledSendColumns + ` FROM scheduled_sends WHERE device_id = ? AND id = ?`
+	row := r.db.QueryRow(query, deviceID, id)
 	job, err := scanScheduledSend(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -123,9 +106,10 @@ func (r *SQLiteRepository) GetScheduledSend(deviceID, id string) (*domainChatSto
 // ClaimNextScheduledSend picks and leases one due job in a single statement, so
 // there is no read-then-write window and a crash strands at most that job.
 func (r *SQLiteRepository) ClaimNextScheduledSend(now, leaseUntil time.Time, leaseToken string) (*domainChatStorage.ScheduledSend, error) {
-	row := r.db.QueryRow(`UPDATE scheduled_sends SET status = 'running', lease_token = ?, lease_until = ?, updated_at = ?
+	const query = `UPDATE scheduled_sends SET status = 'running', lease_token = ?, lease_until = ?, updated_at = ?
 		WHERE id = (SELECT id FROM scheduled_sends WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at ASC, created_at ASC LIMIT 1)
-		RETURNING `+scheduledSendColumns, leaseToken, leaseUntil, now, now)
+		RETURNING ` + scheduledSendColumns
+	row := r.db.QueryRow(query, leaseToken, leaseUntil, now, now)
 	job, err := scanScheduledSend(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -135,9 +119,10 @@ func (r *SQLiteRepository) ClaimNextScheduledSend(now, leaseUntil time.Time, lea
 
 // ClaimExpiredScheduledSend fences the previous worker before exposing recovery state.
 func (r *SQLiteRepository) ClaimExpiredScheduledSend(now, leaseUntil time.Time, leaseToken string) (*domainChatStorage.ScheduledSend, error) {
-	row := r.db.QueryRow(`UPDATE scheduled_sends SET lease_token = ?, lease_until = ?, updated_at = ?
+	const query = `UPDATE scheduled_sends SET lease_token = ?, lease_until = ?, updated_at = ?
 		WHERE id = (SELECT id FROM scheduled_sends WHERE status = 'running' AND lease_until <= ? ORDER BY lease_until, id LIMIT 1)
-		RETURNING `+scheduledSendColumns, leaseToken, leaseUntil, now, now)
+		RETURNING ` + scheduledSendColumns
+	row := r.db.QueryRow(query, leaseToken, leaseUntil, now, now)
 	job, err := scanScheduledSend(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -199,12 +184,14 @@ func (r *SQLiteRepository) FailScheduledSend(id, leaseToken, lastError string) e
 }
 
 func (r *SQLiteRepository) SetScheduledSendStatus(deviceID, id string, from []string, status string, nextRunAt *time.Time) (bool, error) {
-	args := []any{status, nextRunAt, time.Now().UTC(), deviceID, id}
-	for _, source := range from {
-		args = append(args, source)
+	if len(from) == 0 {
+		return false, nil
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(from)), ", ")
-	result, err := r.db.Exec(`UPDATE scheduled_sends SET status = ?, next_run_at = COALESCE(?, next_run_at), lease_token = '', lease_until = NULL, updated_at = ? WHERE device_id = ? AND id = ? AND status IN (`+placeholders+`)`, args...)
+	sources, err := json.Marshal(from)
+	if err != nil {
+		return false, err
+	}
+	result, err := r.db.Exec(`UPDATE scheduled_sends SET status = ?, next_run_at = COALESCE(?, next_run_at), lease_token = '', lease_until = NULL, updated_at = ? WHERE device_id = ? AND id = ? AND status IN (SELECT value FROM json_each(?))`, status, nextRunAt, time.Now().UTC(), deviceID, id, string(sources))
 	if err != nil {
 		return false, err
 	}

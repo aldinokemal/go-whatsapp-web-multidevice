@@ -143,13 +143,18 @@ func persistAsset(dir, kind string, file *multipart.FileHeader) (map[string]sche
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create scheduled media directory: %w", err)
 	}
-	path := filepath.Join(dir, kind+"-"+file.Filename)
+	name := kind + "-" + file.Filename
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open scheduled media directory: %w", err)
+	}
+	defer root.Close()
 	src, err := file.Open()
 	if err != nil {
 		return nil, fmt.Errorf("open uploaded media: %w", err)
 	}
 	defer src.Close()
-	dst, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	dst, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("create scheduled media: %w", err)
 	}
@@ -162,7 +167,7 @@ func persistAsset(dir, kind string, file *multipart.FileHeader) (map[string]sche
 		return nil, fmt.Errorf("close scheduled media: %w", closeErr)
 	}
 	return map[string]scheduledAsset{
-		kind: {Path: path, Filename: file.Filename, ContentType: file.Header.Get("Content-Type")},
+		kind: {Path: filepath.Join(dir, name), Filename: file.Filename, ContentType: file.Header.Get("Content-Type")},
 	}, nil
 }
 

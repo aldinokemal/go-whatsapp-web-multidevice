@@ -42,12 +42,17 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 		if shared {
 			continue
 		}
-		for _, table := range []string{
-			"message_reactions", "message_edits", "chatwoot_message_links",
-			"chatwoot_forward_queue", "poll_definitions", "messages", "chats",
+		for _, query := range []string{
+			"DELETE FROM message_reactions WHERE device_id = ?",
+			"DELETE FROM message_edits WHERE device_id = ?",
+			"DELETE FROM chatwoot_message_links WHERE device_id = ?",
+			"DELETE FROM chatwoot_forward_queue WHERE device_id = ?",
+			"DELETE FROM poll_definitions WHERE device_id = ?",
+			"DELETE FROM messages WHERE device_id = ?",
+			"DELETE FROM chats WHERE device_id = ?",
 		} {
-			if _, err := tx.Exec("DELETE FROM "+table+" WHERE device_id = ?", key); err != nil {
-				return fmt.Errorf("delete device %s: %w", table, err)
+			if _, err := tx.Exec(query, key); err != nil {
+				return fmt.Errorf("purge device data (%s): %w", query, err)
 			}
 		}
 	}
@@ -221,7 +226,7 @@ func (r *SQLiteRepository) PatchDeviceWebhookConfig(ctx context.Context, deviceI
 	if err != nil {
 		return nil, err
 	}
-	return scanWebhookConfig(r.db.QueryRowContext(ctx, `
+	const query = `
 		UPDATE devices SET
 			webhook_url = NULLIF(COALESCE(?1, webhook_url), ''),
 			webhook_secret = COALESCE(?2, CASE WHEN ?1 IS NULL OR ?1 = webhook_url THEN webhook_secret END, ''),
@@ -229,7 +234,8 @@ func (r *SQLiteRepository) PatchDeviceWebhookConfig(ctx context.Context, deviceI
 			webhook_events = COALESCE(?4, webhook_events),
 			webhook_insecure_skip_verify = COALESCE(?5, webhook_insecure_skip_verify),
 			updated_at = ?6
-		WHERE device_id = ?7 RETURNING `+webhookColumns,
+		WHERE device_id = ?7 RETURNING ` + webhookColumns
+	return scanWebhookConfig(r.db.QueryRowContext(ctx, query,
 		patch.WebhookURL, patch.WebhookSecret, headers, patch.WebhookEvents, patch.WebhookInsecureSkipVerify, time.Now(), deviceID))
 }
 
@@ -237,7 +243,8 @@ func (r *SQLiteRepository) GetDeviceWebhookConfig(ctx context.Context, deviceID 
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, fmt.Errorf("device id is required")
 	}
-	config, err := scanWebhookConfig(r.db.QueryRowContext(ctx, `SELECT `+webhookColumns+` FROM devices WHERE device_id = ?`, deviceID))
+	const query = `SELECT ` + webhookColumns + ` FROM devices WHERE device_id = ?`
+	config, err := scanWebhookConfig(r.db.QueryRowContext(ctx, query, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
