@@ -1,6 +1,10 @@
 package chatstorage
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/sirupsen/logrus"
+)
 
 // _____________________________________________________________________________________________________________________
 
@@ -12,9 +16,11 @@ func (r *SQLiteRepository) InitializeSchema() error {
 		return err
 	}
 
-	// Run migrations based on version
 	migrations := r.getMigrations()
 	for i := version; i < len(migrations); i++ {
+		if version > 0 {
+			logrus.Infof("[CHATSTORAGE] Upgrading schema to version %d of %d", i+1, len(migrations))
+		}
 		if err := r.runMigration(migrations[i], i+1); err != nil {
 			return fmt.Errorf("failed to run migration %d: %w", i+1, err)
 		}
