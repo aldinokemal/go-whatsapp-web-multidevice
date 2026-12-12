@@ -10,6 +10,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -20,10 +21,35 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-type serviceNewsletter struct{}
+type newsletterMessageClient interface {
+	GetNewsletterMessages(context.Context, types.JID, *whatsmeow.GetNewsletterMessagesParams) ([]*types.NewsletterMessage, error)
+	GetNewsletterMessageUpdates(context.Context, types.JID, *whatsmeow.GetNewsletterUpdatesParams) ([]*types.NewsletterMessage, error)
+}
+
+func deviceNewsletterMessageClient(ctx context.Context, newsletterID string) (newsletterMessageClient, types.JID, error) {
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return nil, types.EmptyJID, pkgError.ErrWaCLI
+	}
+	jid, err := utils.ValidateJidWithLogin(client, newsletterID)
+	if err != nil {
+		return nil, types.EmptyJID, err
+	}
+	return client, jid, nil
+}
+
+type serviceNewsletter struct {
+	messageClient   func(context.Context, string) (newsletterMessageClient, types.JID, error)
+	directoryClient func(context.Context) (newsletterMexClient, error)
+	listLiveUpdates func(deviceID string) []whatsapp.LiveUpdatesStatus
+}
 
 func NewNewsletterService() domainNewsletter.INewsletterUsecase {
-	return &serviceNewsletter{}
+	return &serviceNewsletter{
+		messageClient:   deviceNewsletterMessageClient,
+		directoryClient: deviceDirectoryClient,
+		listLiveUpdates: whatsapp.ListNewsletterLiveUpdates,
+	}
 }
 
 func (service serviceNewsletter) Follow(ctx context.Context, request domainNewsletter.FollowRequest) (err error) {
@@ -62,7 +88,7 @@ func (service serviceNewsletter) Unfollow(ctx context.Context, request domainNew
 	return client.UnfollowNewsletter(ctx, JID)
 }
 
-func (service serviceNewsletter) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (response types.NewsletterMetadata, err error) {
+func (service serviceNewsletter) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (response domainNewsletter.Metadata, err error) {
 	if err = validations.ValidateGetNewsletterInfo(ctx, request); err != nil {
 		return response, err
 	}
@@ -96,7 +122,39 @@ func (service serviceNewsletter) GetInfo(ctx context.Context, request domainNews
 		return response, fmt.Errorf("newsletter not found")
 	}
 
-	return *metadata, nil
+	return newsletterMetadata(metadata), nil
+}
+
+func newsletterMetadata(m *types.NewsletterMetadata) domainNewsletter.Metadata {
+	thread := &m.ThreadMeta
+	out := domainNewsletter.Metadata{ID: m.ID.String()}
+	out.State.Type = string(m.State.Type)
+	if v := m.ViewerMeta; v != nil {
+		out.ViewerMeta = &domainNewsletter.ViewerMetadata{Mute: string(v.Mute), Role: string(v.Role)}
+	}
+
+	// WhatsApp uses Unix seconds for creation and microseconds for edits.
+	// Missing timestamps are encoded as "0" in both cases.
+	if !thread.CreationTime.IsZero() {
+		out.ThreadMeta.CreationTime = thread.CreationTime.Unix()
+	}
+	out.ThreadMeta.InviteCode = thread.InviteCode
+	out.ThreadMeta.Name = newsletterText(thread.Name)
+	out.ThreadMeta.Description = newsletterText(thread.Description)
+	out.ThreadMeta.SubscriberCount = thread.SubscriberCount
+	out.ThreadMeta.VerificationState = string(thread.VerificationState)
+	out.ThreadMeta.Picture = (*domainNewsletter.Picture)(thread.Picture)
+	out.ThreadMeta.Preview = domainNewsletter.Picture(thread.Preview)
+	out.ThreadMeta.Settings.ReactionCodes.Value = string(thread.Settings.ReactionCodes.Value)
+	return out
+}
+
+func newsletterText(text types.NewsletterText) domainNewsletter.Text {
+	out := domainNewsletter.Text{ID: text.ID, Text: text.Text}
+	if !text.UpdateTime.IsZero() {
+		out.UpdateTime = text.UpdateTime.UnixMicro()
+	}
+	return out
 }
 
 func (service serviceNewsletter) GetMessages(ctx context.Context, request domainNewsletter.GetMessagesRequest) (response domainNewsletter.GetMessagesResponse, err error) {
@@ -104,30 +162,22 @@ func (service serviceNewsletter) GetMessages(ctx context.Context, request domain
 		return response, err
 	}
 
-	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return response, pkgError.ErrWaCLI
-	}
-
-	JID, err := utils.ValidateJidWithLogin(client, request.NewsletterID)
+	client, jid, err := service.messageClient(ctx, request.NewsletterID)
 	if err != nil {
 		return response, err
 	}
 
 	params := &whatsmeow.GetNewsletterMessagesParams{
-		Count: request.Count,
-	}
-	if request.Before != 0 {
-		params.Before = types.MessageServerID(request.Before)
+		Count:  request.Count,
+		Before: request.Before,
 	}
 
-	messages, err := client.GetNewsletterMessages(ctx, JID, params)
+	messages, err := client.GetNewsletterMessages(ctx, jid, params)
 	if err != nil {
 		return response, err
 	}
 
-	response.Data = newsletterMessagesToDomain(messages)
-	return response, nil
+	return newsletterMessagePage(messages, request.Count, request.Before, 0)
 }
 
 func (service serviceNewsletter) GetMessageUpdates(ctx context.Context, request domainNewsletter.GetMessageUpdatesRequest) (response domainNewsletter.GetMessagesResponse, err error) {
@@ -135,31 +185,25 @@ func (service serviceNewsletter) GetMessageUpdates(ctx context.Context, request 
 		return response, err
 	}
 
-	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return response, pkgError.ErrWaCLI
-	}
-
-	JID, err := utils.ValidateJidWithLogin(client, request.NewsletterID)
+	client, jid, err := service.messageClient(ctx, request.NewsletterID)
 	if err != nil {
 		return response, err
 	}
 
 	params := &whatsmeow.GetNewsletterUpdatesParams{
 		Count: request.Count,
-		After: types.MessageServerID(request.After),
+		After: request.After,
 	}
 	if request.Since > 0 {
 		params.Since = time.Unix(request.Since, 0)
 	}
 
-	messages, err := client.GetNewsletterMessageUpdates(ctx, JID, params)
+	messages, err := client.GetNewsletterMessageUpdates(ctx, jid, params)
 	if err != nil {
 		return response, err
 	}
 
-	response.Data = newsletterMessagesToDomain(messages)
-	return response, nil
+	return newsletterMessagePage(messages, request.Count, 0, request.After)
 }
 
 func (service serviceNewsletter) SubscribeLiveUpdates(ctx context.Context, request domainNewsletter.LiveUpdatesRequest) (response domainNewsletter.LiveUpdatesSubscription, err error) {
@@ -206,15 +250,19 @@ func (service serviceNewsletter) UnsubscribeLiveUpdates(ctx context.Context, req
 	return nil
 }
 
-func (service serviceNewsletter) ListLiveUpdates(ctx context.Context) (response domainNewsletter.ListLiveUpdatesResponse, err error) {
+func (service serviceNewsletter) ListLiveUpdates(ctx context.Context, request pagination.Request) (response domainNewsletter.ListLiveUpdatesResponse, err error) {
+	if err = validations.ValidatePage(&request.Limit, request.Offset); err != nil {
+		return response, err
+	}
 	instance, err := liveUpdatesDevice(ctx)
 	if err != nil {
 		return response, err
 	}
 
-	statuses := whatsapp.ListNewsletterLiveUpdates(instance.ID())
-	response.Data = make([]domainNewsletter.LiveUpdatesSubscription, 0, len(statuses))
-	for _, status := range statuses {
+	page := pagination.Slice(service.listLiveUpdates(instance.ID()), request.Limit, request.Offset)
+	response.Pagination = page.Pagination
+	response.Data = make([]domainNewsletter.LiveUpdatesSubscription, 0, len(page.Data))
+	for _, status := range page.Data {
 		response.Data = append(response.Data, liveUpdatesStatusToDomain(status))
 	}
 	return response, nil
@@ -240,14 +288,44 @@ func liveUpdatesStatusToDomain(status whatsapp.LiveUpdatesStatus) domainNewslett
 	}
 }
 
+// The upstream response contains server IDs but no next-page token or end flag.
+// Keep its row order and use the outermost ID, even on a short, nonempty page.
+func newsletterMessagePage(messages []*types.NewsletterMessage, count, before, after int) (domainNewsletter.GetMessagesResponse, error) {
+	var page domainNewsletter.GetMessagesResponse
+	if len(messages) > count {
+		return page, fmt.Errorf("newsletter response exceeds requested count %d", count)
+	}
+	seen := make(map[int]struct{}, len(messages))
+	for _, message := range messages {
+		if message == nil || message.MessageServerID <= 0 {
+			return domainNewsletter.GetMessagesResponse{}, fmt.Errorf("newsletter response contains a message without a positive server_id")
+		}
+		id := message.MessageServerID
+		if (before > 0 && id >= before) || (after > 0 && id <= after) {
+			return domainNewsletter.GetMessagesResponse{}, fmt.Errorf("newsletter server_id %d falls outside the requested page", id)
+		}
+		if _, exists := seen[id]; exists {
+			return domainNewsletter.GetMessagesResponse{}, fmt.Errorf("duplicate newsletter server_id %d", id)
+		}
+		seen[id] = struct{}{}
+		if after > 0 {
+			page.NextAfter = max(page.NextAfter, id)
+		} else if page.NextBefore == 0 || id < page.NextBefore {
+			page.NextBefore = id
+		}
+	}
+	page.Data = newsletterMessagesToDomain(messages)
+	return page, nil
+}
+
 func newsletterMessagesToDomain(messages []*types.NewsletterMessage) []domainNewsletter.Message {
 	result := make([]domainNewsletter.Message, 0, len(messages))
 	for _, msg := range messages {
 		if msg == nil {
 			continue
 		}
-		// message_updates carries counters only: the server omits the ID, type
-		// and timestamp, so keep them empty instead of formatting a zero time.
+		// Counter updates carry a server ID but can omit the message ID, type,
+		// and timestamp. Leave missing timestamps empty.
 		timestamp := ""
 		if !msg.Timestamp.IsZero() {
 			timestamp = formatTimestamp(msg.Timestamp)

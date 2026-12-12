@@ -75,11 +75,11 @@ type basicAuthAccounts map[string]string
 func parseBasicAuthAccounts(credentials []string) (basicAuthAccounts, error) {
 	accounts := make(basicAuthAccounts, len(credentials))
 	for _, credential := range credentials {
-		parts := strings.Split(credential, ":")
-		if len(parts) != 2 {
+		user, password, ok := strings.Cut(credential, ":")
+		if !ok {
 			return nil, errors.New("basic auth is not valid, use <user>:<secret>")
 		}
-		accounts[parts[0]] = parts[1]
+		accounts[user] = password
 	}
 	return accounts, nil
 }

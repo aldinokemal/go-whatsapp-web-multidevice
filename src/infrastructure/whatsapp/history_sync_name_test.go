@@ -88,20 +88,14 @@ type historyChatNameRepoSpy struct {
 	filled     chan string
 }
 
-func (r *historyChatNameRepoSpy) GetChatNameWithPushNameByDevice(_ string, jid types.JID, _ string, _, pushName string) string {
+func (r *historyChatNameRepoSpy) GetChatByDevice(_, jid string) (*domainChatStorage.Chat, error) {
+	if r.existingChat != nil {
+		return r.existingChat, nil
+	}
 	if r.storedName != "" {
-		return r.storedName
+		return &domainChatStorage.Chat{JID: jid, Name: r.storedName}, nil
 	}
-	if jid.Server == types.GroupServer {
-		return "Group " + jid.User
-	}
-	if jid.Server == types.NewsletterServer {
-		return "Newsletter " + jid.User
-	}
-	if pushName != "" {
-		return pushName
-	}
-	return jid.User
+	return nil, nil
 }
 
 func (r *historyChatNameRepoSpy) FillGroupSubject(deviceID, jid, subject string) error {
@@ -116,6 +110,7 @@ func TestHistorySyncPrivateChatNamePriority(t *testing.T) {
 	client, ctx := groupNameTestDevice(t, "15551230000")
 	peer := types.NewJID("15551230001", types.DefaultUserServer)
 	data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, peer.String(), &waE2E.Message{Conversation: proto.String("hello")})
+	data.Conversations[0].Name = proto.String("Not a private chat label")
 	data.Conversations[0].DisplayName = proto.String("Account Owner")
 	for _, tc := range []struct {
 		name, stored string
@@ -163,18 +158,20 @@ func TestHistorySyncPersistsGroupSubjectInChatName(t *testing.T) {
 	t.Cleanup(func() { fetchGroupInfoFn = originalFetch })
 
 	for _, tc := range []struct {
-		name, id, displayName, storedName, want string
-		fetches                                 int
-		syncType                                waHistorySync.HistorySync_HistorySyncType
+		name, id, subject, displayName, storedName, want string
+		fetches                                          int
+		syncType                                         waHistorySync.HistorySync_HistorySyncType
 	}{
-		{"display name replaces placeholder", "120363000000009901", "History subject", "", "History subject", 0, waHistorySync.HistorySync_RECENT},
-		{"display name replaces saved placeholder", "120363000000009905", "History subject", "Group 120363000000009905", "History subject", 0, waHistorySync.HistorySync_ON_DEMAND},
-		{"stored name survives on demand", "120363000000009902", "History subject", "Saved subject", "Saved subject", 0, waHistorySync.HistorySync_ON_DEMAND},
-		{"missing display name fetches subject", "120363000000009903", "", "", "Group 120363000000009903", 1, waHistorySync.HistorySync_RECENT},
-		{"numeric fallback retries", "120363000000009906", "120363000000009906", "", "Group 120363000000009906", 1, waHistorySync.HistorySync_RECENT},
-		{"JID fallback retries", "120363000000009907", "120363000000009907@g.us", "", "Group 120363000000009907", 1, waHistorySync.HistorySync_RECENT},
-		{"history heals saved raw ID", "120363000000009908", "History subject", "120363000000009908@g.us", "History subject", 0, waHistorySync.HistorySync_RECENT},
-		{"stored name needs no fetch", "120363000000009904", "", "Saved subject", "Saved subject", 0, waHistorySync.HistorySync_RECENT},
+		{"initial sync uses name alone", "101", " Family ", "", "", "Family", 0, waHistorySync.HistorySync_INITIAL_BOOTSTRAP},
+		{"name beats display name", "102", "Family", "Other", "Group 102", "Family", 0, waHistorySync.HistorySync_RECENT},
+		{"display name replaces placeholder", "120363000000009901", " ", "History subject", "", "History subject", 0, waHistorySync.HistorySync_RECENT},
+		{"display name replaces saved placeholder", "120363000000009905", "", "History subject", "Group 120363000000009905", "History subject", 0, waHistorySync.HistorySync_ON_DEMAND},
+		{"stored name survives on demand", "120363000000009902", "Old subject", "History subject", "Saved subject", "Saved subject", 0, waHistorySync.HistorySync_ON_DEMAND},
+		{"missing display name fetches subject", "120363000000009903", "", "", "", "Group 120363000000009903", 1, waHistorySync.HistorySync_RECENT},
+		{"numeric fallback retries", "120363000000009906", "", "120363000000009906", "", "Group 120363000000009906", 1, waHistorySync.HistorySync_RECENT},
+		{"JID fallback retries", "120363000000009907", "", "120363000000009907@g.us", "", "Group 120363000000009907", 1, waHistorySync.HistorySync_RECENT},
+		{"history heals saved raw ID", "120363000000009908", "120363000000009908", "History subject", "120363000000009908@g.us", "History subject", 0, waHistorySync.HistorySync_RECENT},
+		{"stored name needs no fetch", "120363000000009904", "", "", "Saved subject", "Saved subject", 0, waHistorySync.HistorySync_RECENT},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			releaseFetch = make(chan struct{})
@@ -186,7 +183,7 @@ func TestHistorySyncPersistsGroupSubjectInChatName(t *testing.T) {
 			}
 			stamp := uint64(time.Now().Unix())
 			data := &waHistorySync.HistorySync{SyncType: &tc.syncType, Conversations: []*waHistorySync.Conversation{{
-				ID: proto.String(jid.String()), DisplayName: proto.String(tc.displayName),
+				ID: proto.String(jid.String()), Name: proto.String(tc.subject), DisplayName: proto.String(tc.displayName),
 				Messages: []*waHistorySync.HistorySyncMsg{{Message: &waWeb.WebMessageInfo{
 					Key:     &waCommon.MessageKey{ID: proto.String("message-1"), Participant: proto.String("15550000992@s.whatsapp.net")},
 					Message: &waE2E.Message{Conversation: proto.String("hello")}, MessageTimestamp: &stamp,
@@ -228,9 +225,7 @@ func TestHistorySyncPersistsGroupSubjectInChatName(t *testing.T) {
 	}
 }
 
-// Groups and newsletters carry their real subject in DisplayName. Asking the resolver
-// with no stored name answers "Group <id>" / "Newsletter <id>", so those servers must
-// never reach it.
+// Private contact resolution must leave group and newsletter labels alone.
 func TestConversationChatNameKeepsDisplayNameForGroupAndNewsletter(t *testing.T) {
 	resolver := newChatDisplayNameResolver(nameContactsSpy{contacts: map[types.JID]types.ContactInfo{}}, nil)
 

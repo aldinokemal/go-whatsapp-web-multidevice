@@ -14,16 +14,18 @@ project root into `/app/storages` and `/app/statics`.
 | Path | Contents |
 | --- | --- |
 | `statics/media/` | Media downloaded for webhook payloads; REST/MCP downloads also use subdirectories by chat and message date. |
-| `storages/<timestamp>-<uuid>-<name>` | Images saved by the incoming-image handler when automatic media downloads are enabled. |
+| `storages/<timestamp>-<uuid>-<name>` | Private status and broadcast images, plus any older image copies. |
 | `storages/whatsapp.db` | WhatsApp session and encryption state by default. Preserve it and any separate database configured with `DB_KEYS_URI`. |
 | `storages/chatstorage.db` | Chat/message history and other application records. Deleting media files does not prune this database. |
 | `storages/oauth.db` | MCP OAuth data by default. |
 | `storages/scheduled/` | Attachments retained for scheduled sends. Let the scheduler manage these files. |
 | `storages/ui/` | Cached web dashboard. |
-| `storages/history-*.json` | History-sync dumps, separate from downloaded media. The commands below leave them intact. |
+| `storages/history-*.json` | Plaintext history dumps from older versions. The commands below leave them intact. |
 
-An incoming image can have copies in both `storages/` and `statics/media/`. Never
-delete the whole `storages/` directory to reclaim media space. Keep database files,
+GOWA v10 stores ordinary incoming images once in `statics/media/` and processes
+history sync directly into the database. Review any old dumps separately because
+they can contain private conversations. Upgrading leaves existing files in place.
+Never delete the whole `storages/` directory to reclaim media space. Keep database files,
 their SQLite `-wal`/`-shm` sidecars, and scheduled-send attachments. If you use custom
 database paths or store your own files in these directories, exclude them before
 running cleanup.
@@ -74,11 +76,10 @@ chat database is not a substitute for media retention.
 Set `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false` or start GOWA with
 `rest --auto-download-media=false`, then restart the service. For Docker Compose,
 recreate the container after changing its environment so the new setting takes
-effect. This stops automatic incoming-media downloads, including the extra image
-copy in `storages/`; it does not remove existing files or stop explicit REST/MCP
-media downloads. Webhook consumers that require local media files must account for
-this setting.
+effect. This stops automatic incoming-media downloads. Existing files and explicit
+REST/MCP media downloads remain available. Webhook consumers that require local
+media files must account for this setting.
 
 If you only want to skip status media, use `WHATSAPP_IGNORE_STATUS_MEDIA=true` or
-`--ignore-status-media=true`. Chat/message records and history-sync dumps can still
-grow independently of media downloads.
+`--ignore-status-media=true`. Chat and message records can still grow independently
+of media downloads.

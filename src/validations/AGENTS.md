@@ -7,8 +7,10 @@ struct validation before the usecase touches WhatsApp, storage, or media helpers
 - `send_validation.go` owns phone, mention, file/URL, MIME, size, duration, and poll
   rules. Require international phone format; local `08...` fails. `@everyone`
   bypasses phone validation.
-- Enforce exactly one of file/URL for request types with that contract. Read size
-  limits from `config.WhatsappSettingMax*`; keep `reply_message_id` optional.
+- Media sends require exactly one upload or HTTP(S) URL. Use
+  `config.MediaUploadLimit` for multipart, MCP inline and downloaded sources.
+  Audio shares the file limit and stickers share the image limit.
+  Keep `reply_message_id` optional.
 - `chat_validation.go` also applies pagination defaults. Preserve that mutation
   when changing validators or their callers.
 - `group_validation.go` uses whatsmeow participant action constants.

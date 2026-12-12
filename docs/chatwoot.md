@@ -316,8 +316,8 @@ config or its messages are skipped (fail-fast) rather than misrouted to the env 
 ### REST API (authenticated)
 
 ```bash
-# List all per-device configs (api_token is masked in responses)
-curl http://your-api:3000/chatwoot/configs
+# List a page of per-device configs (api_token is masked on every page)
+curl 'http://your-api:3000/chatwoot/configs?limit=25&offset=0'
 
 # Create/update a device's Chatwoot destination
 curl -X PUT http://your-api:3000/devices/<device_id>/chatwoot/config \
@@ -338,11 +338,10 @@ curl http://your-api:3000/devices/<device_id>/chatwoot/config
 curl -X DELETE http://your-api:3000/devices/<device_id>/chatwoot/config
 ```
 
-The PUT response includes a **`webhook_url`** — set this exact URL as the agent-reply webhook on
-that device's Chatwoot inbox (it is `<public-base>/chatwoot/webhook/<device_id>`). This per-device
-webhook path lets agent replies route deterministically back to the right device; it is validated
-against the device's configured account/inbox, so a webhook for one device cannot be delivered
-through another's path.
+Use the **`webhook_url`** in the PUT response as the agent-reply webhook for this inbox.
+GOWA checks the account and inbox against the device named in the path.
+The config API omits credentials, query parameters and fragments from the displayed URL.
+Configure the API channel's signing secret separately.
 
 ### Behavior & safety notes
 
@@ -367,10 +366,9 @@ through another's path.
 - **Direct-Postgres history import** (`CHATWOOT_IMPORT_DB_URI`) is driven by one global DSN and is
   therefore supported **only** in single-config (env) mode. Per-device configs use the REST import
   path.
-- **Known limitation:** if two *separate* Chatwoot servers happen to share the same `account_id`
-  **and** `inbox_id`, an agent-*initiated* conversation cannot be disambiguated from the webhook
-  payload alone — use the per-device `webhook_url` (above), which is always unambiguous. Replies to
-  existing conversations are always routed correctly.
+- If two Chatwoot servers share the same `account_id` and `inbox_id`, use the per-device
+  `webhook_url` for each inbox. The shared endpoint cannot choose a server from those IDs
+  alone, even for an existing conversation or when one configuration is disabled.
 
 ## Message History Sync
 
@@ -428,9 +426,19 @@ curl "http://your-api:3000/chatwoot/sync/status?device_id=my-device-id"
 - Media older than ~2 weeks may be unavailable on WhatsApp servers. The sync then asks the phone to re-upload the file, which needs the phone online and still holding it; otherwise the message is imported without its attachment. If the phone leaves a request unanswered for 30 seconds, the rest of that sync run stops asking.
 - The sync runs in the background and can be monitored via the status endpoint
 - Only one sync can run per device at a time
+- REST history sync retries message uploads only when Chatwoot rejects them with HTTP 429.
+  After a timeout or server error, check Chatwoot before starting another sync. The message
+  may already exist even though GOWA never received its ID.
 - For correct timestamps, use the [Direct Database Import](#direct-database-import-recommended) (the REST path cannot set `created_at` on Chatwoot messages)
 
 ## Direct Database Import (Recommended)
+
+Older versions could save Chatwoot's internal conversation ID in links that require the
+account-specific conversation number. After upgrading, repeat direct import for the original
+dates to refresh the links for messages still present in local history. Each run covers up to
+500 messages per chat.
+For mirrored messages in single-config mode, GOWA checks the webhook contact against the stored
+WhatsApp chat before sending or revoking. An unverified match stops delivery.
 
 For **self-hosted Chatwoot** deployments, you can enable direct PostgreSQL import for message history sync. This is the recommended approach because it:
 

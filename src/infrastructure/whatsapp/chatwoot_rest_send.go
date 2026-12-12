@@ -31,13 +31,14 @@ type restSendMirrorKey struct{}
 // ContextForChatwootRESTSend opts the two REST handlers into mirroring and
 // pins the sending session before the WhatsApp call. Agent replies and
 // scheduled dispatches use the same send service with their own context.
-func ContextForChatwootRESTSend(ctx context.Context, device *DeviceInstance) context.Context {
+func ContextForChatwootRESTSend(ctx context.Context) context.Context {
+	device, _ := DeviceFromContext(ctx)
 	if config.ChatwootForwardRESTSends && config.ChatwootEnabled && device != nil && ChatwootReceivesMessages() {
 		if sender := device.eventDevice(device.GetClient()); sender != nil && sender.JID() != "" {
 			return context.WithValue(ContextWithDevice(ctx, sender), restSendMirrorKey{}, sender)
 		}
 	}
-	return ContextWithDevice(ctx, device)
+	return ctx
 }
 
 // A slot can be rebound to another destination between delivery attempts. A
@@ -51,10 +52,20 @@ func restMirrorDestination(slot string, route *chatwoot.ResolvedConfig) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
-// REST mirrors carry the slot separately from the account JID used for storage.
-// Per-device configs can be created before pairing, with only the slot populated.
+// Both live events and REST mirrors carry the slot separately from the account
+// JID used for storage. Pre-v10 queue entries used device_id for the JID.
+func chatwootEventSlot(payload map[string]any) (slot string, rest bool) {
+	if slot, _ = payload[restSendSlotKey].(string); slot != "" {
+		return slot, true
+	}
+	if _, current := payload["device_jid"]; current {
+		slot, _ = payload["device_id"].(string)
+	}
+	return slot, false
+}
+
 func resolveChatwootMessageRoute(ctx context.Context, deviceID string, payload map[string]any) (context.Context, *chatwoot.ResolvedConfig, error) {
-	slot, _ := payload[restSendSlotKey].(string)
+	slot, rest := chatwootEventSlot(payload)
 	if slot == "" {
 		route, err := getChatwootClientFn(deviceID)
 		return ctx, route, err
@@ -69,15 +80,23 @@ func resolveChatwootMessageRoute(ctx context.Context, deviceID string, payload m
 		}
 	}
 	if instance == nil || instance.ID() != slot || instance.JID() == "" {
-		return ctx, nil, errors.New("original REST mirror slot is unavailable")
+		return ctx, nil, errors.New("original Chatwoot forwarding slot is unavailable")
 	}
 	if instance.JID() != deviceID {
-		logrus.Warn("Chatwoot: dropping REST mirror because the slot now belongs to another WhatsApp account")
+		logrus.Warn("Chatwoot: dropping event because the slot now belongs to another WhatsApp account")
 		return ctx, nil, nil
 	}
 	resolved, err := getChatwootClientFn(slot)
 	if err != nil {
 		return ctx, nil, err
+	}
+	if !rest {
+		// The registry also accepts a JID as an identifier. A different slot's
+		// JID may equal our slot ID, but it must not receive this event.
+		if resolved != nil && resolved.ConfigID != 0 && resolved.DeviceID != slot {
+			return ctx, nil, nil
+		}
+		return ContextWithDevice(ctx, instance), resolved, nil
 	}
 	want, _ := payload[restSendDestinationKey].(string)
 	if want == "" || restMirrorDestination(slot, resolved) != want {
@@ -127,7 +146,7 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 		return nil
 	}
 	payload := map[string]any{
-		"event": EventTypeMessage, "device_id": device.JID(), "payload": data,
+		"event": EventTypeMessage, "device_jid": device.JID(), "payload": data,
 		restSendSlotKey: device.ID(), restSendDestinationKey: destination,
 	}
 	var path string

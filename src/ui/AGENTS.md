@@ -8,9 +8,20 @@ usecases. REST and MCP share the `rest` process and device manager.
 - `rest/<domain>.go` registers routes with `InitRest*`. Parse bodies/files and use
   the existing `utils.ResponseData` success envelope (`Status: 200`, `Code: "SUCCESS"`).
 - Device operations belong behind `DeviceMiddleware`; management routes sit
-  outside it. Pass `whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c))`
-  to device-bound usecases. Browser websockets select a device with `?device_id=`.
-- Route/auth order lives in `../cmd/rest.go`. Chatwoot webhooks are mounted before
+  outside it. Pass `c.Context()` through directly. The middleware already sets
+  the device. Only text and file sends opt in via `ContextForChatwootRESTSend`.
+  Browser websockets select a device with `?device_id=`.
+  Only exact, nonempty slot matches receive device events. Startup injects
+  `whatsapp.NotifyDeviceEvent` for bounded notifications. Never log event
+  bodies or pairing credentials. `FETCH_DEVICES` replies only to the requester.
+- Use `webhookFields` for device registration and webhook responses. Never return
+  signing secrets or custom headers. Omission in a PATCH preserves credentials
+  only while the destination stays the same. Prefer a JSON body for pairing
+  phone numbers when `/app/info` advertises `login_code_body`.
+- Route/auth order lives in `buildApp` in `../cmd/rest.go`. Use Fiber's `app.Test`
+  with injected services for route-order tests. Disable UI updates, point OAuth
+  storage at a temporary file, and call `app.Shutdown()` during cleanup.
+- Chatwoot webhooks are mounted before
   Basic Auth and reject calls when the effective secret is empty, unless
   `CHATWOOT_WEBHOOK_ALLOW_UNSIGNED` is set. A device config's own
   `webhook_secret` replaces it for that device on both endpoints: call
@@ -27,15 +38,25 @@ usecases. REST and MCP share the `rest` process and device manager.
   The consolidated `whatsapp_send`, `whatsapp_schedule`, `whatsapp_message`,
   `whatsapp_chat`, `whatsapp_group`, `whatsapp_app`, and `whatsapp_user` tools dispatch on `type` or `action`.
   MCP send arguments cover a subset of REST DTOs; validate types and preserve result formats.
+- `whatsapp_chat.list_contacts` and `whatsapp_user.my_contacts_detailed` use
+  separate, typed subsets of the user service. Keep blocklist operations REST only.
+- Map every new tool action to an OAuth scope in `mcp/scopes.go`;
+  `TestEveryToolActionHasAScope` fails for unmapped or stale actions, and an
+  unmapped action is denied to OAuth tokens.
 - Resolve device-bound calls with `resolveDeviceContext` in `mcp/device.go`:
   explicit `device_id` overrides the device injected by `mcp/route.go` from
   `X-Device-Id`. An empty header may resolve the default/only device at the HTTP
   layer. If no device reaches the tool, resolution returns an error.
 - Keep streaming disabled in the Fiber adaptor: an idle GET SSE connection can
-  retain a goroutine/connection until shutdown. `mcp/route.go` mounts POST and DELETE.
+  retain a goroutine/connection until shutdown. `mcp/route.go` mounts POST and DELETE
+  plus GET so mcp-go rejects SSE probes with 405 before REST device middleware.
 - For authentication changes, read [MCP OAuth](../../docs/mcp-oauth.md) and
   `../cmd/mcp_oauth.go`. OAuth-protected MCP mounts before global Basic Auth;
   when OAuth is disabled, MCP uses the ordinary authenticated router.
+  Keep `BrowserOriginGuard` and `IdempotencyKey` on both paths. Pass
+  `c.Context()` through `adaptor.HTTPHandlerWithContext` and copy the validated
+  key from `adaptor.LocalContextFromHTTPRequest` into the MCP request context
+  without losing the OAuth grant or Basic Auth identity.
 
 Use the relevant handler tests, Fiber's `app.Test`, or MCP tool tests for changed
 routing, auth, parsing, and device resolution behavior.

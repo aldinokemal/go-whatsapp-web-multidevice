@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,7 +73,7 @@ func TestCORSPreflightAllowsUIHeaders(t *testing.T) {
 	req := httptest.NewRequest("OPTIONS", "/app/info", nil)
 	req.Header.Set("Origin", "https://ui.example.com")
 	req.Header.Set("Access-Control-Request-Method", "GET")
-	req.Header.Set("Access-Control-Request-Headers", "authorization,x-device-id")
+	req.Header.Set("Access-Control-Request-Headers", "authorization,x-device-id,idempotency-key,mcp-session-id,mcp-protocol-version")
 
 	resp, err := app.Test(req)
 	require.NoError(t, err)
@@ -82,6 +83,34 @@ func TestCORSPreflightAllowsUIHeaders(t *testing.T) {
 	allowedHeaders := strings.ToLower(resp.Header.Get("Access-Control-Allow-Headers"))
 	assert.Contains(t, allowedHeaders, "authorization")
 	assert.Contains(t, allowedHeaders, "x-device-id")
+	assert.Contains(t, allowedHeaders, "idempotency-key")
+	assert.Contains(t, allowedHeaders, "mcp-session-id")
+	assert.Contains(t, allowedHeaders, "mcp-protocol-version")
+}
+
+func TestRestTrustedProxyClientIP(t *testing.T) {
+	previous := config.AppTrustedProxies
+	t.Cleanup(func() { config.AppTrustedProxies = previous })
+	config.AppTrustedProxies = []string{"192.0.2.0/24"}
+	app := fiber.New(restFiberConfig())
+	app.Get("/", func(c fiber.Ctx) error {
+		c.RequestCtx().SetRemoteAddr(&net.TCPAddr{IP: net.ParseIP(c.Query("peer"))})
+		return c.SendString(c.IP())
+	})
+	for _, tt := range []struct{ peer, want string }{
+		{"192.0.2.1", "203.0.113.5"},
+		{"198.51.100.1", "198.51.100.1"},
+	} {
+		req := httptest.NewRequest("GET", "/?peer="+tt.peer, nil)
+		req.Header.Set("X-Forwarded-Host", "dashboard.example.org")
+		req.Header.Set("X-Forwarded-For", "198.51.100.2, 203.0.113.5, 192.0.2.2")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
+		require.Equal(t, tt.want, string(body))
+	}
 }
 
 func TestCORSDoesNotApplyToOAuthAuthorizationEndpoint(t *testing.T) {
@@ -202,7 +231,7 @@ func TestWebsocketQueryAuth(t *testing.T) {
 func TestAppInfo(t *testing.T) {
 	t.Run("returns server metadata", func(t *testing.T) {
 		app := fiber.New()
-		rest.InitRestAppInfo(app)
+		rest.InitRestAppInfo(app, nil)
 
 		resp, err := app.Test(httptest.NewRequest("GET", "/app/info", nil))
 		require.NoError(t, err)
@@ -223,7 +252,7 @@ func TestAppInfo(t *testing.T) {
 	t.Run("requires credentials when basic auth is enabled", func(t *testing.T) {
 		app := fiber.New()
 		app.Use(newBasicAuthMiddleware(map[string]string{"user": "secret"}))
-		rest.InitRestAppInfo(app)
+		rest.InitRestAppInfo(app, nil)
 
 		resp, err := app.Test(httptest.NewRequest("GET", "/app/info", nil))
 		require.NoError(t, err)

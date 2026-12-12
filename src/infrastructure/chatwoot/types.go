@@ -16,12 +16,9 @@ type Conversation struct {
 	Status    string `json:"status"`
 }
 
+// Message contains only the created message ID needed for linking and echo detection.
 type Message struct {
-	ID          int    `json:"id"`
-	Content     string `json:"content"`
-	MessageType string `json:"message_type"`
-	Private     bool   `json:"private"`
-	ContentType string `json:"content_type"`
+	ID int `json:"id"`
 }
 
 type CreateContactRequest struct {

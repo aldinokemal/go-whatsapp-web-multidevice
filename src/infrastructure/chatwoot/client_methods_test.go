@@ -1432,31 +1432,31 @@ func resetEchoDedup(t *testing.T) {
 func TestEchoDedup_MapBehavior(t *testing.T) {
 	resetEchoDedup(t)
 	const acc = 1
-	// MarkMessageAsSent(_, 0) is a no-op and IsMessageSentByUs(_, 0) is always
+	// MarkMessageAsSent(_, _, 0) is a no-op and IsMessageSentByUs(_, _, 0) is always
 	// false: id 0 is the "no id" sentinel returned by CreateMessage and must
 	// never be treated as a tracked message.
-	MarkMessageAsSent(acc, 0)
-	if IsMessageSentByUs(acc, 0) {
-		t.Error("IsMessageSentByUs(acc, 0) = true, want false")
+	MarkMessageAsSent(0, acc, 0)
+	if IsMessageSentByUs(0, acc, 0) {
+		t.Error("IsMessageSentByUs(0, acc, 0) = true, want false")
 	}
 
 	// A real id, once marked, is recognized as ours. IsMessageSentByUs
 	// does not delete on read, so it stays true on a second check — Chatwoot
 	// fires multiple webhook events for one message.
 	const id = 987654321
-	if IsMessageSentByUs(acc, id) {
+	if IsMessageSentByUs(0, acc, id) {
 		t.Fatalf("IsMessageSentByUs(%d) = true before marking, want false", id)
 	}
-	MarkMessageAsSent(acc, id)
-	if !IsMessageSentByUs(acc, id) {
+	MarkMessageAsSent(0, acc, id)
+	if !IsMessageSentByUs(0, acc, id) {
 		t.Fatalf("IsMessageSentByUs(%d) = false after marking, want true", id)
 	}
-	if !IsMessageSentByUs(acc, id) {
+	if !IsMessageSentByUs(0, acc, id) {
 		t.Fatalf("IsMessageSentByUs(%d) = false on second check, want true (no delete-on-read)", id)
 	}
 
 	// An id that was never marked is not ours.
-	if IsMessageSentByUs(acc, 123456789) {
+	if IsMessageSentByUs(0, acc, 123456789) {
 		t.Error("IsMessageSentByUs(unknown) = true, want false")
 	}
 }
@@ -1470,11 +1470,14 @@ func TestEchoDedup_AccountPartitioned(t *testing.T) {
 	const id = 555111222
 	const accA, accB = 11, 22
 
-	MarkMessageAsSent(accA, id)
-	if !IsMessageSentByUs(accA, id) {
+	MarkMessageAsSent(7, accA, id)
+	if !IsMessageSentByUs(7, accA, id) {
 		t.Fatalf("account A id %d should be ours after marking", id)
 	}
-	if IsMessageSentByUs(accB, id) {
+	if IsMessageSentByUs(8, accA, id) || IsMessageSentByUs(0, accA, id) {
+		t.Fatal("another server's message was mistaken for an echo")
+	}
+	if IsMessageSentByUs(7, accB, id) {
 		t.Fatalf("account B id %d must NOT be considered ours (cross-account collision)", id)
 	}
 }

@@ -2,11 +2,21 @@ package validations
 
 import (
 	"context"
+	"mime/multipart"
+	"testing"
+
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/assert"
-	"testing"
 )
+
+func TestValidateProfileChanges(t *testing.T) {
+	ctx := context.Background()
+	assert.Error(t, ValidateChangeAvatar(ctx, domainUser.ChangeAvatarRequest{Avatar: &multipart.FileHeader{}}))
+	assert.NoError(t, ValidateChangeAvatar(ctx, domainUser.ChangeAvatarRequest{Avatar: &multipart.FileHeader{Size: 1}}))
+	assert.Error(t, ValidateChangePushName(ctx, domainUser.ChangePushNameRequest{}))
+	assert.NoError(t, ValidateChangePushName(ctx, domainUser.ChangePushNameRequest{PushName: "Jane Doe"}))
+}
 
 func TestValidateUserAvatar(t *testing.T) {
 	type args struct {

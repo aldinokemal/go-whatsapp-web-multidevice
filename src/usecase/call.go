@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"strings"
 	"time"
 
@@ -16,11 +17,15 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-type serviceCall struct {
-	chatStorageRepo domainChatStorage.IChatStorageRepository
+type callStore interface {
+	GetCallRecords(*domainChatStorage.CallRecordFilter) ([]*domainChatStorage.Message, int64, error)
 }
 
-func NewCallService(chatStorageRepo domainChatStorage.IChatStorageRepository) domainCall.ICallUsecase {
+type serviceCall struct {
+	chatStorageRepo callStore
+}
+
+func NewCallService(chatStorageRepo callStore) domainCall.ICallUsecase {
 	return &serviceCall{
 		chatStorageRepo: chatStorageRepo,
 	}
@@ -61,7 +66,7 @@ func (service serviceCall) ListCallLogs(ctx context.Context, request domainCall.
 		return response, err
 	}
 
-	deviceID := deviceIDFromContext(ctx)
+	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
 		return response, fmt.Errorf("device identification required")
 	}
@@ -99,7 +104,7 @@ func (service serviceCall) ListCallLogs(ctx context.Context, request domainCall.
 	}
 
 	response.Data = callLogs
-	response.Pagination = domainCall.PaginationResponse{
+	response.Pagination = pagination.Metadata{
 		Limit:  request.Limit,
 		Offset: request.Offset,
 		Total:  int(total),

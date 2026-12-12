@@ -47,6 +47,10 @@ func TestStickerGIFConversion(t *testing.T) {
 		if err != nil {
 			t.Skipf("%s is required for the conversion test", name)
 		}
+		if runtime.GOOS == "darwin" && name == "ffmpeg" {
+			// Exercise the packaged converter even if PATH points at minimal FFmpeg.
+			path = ""
+		}
 		t.Setenv(env, path)
 	}
 	dir := t.TempDir()

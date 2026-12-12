@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
@@ -32,7 +34,7 @@ func newOAuthTestServer(t *testing.T, issuer, resource string) (*Server, *fiber.
 	srv, err := New(Config{
 		IssuerURL:   issuer,
 		ResourceURL: resource,
-		StorageURI:  "file:" + filepath.ToSlash(dbPath),
+		StorageURI:  dbPath,
 	}, func(username, password string) bool {
 		return username == "user" && password == "secret"
 	})
@@ -60,7 +62,7 @@ func TestNewWithCustomValidatorPreservesExistingGrant(t *testing.T) {
 	sum := sha256.Sum256([]byte(verifier))
 	code, err := srv.store.issueAuthorizationCode(ctx, AuthorizationGrant{
 		ClientID: client.ID, Subject: "fixture-a", RedirectURI: testRedirect, Resource: testResource,
-		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Scope: defaultScope,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Scope: ScopeRead,
 	}, now, codeTTL)
 	require.NoError(t, err)
 	require.NoError(t, srv.Close())
@@ -105,7 +107,7 @@ func TestRestartRevokesRemovedAccountGrants(t *testing.T) {
 		t.Helper()
 		code, err := srv.store.issueAuthorizationCode(ctx, AuthorizationGrant{
 			ClientID: client.ID, Subject: subject, RedirectURI: testRedirect,
-			CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: defaultScope,
+			CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: ScopeRead,
 		}, now, codeTTL)
 		require.NoError(t, err)
 		return CodeExchange{ClientID: client.ID, Code: code, RedirectURI: testRedirect, CodeVerifier: verifier}
@@ -165,6 +167,8 @@ func TestMetadataUsesRFCWellKnownPathInsertion(t *testing.T) {
 	assert.Equal(t, "https://gowa.example.com/gowa", authMetadata["issuer"])
 	assert.Equal(t, "https://gowa.example.com/gowa/oauth/authorize", authMetadata["authorization_endpoint"])
 	assert.Equal(t, "https://gowa.example.com/gowa/oauth/token", authMetadata["token_endpoint"])
+	assert.Equal(t, "https://gowa.example.com/gowa/oauth/revoke", authMetadata["revocation_endpoint"])
+	assert.Equal(t, []any{"none"}, authMetadata["revocation_endpoint_auth_methods_supported"])
 	assert.Equal(t, "https://gowa.example.com/gowa/oauth/register", authMetadata["registration_endpoint"])
 	assert.Equal(t, []any{"S256"}, authMetadata["code_challenge_methods_supported"])
 	assert.Equal(t, true, authMetadata["authorization_response_iss_parameter_supported"])
@@ -254,10 +258,9 @@ func TestAuthorizationCodeFlowBearerAndBasicFallback(t *testing.T) {
 	loginForm := authorizeQuery
 	loginForm.Set("username", "user")
 	loginForm.Set("password", "secret")
-	loginReq := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(loginForm.Encode()))
-	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err = app.Test(loginReq)
-	require.NoError(t, err)
+	loginForm["grant_scope"] = []string{ScopeRead, ScopeSend}
+	loginForm.Set("all_devices", "1")
+	resp = authorizeWithConsent(t, app, loginForm)
 	require.Equal(t, fiber.StatusFound, resp.StatusCode)
 
 	callback, err := url.Parse(resp.Header.Get("Location"))
@@ -272,12 +275,20 @@ func TestAuthorizationCodeFlowBearerAndBasicFallback(t *testing.T) {
 	require.NotEmpty(t, tokens.RefreshToken)
 	assert.Equal(t, "Bearer", tokens.TokenType)
 	assert.Positive(t, tokens.ExpiresIn)
+	assert.Equal(t, "whatsapp:read whatsapp:send", tokens.Scope)
 
 	protected := app.Group("", srv.MCPAuthMiddleware(func(username, password string) bool {
 		return username == "user" && password == "secret"
 	}))
 	protected.Post("/mcp", adaptor.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "user", MCPSubject(r.Context()))
+		grant, ok := MCPGrant(r.Context())
+		if r.Header.Get("Authorization") != "" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			assert.True(t, ok)
+			assert.Equal(t, Grant{Scopes: []string{ScopeRead, ScopeSend}}, grant)
+		} else {
+			assert.False(t, ok, "Basic Auth keeps full access")
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})))
 
@@ -340,9 +351,75 @@ func TestTokenExchangeRejectsWrongResourceAndCodeReplay(t *testing.T) {
 		"code_verifier": {verifier},
 		"resource":      {testResource},
 	}
+	// A bad PKCE verifier must not be enough to revoke the legitimate grant.
+	replay.Set("code_verifier", strings.Repeat("c", 43))
+	resp = postForm(t, app, "/oauth/token", replay)
+	assertOAuthError(t, resp, "invalid_grant")
+	_, err = srv.store.validateAccessToken(t.Context(), tokens.AccessToken, testResource, srv.now())
+	require.NoError(t, err)
+
+	// Even after the code expires, verified reuse must revoke its descendants.
+	later := srv.now().Add(codeTTL + time.Minute)
+	srv.now = func() time.Time { return later }
+	replay.Set("code_verifier", verifier)
 	resp = postForm(t, app, "/oauth/token", replay)
 	assert.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
 	assertOAuthError(t, resp, "invalid_grant")
+	_, err = srv.store.validateAccessToken(t.Context(), tokens.AccessToken, testResource, later)
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = srv.store.rotateRefreshToken(t.Context(), RefreshExchange{ClientID: clientID, RefreshToken: tokens.RefreshToken}, later, accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrRefreshReuse)
+}
+
+func TestRevokeOnlyMatchingClientGrant(t *testing.T) {
+	srv, app := newOAuthTestServer(t, testIssuer, testResource)
+	clientID := registerTestClient(t, app)
+	issue := func() tokenResponse {
+		code, verifier := authorizeTestClient(t, app, clientID)
+		return exchangeTestCode(t, app, clientID, code, verifier, testResource)
+	}
+	one, two := issue(), issue()
+	revoke := func(client, token string) {
+		t.Helper()
+		resp := postForm(t, app, "/oauth/revoke", url.Values{"client_id": {client}, "token": {token}})
+		require.Equal(t, fiber.StatusOK, resp.StatusCode)
+		require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		require.NoError(t, resp.Body.Close())
+	}
+	resp := postForm(t, app, "/oauth/revoke", url.Values{"client_id": {clientID}})
+	require.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
+	assertOAuthError(t, resp, "invalid_request")
+	revoke(registerTestClient(t, app), one.AccessToken)
+	revoke(clientID, "unknown")
+	_, err := srv.store.validateAccessToken(t.Context(), one.AccessToken, testResource, srv.now())
+	require.NoError(t, err)
+	revoke(clientID, one.RefreshToken)
+	revoke(clientID, one.RefreshToken)
+	_, err = srv.store.validateAccessToken(t.Context(), one.AccessToken, testResource, srv.now())
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = srv.store.validateAccessToken(t.Context(), two.AccessToken, testResource, srv.now())
+	require.NoError(t, err)
+	revoke(clientID, two.AccessToken)
+	_, err = srv.store.rotateRefreshToken(t.Context(), RefreshExchange{ClientID: clientID, RefreshToken: two.RefreshToken}, srv.now(), accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrRefreshReuse)
+}
+
+func TestDeletingClientWithoutForeignKeysInvalidatesGrants(t *testing.T) {
+	srv, app := newOAuthTestServer(t, testIssuer, testResource)
+	clientID := registerTestClient(t, app)
+	code, verifier := authorizeTestClient(t, app, clientID)
+	tokens := exchangeTestCode(t, app, clientID, code, verifier, testResource)
+	pending, verifier := authorizeTestClient(t, app, clientID)
+	_, err := srv.store.db.ExecContext(t.Context(), "PRAGMA foreign_keys = OFF")
+	require.NoError(t, err)
+	_, err = srv.store.db.ExecContext(t.Context(), "DELETE FROM oauth_clients WHERE client_id = ?", clientID)
+	require.NoError(t, err)
+	_, err = srv.store.validateAccessToken(t.Context(), tokens.AccessToken, testResource, srv.now())
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = srv.store.rotateRefreshToken(t.Context(), RefreshExchange{ClientID: clientID, RefreshToken: tokens.RefreshToken}, srv.now(), accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
+	_, err = srv.store.exchangeAuthorizationCode(t.Context(), CodeExchange{ClientID: clientID, Code: pending, RedirectURI: testRedirect, CodeVerifier: verifier}, srv.now(), accessTokenTTL, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
 }
 
 func TestRefreshRotationDetectsReuseAndRevokesFamily(t *testing.T) {
@@ -409,8 +486,10 @@ func authorizeTestClient(t *testing.T, app *fiber.App, clientID string) (string,
 		"state":                 {"state-123"},
 		"username":              {"user"},
 		"password":              {"secret"},
+		"grant_scope":           SupportedScopes,
+		"all_devices":           {"1"},
 	}
-	resp := postForm(t, app, "/oauth/authorize", form)
+	resp := authorizeWithConsent(t, app, form)
 	require.Equal(t, fiber.StatusFound, resp.StatusCode)
 	callback, err := url.Parse(resp.Header.Get("Location"))
 	require.NoError(t, err)
@@ -434,6 +513,42 @@ func exchangeTestCode(t *testing.T, app *fiber.App, clientID, code, verifier, re
 	var payload tokenResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
 	return payload
+}
+
+var consentTokenPattern = regexp.MustCompile(`name="consent_token" value="([^"]+)"`)
+
+// signIn submits the credentials step and returns the consent page's ticket.
+func signIn(t *testing.T, app *fiber.App, form url.Values) string {
+	t.Helper()
+	resp := postForm(t, app, "/oauth/authorize", form)
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+	page, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	match := consentTokenPattern.FindSubmatch(page)
+	require.NotNil(t, match, "consent page: %s", page)
+	return string(match[1])
+}
+
+// authorizeWithConsent signs in, then submits the same form's grants on the
+// consent step. A sign-in that does not reach the consent step is returned as is.
+func authorizeWithConsent(t *testing.T, app *fiber.App, form url.Values) *http.Response {
+	t.Helper()
+	resp := postForm(t, app, "/oauth/authorize", form)
+	if resp.StatusCode != fiber.StatusOK {
+		return resp
+	}
+	page, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	match := consentTokenPattern.FindSubmatch(page)
+	require.NotNil(t, match, "consent page: %s", page)
+	consent := url.Values{}
+	for key, values := range form {
+		if key != "username" && key != "password" {
+			consent[key] = values
+		}
+	}
+	consent.Set("consent_token", string(match[1]))
+	return postForm(t, app, "/oauth/authorize", consent)
 }
 
 func postForm(t *testing.T, app *fiber.App, path string, form url.Values) *http.Response {

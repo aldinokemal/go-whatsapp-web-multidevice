@@ -123,12 +123,20 @@ func ExtractOrder(msg *waE2E.Message) map[string]any {
 	putNonEmptyString(order, "order_id", orderMessage.GetOrderID())
 	putNonEmptyString(order, "title", orderMessage.GetOrderTitle())
 	putNonEmptyString(order, "message", orderMessage.GetMessage())
-	if itemCount := orderMessage.GetItemCount(); itemCount != 0 {
-		order["item_count"] = itemCount
+	if orderMessage.ItemCount != nil {
+		order["item_count"] = orderMessage.GetItemCount()
 	}
-	if totalAmount := orderMessage.GetTotalAmount1000(); totalAmount != 0 {
-		order["total_amount_1000"] = totalAmount
+	if orderMessage.TotalAmount1000 != nil {
+		order["total_amount_1000"] = orderMessage.GetTotalAmount1000()
 	}
+	if orderMessage.Status != nil {
+		order["status"] = int32(orderMessage.GetStatus())
+	}
+	if orderMessage.Surface != nil {
+		order["surface"] = int32(orderMessage.GetSurface())
+	}
+	putNonEmptyString(order, "catalog_type", orderMessage.GetCatalogType())
+	putNonEmptyString(order, "order_request_message_id", orderMessage.GetOrderRequestMessageID().GetID())
 	putNonEmptyString(order, "currency", orderMessage.GetTotalCurrencyCode())
 	putNonEmptyString(order, "seller_jid", orderMessage.GetSellerJID())
 	putNonEmptyString(order, "token", orderMessage.GetToken())

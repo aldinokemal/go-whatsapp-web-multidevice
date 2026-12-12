@@ -10,6 +10,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	mcpoauth "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
 	"github.com/spf13/viper"
 )
@@ -71,17 +72,17 @@ func loadMcpOAuthEnvConfig() {
 // registerMcpOAuth must run before the application's global Basic Auth
 // middleware is installed so standards discovery, authorization, registration,
 // and token endpoints remain reachable by OAuth clients.
-func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basicAuthAccounts) (*mcpoauth.Server, bool, error) {
+func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Deps, accounts basicAuthAccounts) (*mcpoauth.Server, error) {
 	usernames := slices.Collect(maps.Keys(accounts))
 	if !config.McpEnabled || !config.McpOAuthEnabled {
-		return nil, false, mcpoauth.RevokeStoredGrants(config.McpOAuthDBURI, usernames)
+		return nil, mcpoauth.RevokeStoredGrants(config.McpOAuthDBURI, usernames)
 	}
 	if len(accounts) == 0 {
-		return nil, false, errors.New("MCP OAuth requires APP_BASIC_AUTH credentials")
+		return nil, errors.New("MCP OAuth requires APP_BASIC_AUTH credentials")
 	}
 	for username, password := range accounts {
 		if username == "" || password == "" {
-			return nil, false, errors.New("MCP OAuth requires a non-empty username and password")
+			return nil, errors.New("MCP OAuth requires a non-empty username and password")
 		}
 	}
 
@@ -90,7 +91,7 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basic
 	if resourceURL == "" {
 		resourceURL, err = mcpoauth.DefaultResourceURL(config.McpOAuthIssuerURL, config.AppBasePath)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 
@@ -99,9 +100,10 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basic
 		ResourceURL: resourceURL,
 		StorageURI:  config.McpOAuthDBURI,
 		Usernames:   usernames,
+		DeviceIDs:   deviceIDs(dm),
 	}, accounts.validate)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	oauthServer.RegisterPublic(app)
@@ -111,23 +113,29 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, accounts basic
 		mcpRouter = app.Group(config.AppBasePath)
 	}
 	useMcpOAuthMiddleware(mcpRouter, oauthServer.MCPAuthMiddleware(accounts.validate))
-	uimcp.Register(mcpRouter, dm, uimcp.Deps{
-		App:        appUsecase,
-		Send:       sendUsecase,
-		Schedule:   scheduleUsecase,
-		Chat:       chatUsecase,
-		User:       userUsecase,
-		Message:    messageUsecase,
-		Group:      groupUsecase,
-		Newsletter: newsletterUsecase,
-	})
+	uimcp.Register(mcpRouter, dm, deps)
 
-	return oauthServer, true, nil
+	return oauthServer, nil
 }
 
 // useMcpOAuthMiddleware limits the OAuth-or-Basic challenge to the MCP
 // transport. Mounting it on an empty-prefix group also intercepts unrelated
 // REST/UI routes registered later and replaces their normal Basic challenge.
 func useMcpOAuthMiddleware(router fiber.Router, auth fiber.Handler) {
-	router.Use("/mcp", auth)
+	router.Use("/mcp", auth, middleware.BrowserOriginGuard(), middleware.IdempotencyKey())
+}
+
+// deviceIDs offers the registered device slots on the OAuth consent page.
+func deviceIDs(dm *whatsapp.DeviceManager) func() []string {
+	if dm == nil {
+		return nil
+	}
+	return func() []string {
+		devices := dm.ListDevices()
+		ids := make([]string, 0, len(devices))
+		for _, device := range devices {
+			ids = append(ids, device.ID())
+		}
+		return ids
+	}
 }

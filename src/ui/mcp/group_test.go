@@ -30,7 +30,7 @@ type stubGroupService struct {
 	photoReq     *domainGroup.SetGroupPhotoRequest
 	infoResp     domainGroup.GroupInfoResponse
 	partsResp    domainGroup.GetGroupParticipantsResponse
-	joinReqsResp []domainGroup.GetGroupRequestParticipantsResponse
+	joinReqsResp domainGroup.GroupJoinRequestsResponse
 }
 
 func (s *stubGroupService) CreateGroup(_ context.Context, r domainGroup.CreateGroupRequest) (string, error) {
@@ -77,7 +77,7 @@ func (s *stubGroupService) SetGroupLocked(_ context.Context, r domainGroup.SetGr
 	s.lockedReq = &r
 	return nil
 }
-func (s *stubGroupService) GetGroupRequestParticipants(_ context.Context, r domainGroup.GetGroupRequestParticipantsRequest) ([]domainGroup.GetGroupRequestParticipantsResponse, error) {
+func (s *stubGroupService) GetGroupRequestParticipants(_ context.Context, r domainGroup.GetGroupRequestParticipantsRequest) (domainGroup.GroupJoinRequestsResponse, error) {
 	s.joinReqsReq = &r
 	return s.joinReqsResp, nil
 }
@@ -183,11 +183,7 @@ func TestHandleGroupDispatch(t *testing.T) {
 
 	t.Run("info", func(t *testing.T) {
 		svc, h := newHandler()
-		svc.infoResp = domainGroup.GroupInfoResponse{
-			Data: map[string]any{
-				"Name": "Secret Group",
-			},
-		}
+		svc.infoResp = domainGroup.GroupInfoResponse{JID: "123@g.us", Name: "Secret Group", AdminCount: 2}
 		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "info", "group_id": "123@g.us"}))
 		require.NoError(t, err)
 		require.NotNil(t, svc.infoReq)
@@ -195,20 +191,19 @@ func TestHandleGroupDispatch(t *testing.T) {
 		require.NotEmpty(t, res.Content)
 		text, ok := mcpg.AsTextContent(res.Content[0])
 		require.True(t, ok)
-		assert.Contains(t, text.Text, "Secret Group")
+		assert.Contains(t, text.Text, `"name":"Secret Group"`)
+		assert.Contains(t, text.Text, `"admin_count":2`)
 		assert.NotNil(t, res.StructuredContent)
 	})
 
 	t.Run("participants", func(t *testing.T) {
 		svc, h := newHandler()
-		svc.partsResp = domainGroup.GetGroupParticipantsResponse{
-			Participants: []domainGroup.GroupParticipant{
-				{JID: "628111@s.whatsapp.net", PhoneNumber: "628111"},
-			},
+		svc.partsResp.Data = []domainGroup.GroupParticipant{
+			{JID: "628111@s.whatsapp.net", PhoneNumber: "628111"},
 		}
-		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "participants", "group_id": "123@g.us"}))
+		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "participants", "group_id": "123@g.us", "limit": 6, "offset": 12}))
 		require.NoError(t, err)
-		require.NotNil(t, svc.partsReq)
+		require.Equal(t, &domainGroup.GetGroupParticipantsRequest{GroupID: "123@g.us", Limit: 6, Offset: 12}, svc.partsReq)
 		require.NotNil(t, res)
 		require.NotEmpty(t, res.Content)
 		text, ok := mcpg.AsTextContent(res.Content[0])
@@ -287,12 +282,12 @@ func TestHandleGroupDispatch(t *testing.T) {
 
 	t.Run("join_requests", func(t *testing.T) {
 		svc, h := newHandler()
-		svc.joinReqsResp = []domainGroup.GetGroupRequestParticipantsResponse{
+		svc.joinReqsResp.Data = []domainGroup.GetGroupRequestParticipantsResponse{
 			{JID: "628222@s.whatsapp.net"},
 		}
-		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "join_requests", "group_id": "123@g.us"}))
+		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "join_requests", "group_id": "123@g.us", "limit": 6, "offset": 12}))
 		require.NoError(t, err)
-		require.NotNil(t, svc.joinReqsReq)
+		require.Equal(t, &domainGroup.GetGroupRequestParticipantsRequest{GroupID: "123@g.us", Limit: 6, Offset: 12}, svc.joinReqsReq)
 		require.NotNil(t, res)
 		require.NotEmpty(t, res.Content)
 		text, ok := mcpg.AsTextContent(res.Content[0])

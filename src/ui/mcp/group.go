@@ -24,16 +24,13 @@ func InitMcpGroup(groupService domainGroup.IGroupUsecase, resolver deviceResolve
 
 func (h *GroupHandler) AddGroupTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_group",
-		mcpg.WithDescription("Manage WhatsApp groups: create, join_with_link, info_from_link (preview without joining), leave, info, participants, add/remove/promote/demote participants, invite_link, set_name, set_topic, set_settings (announce/locked), set_photo (from URL), remove_photo, join_requests, manage_join_requests."),
+		mcpg.WithDescription("Manage WhatsApp groups: create, join_with_link, info_from_link (preview without joining), leave, info, participants (paged roster), add/remove/promote/demote participants, invite_link, set_name, set_topic, set_settings (announce/locked), set_photo (from URL), remove_photo, join_requests (paged), manage_join_requests."),
 		mcpg.WithTitleAnnotation("Group Management"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
 		mcpg.WithIdempotentHintAnnotation(false),
 		mcpg.WithRawInputSchema(json.RawMessage(groupSchema)),
 	)
-	// NewTool defaults InputSchema.Type to "object"; clear it so only
-	// RawInputSchema is set, or MarshalJSON rejects the tool as conflicting.
-	tool.InputSchema = mcpg.ToolInputSchema{}
 	mcpServer.AddTool(tool, h.handleGroup)
 }
 
@@ -91,7 +88,11 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 		}
 		return mcpg.NewToolResultStructuredOnly(resp), nil
 	case "participants":
-		resp, err := h.groupService.GetGroupParticipants(ctx, domainGroup.GetGroupParticipantsRequest{GroupID: groupID})
+		resp, err := h.groupService.GetGroupParticipants(ctx, domainGroup.GetGroupParticipantsRequest{
+			GroupID: groupID,
+			Limit:   request.GetInt("limit", 0),
+			Offset:  request.GetInt("offset", 0),
+		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
@@ -171,7 +172,11 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 		resp := domainGroup.SetGroupPhotoResponse{PictureID: pictureID, Message: message}
 		return mcpg.NewToolResultStructured(resp, fmt.Sprintf("%s for %s", message, groupID)), nil
 	case "join_requests":
-		resp, err := h.groupService.GetGroupRequestParticipants(ctx, domainGroup.GetGroupRequestParticipantsRequest{GroupID: groupID})
+		resp, err := h.groupService.GetGroupRequestParticipants(ctx, domainGroup.GetGroupRequestParticipantsRequest{
+			GroupID: groupID,
+			Limit:   request.GetInt("limit", 0),
+			Offset:  request.GetInt("offset", 0),
+		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}

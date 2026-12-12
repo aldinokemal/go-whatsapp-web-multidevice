@@ -76,10 +76,10 @@ func createReceiptPayload(ctx context.Context, evt *events.Receipt, deviceID str
 	payload["receipt_type_description"] = getReceiptTypeDescription(evt.Type)
 
 	// Wrap in body structure
-	body["event"] = "message.ack"
+	body["event"] = EventTypeMessageAck
 	body["timestamp"] = evt.Timestamp.Format(time.RFC3339)
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	body["payload"] = payload
 
@@ -97,7 +97,7 @@ func forwardReceiptToWebhook(ctx context.Context, evt *events.Receipt, deviceID 
 	}
 
 	payload := createReceiptPayload(ctx, evt, deviceID, client)
-	return forwardPayloadToConfiguredWebhooks(ctx, payload, "message.ack")
+	return forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeMessageAck)
 }
 
 // shouldForwardReceipt suppresses duplicate delivery receipts from linked devices

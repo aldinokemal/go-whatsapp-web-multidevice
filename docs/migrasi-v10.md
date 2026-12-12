@@ -1,0 +1,252 @@
+# Migrating to GOWA v10
+
+The `v10` branch changes 17 list operations. Check client and SDK compatibility before releasing the server.
+
+## What changes for v9 users
+
+**Release [gowa-ui](https://github.com/aldinokemal/gowa-ui) v10 first.** The server downloads the latest dashboard at runtime. Older dashboards expect an array from `/devices` and read group details from `Name` and `Participants`. On a v10 server they show an empty device picker and unnamed groups. The v10 dashboard reads both formats.
+
+List responses use `{data, pagination}`. The default page size depends on the operation.
+
+- Chats, message history, schedules and call logs come from the GOWA database. These lists and cursor-based channel queries return 25 items by default.
+- Ten collections still return all items when you omit `limit` or set it to `0`. These include groups, members, join requests, contacts, detailed contacts, the blocklist, followed channels, live update subscriptions, devices and Chatwoot configurations. Set `limit` to 1 through 100 to request a page. For collections WhatsApp sends in full, pagination reduces only the response size.
+
+Clients that read full collections in v9 should switch from `results` to `results.data`. Only group summaries and group members have different row formats.
+
+The existing routes and actions use the v10 contract directly. There are no temporary aliases such as `/page` or `_page`. Stay on v9 until your clients are ready, or test v10 in a separate environment. Explicit exports such as the group member CSV still include every row.
+
+| Operation | v9 | v10 |
+|---|---|---|
+| Chats, scheduled sends and call logs | 25 per page | 25. The chat filter `archived` distinguishes omitted, true and false. |
+| Chat history | 50 per page | 25. Send `limit=50` to keep the previous size. |
+| Channel directory | 20 per page with a cursor | 25. Keep using `cursor` and `next_cursor`. The maximum is 50. |
+| Channel messages and updates | 50 per page with ID markers | 25. Send `count=50` for the previous size. Keep the same direction (`before` or `after`) and `since` filter. |
+| Joined groups, members and join requests | Full lists with members embedded in groups | Separate lists, complete by default. Group summaries contain `jid`, `name`, `participant_count` and `created_at`. |
+| Contacts, detailed contacts and blocklist | Full lists | Complete by default. GOWA merges verified PN/LID pairs before counting and paging. |
+| Followed channels and active live update subscriptions | Full lists | Complete by default for the selected device. |
+| Device registry and Chatwoot configurations | Full lists | Complete by default within each operation's access rules. |
+
+## Chats, messages, scheduled sends and call logs
+
+| REST (GET) | MCP | Client changes |
+|---|---|---|
+| `/chats` | `whatsapp_chat`, action `list_chats` | Still 25 by default. On both transports, omit `archived` for all chats, use `true` for archived chats or `false` for active chats. |
+| `/chat/{chat_jid}/messages` | `whatsapp_chat`, action `get_messages` | The default drops from 50 to 25. To keep 50 messages, send `limit=50` over REST or `"limit": 50` over MCP. |
+| `/send/schedules` | `whatsapp_schedule`, action `list` | Still 25 by default. Keep the status, message type and search filters on subsequent pages. |
+| `/call/logs` | REST only | Still 25 by default. Keep the device and `chat_jid` filter unchanged. |
+
+All four operations accept `limit` from 1 to 100 and `offset` starting at 0. Omit both for the first page. If you sent `limit=0` to request the default in v9, omit it in v10. Empty or mistyped parameters now return HTTP 400. This includes `limit=` and `offset=` on all lists and the chat filters `archived=`, `has_media=`, `media_only=` and `is_from_me=`. Omit unused parameters instead of sending empty values as v9 allowed. The selected device and filters determine `pagination.total`.
+
+Suppose one device has 26 archived chats. Request the first page with `GET /chats?archived=true` or pass these parameters to MCP `tools/call`.
+
+```json
+{"name":"whatsapp_chat","arguments":{"action":"list_chats","archived":true}}
+```
+
+Both return 25 chats with `pagination` set to `{"limit":25,"offset":0,"total":26}`. For the last chat, request `GET /chats?archived=true&offset=25` or add `"offset": 25` to the MCP `arguments`. Keep `X-Device-Id` unchanged. Read the page from `results` in REST or `structuredContent` in MCP.
+
+For message history, use the same full chat JID on both transports (for example, `628123456789@s.whatsapp.net`). The page also includes `chat_info`. You can combine `search` with time, media and sender filters. `pagination.total` counts all matches across those filters. GOWA applies `offset` after filtering.
+
+## Groups, members and join requests
+
+| REST (GET) | MCP | Changes from v9 |
+|---|---|---|
+| `/user/my/groups` | `whatsapp_user`, action `my_groups` | Each entry in `data` contains only `jid`, `name`, `participant_count` and `created_at`. These replace `JID`, `Name`, `ParticipantCount` and `GroupCreated` respectively. |
+| `/group/participants` | `whatsapp_group`, action `participants` | Read members from `data` (previously `participants`). The page still includes `group_id` and `name`. |
+| `/group/participant-requests` | `whatsapp_group`, action `join_requests` | The former array is now an object with `data` and `pagination`. |
+
+All three return every row if you omit `limit` or set it to `0`. Set `limit` to 1 through 100 to request a page. For groups, `search` matches part of a name or JID regardless of case. Keep the device and `search` unchanged across pages. For members and join requests, keep the same `group_id` and device.
+
+If your workflow read `Participants` from each group, use the group `jid` to request its members. For a group with 26 members, `GET /group/participants?group_id=120363000000000000@g.us` returns all 26. With `limit=25`, the first page contains 25 members and `limit=25&offset=25` returns the last one. The equivalent MCP request for page two uses these arguments.
+
+```json
+{"name":"whatsapp_group","arguments":{"action":"participants","group_id":"120363000000000000@g.us","limit":25,"offset":25}}
+```
+
+Download the complete CSV with `GET /group/participants/export?group_id=120363000000000000@g.us`. The export includes every member even when the group exceeds the JSON page limit of 100.
+
+## Contacts and blocklist
+
+| REST (GET) | MCP | Row fields |
+|---|---|---|
+| `/user/my/contacts` | `whatsapp_chat`, action `list_contacts` | `jid` and one display `name`. |
+| `/user/my/contacts/detailed` | `whatsapp_user`, action `my_contacts_detailed` | Individual contacts with `jid` and, when available, `lid`, `full_name`, `first_name`, `push_name` and `business_name`. |
+| `/user/my/blocklist` | REST only | `lid`, optional `pn` and `active`, which is either `true` or `null` (unknown). |
+
+All three keep rows in `data` and add `pagination`. Omit `limit` or send `limit=0` for all rows. For pages, use `limit` from 1 to 100 and `offset` starting at 0. GOWA sorts rows by JID.
+
+A PN is a phone number JID. A LID is a WhatsApp local identifier. When the device identity store links both entries, GOWA returns one contact under the phone number JID. Contacts with only a LID keep it. Matching names or digits alone never merge contacts.
+
+For detailed contacts, each name field comes from the PN entry first. If that field is empty, GOWA uses the corresponding field from the linked LID entry. A failed mapping lookup returns an error so the client can retry. If no mapping exists yet, the two entries remain separate.
+
+With exactly one PN/LID pair among 27 individual entries, GOWA returns 26 contacts and sets `pagination.total` to 26. Omit `limit` for all 26. With `limit=25`, get the last contact with `GET /user/my/contacts/detailed?limit=25&offset=25` or send these MCP parameters on the same device.
+
+```json
+{"name":"whatsapp_user","arguments":{"action":"my_contacts_detailed","limit":25,"offset":25}}
+```
+
+GOWA merges blocklist entries only when WhatsApp supplies an unambiguous active PN/LID link. The `lid` field can hold a phone number JID if WhatsApp supplied that identifier. Check subsequent pages when confirming a block. Only list reads change. `POST /user/block` and `POST /user/unblock` still return the entries WhatsApp sends for each command.
+
+## Followed channels and live updates
+
+| REST (GET) | MCP | Contents of `data` |
+|---|---|---|
+| `/user/my/newsletters` | `whatsapp_user`, action `my_newsletters` | Channels the device follows, with metadata such as `id` and `thread_metadata.subscribers_count`. |
+| `/newsletter/live-updates` | `whatsapp_newsletter`, action `live_updates_list` | Subscriptions the device registered so GOWA can renew permission to receive channel updates. |
+
+Both lists sort by channel JID. Omit `limit` or send `limit=0` for the full v9 collection. To read pages on the same device, use `limit` from 1 to 100 and `offset` starting at 0. With 26 followed channels and `limit=25`, fetch the last channel with `GET /user/my/newsletters?limit=25&offset=25` or this MCP request.
+
+```json
+{"name":"whatsapp_user","arguments":{"action":"my_newsletters","limit":25,"offset":25}}
+```
+
+GOWA fetches the channel list from WhatsApp and selects the requested rows. It requests details only for channels on that page with a missing or zero subscriber count. If a detail request fails, the client still receives the original metadata.
+
+For live updates, `pagination.total` counts all subscriptions registered for renewal on the selected device. They still count during retries, even after the previous permission expires. Check `expires_at` and `last_error` for renewal status.
+
+## Channel directory, messages and updates
+
+REST and the `whatsapp_newsletter` MCP tool support all three operations. Read continuation markers from `results` in REST or `structuredContent` in MCP. Keep the device, channel and filters unchanged throughout.
+
+| REST (GET) | MCP action | Default size (v9 to v10) | How to continue |
+|---|---|---|---|
+| `/newsletter/directory` | `directory` | `limit` changes from 20 to 25 (maximum 50) | While `has_more=true`, pass `next_cursor` as `cursor` with the same search or browsing filters. Stop when `has_more=false`. |
+| `/newsletter/messages` | `messages` | `count` changes from 50 to 25 (maximum 100) | Omit `before` for the latest messages. Use `next_before` from each nonempty page to fetch older messages. |
+| `/newsletter/message-updates` | `message_updates` | `count` changes from 50 to 25 (maximum 100) | Start with a known positive server ID in `after`. Replace `after` with `next_after` on each subsequent request. If you use `since`, keep the original Unix timestamp in seconds. |
+
+Suppose a directory query for `search_text=news` returns `next_cursor` with the value `abc+/=`. Over REST, send `GET /newsletter/directory?search_text=news&cursor=abc%2B%2F%3D`. Over MCP, send the original `"cursor":"abc+/="` with `"search_text":"news"`. A cursor works only for the query that produced it.
+
+For server IDs 138, 145 and 141, a message page returns `next_before=138`, the smallest ID. An update page with the same IDs returns `next_after=145`, the largest. Use those values directly as exclusive bounds even when IDs have gaps or several updates share a timestamp. This MCP request keeps the same time filter.
+
+```json
+{"name":"whatsapp_newsletter","arguments":{"action":"message_updates","newsletter_id":"120363024512399999@newsletter","after":145,"since":1782777600}}
+```
+
+A short message or update page can still have a successor. The final request may return `data: []` without a marker. GOWA reports an error if WhatsApp returns a cursor that fails to advance or a message page with duplicate, invalid or out-of-range IDs.
+
+Save each marker only after processing the whole page. When reading the full directory, track every cursor and report an error if one repeats. Each request reads the current WhatsApp data, so changes between requests can affect the results.
+
+## Device registry and Chatwoot configurations
+
+Both REST operations use the server's configured API authentication. In v9, rows appeared directly in `results`. In v10, read `results.data` and `results.pagination`. Omit `limit` or send `limit=0` for the full list. The maximum explicit `limit` is 100 and the initial offset is 0.
+
+| GET route | Access and row fields |
+|---|---|
+| `/devices` | This administrative route needs no device selection. It lists slots from the same device manager with `id`, `state` and `created_at`. It includes `jid`, `phone_number` and `display_name` when available. |
+| `/chatwoot/configs` | With `CHATWOOT_ENABLED=true`, this administrative route lists saved per-device configurations without a device selection. API tokens stay masked on every page. `webhook_secret_set` indicates whether a webhook secret exists. |
+
+Devices sort by creation time, oldest first, then by device ID. Chatwoot configurations sort by `device_id`. For 26 slots, `GET /devices` returns all 26 with `total=26`. With `limit=25`, the first page contains 25 rows and `GET /devices?limit=25&offset=25` returns one.
+
+## Device routes and response formats
+
+In v10, `/devices/{device_id}/...` selects the device in the path for all lifecycle operations. The old `/app` routes that selected a device by header have no aliases.
+
+| Removed v9 route | v10 replacement |
+|---|---|
+| `GET /app/login` | `GET /devices/{device_id}/login` |
+| `GET /app/login-with-code?phone=` | `POST /devices/{device_id}/login/code` with JSON `{"phone":"628912344551"}` |
+| `GET /app/logout` | `POST /devices/{device_id}/logout` |
+| `GET /app/reconnect` | `POST /devices/{device_id}/reconnect` |
+| `GET /app/status` | `GET /devices/{device_id}/status` (now includes `jid`) |
+| `GET /app/devices` | `GET /devices` |
+| `GET /app/passkey` | `GET /devices/{device_id}/passkey` |
+| `POST /app/passkey/response` | `POST /devices/{device_id}/passkey/response` |
+| `POST /app/passkey/confirm` | `POST /devices/{device_id}/passkey/confirm` |
+
+Only server routes remain under `/app`, namely `/app/info` and `/app/metrics`. Logout and reconnect use POST and return `device_id` like the other device routes.
+
+`GET /group/info` and the MCP `whatsapp_group` action `info` now use the same snake_case fields as group lists and invitation previews. The fields are `jid`, `name`, `topic`, `owner_jid`, `owner_pn`, `created_at`, `participant_count`, `admin_count`, `is_locked`, `is_announce`, `is_ephemeral`, `disappearing_timer`, `is_join_approval_required`, `member_add_mode`, `addressing_mode`, `is_parent`, `linked_parent_jid`, `is_default_sub_group` and `is_suspended`. REST and MCP return the same object. MCP previously wrapped it in `data`. Fetch the roster separately with `GET /group/participants`.
+
+Each `devices` entry in `GET /user/info` now uses `user`, `agent`, `device`, `server` and `ad` in place of `User`, `Agent`, `Device`, `Server` and `AD`.
+
+**Check webhook routing before upgrading.** Webhook `device_id` now holds the REST device ID (`X-Device-Id` and `/devices/{device_id}`). The account JID moves to `device_jid` and GOWA removes `session_id`. The `device_id` field keeps its name, so consumers that interpret `device_id` as a JID can fail silently. Switch them to `device_jid` before upgrading. Events with no mapping from JID to device omit `device_id`. Device events always include it.
+
+Contact messages use `display_name` and locations use `latitude` and `longitude`. For list messages, read `button_text`, `footer_text`, `list_type` and `sections[].rows[].id`. Orders use only snake_case fields, including `order_id`, `item_count` and `currency`. See the [payload examples](webhook-payload.md). Webhooks omit protocol context and quoted media keys.
+
+If a WhatsApp session is starting or disconnected, check device status when you receive HTTP 409 `DEVICE_NOT_READY`. HTTP 401 still indicates an API authentication problem.
+
+Every webhook now includes a top-level `timestamp`, including `message`, `message.reaction`, `message.revoked`, `message.edited` and `message.deleted`. Message events keep a copy in `payload.timestamp`.
+
+## MCP OAuth permissions
+
+OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. Only then does the consent page show the registered devices and let users deselect individual permissions.
+
+The page leaves `whatsapp:delete` and `whatsapp:session` unchecked even when the client requests them. Users must select devices individually or explicitly check **All devices**, which starts unchecked. Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error. Basic Auth retains full access.
+
+When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Clients such as the Claude connector must authorize again after the upgrade. See [MCP OAuth](mcp-oauth.md#permissions-and-devices).
+
+**Revoke all OAuth grants before downgrading.** GOWA v9 ignores these scopes and gives restricted v10 tokens full access. Stop GOWA and delete the OAuth database (default `storages/oauth.db`).
+
+## Webhook delivery and device settings
+
+- A device `webhook_url` (`POST /devices` or `PATCH /devices/{device_id}/webhook`) accepts one or more comma-separated `http` or `https` URLs. Other values return `VALIDATION_ERROR`. GOWA sends `webhook_headers` only to device URLs and `WHATSAPP_WEBHOOK_HEADERS` only to global URLs. Responses expose only `webhook_secret_set` and `webhook_headers_set` for credentials. `PATCH` preserves omitted fields unless the URL list changes. When it changes, GOWA clears the old credentials, so resend any you need. To clear a setting, send `"webhook_secret":""` or `"webhook_headers":{}`.
+- GOWA delivers to each URL in parallel. `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`, `WHATSAPP_WEBHOOK_RETRY_DELAY` and `WHATSAPP_WEBHOOK_TIMEOUT` replace the old 30-second cutoff. By default, GOWA makes five attempts, doubles the initial one-second delay between retries and allows ten seconds per attempt. Receivers get `X-Webhook-Request-Id`, `X-Webhook-Attempt`, `X-Webhook-Timestamp` and `X-Webhook-Signature-256` alongside the unchanged `X-Hub-Signature-256`.
+- A device proxy (`PUT /devices/{device_id}/proxy`) overrides `WHATSAPP_PROXY`. After a downgrade to v9, the device uses `WHATSAPP_PROXY` again.
+- The `Idempotency-Key` header prevents duplicate sends on REST retries. For scheduled sends, reusing the same key on the same slot returns the original schedule. Wait until the server runs v10 before relying on this header because v9 ignores it.
+
+## Reading results
+
+REST and MCP share the same DTO and use case for each operation. Given the same device, permissions, filters and data, both should return identical rows, fields, order and page metadata. REST places offset pages in `results` and MCP places them in `structuredContent`. A page with one group looks like this.
+
+```json
+{
+  "data": [
+    {
+      "jid": "120363000000000000@g.us",
+      "name": "Operasional",
+      "participant_count": 42,
+      "created_at": "2026-01-15T08:00:00Z"
+    }
+  ],
+  "pagination": { "limit": 0, "offset": 0, "total": 1 }
+}
+```
+
+- Start at offset 0. Apply access rules and filters before counting rows. Advance by the number of rows returned and stop on an empty page or when the next offset reaches the total. Use a unique ID to break sort ties. Changes between requests can affect later pages.
+- Pass the original cursor or valid ID marker with the same filters and device. Channel updates still require `after`. Follow the stopping rules for each [channel operation](#channel-directory-messages-and-updates). Totals appear only when the source supplies them.
+- Database lists and cursor-based channel queries default to 25 and accept 1 through 100, with a maximum of 50 for the directory. They reject zero. For the ten full collections, omitting `limit` or sending `limit=0` returns all rows. Positive sizes range from 1 to 100. An unlimited response sets `pagination.limit` to 0. Invalid types, negative sizes and values above the limit fail. Empty results use `data: []`.
+- At whatsmeow revision `f9f3b1a41006`, `Client.GetJoinedGroups` requests participants in the same group query. GOWA selects the page from that response and sends only group summaries to the client.
+
+## Implementation and acceptance criteria
+
+Server changes target `v10`. The UI, n8n node, public documentation and SDKs have independent release cycles. Run integration tests against the server candidate from this branch before release.
+
+| Planned PR | Scope | Acceptance criteria |
+|---|---|---|
+| 1 · Server | Chats, chat history, schedules and call logs (4 operations) | Exercise Fiber and MCP. Verify the default of 25, all archived filter states and stable SQL pages for equal timestamps, including search results. |
+| 2 · Server | Groups, members and join requests (3) | Summaries omit member and owner details. Counts use the roster when the upstream size is missing. CSV exports include every member. |
+| 3 · Server | Contacts, detailed contacts and blocklist (3) | Preserve PN/LID handling and access rules. Test deduplication across page boundaries. |
+| 4 · Server | Followed channels and active subscriptions (2) | Check device scope and stable ordering. Fetch expensive details only for the selected page when they do not affect selection. |
+| 5 · Server | Directory, channel messages and updates (3) | Verify direction, final pages, directory limits and fields available in the installed whatsmeow version. |
+| 6 · Server | Device registry and Chatwoot configurations (2) | Preserve inventory and access differences. Check that configuration responses mask tokens. |
+| 7 · UI | List views and pickers | Users can find the 26th device and group. Changing a filter or device resets pagination. Test the dashboard's automatic updates against supported server versions. |
+| 8 · n8n | Node versions and workflow migration | Complete lists default to Page Size 0. Others start with 25 rows. Fetching all pages must finish or fail without partial success on a second-page error. Use the member operation or export for rosters. |
+| 9 · Documentation and SDKs | OpenAPI, REST and MCP documentation, Go, Node and PHP SDKs | For every changed operation, show v9 and v10 examples, moved or removed fields, old and new sizes and the next request. Candidate SDKs must decode and continue pages. |
+| 10 · Release verification | Cross-client tests and release notes | Test all 17 operations under their primary names. List available client and SDK versions and explain the risks of upgrading before migrating existing workflows. |
+
+Update DTOs, use cases, applicable adapters, OpenAPI and MCP schemas together in each server PR. PRs 1 through 6 implement the final behavior directly on v10. PR 10 verifies and documents the results.
+
+## Client migration order
+
+1. Prepare the v10 server candidate and the specification from the same revision. Pin deployments that still serve legacy workflows to v9.
+2. Build candidate SDKs from that specification. Test the UI and n8n against v9 and the v10 candidate according to their stated support. Check that an automatic dashboard update never sends v10 requests to a v9 server.
+3. Migrate consumers. For n8n, distinguish single-page jobs, jobs that read all pages and jobs that need detailed records. Compare counts and contents against a fixed dataset and test failures midway through a read. State the minimum server version for v10-only clients.
+4. Publish the upgrade guide and version matrix before asking users to switch. Coordinate server tags, SDK releases based on `info.version` and client releases. Keep affected deployments on v9 until compatible packages are available.
+
+## Release verification
+
+- For the 13 operations available over both REST and MCP, use a temporary database or deterministic WhatsApp fixtures with production use cases. Send requests through Fiber and MCP `tools/call` using the active schema. Supply required business parameters and omit page size. Compare IDs, order and contents against the fixture.
+- Put 26 entries on device A and unrelated entries on B. With an explicit size of 25, both transports must return the same 25 rows followed by one row. Test equal timestamps and names at page boundaries. Compare types, values, field names, order and metadata, including JSON in the MCP fallback text when present. Without a size, expect 26 rows for full collections and 25 for paged lists.
+- Apply equivalent checks within each operation's scope for the four REST-only lists (call logs, blocklist, device registry and Chatwoot configurations). Check token masking and administrative access.
+- Test fields, search, empty results and offsets past the end. Try sizes 1, 25, 100 and 101, directory sizes 50 and 51, negative numbers and invalid types. Use fixed data to test cursor continuation and termination against the source contract.
+- Test 450 groups and members with identifiable test numbers. Measure REST and both MCP representations. Verify that group summaries exclude those numbers and that exports and clients reading all pages return complete results.
+- Run tests, vet and build from `src/`. Validate OpenAPI and MCP schemas and run the affected UI, n8n and SDK tests. Record which checks used fixtures and which used WhatsApp.
+
+## Before upgrading the server
+
+- Review explicit flags because they now override environment variables. Include units in durations, such as `1h` or `300s`. Intervals without units prevent startup.
+- Rotate credentials previously logged through `WHATSAPP_WEBHOOK_HEADERS`. Check archived logs and old `storages/history-*.json` files. The server no longer creates these dumps and leaves existing files in place.
+- If you imported history directly into Chatwoot PostgreSQL, back up the databases and verify account, inbox and contact mappings. Repeat the import for the affected period so existing conversation links use `display_id`. The import reads up to 500 messages per chat. Check older links beyond that limit separately.
+- If you use `DB_KEYS_URI`, test sessions paired while the server was already running. The fix for new pairings does not migrate existing keys automatically.
+- Select the pairing slot in `/ws?device_id=...` before requesting a code. `/app/info` advertises support for a phone number in the request body through `login_code_body`.
+- To forward media with expired references, enable `force_reupload` before sending. The forward handler does not retry with a new ID when WhatsApp has yet to acknowledge the send. Starring a message or deleting it for yourself requires a stored copy in the selected chat and account.

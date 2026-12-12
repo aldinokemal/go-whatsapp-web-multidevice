@@ -6,20 +6,54 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// Webhook events for the account restrictions WhatsApp reports to a device. Without
-// them a temporary ban only shows as a disconnected device, and a reach-out timelock
-// only shows as failed sends.
+// Reasons sent with device.disconnected. Only connection_lost reconnects by itself.
 const (
-	EventTypeDeviceLoggedOut        = "device.logged_out"
-	EventTypeDeviceTemporaryBan     = "device.temporary_ban"
-	EventTypeDeviceReachoutTimelock = "device.reachout_timelock"
+	disconnectConnectionLost = "connection_lost"
+	disconnectStreamReplaced = "stream_replaced"
+	disconnectConnectFailure = "connect_failure"
+	disconnectClientOutdated = "client_outdated"
 )
+
+func pairedPayload(evt *events.PairSuccess) map[string]any {
+	payload := map[string]any{"jid": evt.ID.ToNonAD().String()}
+	if !evt.LID.IsEmpty() {
+		payload["lid"] = evt.LID.ToNonAD().String()
+	}
+	if evt.Platform != "" {
+		payload["platform"] = evt.Platform
+	}
+	if evt.BusinessName != "" {
+		payload["business_name"] = evt.BusinessName
+	}
+	return payload
+}
+
+func disconnectedPayload(reason string, autoReconnect bool) map[string]any {
+	return map[string]any{"reason": reason, "auto_reconnect": autoReconnect}
+}
+
+// reconnectsByItself mirrors whatsmeow's autoReconnect, which retries an unexpected
+// close only for a paired client with auto-reconnect on.
+func reconnectsByItself(client *whatsmeow.Client) bool {
+	return client != nil && client.EnableAutoReconnect && client.Store != nil && client.Store.ID != nil
+}
+
+func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
+	payload := disconnectedPayload(disconnectConnectFailure, false)
+	payload["code"] = int(evt.Reason)
+	if evt.Message != "" {
+		payload["message"] = evt.Message
+	}
+	return payload
+}
 
 // reasonText drops the "<code>: " prefix whatsmeow puts on its reason strings, since
 // the code is sent in its own field.
@@ -86,12 +120,13 @@ func handleReachoutTimelock(ctx context.Context, instance *DeviceInstance, evt *
 	broadcastDeviceEvent("DEVICE_REACHOUT_TIMELOCK", message, instance.ID(), payload)
 }
 
-// deviceBroadcastTimeout bounds how long a device event waits for the websocket hub,
-// which writes to each browser in turn with no deadline.
-var deviceBroadcastTimeout = 5 * time.Second
+// NotifyDeviceEvent connects app and device usecases to the dashboard.
+func NotifyDeviceEvent(code, message, deviceID string) {
+	broadcastDeviceEvent(code, message, deviceID, nil)
+}
 
-// broadcastDeviceEvent tells the websocket clients, adding the device_id the UI routes by.
-// A hub stalled on a slow browser drops the message rather than holding the event loop.
+// broadcastDeviceEvent notifies subscribers of one slot without delaying callers
+// indefinitely if the websocket hub is unavailable.
 func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any) {
 	result := make(map[string]any, len(payload)+1)
 	for key, value := range payload {
@@ -99,10 +134,10 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 	}
 	result["device_id"] = deviceID
 
-	select {
-	case websocket.Broadcast <- websocket.BroadcastMessage{Code: code, Message: message, Result: result}:
-	case <-time.After(deviceBroadcastTimeout):
-		logrus.Warnf("Dropped websocket %s broadcast for device %s: the hub did not take it within %s", code, deviceID, deviceBroadcastTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if !websocket.Publish(ctx, websocket.BroadcastMessage{DeviceID: deviceID, Code: code, Message: message, Result: result}) {
+		logrus.Warnf("Dropped websocket %s for device %s: hub unavailable", code, deviceID)
 	}
 }
 
@@ -112,25 +147,27 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 // work in the background, without delaying the reset.
 func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, payload map[string]any) {
 	body := map[string]any{
-		"event":      eventName,
-		"payload":    payload,
-		"timestamp":  time.Now().Format(time.RFC3339),
-		"session_id": instance.ID(),
+		"event":     eventName,
+		"payload":   payload,
+		"timestamp": time.Now().Format(time.RFC3339),
+		"device_id": instance.ID(),
 	}
 	if jid := instance.JID(); jid != "" {
-		body["device_id"] = jid
+		body["device_jid"] = jid
 	}
 	repo, slotID := instance.GetChatStorage(), instance.ID()
-	lookup := func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
-		return slotWebhookConfig(ctx, repo, slotID)
+	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
+	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
+		return // no device or global webhook: connection events are frequent, skip the goroutine
 	}
-	webhookConfig, lookupErr := lookup(context.WithoutCancel(ctx))
 
 	go func() {
 		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if lookupErr != nil {
-			webhookConfig, lookupErr = retryWebhookConfig(webhookCtx, lookupErr, lookup)
+			webhookConfig, lookupErr = retryWebhookConfig(webhookCtx, lookupErr, func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
+				return slotWebhookConfig(ctx, repo, slotID, true)
+			})
 			if lookupErr != nil {
 				logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
 				return
@@ -143,7 +180,7 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 }
 
 // slotWebhookConfig uses the stable slot ID, which survives logout and re-pairing.
-func slotWebhookConfig(ctx context.Context, repo domainChatStorage.IChatStorageRepository, slotID string) (*domainChatStorage.DeviceWebhookConfig, error) {
+func slotWebhookConfig(ctx context.Context, repo domainChatStorage.IChatStorageRepository, slotID string, requireRecord bool) (*domainChatStorage.DeviceWebhookConfig, error) {
 	if repo == nil {
 		return nil, nil
 	}
@@ -153,7 +190,13 @@ func slotWebhookConfig(ctx context.Context, repo domainChatStorage.IChatStorageR
 	if err != nil {
 		return nil, err
 	}
-	if webhookConfig == nil || webhookConfig.WebhookURL == nil || *webhookConfig.WebhookURL == "" {
+	// A missing row after a failed lookup can mean the slot was deleted.
+	// Do not switch its event to global URLs after losing the original policy.
+	if requireRecord && webhookConfig == nil {
+		return nil, errMissingWebhookDevice
+	}
+	// A list of only separators has no URL: treat it as unset so the device's headers never reach global URLs.
+	if len(getWebhookURLsFromConfig(webhookConfig)) == 0 {
 		return nil, nil
 	}
 	return webhookConfig, nil

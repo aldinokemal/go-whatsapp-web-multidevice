@@ -165,7 +165,14 @@ func TestHandleMessageDispatch(t *testing.T) {
 	t.Run("pin and unpin", func(t *testing.T) {
 		svc := &stubMessageService{}
 		h := InitMcpMessage(svc, &stubResolver{})
-		_, err := h.handleMessage(deviceCtx(), callReq(withAction("pin", map[string]any{"duration": 86400})))
+		// Keep the wire order: a second case-insensitive decode would let
+		// the trailing aliases override the validated fields.
+		req := callReq(nil)
+		require.NoError(t, json.Unmarshal([]byte(`{"arguments":{
+			"action":"pin","phone":"628","message_id":"M1","duration":86400,
+			"MESSAGE_ID":"other","DURATION":604800
+		}}`), &req.Params))
+		_, err := h.handleMessage(deviceCtx(), req)
 		require.NoError(t, err)
 		require.NotNil(t, svc.pinned)
 		assert.True(t, svc.pinned.IsPinned)
@@ -193,7 +200,7 @@ func TestDownloadMediaResult(t *testing.T) {
 	t.Cleanup(func() { config.PathMedia = previous })
 
 	path := filepath.Join(config.PathMedia, "download")
-	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{Filename: "download", FilePath: path}}
+	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{Filename: "download", FilePath: path, Status: "Media downloaded successfully to " + path}}
 	h := InitMcpMessage(svc, &stubResolver{})
 	args := map[string]any{"action": "download_media", "phone": "628", "message_id": "M1"}
 
@@ -237,6 +244,7 @@ func TestDownloadMediaResult(t *testing.T) {
 			encoded := base64.StdEncoding.EncodeToString([]byte(tc.data))
 			wire, err := json.Marshal(res)
 			require.NoError(t, err)
+			require.NotContains(t, string(wire), path)
 			require.Equal(t, 1, bytes.Count(wire, []byte(encoded)), "media bytes must appear exactly once")
 			var result struct{ Content []map[string]any }
 			require.NoError(t, json.Unmarshal(wire, &result))

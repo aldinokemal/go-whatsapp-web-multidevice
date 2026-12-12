@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"strings"
 	"time"
 
@@ -21,11 +22,27 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type serviceChat struct {
-	chatStorageRepo domainChatStorage.IChatStorageRepository
+type chatLookup interface {
+	GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error)
 }
 
-func NewChatService(chatStorageRepo domainChatStorage.IChatStorageRepository) domainChat.IChatUsecase {
+type chatStore interface {
+	chatLookup
+	StoreChat(*domainChatStorage.Chat) error
+	GetPrivateChatNames(deviceID string) (map[string]string, error)
+	GetChats(*domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error)
+	GetFilteredChatCount(*domainChatStorage.ChatFilter) (int64, error)
+	GetMessages(*domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error)
+	GetFilteredMessageCount(*domainChatStorage.MessageFilter) (int64, error)
+	GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error)
+	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*domainChatStorage.Message, error)
+}
+
+type serviceChat struct {
+	chatStorageRepo chatStore
+}
+
+func NewChatService(chatStorageRepo chatStore) domainChat.IChatUsecase {
 	return &serviceChat{
 		chatStorageRepo: chatStorageRepo,
 	}
@@ -74,8 +91,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 	totalCount, err := service.chatStorageRepo.GetFilteredChatCount(filter)
 	if err != nil {
 		logrus.WithError(err).Error("Failed to get total chat count")
-		// Continue with partial data
-		totalCount = 0
+		return response, err
 	}
 
 	// Convert entities to domain objects
@@ -93,15 +109,13 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		chatInfos = append(chatInfos, chatInfo)
 	}
 
-	// Create pagination response
-	pagination := domainChat.PaginationResponse{
+	response.Pagination = pagination.Metadata{
 		Limit:  request.Limit,
 		Offset: request.Offset,
 		Total:  int(totalCount),
 	}
 
 	response.Data = chatInfos
-	response.Pagination = pagination
 
 	logrus.WithFields(logrus.Fields{
 		"total_chats": len(chatInfos),
@@ -117,7 +131,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		return response, err
 	}
 
-	deviceID := deviceIDFromContext(ctx)
+	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
 		return response, fmt.Errorf("device identification required")
 	}
@@ -139,7 +153,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		// hard failure instead of an empty list. Treat it as "no messages
 		// yet" and return a valid empty response instead.
 		response.Data = make([]domainChat.MessageInfo, 0)
-		response.Pagination = domainChat.PaginationResponse{
+		response.Pagination = pagination.Metadata{
 			Limit:  request.Limit,
 			Offset: request.Offset,
 			Total:  0,
@@ -153,6 +167,8 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 
 	// Create message filter from request
 	filter := &domainChatStorage.MessageFilter{
+		DeviceID:  deviceID,
+		Search:    request.Search,
 		ChatJID:   request.ChatJID,
 		Limit:     request.Limit,
 		Offset:    request.Offset,
@@ -177,31 +193,16 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		filter.EndTime = &endTime
 	}
 
-	// Get messages from storage
-	var messages []*domainChatStorage.Message
-	if request.Search != "" {
-		// Use search functionality if search query is provided
-		messages, err = service.chatStorageRepo.SearchMessages(deviceID, request.ChatJID, request.Search, request.Limit)
-		if err != nil {
-			logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to search messages")
-			return response, err
-		}
-	} else {
-		// Use regular filter with device_id for data isolation
-		filter.DeviceID = deviceID
-		messages, err = service.chatStorageRepo.GetMessages(filter)
-		if err != nil {
-			logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get messages")
-			return response, err
-		}
+	messages, err := service.chatStorageRepo.GetMessages(filter)
+	if err != nil {
+		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get messages")
+		return response, err
 	}
 
-	// Get total message count for pagination
-	totalCount, err := service.chatStorageRepo.GetChatMessageCountByDevice(deviceID, request.ChatJID)
+	totalCount, err := service.chatStorageRepo.GetFilteredMessageCount(filter)
 	if err != nil {
 		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get message count")
-		// Continue with partial data
-		totalCount = 0
+		return response, err
 	}
 
 	// Convert entities to domain objects
@@ -259,15 +260,13 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		Archived:            chat.Archived,
 	}
 
-	// Create pagination response
-	pagination := domainChat.PaginationResponse{
+	response.Pagination = pagination.Metadata{
 		Limit:  request.Limit,
 		Offset: request.Offset,
 		Total:  int(totalCount),
 	}
 
 	response.Data = messageInfos
-	response.Pagination = pagination
 	response.ChatInfo = chatInfo
 
 	logrus.WithFields(logrus.Fields{
@@ -280,19 +279,9 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 	return response, nil
 }
 
-// storageDeviceID returns the identity chat storage files this request's rows
-// under: the device in the context, or, for a caller that carries no device
-// (the single-device fallback of ClientFromContext), the account of the client
-// that fallback selects. It returns "" when neither is known; callers must then
-// refuse a read rather than run it without a device filter.
+// All user-facing chat reads and writes use the same identity as event storage.
 func storageDeviceID(ctx context.Context) string {
-	if deviceID := deviceIDFromContext(ctx); deviceID != "" {
-		return deviceID
-	}
-	if client := whatsapp.ClientFromContext(ctx); client != nil && client.Store != nil && client.Store.ID != nil {
-		return client.Store.ID.ToNonAD().String()
-	}
-	return ""
+	return whatsapp.StorageDeviceID(ctx, whatsapp.ClientFromContext(ctx))
 }
 
 // chatKeys orders the keys a request's stored chat is looked up under. A chat saved
@@ -308,7 +297,7 @@ func chatKeys(requested string, resolved types.JID) []string {
 
 // storedChat returns the device's chat under the first key that has one. A failed
 // read ends the lookup, since a later key's row is the stale one.
-func storedChat(repo domainChatStorage.IChatStorageRepository, deviceID string, keys ...string) *domainChatStorage.Chat {
+func storedChat(repo chatLookup, deviceID string, keys ...string) *domainChatStorage.Chat {
 	for _, key := range keys {
 		chat, err := repo.GetChatByDevice(deviceID, key)
 		if err != nil {
@@ -319,16 +308,6 @@ func storedChat(repo domainChatStorage.IChatStorageRepository, deviceID string, 
 		}
 	}
 	return nil
-}
-
-func deviceIDFromContext(ctx context.Context) string {
-	if inst, ok := whatsapp.DeviceFromContext(ctx); ok && inst != nil {
-		if jid := inst.JID(); jid != "" {
-			return jid
-		}
-		return inst.ID()
-	}
-	return ""
 }
 
 func (service serviceChat) PinChat(ctx context.Context, request domainChat.PinChatRequest) (response domainChat.PinChatResponse, err error) {
@@ -404,7 +383,7 @@ func (service serviceChat) SetDisappearingTimer(ctx context.Context, request dom
 	}
 
 	// Update local storage immediately for consistency
-	if existingChat := storedChat(service.chatStorageRepo, deviceIDFromContext(ctx), chatKeys(request.ChatJID, targetJID)...); existingChat != nil {
+	if existingChat := storedChat(service.chatStorageRepo, storageDeviceID(ctx), chatKeys(request.ChatJID, targetJID)...); existingChat != nil {
 		existingChat.EphemeralExpiration = request.TimerSeconds
 		_ = service.chatStorageRepo.StoreChat(existingChat)
 	}
@@ -468,7 +447,7 @@ func (service serviceChat) ArchiveChat(ctx context.Context, request domainChat.A
 	}
 
 	// Update local storage immediately for consistency
-	if existingChat := storedChat(service.chatStorageRepo, deviceIDFromContext(ctx), chatKeys(request.ChatJID, targetJID)...); existingChat != nil {
+	if existingChat := storedChat(service.chatStorageRepo, storageDeviceID(ctx), chatKeys(request.ChatJID, targetJID)...); existingChat != nil {
 		existingChat.Archived = request.Archived
 		_ = service.chatStorageRepo.StoreChat(existingChat)
 	}
@@ -641,7 +620,7 @@ func (service serviceChat) RequestChatHistory(ctx context.Context, request domai
 		return response, err
 	}
 
-	deviceID := deviceIDFromContext(ctx)
+	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
 		return response, fmt.Errorf("device identification required")
 	}

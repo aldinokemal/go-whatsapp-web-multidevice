@@ -2,10 +2,13 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -20,10 +23,11 @@ import (
 type registryStubStorage struct {
 	keepSlotStubStorage
 	records []*domainChatStorage.DeviceRecord
+	listErr error
 }
 
 func (s *registryStubStorage) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
-	return s.records, nil
+	return s.records, s.listErr
 }
 
 func (s *registryStubStorage) GetDeviceWebhookConfig(_ context.Context, id string) (*domainChatStorage.DeviceWebhookConfig, error) {
@@ -388,6 +392,22 @@ func TestLoadFromRegistry_AutoCreatedDuplicateSkippedNotDeleted(t *testing.T) {
 	}
 }
 
+func TestLoadExistingDevicesStopsOnRegistryFailure(t *testing.T) {
+	store := newTestSQLStore(t)
+	jid := types.NewADJID("6281777000003", types.WhatsAppDomain, 28)
+	if err := newTestStoreDevice(store, jid, "companion").Save(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	registry := &registryStubStorage{listErr: errors.New("registry unavailable")}
+	manager := NewDeviceManager(store, nil, registry)
+	if err := manager.LoadExistingDevices(t.Context()); !errors.Is(err, registry.listErr) {
+		t.Errorf("expected registry error, got %v", err)
+	}
+	if len(manager.ListDevices()) != 0 {
+		t.Error("adopted a session without knowing its registered slot")
+	}
+}
+
 // LoadExistingDevices must backfill the AD JID for a legacy slot that only stored the
 // bare number, and persist the enriched record.
 func TestLoadExistingDevices_BackfillsADJIDForLegacySlot(t *testing.T) {
@@ -486,9 +506,9 @@ func TestLoadExistingDevices_AdoptsUnclaimedRowWithPreciseADJID(t *testing.T) {
 	}
 }
 
-// syncKeysDevice must distinguish sibling companions: a keys row for companion :32
+// configureKeysStore must distinguish sibling companions: a keys row for companion :32
 // does not satisfy companion :28, whose keys row must still be synced.
-func TestSyncKeysDevice_DistinguishesSiblingCompanions(t *testing.T) {
+func TestConfigureKeysStore_DistinguishesSiblingCompanions(t *testing.T) {
 	ctx := context.Background()
 	primaryStore := newTestSQLStore(t)
 	keysStore := newTestSQLStore(t)
@@ -505,7 +525,13 @@ func TestSyncKeysDevice_DistinguishesSiblingCompanions(t *testing.T) {
 		t.Fatalf("save keys 32: %v", err)
 	}
 
-	syncKeysDevice(ctx, primaryStore, keysStore, adA)
+	device, err := primaryStore.GetDevice(ctx, adA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDeviceManager(primaryStore, keysStore, nil).configureKeysStore(ctx, device); err != nil {
+		t.Fatal(err)
+	}
 
 	devices, err := keysStore.GetAllDevices(ctx)
 	if err != nil {
@@ -516,4 +542,70 @@ func TestSyncKeysDevice_DistinguishesSiblingCompanions(t *testing.T) {
 	}
 	assertStoreHasDevice(t, devices, adA.String())
 	assertStoreHasDevice(t, devices, adB.String())
+}
+
+// GetDeviceProxyURL reports no device proxy.
+func (*registryStubStorage) GetDeviceProxyURL(string) (string, error) { return "", nil }
+
+type proxyLookupStorage struct {
+	registryStubStorage
+	asked    []string
+	proxyErr error
+}
+
+func (s *proxyLookupStorage) GetDeviceProxyURL(deviceID string) (string, error) {
+	s.asked = append(s.asked, deviceID)
+	return "", s.proxyErr
+}
+
+// The stored session is created under its JID at startup; once the registry hands it
+// to its slot, the slot's own proxy must be looked up before the client connects.
+func TestLoadFromRegistry_AppliesSlotProxyToAdoptedSession(t *testing.T) {
+	container := newTestSQLStore(t)
+	storage := &proxyLookupStorage{}
+	manager := NewDeviceManager(container, nil, storage)
+	ad := types.NewADJID("6281777000095", types.WhatsAppDomain, 12)
+	client := whatsmeow.NewClient(newTestStoreDevice(container, ad, ""), nil)
+	manager.EnsureDefault(NewDeviceInstance(ad.String(), client, nil))
+
+	manager.loadFromRegistry([]*domainChatStorage.DeviceRecord{{DeviceID: "org_2", JID: ad.ToNonAD().String(), ADJID: ad.String()}})
+
+	if owner := manager.eventOwner(client); owner == nil || owner.ID() != "org_2" {
+		t.Fatalf("expected the session to move into slot org_2, got %v", owner)
+	}
+	storage.proxyErr = errors.New("slot proxy unavailable")
+	if _, err := manager.EnsureClient(t.Context(), "org_2"); !errors.Is(err, storage.proxyErr) {
+		t.Fatalf("adopted client: expected slot proxy error, got %v", err)
+	}
+	if !slices.Contains(storage.asked, "org_2") {
+		t.Fatalf("expected the proxy of slot org_2 to be looked up, asked %v", storage.asked)
+	}
+}
+
+func TestDeviceProxyLookupFailureBlocksClientUntilRecovery(t *testing.T) {
+	storage := &proxyLookupStorage{proxyErr: errors.New("proxy lookup unavailable")}
+	manager := NewDeviceManager(newTestSQLStore(t), nil, storage)
+	slot := NewDeviceInstance("sales", nil, nil)
+	manager.AddDevice(slot)
+	if _, err := manager.EnsureClient(t.Context(), slot.ID()); !errors.Is(err, storage.proxyErr) {
+		t.Fatalf("new client: expected proxy lookup error, got %v", err)
+	}
+	if slot.GetClient() != nil {
+		t.Fatal("published a client without its proxy")
+	}
+
+	storage.proxyErr = nil
+	if _, err := manager.EnsureClient(t.Context(), slot.ID()); err != nil {
+		t.Fatal(err)
+	}
+	storage.proxyErr = errors.New("proxy unavailable after update")
+	if reconnected, err := manager.ApplyDeviceProxy(slot.ID()); reconnected || !errors.Is(err, storage.proxyErr) {
+		t.Fatalf("proxy update: reconnected=%v, error=%v", reconnected, err)
+	}
+	if _, err := manager.EnsureClient(t.Context(), slot.ID()); !errors.Is(err, storage.proxyErr) {
+		t.Fatalf("existing client: expected proxy lookup error, got %v", err)
+	}
+	if slot.IsConnected() {
+		t.Fatal("reconnected without reading the device proxy")
+	}
 }

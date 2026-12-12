@@ -70,7 +70,7 @@ func interactiveNodes(buttonNames ...string) []waBinary.Node {
 }
 
 // SendInteractive validates, uploads carousel images, and sends an immediate experimental message.
-func (service serviceSend) SendInteractive(ctx context.Context, req domainSend.InteractiveRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendInteractive(ctx context.Context, req domainSend.InteractiveRequest) (response domainSend.GenericResponse, err error) {
 	if err = validations.ValidateInteractive(ctx, req); err != nil {
 		return response, err
 	}
@@ -84,6 +84,14 @@ func (service serviceSend) SendInteractive(ctx context.Context, req domainSend.I
 	}
 	if to.Server != types.DefaultUserServer && to.Server != types.HiddenUserServer && to.Server != types.GroupServer {
 		return response, pkgError.ValidationError("interactive messages require a user or group recipient")
+	}
+	receipt := func(ts whatsmeow.SendResponse) domainSend.GenericResponse {
+		return domainSend.GenericResponse{MessageID: ts.ID, Status: fmt.Sprintf("Experimental interactive message accepted for %s at %s; recipient rendering is unverified", req.Phone, ts.Timestamp.String())}
+	}
+	if prior, err := service.completedSend(ctx, client, to); err != nil {
+		return response, err
+	} else if prior != nil {
+		return receipt(prior.resp), nil
 	}
 	name := ""
 	if len(req.Buttons) > 0 {
@@ -107,9 +115,7 @@ func (service serviceSend) SendInteractive(ctx context.Context, req domainSend.I
 	if err != nil {
 		return response, err
 	}
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Experimental interactive message accepted for %s at %s; recipient rendering is unverified", req.Phone, ts.Timestamp.String())
-	return response, nil
+	return receipt(ts), nil
 }
 
 // populateInteractiveCardImage converts an image to JPEG and maps uploaded media into the card header.

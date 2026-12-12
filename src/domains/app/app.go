@@ -16,7 +16,6 @@ type IAppUsecase interface {
 	Logout(ctx context.Context, deviceID string) (err error)
 	Reconnect(ctx context.Context, deviceID string) (err error)
 	Status(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
-	FirstDevice(ctx context.Context) (response DevicesResponse, err error)
 	FetchDevices(ctx context.Context) (response []DevicesResponse, err error)
 }
 

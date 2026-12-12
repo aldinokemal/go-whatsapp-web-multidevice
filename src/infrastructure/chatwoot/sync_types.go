@@ -10,19 +10,6 @@ import (
 	"go.mau.fi/whatsmeow"
 )
 
-// SyncState tracks what has been synced to avoid duplicates
-type SyncState struct {
-	DeviceID        string    `db:"device_id"`
-	ChatJID         string    `db:"chat_jid"`
-	LastSyncedMsgID string    `db:"last_synced_msg_id"`
-	LastSyncedTime  time.Time `db:"last_synced_time"`
-	SyncStatus      string    `db:"sync_status"` // pending, in_progress, completed, failed
-	MessagesSynced  int       `db:"messages_synced"`
-	MessagesFailed  int       `db:"messages_failed"`
-	CreatedAt       time.Time `db:"created_at"`
-	UpdatedAt       time.Time `db:"updated_at"`
-}
-
 // SyncProgress tracks overall sync progress
 type SyncProgress struct {
 	DeviceID       string     `json:"device_id"`
@@ -67,13 +54,6 @@ type SyncRequest struct {
 	DaysLimit     int    `json:"days_limit,omitempty"`
 	IncludeMedia  *bool  `json:"include_media,omitempty"`
 	IncludeGroups *bool  `json:"include_groups,omitempty"`
-}
-
-// SyncResponse is the API response for sync operations
-type SyncResponse struct {
-	Status   string        `json:"status"`
-	Message  string        `json:"message"`
-	Progress *SyncProgress `json:"progress,omitempty"`
 }
 
 // DefaultSyncOptions returns reasonable default sync options

@@ -2,6 +2,8 @@ package user
 
 import (
 	"context"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 )
 
 // IUserInfo handles user information operations
@@ -21,16 +23,10 @@ type IUserProfile interface {
 
 // IUserListing handles user listing operations
 type IUserListing interface {
-	MyListGroups(ctx context.Context) (response MyListGroupsResponse, err error)
-	MyListNewsletter(ctx context.Context) (response MyListNewsletterResponse, err error)
-	MyListContacts(ctx context.Context) (response MyListContactsResponse, err error)
-}
-
-// IUserContactsDetailed is an optional capability of a user usecase: it is kept
-// out of IUserListing so existing implementations of IUserUsecase still compile.
-// GET /user/my/contacts/detailed is registered only when the service has it.
-type IUserContactsDetailed interface {
-	MyListContactsDetailed(ctx context.Context) (response MyListContactsDetailedResponse, err error)
+	MyListGroups(ctx context.Context, request MyListGroupsRequest) (response MyListGroupsResponse, err error)
+	MyListNewsletter(ctx context.Context, request pagination.Request) (response MyListNewsletterResponse, err error)
+	MyListContacts(ctx context.Context, request pagination.Request) (response MyListContactsResponse, err error)
+	MyListContactsDetailed(ctx context.Context, request pagination.Request) (response MyListContactsDetailedResponse, err error)
 }
 
 // IUserPrivacy handles user privacy operations
@@ -40,15 +36,16 @@ type IUserPrivacy interface {
 
 // IUserBlocklist handles the account's WhatsApp block list
 type IUserBlocklist interface {
-	MyBlocklist(ctx context.Context) (response BlocklistResponse, err error)
+	MyBlocklist(ctx context.Context, request pagination.Request) (response MyBlocklistResponse, err error)
 	Block(ctx context.Context, request BlockRequest) (response BlocklistResponse, err error)
 	Unblock(ctx context.Context, request BlockRequest) (response BlocklistResponse, err error)
 }
 
-// IUserUsecase combines all user interfaces for backward compatibility
+// IUserUsecase is the full account service required by the v10 routes.
 type IUserUsecase interface {
 	IUserInfo
 	IUserProfile
 	IUserListing
 	IUserPrivacy
+	IUserBlocklist
 }

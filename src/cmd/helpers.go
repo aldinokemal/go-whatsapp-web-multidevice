@@ -8,9 +8,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/helpers"
 	"github.com/sirupsen/logrus"
-	"go.mau.fi/whatsmeow"
 )
 
 // initChatwootForwarding wires the WhatsApp->Chatwoot forward path shared by the
@@ -52,38 +50,17 @@ func initChatwootForwarding(repo domainChatStorage.IChatStorageRepository) {
 		}
 	}
 	chatwoot.InitClientRegistry(repo)
-	whatsapp.StartChatwootForwardRetryWorker(repo)
 }
 
 var presencePulseSchedulerOnce sync.Once
 
-// getValidWhatsAppClient returns an initialized WhatsApp client if available.
-func getValidWhatsAppClient() *whatsmeow.Client {
-	client := whatsappCli
-	if client == nil {
-		client = whatsapp.GetClient()
-	}
-	return client
-}
-
-// startAutoReconnectCheckerIfClientAvailable guards the reconnect checker behind a valid client reference.
-func startAutoReconnectCheckerIfClientAvailable() {
-	client := getValidWhatsAppClient()
-	if client == nil {
-		logrus.Warn("whatsapp client is nil; auto-reconnect checker not started")
-		return
-	}
-	go helpers.SetAutoReconnectChecking(client)
-}
-
 // startPresencePulseSchedulerIfEnabled starts the process-wide presence pulse scheduler once.
-func startPresencePulseSchedulerIfEnabled() {
+func startPresencePulseSchedulerIfEnabled(ctx context.Context, dm *whatsapp.DeviceManager) {
 	if !config.WhatsappPresencePulseEnabled {
 		logrus.Info("presence pulse scheduler disabled")
 		return
 	}
 
-	dm := whatsapp.GetDeviceManager()
 	if dm == nil {
 		logrus.Warn("device manager is nil; presence pulse scheduler not started")
 		return
@@ -91,7 +68,7 @@ func startPresencePulseSchedulerIfEnabled() {
 
 	presencePulseSchedulerOnce.Do(func() {
 		whatsapp.StartPresencePulseScheduler(
-			context.Background(),
+			ctx,
 			dm,
 			config.WhatsappPresencePulseInterval,
 			config.WhatsappPresencePulseDuration,

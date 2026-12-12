@@ -8,19 +8,24 @@ import (
 	"strings"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
+type contactLister interface {
+	MyListContacts(context.Context, pagination.Request) (domainUser.MyListContactsResponse, error)
+}
+
 type ChatHandler struct {
 	chatService domainChat.IChatUsecase
-	userService domainUser.IUserUsecase
+	userService contactLister
 	resolver    deviceResolver
 }
 
-func InitMcpChat(chatService domainChat.IChatUsecase, userService domainUser.IUserUsecase, resolver deviceResolver) *ChatHandler {
+func InitMcpChat(chatService domainChat.IChatUsecase, userService contactLister, resolver deviceResolver) *ChatHandler {
 	return &ChatHandler{chatService: chatService, userService: userService, resolver: resolver}
 }
 
@@ -33,9 +38,6 @@ func (h *ChatHandler) AddChatTools(mcpServer *server.MCPServer) {
 		mcpg.WithIdempotentHintAnnotation(false),
 		mcpg.WithRawInputSchema(json.RawMessage(chatSchema)),
 	)
-	// NewTool defaults InputSchema.Type to "object"; clear it so only
-	// RawInputSchema is set, or MarshalJSON rejects the tool as conflicting.
-	tool.InputSchema = mcpg.ToolInputSchema{}
 	mcpServer.AddTool(tool, h.handleChat)
 }
 
@@ -56,10 +58,13 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 	switch action {
 	case "list_chats":
 		req := domainChat.ListChatsRequest{
-			Limit:    request.GetInt("limit", 25),
+			Limit:    request.GetInt("limit", 0),
 			Offset:   request.GetInt("offset", 0),
 			Search:   request.GetString("search", ""),
 			HasMedia: request.GetBool("has_media", false),
+		}
+		if archived, ok := request.GetArguments()["archived"].(bool); ok {
+			req.Archived = &archived
 		}
 		resp, err := h.chatService.ListChats(ctx, req)
 		if err != nil {
@@ -67,7 +72,10 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 		}
 		return mcpg.NewToolResultStructuredOnly(resp), nil
 	case "list_contacts":
-		resp, err := h.userService.MyListContacts(ctx)
+		resp, err := h.userService.MyListContacts(ctx, pagination.Request{
+			Limit:  request.GetInt("limit", 0),
+			Offset: request.GetInt("offset", 0),
+		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
@@ -89,7 +97,7 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 		}
 		req := domainChat.GetChatMessagesRequest{
 			ChatJID:   chatJID,
-			Limit:     request.GetInt("limit", 50),
+			Limit:     request.GetInt("limit", 0),
 			Offset:    request.GetInt("offset", 0),
 			StartTime: startTimePtr,
 			EndTime:   endTimePtr,

@@ -2,8 +2,12 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
+
+	"go.mau.fi/whatsmeow/types"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -31,7 +35,7 @@ func handleCallOffer(ctx context.Context, evt *events.CallOffer, chatStorageRepo
 	}
 
 	if chatStorageRepo != nil {
-		if err := chatStorageRepo.CreateIncomingCallRecord(ctx, evt, autoRejected); err != nil {
+		if err := storeIncomingCall(ctx, chatStorageRepo, evt, autoRejected); err != nil {
 			switch {
 			case errors.Is(err, domainChatStorage.ErrMissingDeviceContext),
 				errors.Is(err, domainChatStorage.ErrCallOfferMissingPeerJID):
@@ -82,10 +86,10 @@ func createCallOfferPayload(ctx context.Context, evt *events.CallOffer, deviceID
 	}
 
 	// Wrap in body structure
-	body["event"] = "call.offer"
+	body["event"] = EventTypeCallOffer
 	body["timestamp"] = evt.Timestamp.Format(time.RFC3339)
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	body["payload"] = payload
 
@@ -95,5 +99,147 @@ func createCallOfferPayload(ctx context.Context, evt *events.CallOffer, deviceID
 // forwardCallOfferToWebhook forwards incoming call events to the configured webhook URLs
 func forwardCallOfferToWebhook(ctx context.Context, evt *events.CallOffer, deviceID string, client *whatsmeow.Client, autoRejected bool) error {
 	payload := createCallOfferPayload(ctx, evt, deviceID, client, autoRejected)
-	return forwardPayloadToConfiguredWebhooks(ctx, payload, "call.offer")
+	return forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeCallOffer)
+}
+
+// createCallStatePayload creates the webhook body for a call accept, reject, or
+// terminate. "from" is the caller, matching call.offer; "by" is who acted, which is
+// this account when the call was answered or declined on another linked device.
+func createCallStatePayload(ctx context.Context, eventName string, meta types.BasicCallMeta, deviceID string, client *whatsmeow.Client) map[string]any {
+	payload := map[string]any{"call_id": meta.CallID}
+	if meta.CallCreator.Server == types.HiddenUserServer {
+		payload["from_lid"] = meta.CallCreator.ToNonAD().String()
+	}
+	payload["from"] = NormalizeJIDFromLID(ctx, meta.CallCreator, client).ToNonAD().String()
+	if !meta.From.IsEmpty() {
+		payload["by"] = NormalizeJIDFromLID(ctx, meta.From, client).ToNonAD().String()
+	}
+	if !meta.GroupJID.IsEmpty() {
+		payload["group_jid"] = meta.GroupJID.ToNonAD().String()
+	}
+	body := map[string]any{
+		"event":     eventName,
+		"timestamp": meta.Timestamp.Format(time.RFC3339),
+		"payload":   payload,
+	}
+	if deviceID != "" {
+		body["device_jid"] = deviceID
+	}
+	return body
+}
+
+// handleCallState forwards a call accept, reject, or terminate to the webhooks.
+// extra holds the fields specific to the event.
+func handleCallState(ctx context.Context, eventName string, meta types.BasicCallMeta, extra map[string]any, deviceID string, client *whatsmeow.Client) {
+	logrus.Infof("Call %s from %s: %s", meta.CallID, meta.CallCreator.String(), eventName)
+	go func() {
+		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		body := createCallStatePayload(webhookCtx, eventName, meta, deviceID, client)
+		payload := body["payload"].(map[string]any)
+		for key, value := range extra {
+			payload[key] = value
+		}
+		if err := forwardPayloadToConfiguredWebhooks(webhookCtx, body, eventName); err != nil {
+			logrus.Errorf("Failed to forward %s event to webhook: %v", eventName, err)
+		}
+	}()
+}
+
+func callAcceptExtra(evt *events.CallAccept) map[string]any {
+	extra := map[string]any{}
+	if evt.RemotePlatform != "" {
+		extra["remote_platform"] = evt.RemotePlatform
+	}
+	if evt.RemoteVersion != "" {
+		extra["remote_version"] = evt.RemoteVersion
+	}
+	return extra
+}
+
+func callTerminateExtra(evt *events.CallTerminate) map[string]any {
+	if evt.Reason == "" {
+		return nil
+	}
+	return map[string]any{"reason": evt.Reason}
+}
+
+// storeIncomingCall stores an incoming call as a synthetic message row (media_type "call").
+func storeIncomingCall(ctx context.Context, r domainChatStorage.MessageEventStore, evt *events.CallOffer, autoRejected bool) error {
+	if evt == nil {
+		return nil
+	}
+
+	ctx = effectiveStorageContext(ctx, r)
+	client := ClientFromContext(ctx)
+	if client == nil || client.Store == nil || client.Store.ID == nil {
+		return domainChatStorage.ErrMissingDeviceContext
+	}
+
+	deviceID := StorageDeviceID(ctx, client)
+
+	var peerJID types.JID
+	if !evt.GroupJID.IsEmpty() {
+		peerJID = evt.GroupJID
+	} else {
+		peerJID = evt.From
+	}
+	if peerJID.IsEmpty() {
+		return fmt.Errorf("%w (call_id=%q group_jid=%s from=%s)",
+			domainChatStorage.ErrCallOfferMissingPeerJID,
+			evt.CallID,
+			evt.GroupJID.String(),
+			evt.From.String(),
+		)
+	}
+
+	normalizedChat := NormalizeJIDFromLID(ctx, peerJID, client)
+	chatJID := normalizedChat.String()
+
+	normalizedCreator := NormalizeJIDFromLID(ctx, evt.CallCreator, client)
+	sender := normalizedCreator.ToNonAD().String()
+	if sender == "" {
+		sender = evt.CallCreator.ToNonAD().String()
+	}
+
+	chat := &domainChatStorage.Chat{DeviceID: deviceID, JID: chatJID, LastMessageTime: evt.Timestamp}
+	if err := storeEventChat(ctx, r, chat, normalizedChat, normalizedCreator.User, "", false); err != nil {
+		return err
+	}
+
+	meta := map[string]any{
+		"call_id":       evt.CallID,
+		"auto_rejected": autoRejected,
+	}
+	if evt.RemotePlatform != "" {
+		meta["remote_platform"] = evt.RemotePlatform
+	}
+	if evt.RemoteVersion != "" {
+		meta["remote_version"] = evt.RemoteVersion
+	}
+	if !evt.GroupJID.IsEmpty() {
+		meta["group_jid"] = evt.GroupJID.ToNonAD().String()
+	}
+	metaBytes, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("failed to marshal call metadata: %w", err)
+	}
+
+	msgID := "call:" + evt.CallID
+	if evt.CallID == "" {
+		msgID = fmt.Sprintf("call:%d", evt.Timestamp.UnixNano())
+	}
+
+	message := &domainChatStorage.Message{
+		ID:           msgID,
+		ChatJID:      chatJID,
+		DeviceID:     deviceID,
+		Sender:       sender,
+		Content:      "Incoming call",
+		Timestamp:    evt.Timestamp,
+		IsFromMe:     false,
+		MediaType:    "call",
+		CallMetadata: string(metaBytes),
+	}
+	return r.StoreMessage(message)
 }

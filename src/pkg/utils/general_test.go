@@ -81,8 +81,9 @@ func (suite *UtilsTestSuite) TestCreateFolder() {
 }
 
 func (suite *UtilsTestSuite) TestPanicIfNeeded() {
-	assert.PanicsWithValue(suite.T(), "test error", func() {
-		utils.PanicIfNeeded("test error")
+	err := fmt.Errorf("test error")
+	assert.PanicsWithValue(suite.T(), err, func() {
+		utils.PanicIfNeeded(err)
 	})
 
 	assert.NotPanics(suite.T(), func() {
@@ -378,29 +379,6 @@ func (suite *UtilsTestSuite) TestCreateFolderEdgeCases() {
 	assert.NoError(suite.T(), err, "Should handle existing folder gracefully")
 
 	os.RemoveAll(existingFolder)
-}
-
-func (suite *UtilsTestSuite) TestPanicIfNeededEdgeCases() {
-	// Test "record not found" with custom message
-	assert.PanicsWithValue(suite.T(), "Custom not found message", func() {
-		utils.PanicIfNeeded("record not found", "Custom not found message")
-	})
-
-	// Test "record not found" without custom message
-	assert.PanicsWithValue(suite.T(), "record not found", func() {
-		utils.PanicIfNeeded("record not found")
-	})
-
-	// Test other error types
-	assert.PanicsWithValue(suite.T(), "some other error", func() {
-		utils.PanicIfNeeded("some other error")
-	})
-
-	// Test with error interface
-	testErr := fmt.Errorf("test error")
-	assert.PanicsWithValue(suite.T(), testErr, func() {
-		utils.PanicIfNeeded(testErr)
-	})
 }
 
 func (suite *UtilsTestSuite) TestStrToFloat64EdgeCases() {
@@ -719,6 +697,50 @@ func (suite *UtilsTestSuite) TestDownloadStickerFromURLRejectsOversizedStream() 
 	}))
 	defer server.Close()
 	data, _, err := utils.DownloadStickerFromURL(context.Background(), server.URL+"/sticker.gif")
+	suite.ErrorContains(err, "maximum allowed size")
+	suite.Empty(data)
+}
+
+func (suite *UtilsTestSuite) TestMediaDownloadLimitsAndExtensionlessImages() {
+	suite.allowLoopbackFetch()
+	audio, video := config.WhatsappSettingMaxFileSize, config.WhatsappSettingMaxVideoSize
+	config.WhatsappSettingMaxFileSize, config.WhatsappSettingMaxVideoSize = 3, 4
+	suite.T().Cleanup(func() {
+		config.WhatsappSettingMaxFileSize, config.WhatsappSettingMaxVideoSize = audio, video
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", r.URL.Query().Get("type"))
+		w.(http.Flusher).Flush() // Omit Content-Length.
+		_, _ = w.Write([]byte("1234"))
+	}))
+	defer server.Close()
+	ctx := suite.T().Context()
+	data, name, err := utils.DownloadImageFromURL(ctx, server.URL+"/?type=image/png&id=1")
+	suite.Require().NoError(err)
+	suite.Equal([]byte("1234"), data)
+	suite.Equal("image.png", name)
+	_, _, err = utils.DownloadImageFromURL(ctx, server.URL+"/bad.png?type=image/svg%2Bxml")
+	suite.Error(err)
+	data, _, err = utils.DownloadAudioFromURL(ctx, server.URL+"/audio?type=audio/mpeg")
+	suite.ErrorContains(err, "maximum allowed size")
+	suite.Empty(data)
+	videoURL := server.URL + "/video?type=video/mp4"
+	data, _, err = utils.DownloadVideoFromURL(ctx, videoURL)
+	suite.Require().NoError(err)
+	suite.Equal([]byte("1234"), data)
+	dir := suite.T().TempDir()
+	path := filepath.Join(dir, "source")
+	suite.Require().NoError(utils.DownloadVideoToFile(ctx, videoURL, path))
+	root, err := os.OpenRoot(dir)
+	suite.Require().NoError(err)
+	defer root.Close()
+	saved, err := root.ReadFile("source")
+	suite.Require().NoError(err)
+	suite.Equal(data, saved)
+	config.WhatsappSettingMaxVideoSize--
+	suite.ErrorContains(utils.DownloadVideoToFile(ctx, videoURL, path+".large"), "maximum allowed size")
+	suite.NoFileExists(path + ".large")
+	data, _, err = utils.DownloadVideoFromURL(ctx, videoURL)
 	suite.ErrorContains(err, "maximum allowed size")
 	suite.Empty(data)
 }

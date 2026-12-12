@@ -30,8 +30,18 @@ import (
 
 type markReadFunc func(context.Context, *whatsmeow.Client, []types.MessageID, time.Time, types.JID, types.JID, ...types.ReceiptType) error
 
+type messageLookup interface {
+	GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error)
+}
+
+type messageStore interface {
+	messageLookup
+	domainChatStorage.MessageEventStore
+	domainChatStorage.MediaUpdater
+}
+
 type serviceMessage struct {
-	chatStorageRepo domainChatStorage.IChatStorageRepository
+	chatStorageRepo messageStore
 	validateJIDFn   func(client *whatsmeow.Client, jid string) (types.JID, error)
 	markReadFn      markReadFunc
 	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error)
@@ -43,7 +53,7 @@ type serviceMessage struct {
 	fetchReuploadedMediaFn fetchReuploadedMediaFunc
 }
 
-func NewMessageService(chatStorageRepo domainChatStorage.IChatStorageRepository) domainMessage.IMessageUsecase {
+func NewMessageService(chatStorageRepo messageStore) domainMessage.IMessageUsecase {
 	return &serviceMessage{
 		chatStorageRepo: chatStorageRepo,
 	}
@@ -77,11 +87,7 @@ func (service serviceMessage) sendAppState(ctx context.Context, client *whatsmeo
 	return client.SendAppState(ctx, patch)
 }
 
-func (service serviceMessage) deleteStoredMessage(ctx context.Context, client *whatsmeow.Client, messageID, chatJID string) error {
-	deviceID := deviceIDFromContext(ctx)
-	if deviceID == "" && client != nil && client.Store != nil && client.Store.ID != nil {
-		deviceID = client.Store.ID.ToNonAD().String()
-	}
+func (service serviceMessage) deleteStoredMessage(deviceID, messageID, chatJID string) error {
 	if deviceID == "" {
 		return fmt.Errorf("WhatsApp action succeeded, but local message %s could not be deleted without a device ID", messageID)
 	}
@@ -161,7 +167,7 @@ func (service serviceMessage) MarkAsRead(ctx context.Context, request domainMess
 		}
 
 		message, lookupErr := service.chatStorageRepo.GetMessageByIDChatAndDevice(
-			deviceIDFromContext(ctx),
+			storageDeviceID(ctx),
 			chatJID.ToNonAD().String(),
 			request.MessageID,
 		)
@@ -219,7 +225,7 @@ func (service serviceMessage) MarkAsPlayed(ctx context.Context, request domainMe
 	if service.chatStorageRepo == nil {
 		return response, fmt.Errorf("cannot mark message %s as played without chat storage", request.MessageID)
 	}
-	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(deviceIDFromContext(ctx), request.MessageID)
+	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(storageDeviceID(ctx), request.MessageID)
 	if err != nil {
 		return response, fmt.Errorf("failed to resolve message %s: %w", request.MessageID, err)
 	}
@@ -294,18 +300,9 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 	senderJID := types.EmptyJID
 	// IsFromMe is relative to the receiving device, so another device's copy
 	// of the same message cannot determine the reaction's sender.
-	message, err := service.chatStorageRepo.GetMessageByIDChatAndDevice(
-		deviceIDFromContext(ctx),
-		dataWaRecipient.ToNonAD().String(),
-		request.MessageID,
-	)
+	message, err := service.storedMessageForAction(ctx, dataWaRecipient, request.MessageID)
 	if err != nil {
-		logrus.Warnf("Failed to lookup message %s for reaction: %v, using heuristic", request.MessageID, err)
-		if len(request.MessageID) > 22 {
-			if dataWaRecipient.Server == types.GroupServer {
-				logrus.Warnf("Cannot determine original sender for group reaction to %s — reaction may not be delivered", request.MessageID)
-			}
-		}
+		return response, fmt.Errorf("failed to resolve reaction target: %w", err)
 	} else if message != nil {
 		if !message.IsFromMe && message.Sender != "" {
 			parsed, parseErr := utils.ParseJID(message.Sender)
@@ -353,13 +350,17 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 	// IsFromMe belongs to a device's copy of the message, so resolve it
 	// within the current device and chat before choosing self- or admin-revoke.
 	senderJID := types.EmptyJID
+	deviceID := storageDeviceID(ctx)
+	if service.chatStorageRepo == nil || deviceID == "" {
+		return response, fmt.Errorf("cannot revoke without device-scoped chat storage")
+	}
 	message, lookupErr := service.chatStorageRepo.GetMessageByIDChatAndDevice(
-		deviceIDFromContext(ctx),
+		deviceID,
 		dataWaRecipient.ToNonAD().String(),
 		request.MessageID,
 	)
 	if lookupErr != nil {
-		logrus.Warnf("Failed to lookup message %s for revoke: %v, assuming self-revoke", request.MessageID, lookupErr)
+		return response, fmt.Errorf("failed to resolve revoke target: %w", lookupErr)
 	} else if message != nil && !message.IsFromMe && message.Sender != "" {
 		parsed, parseErr := utils.ParseJID(message.Sender)
 		if parseErr != nil {
@@ -375,7 +376,7 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 	if err != nil {
 		return response, err
 	}
-	if err := service.deleteStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD().String()); err != nil {
+	if err := service.deleteStoredMessage(deviceID, request.MessageID, dataWaRecipient.ToNonAD().String()); err != nil {
 		return response, err
 	}
 
@@ -399,20 +400,27 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 		return err
 	}
 
-	isFromMe := "1"
-	if len(request.MessageID) > 22 {
-		isFromMe = "0"
+	key, target, err := service.storedMessageKey(ctx, client, request.Phone, dataWaRecipient, request.MessageID)
+	if err != nil {
+		return err
+	}
+	isFromMe, participant := "0", key.GetParticipant()
+	if key.GetFromMe() {
+		isFromMe = "1"
+	}
+	if participant == "" {
+		participant = "0"
 	}
 
 	patchInfo := appstate.PatchInfo{
-		Timestamp: time.Now(),
-		Type:      appstate.WAPatchRegularHigh,
+		Type: appstate.WAPatchRegularHigh,
 		Mutations: []appstate.MutationInfo{{
-			Index: []string{appstate.IndexDeleteMessageForMe, dataWaRecipient.String(), request.MessageID, isFromMe, client.Store.ID.String()},
+			Index:   []string{appstate.IndexDeleteMessageForMe, key.GetRemoteJID(), request.MessageID, isFromMe, participant},
+			Version: 3,
 			Value: &waSyncAction.SyncActionValue{
 				DeleteMessageForMeAction: &waSyncAction.DeleteMessageForMeAction{
 					DeleteMedia:      proto.Bool(true),
-					MessageTimestamp: proto.Int64(time.Now().UnixMilli()),
+					MessageTimestamp: proto.Int64(target.Timestamp.Unix()),
 				},
 			},
 		}},
@@ -421,7 +429,7 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 	if err = service.sendAppState(ctx, client, patchInfo); err != nil {
 		return err
 	}
-	return service.deleteStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD().String())
+	return service.deleteStoredMessage(target.DeviceID, request.MessageID, key.GetRemoteJID())
 }
 
 // updateStoredMessage mirrors an edit sent through the API into local chat
@@ -488,7 +496,7 @@ func (service serviceMessage) updateStoredMessage(
 		},
 	}
 
-	if err := service.chatStorageRepo.CreateMessage(ctx, evt); err != nil {
+	if err := whatsapp.StoreMessageEvent(ctx, service.chatStorageRepo, evt); err != nil {
 		return fmt.Errorf("WhatsApp action succeeded, but failed to update local message %s: %w", messageID, err)
 	}
 	return nil
@@ -644,22 +652,67 @@ func (service serviceMessage) StarMessage(ctx context.Context, request domainMes
 		return pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
+	chatJID, err := service.validateJID(client, request.Phone)
+	if err != nil {
+		return err
+	}
+	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chatJID, request.MessageID)
 	if err != nil {
 		return err
 	}
 
-	isFromMe := true
-	if len(request.MessageID) > 22 {
-		isFromMe = false
+	// BuildStar emits "0" for an absent participant when sender == chat.
+	chat := utils.FormatJID(key.GetRemoteJID())
+	sender := chat
+	if participant := key.GetParticipant(); participant != "" {
+		sender = utils.FormatJID(participant)
+	}
+	return service.sendAppState(ctx, client, appstate.BuildStar(chat, sender, request.MessageID, key.GetFromMe(), request.IsStarred))
+}
+
+// storedMessageKey resolves a pin, star or delete-for-me against the same device,
+// chat and sender that received the message. Only incoming group messages need a participant.
+func (service serviceMessage) storedMessageKey(ctx context.Context, client *whatsmeow.Client, phone string, chatJID types.JID, messageID string) (*waCommon.MessageKey, *domainChatStorage.Message, error) {
+	chatJID = chatJID.ToNonAD()
+	if service.chatStorageRepo == nil {
+		return nil, nil, fmt.Errorf("cannot resolve a message target without chat storage")
+	}
+	// A chat may have stored messages under its LID before its phone mapping was known.
+	storedChat := chatJID
+	if requested := utils.FormatJID(phone); requested.Server == types.HiddenUserServer {
+		storedChat = requested
+	}
+	target, err := service.storedMessageForAction(ctx, storedChat, messageID)
+	if err == nil && target == nil {
+		if storedChat == chatJID {
+			storedChat = utils.ResolvePhoneToLID(ctx, chatJID, client).ToNonAD()
+		} else {
+			storedChat = chatJID
+		}
+		if !storedChat.IsEmpty() {
+			target, err = service.storedMessageForAction(ctx, storedChat, messageID)
+		}
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to resolve message target: %w", err)
+	}
+	if target == nil {
+		return nil, nil, pkgError.ValidationError("message not found for current device and chat")
 	}
 
-	patchInfo := appstate.BuildStar(dataWaRecipient.ToNonAD(), *client.Store.ID, request.MessageID, isFromMe, request.IsStarred)
-
-	if err = client.SendAppState(ctx, patchInfo); err != nil {
-		return err
+	sender := types.EmptyJID // BuildMessageKey interprets an empty sender as an outgoing message.
+	if !target.IsFromMe {
+		sender, err = utils.ParseJID(target.Sender)
+		if err != nil || sender.User == "" || strings.Trim(sender.User, "0123456789") != "" ||
+			strings.Count(target.Sender, "@") > 1 || !isUserSenderServer(sender.Server) {
+			return nil, nil, fmt.Errorf("invalid sender for incoming message %s", messageID)
+		}
 	}
-	return nil
+	key := client.BuildMessageKey(storedChat, sender, messageID)
+	if key.GetFromMe() != target.IsFromMe {
+		return nil, nil, fmt.Errorf("sender conflicts with stored message direction for %s", messageID)
+	}
+	return key, target, nil
 }
 
 // PinMessage sends a pin or unpin request for a message stored for this device and chat.
@@ -677,43 +730,9 @@ func (service serviceMessage) PinMessage(ctx context.Context, request domainMess
 		return response, err
 	}
 	chatJID = chatJID.ToNonAD()
-	if service.chatStorageRepo == nil {
-		return response, fmt.Errorf("cannot resolve a pin target without chat storage")
-	}
-	// A chat may have stored messages under its LID before its phone mapping was known.
-	storedChat := chatJID
-	if requested := utils.FormatJID(request.Phone); requested.Server == types.HiddenUserServer {
-		storedChat = requested
-	}
-	target, err := service.storedMessageForAction(ctx, storedChat, request.MessageID)
-	if err == nil && target == nil {
-		if storedChat == chatJID {
-			storedChat = utils.ResolvePhoneToLID(ctx, chatJID, client).ToNonAD()
-		} else {
-			storedChat = chatJID
-		}
-		if !storedChat.IsEmpty() {
-			target, err = service.storedMessageForAction(ctx, storedChat, request.MessageID)
-		}
-	}
+	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chatJID, request.MessageID)
 	if err != nil {
-		return response, fmt.Errorf("failed to resolve pin target: %w", err)
-	}
-	if target == nil {
-		return response, pkgError.ValidationError("message not found for current device and chat")
-	}
-
-	sender := types.EmptyJID // BuildMessageKey interprets an empty sender as an outgoing message.
-	if !target.IsFromMe {
-		sender, err = utils.ParseJID(target.Sender)
-		if err != nil || sender.User == "" || strings.Trim(sender.User, "0123456789") != "" ||
-			strings.Count(target.Sender, "@") > 1 || !isUserSenderServer(sender.Server) {
-			return response, fmt.Errorf("invalid sender for incoming message %s", request.MessageID)
-		}
-	}
-	key := client.BuildMessageKey(storedChat, sender, request.MessageID)
-	if key.GetFromMe() != target.IsFromMe {
-		return response, fmt.Errorf("sender conflicts with stored message direction for %s", request.MessageID)
+		return response, err
 	}
 
 	action := "Unpin"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -17,24 +18,17 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
-func TestGroupNameLookupNeverFallsBackToTheGlobalAccount(t *testing.T) {
+func TestGroupNameLookupRequiresAnExplicitAccount(t *testing.T) {
 	const group = "120363000000000075@g.us"
-	globalClient, _ := groupNameTestDevice(t, "15550000041")
-	globalStateMu.Lock()
-	originalClient := cli
-	cli = globalClient
-	globalStateMu.Unlock()
+	otherClient, _ := groupNameTestDevice(t, "15550000041")
 	originalFetch := fetchGroupInfoFn
 	fetchGroupInfoFn = func(context.Context, *whatsmeow.Client, types.JID) (*types.GroupInfo, error) {
-		t.Error("unresolved device queried the global account")
+		t.Error("unresolved device queried another account")
 		return nil, nil
 	}
-	deviceID := groupNameCacheDeviceID(globalClient)
-	setCachedGroupName(deviceID, group, "Global account's group")
+	deviceID := groupNameCacheDeviceID(otherClient)
+	setCachedGroupName(deviceID, group, "Another account's group")
 	t.Cleanup(func() {
-		globalStateMu.Lock()
-		cli = originalClient
-		globalStateMu.Unlock()
 		fetchGroupInfoFn = originalFetch
 		invalidateCachedGroupName(deviceID, group)
 	})
@@ -48,7 +42,7 @@ func TestGroupNameLookupNeverFallsBackToTheGlobalAccount(t *testing.T) {
 		}
 		jid, _ := types.ParseJID(group)
 		if got := ResolveGroupSubject(ctx, jid); got != "" {
-			t.Fatalf("resolver used unscoped global account: %q", got)
+			t.Fatalf("resolver used an unscoped account: %q", got)
 		}
 	}
 }
@@ -206,7 +200,7 @@ func TestGroupNameCacheSkipsAnUnidentifiedClient(t *testing.T) {
 }
 
 type groupSubjectRepo struct {
-	domainChatStorage.IChatStorageRepository
+	deviceEventConfigRepo
 	updates []string
 	err     error
 }
@@ -331,6 +325,113 @@ func TestRenameBeforeFirstGroupInsertUsesAccountSubject(t *testing.T) {
 	if repo.stored != "New subject" || len(repo.updates) != 2 || repo.updates[0] != account+"|"+chat.JID+"|New subject" {
 		t.Fatalf("stored %q, updates %v", repo.stored, repo.updates)
 	}
+}
+
+func TestJoinedGroupFillsOnlyUnknownSubject(t *testing.T) {
+	client, ctx := groupNameTestDevice(t, "15550000061")
+	group := types.GroupInfo{JID: types.NewJID("321", types.GroupServer), GroupName: types.GroupName{Name: " Family "}}
+	key := groupNameCacheKey{groupNameCacheDeviceID(client), group.JID.String()}
+	defer groupNameCache.Delete(key)
+	repo := &historyChatNameRepoSpy{historyMessageBatchRepoSpy: &historyMessageBatchRepoSpy{}, filled: make(chan string, 2)}
+	setCachedGroupName(key.deviceID, key.groupJID, "")
+	rememberJoinedGroup(repo, key.deviceID, &group)
+	waitForGroupRenameAttempt(t, key)
+	if len(repo.filled) != 1 || <-repo.filled != key.deviceID+"|321@g.us|Family" || repo.lastStoredChat != nil {
+		t.Fatal("join should fill an existing placeholder without creating a chat")
+	}
+	chat := &domainChatStorage.Chat{DeviceID: key.deviceID, JID: key.groupJID, Name: "Group 321"}
+	if err := StoreChatWithGroupSubject(ctx, repo, chat); err != nil || chat.Name != "Family" {
+		t.Fatalf("first message after join: %+v, %v", chat, err)
+	}
+	setCachedGroupName(key.deviceID, key.groupJID, "Renamed")
+	rememberJoinedGroup(repo, key.deviceID, &group)
+	if name, _ := getCachedGroupName(key.deviceID, key.groupJID); name != "Renamed" || len(repo.filled) != 0 {
+		t.Fatalf("late join replaced rename: %q", name)
+	}
+}
+
+type unnamedGroupRepo struct {
+	*historyChatNameRepoSpy
+	chats []*domainChatStorage.Chat
+}
+
+func (r *unnamedGroupRepo) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
+	if !filter.UnnamedGroups || filter.DeviceID != "15550000062@s.whatsapp.net" {
+		return nil, fmt.Errorf("wrong filter: %+v", filter)
+	}
+	return r.chats, nil
+}
+
+func TestGroupBackfillUsesOneListForQuietGroups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, ctx := groupNameTestDevice(t, "15550000062")
+		deviceID := groupNameCacheDeviceID(client)
+		repo := &unnamedGroupRepo{historyChatNameRepoSpy: &historyChatNameRepoSpy{filled: make(chan string, 16)}}
+		subject := "Outside the list"
+		calls := stubGroupInfo(t, map[*whatsmeow.Client]*string{client: &subject})
+		lists := 0
+		joined := func(context.Context) ([]*types.GroupInfo, error) {
+			lists++
+			return []*types.GroupInfo{
+				{JID: types.NewJID("111", types.GroupServer), GroupName: types.GroupName{Name: " Family "}},
+				{JID: types.NewJID("222", types.GroupServer), GroupName: types.GroupName{Name: " "}},
+				{JID: types.NewJID("444", types.GroupServer), GroupName: types.GroupName{Name: "No chat"}},
+			}, nil
+		}
+		if _, err := backfillGroupSubjects(ctx, repo, joined, nil); err != nil || lists != 0 {
+			t.Fatalf("lookup without placeholders: %d, %v", lists, err)
+		}
+		repo.chats = []*domainChatStorage.Chat{{JID: "111@g.us"}, {JID: "222@g.us"}}
+		for i := range 11 {
+			repo.chats = append(repo.chats, &domainChatStorage.Chat{JID: fmt.Sprintf("%d@g.us", 300+i)})
+		}
+		var missing []string
+		queueGroupBackfill(deviceID, func() (bool, error) {
+			var err error
+			missing, err = backfillGroupSubjects(ctx, repo, joined, missing)
+			return len(missing) > 0, err
+		})
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if len(repo.filled) != 11 || <-repo.filled != deviceID+"|111@g.us|Family" {
+			t.Fatal("first pass should fill the joined group and at most ten extra groups")
+		}
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+		if lists != 1 || calls[client.Store.ID.User] != 11 || len(repo.filled) != 11 {
+			t.Fatalf("lists=%d individual calls=%v remaining fills=%d", lists, calls, len(repo.filled))
+		}
+		for i := range 11 {
+			if got := <-repo.filled; got != fmt.Sprintf("%s|%d@g.us|%s", deviceID, 300+i, subject) {
+				t.Fatalf("unexpected fill %q", got)
+			}
+		}
+	})
+}
+
+func TestGroupBackfillCoalescesAndRetriesOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = "test-backfill"
+		calls := make(chan time.Time, 5)
+		for i := range 5 {
+			queueGroupBackfill(id, func() (bool, error) {
+				if i != 4 {
+					t.Error("obsolete client used")
+				}
+				calls <- time.Now()
+				return false, errors.New("offline")
+			})
+		}
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+		if _, retained := groupBackfills[id]; retained || len(calls) != 2 {
+			t.Fatalf("requests=%d, retained=%v", len(calls), retained)
+		}
+		first := <-calls
+		if (<-calls).Sub(first) < 5*time.Minute {
+			t.Fatal("backfill retried too soon")
+		}
+	})
 }
 
 type renameBeforeInsertRepo struct {

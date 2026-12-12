@@ -2,13 +2,14 @@ package whatsapp
 
 import (
 	"context"
-	"go.mau.fi/whatsmeow"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -29,7 +30,7 @@ func TestStartupEventsFollowRegistryOwner(t *testing.T) {
 		{ID: "startup-message", DeviceID: ad.ToNonAD().String()},
 	}}
 	globalStateMu.Lock()
-	oldManager, oldClient, oldDB, oldKeys := deviceManager, cli, db, keysDB
+	oldManager := deviceManager
 	deviceManager = nil
 	globalStateMu.Unlock()
 	oldOS, oldPlatform := store.DeviceProps.Os, store.DeviceProps.PlatformType
@@ -42,15 +43,15 @@ func TestStartupEventsFollowRegistryOwner(t *testing.T) {
 		config.ChatwootEnabled = oldChatwoot
 		store.DeviceProps.Os, store.DeviceProps.PlatformType = oldOS, oldPlatform
 		globalStateMu.Lock()
-		deviceManager, cli, db, keysDB = oldManager, oldClient, oldDB, oldKeys
+		deviceManager = oldManager
 		globalStateMu.Unlock()
 	})
 	got := captureDeviceWebhooks(t)
-	client := InitWaCLI(ctx, container, keys, storage)
-	manager := GetDeviceManager()
+	manager := InitWaCLI(ctx, container, keys, storage)
 	startup, ok := manager.GetDevice(ad.String())
 	require.True(t, ok)
-	message, err := startup.GetChatStorage().GetMessageByID("startup-message")
+	client := startup.GetClient()
+	message, err := startup.GetChatStorage().GetMessageByIDAndDevice("", "startup-message")
 	require.NoError(t, err)
 	require.NotNil(t, message, "startup client must read the bare account partition before the registry loads")
 	require.Equal(t, ad.ToNonAD().String(), message.DeviceID)
@@ -64,18 +65,23 @@ func TestStartupEventsFollowRegistryOwner(t *testing.T) {
 	keyDevice, err := keys.GetDevice(context.Background(), ad)
 	require.NoError(t, err)
 	require.NotNil(t, keyDevice)
-	require.NoError(t, keys.DeleteDevice(context.Background(), keyDevice))
+	// whatsmeow writes the phone's identity before PairSuccess, even if
+	// GOWA's startup context has already been cancelled.
+	require.NoError(t, client.Store.Identities.PutIdentity(t.Context(), "phone", [32]byte{1}))
 	dispatch(&events.PairSuccess{ID: ad})
 	require.Equal(t, "LOGIN_SUCCESS", (<-websocket.Broadcast).Code)
-	keyDevice, err = keys.GetDevice(context.Background(), ad)
+	paired := recvWebhook(t, got)
+	require.Equal(t, EventTypeDevicePaired, paired.body["event"])
+	require.Equal(t, "slot-a", paired.body["device_id"])
+	trusted, err := keyDevice.Identities.IsTrustedIdentity(t.Context(), "phone", [32]byte{2})
 	require.NoError(t, err)
-	require.NotNil(t, keyDevice, "pairing must sync keys even after the startup context is cancelled")
+	require.False(t, trusted, "the phone's identity must be stored in the key database")
 	require.NoError(t, newTestStoreDevice(container, types.NewADJID(ad.User, types.WhatsAppDomain, 32), "sibling").Save(context.Background()))
 	dispatch(&events.TemporaryBan{})
-	require.Equal(t, "slot-a", recvWebhook(t, got).body["session_id"])
+	require.Equal(t, "slot-a", recvWebhook(t, got).body["device_id"])
 	require.Equal(t, "slot-a", (<-websocket.Broadcast).Result.(map[string]any)["device_id"])
 	dispatch(&events.LoggedOut{})
-	require.Equal(t, "slot-a", recvWebhook(t, got).body["session_id"])
+	require.Equal(t, "slot-a", recvWebhook(t, got).body["device_id"])
 	require.Nil(t, current.GetClient())
 	require.Empty(t, current.JID())
 	require.Empty(t, current.ADJID())
@@ -158,6 +164,8 @@ func TestClientEventsUnpairedNamedSlot(t *testing.T) {
 	oldOS, oldPlatform := store.DeviceProps.Os, store.DeviceProps.PlatformType
 	t.Cleanup(func() { store.DeviceProps.Os, store.DeviceProps.PlatformType = oldOS, oldPlatform })
 	ctx, cancel := context.WithCancel(context.Background())
+	_, err := manager.CreateDevice(ctx, domainDevice.AddRequest{DeviceID: "unpaired"})
+	require.NoError(t, err)
 	instance, err := manager.EnsureClient(ctx, "unpaired")
 	require.NoError(t, err)
 	cancel()
@@ -173,18 +181,18 @@ func TestClientEventsTransientStartupAndRetirement(t *testing.T) {
 	container := newTestSQLStore(t)
 	storage := &keepSlotStubStorage{}
 	globalStateMu.Lock()
-	oldManager, oldClient, oldDB, oldKeys := deviceManager, cli, db, keysDB
+	oldManager := deviceManager
 	deviceManager = nil
 	globalStateMu.Unlock()
 	oldOS, oldPlatform := store.DeviceProps.Os, store.DeviceProps.PlatformType
 	t.Cleanup(func() {
 		store.DeviceProps.Os, store.DeviceProps.PlatformType = oldOS, oldPlatform
 		globalStateMu.Lock()
-		deviceManager, cli, db, keysDB = oldManager, oldClient, oldDB, oldKeys
+		deviceManager = oldManager
 		globalStateMu.Unlock()
 	})
-	client := InitWaCLI(context.Background(), container, nil, storage)
-	manager := GetDeviceManager()
+	manager := InitWaCLI(context.Background(), container, nil, storage)
+	client := manager.transient.GetClient()
 	require.Empty(t, manager.ListDevices())
 	require.Nil(t, manager.DefaultDevice())
 	owner := manager.eventOwner(client)

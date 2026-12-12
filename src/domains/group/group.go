@@ -4,6 +4,7 @@ import (
 	"mime/multipart"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"go.mau.fi/whatsmeow"
 )
 
@@ -36,6 +37,8 @@ type ParticipantStatus struct {
 
 type GetGroupParticipantsRequest struct {
 	GroupID string `json:"group_id" query:"group_id"`
+	Limit   int    `json:"limit" query:"limit"`
+	Offset  int    `json:"offset" query:"offset"`
 }
 
 type GroupParticipant struct {
@@ -48,13 +51,20 @@ type GroupParticipant struct {
 }
 
 type GetGroupParticipantsResponse struct {
-	GroupID      string             `json:"group_id"`
-	Name         string             `json:"name"`
-	Participants []GroupParticipant `json:"participants"`
+	pagination.Page[GroupParticipant]
+	GroupID string `json:"group_id"`
+	Name    string `json:"name"`
+}
+
+type GroupParticipantsExport struct {
+	GroupID      string
+	Participants []GroupParticipant
 }
 
 type GetGroupRequestParticipantsRequest struct {
 	GroupID string `json:"group_id" query:"group_id"`
+	Limit   int    `json:"limit" query:"limit"`
+	Offset  int    `json:"offset" query:"offset"`
 }
 
 type GetGroupRequestParticipantsResponse struct {
@@ -63,6 +73,8 @@ type GetGroupRequestParticipantsResponse struct {
 	DisplayName string    `json:"display_name,omitempty"`
 	RequestedAt time.Time `json:"requested_at"`
 }
+
+type GroupJoinRequestsResponse = pagination.Page[GetGroupRequestParticipantsResponse]
 
 type GroupRequestParticipantsRequest struct {
 	GroupID      string                             `json:"group_id" form:"group_id"`
@@ -133,6 +145,31 @@ type GetGroupInviteLinkResponse struct {
 	GroupID    string `json:"group_id"`
 }
 
+// GroupInfoResponse describes one group in the same snake_case form as the
+// group list and invite-link preview. Read members from /group/participants.
 type GroupInfoResponse struct {
-	Data any `json:"data"`
+	JID                    string    `json:"jid"`
+	Name                   string    `json:"name"`
+	NameSetAt              time.Time `json:"name_set_at"`
+	Topic                  string    `json:"topic"`
+	TopicSetAt             time.Time `json:"topic_set_at"`
+	TopicDeleted           bool      `json:"topic_deleted"`
+	OwnerJID               string    `json:"owner_jid"`
+	OwnerPN                string    `json:"owner_pn,omitempty"`
+	CreatedAt              time.Time `json:"created_at"`
+	CreatorCountryCode     string    `json:"creator_country_code,omitempty"`
+	ParticipantCount       int       `json:"participant_count"`
+	AdminCount             int       `json:"admin_count"`
+	IsLocked               bool      `json:"is_locked"`
+	IsAnnounce             bool      `json:"is_announce"`
+	IsEphemeral            bool      `json:"is_ephemeral"`
+	DisappearingTimer      uint32    `json:"disappearing_timer"`
+	IsIncognito            bool      `json:"is_incognito"`
+	IsJoinApprovalRequired bool      `json:"is_join_approval_required"`
+	MemberAddMode          string    `json:"member_add_mode"`
+	AddressingMode         string    `json:"addressing_mode"`
+	IsParent               bool      `json:"is_parent"`
+	LinkedParentJID        string    `json:"linked_parent_jid,omitempty"`
+	IsDefaultSubGroup      bool      `json:"is_default_sub_group"`
+	IsSuspended            bool      `json:"is_suspended"`
 }

@@ -6,27 +6,13 @@ import (
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
-	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 )
 
-// scopeRepo is a minimal message store with the base repository's semantics:
-// the unscoped calls act on every device's rows, the scoped ones on one
-// device's. (The SQLite repository cannot be imported here: it imports this
-// package.)
 type scopeRepo struct {
 	domainChatStorage.IChatStorageRepository
 	rows []*domainChatStorage.Message
-}
-
-func (r *scopeRepo) GetMessageByID(id string) (*domainChatStorage.Message, error) {
-	for _, row := range r.rows {
-		if row.ID == id {
-			return row, nil
-		}
-	}
-	return nil, nil
 }
 
 func (r *scopeRepo) GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error) {
@@ -38,20 +24,10 @@ func (r *scopeRepo) GetMessageByIDAndDevice(deviceID, id string) (*domainChatSto
 	return nil, nil
 }
 
-func (r *scopeRepo) DeleteMessage(id, chatJID string) error {
-	return r.delete(func(row *domainChatStorage.Message) bool { return row.ID == id && row.ChatJID == chatJID })
-}
-
 func (r *scopeRepo) DeleteMessageByDevice(deviceID, id, chatJID string) error {
-	return r.delete(func(row *domainChatStorage.Message) bool {
-		return row.ID == id && row.ChatJID == chatJID && row.DeviceID == deviceID
-	})
-}
-
-func (r *scopeRepo) delete(match func(*domainChatStorage.Message) bool) error {
 	kept := r.rows[:0]
 	for _, row := range r.rows {
-		if !match(row) {
+		if row.ID != id || row.ChatJID != chatJID || row.DeviceID != deviceID {
 			kept = append(kept, row)
 		}
 	}
@@ -97,42 +73,34 @@ func TestDeleteForMeWithoutADeviceDeletesNothing(t *testing.T) {
 }
 
 // The per-device wrapper must not hand out another device's row.
-func TestDeviceChatStorageGetMessageByIDIsScoped(t *testing.T) {
+func TestDeviceChatStorageUsesAccountForEmptyDevice(t *testing.T) {
 	repo := newScopeRepo(t)
 
-	message, err := newDeviceChatStorage("device-b@s.whatsapp.net", repo).GetMessageByID("msg-1")
+	message, err := newDeviceChatStorage("device-b@s.whatsapp.net", repo).GetMessageByIDAndDevice("", "msg-1")
 	if err != nil {
-		t.Fatalf("GetMessageByID: %v", err)
+		t.Fatalf("GetMessageByIDAndDevice: %v", err)
 	}
 	if message == nil || message.DeviceID != "device-b@s.whatsapp.net" {
 		t.Fatalf("message = %+v, want device B's copy", message)
 	}
 
-	message, err = newDeviceChatStorage("device-c@s.whatsapp.net", repo).GetMessageByID("msg-1")
+	message, err = newDeviceChatStorage("device-c@s.whatsapp.net", repo).GetMessageByIDAndDevice("", "msg-1")
 	if err != nil {
-		t.Fatalf("GetMessageByID: %v", err)
+		t.Fatalf("GetMessageByIDAndDevice: %v", err)
 	}
 	if message != nil {
 		t.Fatalf("message = %+v, want nil for a device with no copy", message)
 	}
 }
 
-// historyNameRepoSpy answers the unscoped chat-name lookup with a name that
-// belongs to another device, and records the device asked for by the scoped one.
 type historyNameRepoSpy struct {
 	domainChatStorage.IChatStorageRepository
 	scopedDeviceIDs []string
-	unscopedCalls   int
 }
 
-func (r *historyNameRepoSpy) GetChatNameWithPushName(types.JID, string, string, string) string {
-	r.unscopedCalls++
-	return "Name saved by another device"
-}
-
-func (r *historyNameRepoSpy) GetChatNameWithPushNameByDevice(deviceID string, jid types.JID, _ string, _ string, _ string) string {
+func (r *historyNameRepoSpy) GetChatByDevice(deviceID, _ string) (*domainChatStorage.Chat, error) {
 	r.scopedDeviceIDs = append(r.scopedDeviceIDs, deviceID)
-	return jid.User
+	return nil, nil
 }
 
 // History sync names a chat from this device's own stored chat, never from
@@ -156,10 +124,10 @@ func TestHistorySyncChatNameLookupIsDeviceScoped(t *testing.T) {
 		t.Fatalf("process conversation messages: %v", err)
 	}
 
-	if repo.unscopedCalls != 0 {
-		t.Fatalf("unscoped chat-name lookups = %d, want 0", repo.unscopedCalls)
-	}
 	if len(repo.scopedDeviceIDs) != 1 || repo.scopedDeviceIDs[0] != "device-b@s.whatsapp.net" {
 		t.Fatalf("scoped lookups = %v, want one for device B", repo.scopedDeviceIDs)
 	}
 }
+
+// GetDeviceProxyURL reports no device proxy, as for an unregistered slot.
+func (*scopeRepo) GetDeviceProxyURL(string) (string, error) { return "", nil }

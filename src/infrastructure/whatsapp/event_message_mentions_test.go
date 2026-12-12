@@ -117,8 +117,7 @@ func TestBuildEventPayloadMentions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			evt := groupMessage(textWithContext("hello", &waE2E.ContextInfo{MentionedJID: tt.mentioned}))
-			eventType, payload, err := buildEventPayload(context.Background(), tt.client, evt)
-			assert.NoError(t, err)
+			eventType, payload := buildEventPayload(context.Background(), tt.client, evt)
 			assert.Equal(t, EventTypeMessage, eventType)
 			if tt.wantMentions == nil {
 				assert.NotContains(t, payload, "mentions")
@@ -146,14 +145,12 @@ func TestBuildEventPayloadMentionsInMediaCaption(t *testing.T) {
 		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{mentionLID.String()}},
 	}})
 
-	_, payload, err := buildEventPayload(context.Background(), mentionClient(), evt)
-	assert.NoError(t, err)
+	_, payload := buildEventPayload(context.Background(), mentionClient(), evt)
 	assert.Equal(t, "@"+mentionPhone.User+" please check", payload["body"],
 		"a caption's LID mention is rewritten like a text body's")
 	assert.Equal(t, []string{mentionPhone.String()}, payload["mentions"])
 
-	_, payload, err = buildEventPayload(context.Background(), nil, evt)
-	assert.NoError(t, err)
+	_, payload = buildEventPayload(context.Background(), nil, evt)
 	assert.Equal(t, caption, payload["body"], "without a LID store the caption is left as sent")
 }
 
@@ -171,16 +168,14 @@ func TestBuildEventPayloadCaptionKeepsLongerUnresolvedTag(t *testing.T) {
 		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{mentionLID.String(), mentionLID.User + "6@lid"}},
 	}})
 
-	_, payload, err := buildEventPayload(context.Background(), mentionClient(), evt)
-	assert.NoError(t, err)
+	_, payload := buildEventPayload(context.Background(), mentionClient(), evt)
 	assert.Equal(t, "@"+mentionPhone.User+" please ask "+longer+" and @"+mentionPhone.User, payload["body"])
 }
 
 func TestBuildEventPayloadNoMentionFields(t *testing.T) {
 	quietLog(t)
-	_, payload, err := buildEventPayload(context.Background(), mentionClient(),
+	_, payload := buildEventPayload(context.Background(), mentionClient(),
 		groupMessage(&waE2E.Message{Conversation: protoString("no mentions here")}))
-	assert.NoError(t, err)
 	assert.NotContains(t, payload, "mentions")
 	assert.NotContains(t, payload, "mentions_lid")
 	assert.NotContains(t, payload, "replied_to_sender")
@@ -211,9 +206,8 @@ func TestBuildEventPayloadRepliedToSender(t *testing.T) {
 			if tt.participant != "" {
 				ci.Participant = protoString(tt.participant)
 			}
-			_, payload, err := buildEventPayload(context.Background(), mentionClient(),
+			_, payload := buildEventPayload(context.Background(), mentionClient(),
 				groupMessage(textWithContext("and Delhi?", ci)))
-			assert.NoError(t, err)
 			assert.Equal(t, "QUOTED-1", payload["replied_to_id"])
 			assert.Equal(t, "the original", payload["quoted_body"])
 			if tt.wantSender == nil {
@@ -241,8 +235,7 @@ func TestBuildEventPayloadMentionsEveryone(t *testing.T) {
 	everyone := func() *waE2E.ContextInfo { return &waE2E.ContextInfo{NonJIDMentions: proto.Uint32(1)} }
 	build := func(msg *waE2E.Message) map[string]any {
 		t.Helper()
-		_, payload, err := buildEventPayload(context.Background(), mentionClient(), groupMessage(msg))
-		assert.NoError(t, err)
+		_, payload := buildEventPayload(context.Background(), mentionClient(), groupMessage(msg))
 		return payload
 	}
 

@@ -67,14 +67,14 @@ type gatedRESTMirrorStore struct {
 	failDocument bool
 }
 
-func (s *gatedRESTMirrorStore) StoreSentMessageWithContext(ctx context.Context, id, from, to, content string, at time.Time, msg *waE2E.Message) error {
-	if msg.GetDocumentMessage() != nil && (s.fileAttempts.Add(1) == 1 || s.failDocument) {
+func (s *gatedRESTMirrorStore) StoreSentMessage(ctx context.Context, msg *domain.Message) error {
+	if msg.MediaType == "document" && (s.fileAttempts.Add(1) == 1 || s.failDocument) {
 		return context.DeadlineExceeded
 	}
 	select {
 	case <-s.ready:
-		err := s.IChatStorageRepository.StoreSentMessageWithContext(ctx, id, from, to, content, at, msg)
-		if err == nil && msg.GetDocumentMessage() != nil {
+		err := s.IChatStorageRepository.StoreSentMessage(ctx, msg)
+		if err == nil && msg.MediaType == "document" {
 			// SQLite can save the message and then time out updating the chat.
 			return context.DeadlineExceeded
 		}
@@ -102,7 +102,7 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string, f
 	dm := whatsapp.NewDeviceManager(nil, nil, repo)
 	dm.AddDevice(device)
 	var sends atomic.Int32
-	service := NewSendService(nil, repo).(*serviceSend)
+	service := NewSendService(repo)
 	ready := make(chan struct{})
 	releaseStore := sync.OnceFunc(func() { close(ready) })
 	t.Cleanup(releaseStore)
@@ -119,7 +119,10 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string, f
 	}
 
 	app := fiber.New()
-	app.Use(func(c fiber.Ctx) error { c.Locals("device", device); return c.Next() })
+	app.Use(func(c fiber.Ctx) error {
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
+		return c.Next()
+	})
 	rest.InitRestSend(app, service)
 	handler := rest.NewChatwootHandler(nil, service, nil, dm, repo)
 	app.Post("/chatwoot/webhook/:device_id", handler.HandleDeviceWebhook)
@@ -204,8 +207,15 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string, f
 		if !wantMirror {
 			return
 		}
+		drained := make(chan struct{})
+		go func() {
+			service.Wait()
+			close(drained)
+		}()
 		if waID == "rest-1" {
 			select {
+			case <-drained:
+				t.Fatal("shutdown finished while an acknowledged write was still blocked")
 			case <-mirrors:
 				t.Fatal("Chatwoot received a message before it was available for a quoted reply")
 			case <-time.After(100 * time.Millisecond):
@@ -237,10 +247,16 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string, f
 		case <-time.After(3 * time.Second):
 			t.Fatalf("Chatwoot never received %s", waID)
 		}
-		require.Eventually(t, func() bool {
-			link, err := repo.GetChatwootMessageLinkByWhatsAppID(scopeDeviceA, waID)
-			return err == nil && link != nil && link.ChatwootConversationID == 42 && link.SourceID == "WAID:"+waID
-		}, 3*time.Second, 10*time.Millisecond)
+		select {
+		case <-drained:
+		case <-time.After(3 * time.Second):
+			t.Fatal("acknowledged send did not drain after Chatwoot replied")
+		}
+		link, err := repo.GetChatwootMessageLinkByWhatsAppID(scopeDeviceA, waID)
+		require.NoError(t, err)
+		require.NotNil(t, link)
+		require.Equal(t, 42, link.ChatwootConversationID)
+		require.Equal(t, "WAID:"+waID, link.SourceID)
 	}
 	post(httptest.NewRequest(http.MethodPost, "/send/message", strings.NewReader(`{"phone":"`+phone+`","message":"Hello"}`)), "application/json", "rest-1", "Hello", "", "")
 	var buf bytes.Buffer
@@ -274,11 +290,10 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string, f
 	require.NotNil(t, link)
 	require.Equal(t, 72, link.ChatwootMessageID)
 	require.Empty(t, link.SourceID)
-	// Let the reply's async history write finish before the fixture closes SQLite.
-	require.Eventually(t, func() bool {
-		stored, err := repo.GetMessageByIDAndDevice(scopeDeviceA, "rest-3")
-		return err == nil && stored != nil
-	}, 3*time.Second, 10*time.Millisecond)
+	service.Wait()
+	stored, err := repo.GetMessageByIDAndDevice(scopeDeviceA, "rest-3")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
 	require.Eventually(t, func() bool {
 		files, err := os.ReadDir(config.PathStorages)
 		return err == nil && len(files) == 0

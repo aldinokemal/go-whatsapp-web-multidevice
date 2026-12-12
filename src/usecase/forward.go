@@ -17,12 +17,12 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-func (service serviceSend) SendForward(ctx context.Context, request domainSend.ForwardRequest) (response domainSend.GenericResponse, err error) {
+func (service *serviceSend) SendForward(ctx context.Context, request domainSend.ForwardRequest) (response domainSend.GenericResponse, err error) {
 	if err = validations.ValidateForwardMessage(ctx, request); err != nil {
 		return response, err
 	}
 
-	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(deviceIDFromContext(ctx), request.MessageID)
+	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(storageDeviceID(ctx), request.MessageID)
 	if err != nil {
 		return response, fmt.Errorf("failed to load message %s: %w", request.MessageID, err)
 	}
@@ -39,17 +39,24 @@ func (service serviceSend) SendForward(ctx context.Context, request domainSend.F
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
+	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
 	if err != nil {
 		return response, err
+	}
+	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
+		return response, err
+	} else if prior != nil {
+		return mediaReceipt(prior.resp, "Message forwarded to", request.Phone, ""), nil
 	}
 
 	opts := utils.ForwardBuildOptions{Duration: forwardDurationOption(ctx, service, request, dataWaRecipient)}
 	content := forwardStoredContent(message)
 
 	var msg *waE2E.Message
-	if request.ForceReupload && utils.IsForwardMediaMessage(message) {
-		msg, err = service.reuploadForwardMessage(ctx, client, message, dataWaRecipient, opts)
+	var extra whatsmeow.SendRequestExtra
+	// Newsletters require an unencrypted upload and its media handle.
+	if (request.ForceReupload || dataWaRecipient.Server == types.NewsletterServer) && utils.IsForwardMediaMessage(message) {
+		msg, extra.MediaHandle, err = service.reuploadForwardMessage(ctx, client, message, dataWaRecipient, opts)
 	} else {
 		msg, err = utils.BuildForwardMessageFromStorage(message, opts)
 	}
@@ -57,24 +64,17 @@ func (service serviceSend) SendForward(ctx context.Context, request domainSend.F
 		return response, err
 	}
 
-	ts, sendErr := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)
-	if sendErr != nil && utils.IsForwardMediaMessage(message) && !request.ForceReupload {
-		reuploadMsg, reuploadErr := service.reuploadForwardMessage(ctx, client, message, dataWaRecipient, opts)
-		if reuploadErr != nil {
-			return response, sendErr
-		}
-		ts, sendErr = service.wrapSendMessage(ctx, client, dataWaRecipient, reuploadMsg, content)
-	}
-	if sendErr != nil {
-		return response, sendErr
+	// Re-upload only before sending. Retrying after a lost acknowledgement
+	// could deliver the same message twice.
+	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, extra)
+	if err != nil {
+		return response, err
 	}
 
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Message forwarded to %s (server timestamp: %s)", request.Phone, ts.Timestamp.String())
-	return response, nil
+	return mediaReceipt(ts, "Message forwarded to", request.Phone, ""), nil
 }
 
-func forwardDurationOption(ctx context.Context, service serviceSend, request domainSend.ForwardRequest, recipient types.JID) *int {
+func forwardDurationOption(ctx context.Context, service *serviceSend, request domainSend.ForwardRequest, recipient types.JID) *int {
 	if request.Duration != nil {
 		return request.Duration
 	}
@@ -110,11 +110,11 @@ func forwardStoredContent(message *domainChatStorage.Message) string {
 // fresh upload: it downloads the stored media and uploads it again for the
 // recipient. Media that expired on WhatsApp's servers is re-requested from the
 // phone first, which waits up to whatsapp.DefaultMediaRetryTimeout.
-func (service serviceSend) reuploadForwardMessage(ctx context.Context, client *whatsmeow.Client, message *domainChatStorage.Message, recipient types.JID, opts utils.ForwardBuildOptions) (*waE2E.Message, error) {
+func (service *serviceSend) reuploadForwardMessage(ctx context.Context, client *whatsmeow.Client, message *domainChatStorage.Message, recipient types.JID, opts utils.ForwardBuildOptions) (*waE2E.Message, string, error) {
 	directPath := utils.ResolveMediaDirectPath(message.DirectPath, message.URL)
 	downloadable, err := utils.BuildStoredDownloadableMessage(message, directPath)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	// Download the media; media expired on the server is re-requested from the phone.
@@ -131,28 +131,29 @@ func (service serviceSend) reuploadForwardMessage(ctx context.Context, client *w
 		}.Recover(ctx, client, message, config.PathSendItems, err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to download media for re-upload: %w", err)
+		return nil, "", fmt.Errorf("failed to download media for re-upload: %w", err)
 	}
 	defer os.Remove(extracted.MediaPath)
 
 	data, err := os.ReadFile(extracted.MediaPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read downloaded media: %w", err)
+		return nil, "", fmt.Errorf("failed to read downloaded media: %w", err)
 	}
 
 	waMediaType, err := forwardWhatsmeowMediaType(message.MediaType)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	uploaded, err := service.uploadMedia(ctx, client, waMediaType, data, recipient)
 	if err != nil {
-		return nil, pkgError.WaUploadMediaError(fmt.Sprintf("failed to re-upload media: %v", err))
+		return nil, "", pkgError.WaUploadMediaError(fmt.Sprintf("failed to re-upload media: %v", err))
 	}
 
 	opts.Upload = &uploaded
 	opts.MimeType = extracted.MimeType
-	return utils.BuildForwardMessageFromStorage(message, opts)
+	msg, err := utils.BuildForwardMessageFromStorage(message, opts)
+	return msg, uploaded.Handle, err
 }
 
 func forwardWhatsmeowMediaType(mediaType string) (whatsmeow.MediaType, error) {

@@ -310,6 +310,38 @@ func TestDeliveredChatwootLinkKeepsLIDRoute(t *testing.T) {
 	}
 }
 
+func TestChatwootLegacyMirroredReplyChecksContact(t *testing.T) {
+	for _, tc := range []struct {
+		name, destination string
+		inbox             int
+		send              bool
+	}{
+		{"matching phone", "+peer-a", 5, true},
+		{"mapped LID", replyTestLID, 5, true},
+		{"different contact", "peer-b@s.whatsapp.net", 5, false},
+		{"different inbox", replyTestChat, 6, false},
+		{"missing contact", "", 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newReplyEnv(t)
+			env.lids.mapped = true
+			env.repo.link.SourceID = "WAID:imported"
+			env.repo.link.ChatwootInboxID = 5
+			env.post(t, replyBody(t, nil, map[string]any{
+				"conversation": chatwoot.ConversationWebhook{
+					ID: 7, InboxID: tc.inbox,
+					Meta: chatwoot.ConversationMeta{Sender: chatwoot.Contact{PhoneNumber: tc.destination}},
+				},
+			}))
+			if tc.send {
+				env.assertSends(t, env.send("SendText", "peer-a", "Olá", "", ""))
+			} else {
+				env.assertSends(t)
+			}
+		})
+	}
+}
+
 // chatwootSameChat compares full non-AD JIDs and maps an @lid side only
 // through the device in the context.
 func TestChatwootSameChat(t *testing.T) {

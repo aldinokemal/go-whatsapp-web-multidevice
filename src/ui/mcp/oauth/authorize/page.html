@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Authorize {{.ClientName}} · gowa</title>
+  <style>
+    @font-face {
+      font-family: Figtree;
+      font-weight: 300 900;
+      src: url('data:font/woff2;base64,{{asset "figtree.woff2"}}') format("woff2");
+    }
+    @font-face {
+      font-family: "Bricolage Grotesque";
+      font-weight: 200 800;
+      src: url('data:font/woff2;base64,{{asset "bricolage-grotesque.woff2"}}') format("woff2");
+    }
+
+    /* Match gowa-ui's Connect page and system theme. */
+    :root {
+      color-scheme: light dark;
+      --background: oklch(0.965 0.006 225);
+      --foreground: oklch(0.24 0.02 235);
+      --card: white;
+      --primary: oklch(0.55 0.09 225);
+      --primary-foreground: oklch(0.985 0.005 225);
+      --muted-foreground: oklch(0.5 0.02 220);
+      --border: oklch(0.9 0.012 225);
+      --destructive: oklch(0.55 0.22 27);
+      --ring: oklch(0.66 0.09 225);
+      --radius: 0.875rem;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: oklch(0.18 0.016 235);
+        --foreground: oklch(0.93 0.008 225);
+        --card: oklch(0.22 0.016 235);
+        --primary: oklch(0.72 0.075 225);
+        --primary-foreground: oklch(0.16 0.02 235);
+        --muted-foreground: oklch(0.7 0.015 225);
+        --border: rgb(255 255 255 / 12%);
+        --destructive: oklch(0.704 0.191 22);
+      }
+    }
+    * { box-sizing: border-box; margin: 0; }
+    body {
+      min-height: 100svh;
+      display: flex;
+      padding: 1rem;
+      background: radial-gradient(ellipse at top, color-mix(in oklab, var(--primary) 12%, transparent), transparent 60%) var(--background);
+      color: var(--foreground);
+      font: 0.875rem/1.25rem Figtree, system-ui, sans-serif;
+      overflow-wrap: anywhere;
+    }
+    main {
+      width: 100%;
+      max-width: 28rem;
+      min-width: 0;
+      margin: auto;
+      padding: 1rem;
+      background: var(--card);
+      border-radius: calc(var(--radius) * 1.4);
+      box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent);
+    }
+    .consent { max-width: 36rem; padding: 1.25rem; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+      font-size: 1.25rem;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+    }
+    h1, legend { font: 500 1rem/1.375 "Bricolage Grotesque", Figtree, sans-serif; }
+    .consent h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.025em; }
+    p { margin-top: 0.25rem; color: var(--muted-foreground); }
+    strong { color: var(--foreground); font-weight: 600; unicode-bidi: isolate; }
+    .error { margin-top: 1rem; color: var(--destructive); font-weight: 500; }
+
+    form { display: grid; gap: 1rem; margin-top: 1rem; }
+    .credentials { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+    .credentials label { display: grid; gap: 0.5rem; font-weight: 500; line-height: 1; }
+    input, button { font: inherit; }
+    .credentials input, button {
+      width: 100%;
+      min-width: 0;
+      min-height: 2rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.25rem 0.625rem;
+      background: transparent;
+      color: inherit;
+      font-weight: 400;
+    }
+    button {
+      cursor: pointer;
+      background: var(--primary);
+      background-clip: padding-box;
+      border-color: transparent;
+      color: var(--primary-foreground);
+      font-weight: 500;
+    }
+    .consent button { min-height: 2.5rem; }
+    button:hover { background-color: color-mix(in oklab, var(--primary) 90%, var(--foreground)); }
+    :focus-visible { outline: 3px solid color-mix(in oklab, var(--ring) 60%, transparent); outline-offset: 1px; }
+
+    fieldset { min-width: 0; border: 0; padding: 0; }
+    legend { width: 100%; padding: 0 0 0.5rem; }
+    .hint { float: right; color: var(--muted-foreground); font: 400 0.8125rem/1.375rem Figtree, sans-serif; }
+    .choices { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+    .choice {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      padding: 0.625rem 0.875rem;
+      min-height: 2.75rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .choice:not(:first-child) { border-top: 1px solid var(--border); }
+    .choice:hover, .choice:focus-within { background: color-mix(in oklab, var(--primary) 7%, transparent); }
+    .choice svg {
+      flex: none;
+      width: 1.125rem;
+      height: 1.125rem;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      color: var(--muted-foreground);
+    }
+    .choice:has(:checked) svg { color: var(--primary); }
+    .choice code { display: inline-block; color: var(--muted-foreground); font: 400 0.75rem/1rem Figtree, sans-serif; }
+    .choice small { display: block; color: var(--muted-foreground); font: 400 0.8125rem/1.125rem Figtree, sans-serif; }
+    .choice input {
+      flex: none;
+      width: 1rem;
+      height: 1rem;
+      margin-left: auto;
+      cursor: pointer;
+      accent-color: var(--primary);
+    }
+    @media (forced-colors: none) {
+      .choice input {
+        appearance: none;
+        display: grid;
+        place-items: center;
+        border: 1px solid color-mix(in oklab, var(--muted-foreground) 75%, var(--card));
+        border-radius: 4px;
+      }
+      .choice input:checked { background: var(--primary); border-color: var(--primary); }
+      .choice input:checked::before {
+        content: "";
+        width: 0.25rem;
+        height: 0.5rem;
+        margin-top: -0.125rem;
+        transform: rotate(45deg);
+        border: solid var(--primary-foreground);
+        border-width: 0 2px 2px 0;
+      }
+    }
+    .device { font-weight: 500; }
+    .devices { max-height: 13.75rem; overflow-y: auto; }
+    .empty { margin: 0; padding: 0.75rem; }
+    @media (max-width: 38rem) {
+      .consent { padding: 1rem; }
+      .choice { gap: 0.625rem; padding-inline: 0.625rem; }
+      .credentials input { font-size: 1rem; }
+      .credentials input, button { min-height: 2.75rem; }
+    }
+    @media (max-width: 25rem) {
+      .credentials { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main{{if .ConsentToken}} class="consent"{{end}}>
+    <header>
+      <div class="brand"><img width="40" height="40" src="data:image/webp;base64,{{asset "gowa-logo.webp"}}" alt="">gowa</div>
+      <h1>Authorize <bdi>{{.ClientName}}</bdi></h1>
+      {{if not .ConsentToken}}<p>Sign in with your GOWA Basic Auth account to choose permissions and devices.</p>{{end}}
+      {{if .LocalRedirect}}<p>After authorization, you'll return to <strong>{{.ClientName}}</strong> on this device (<strong>{{.RedirectTarget}}</strong>).</p>
+      {{else}}<p>After authorization, you'll continue to <strong>{{.RedirectTarget}}</strong>.</p>{{end}}
+    </header>
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    <form method="post" action="{{.AuthorizePath}}">
+      <input type="hidden" name="response_type" value="{{.ResponseType}}">
+      <input type="hidden" name="client_id" value="{{.ClientID}}">
+      <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
+      <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
+      <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
+      <input type="hidden" name="resource" value="{{.Resource}}">
+      <input type="hidden" name="scope" value="{{.Scope}}">
+      <input type="hidden" name="state" value="{{.State}}">
+      {{if .ConsentToken}}
+      <input type="hidden" name="consent_token" value="{{.ConsentToken}}">
+      <fieldset>
+        <legend>Permissions</legend>
+        <div class="choices">
+          {{range .Scopes}}
+          <label class="choice">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              {{if eq .Value "whatsapp:read"}}<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>
+              {{else if eq .Value "whatsapp:send"}}<path d="M21 3 3 10l7 4 4 7 7-18ZM10 14 21 3"/>
+              {{else if eq .Value "whatsapp:manage"}}<path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/>
+              {{else if eq .Value "whatsapp:delete"}}<path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7"/>
+              {{else if eq .Value "whatsapp:session"}}<path d="M12 2v10M6 5a9 9 0 1 0 12 0"/>{{end}}
+            </svg>
+            <span>{{.Label}} &nbsp;<code>{{.Value}}</code><small>{{.Description}}</small></span>
+            <input type="checkbox" name="grant_scope" value="{{.Value}}"{{if .Checked}} checked{{end}}>
+          </label>
+          {{end}}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Devices{{if gt (len .Devices) 1}} ({{len .Devices}}){{end}}{{if .Devices}}<span class="hint">Select at least one</span>{{end}}</legend>
+        <div class="choices">
+          {{if .Devices}}
+          <div class="devices">
+            {{range .Devices}}
+            <label class="choice device">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
+              <bdi>{{.}}</bdi>
+              <input type="checkbox" name="grant_device" value="{{.}}"{{if index $.SelectedDevices .}} checked{{end}}>
+            </label>
+            {{end}}
+          </div>
+          {{else}}
+          <p class="empty">No devices are registered. Add a device in GOWA to grant access to it individually.</p>
+          {{end}}
+          <label class="choice">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="14" y="8" width="8" height="13" rx="1.5"/><path d="M10 17H3V4h15M7 17v3m-3 0h6m8-2h.01"/></svg>
+            <span>All devices<small>Includes devices added in the future.</small></span>
+            <input type="checkbox" name="all_devices" value="1"{{if .AllDevices}} checked{{end}}>
+          </label>
+        </div>
+      </fieldset>
+      <button type="submit">Authorize</button>
+      {{else}}
+      <div class="credentials">
+        <label>Username<input name="username" autocomplete="username" required></label>
+        <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+      </div>
+      <button type="submit">Continue</button>
+      {{end}}
+    </form>
+  </main>
+  <template id="font-license">{{template "OFL.txt"}}</template>
+</body>
+</html>

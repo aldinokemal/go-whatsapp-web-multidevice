@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -12,16 +13,23 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 )
 
-type serviceGroup struct{}
+type serviceGroup struct {
+	fetchGroupInfo    func(context.Context, *whatsmeow.Client, string) (*types.GroupInfo, error)
+	fetchJoinRequests func(context.Context, *whatsmeow.Client, string) ([]types.GroupParticipantRequest, error)
+}
 
 func NewGroupService() domainGroup.IGroupUsecase {
-	return &serviceGroup{}
+	return &serviceGroup{
+		fetchGroupInfo:    fetchGroupInfo,
+		fetchJoinRequests: fetchJoinRequests,
+	}
 }
 
 func (service serviceGroup) JoinGroupWithLink(ctx context.Context, request domainGroup.JoinGroupWithLinkRequest) (groupID string, err error) {
@@ -148,106 +156,118 @@ func (service serviceGroup) ManageParticipant(ctx context.Context, request domai
 		return result, err
 	}
 
-	for _, participant := range participants {
-		if participant.Error == 403 && participant.AddRequest != nil {
-			result = append(result, domainGroup.ParticipantStatus{
-				Participant: participant.JID.String(),
-				Status:      "error",
-				Message:     "Failed to add participant",
-			})
-		} else {
-			result = append(result, domainGroup.ParticipantStatus{
-				Participant: participant.JID.String(),
-				Status:      "success",
-				Message:     "Action success",
-			})
-		}
-	}
+	return participantStatuses(participants, string(request.Action)), nil
+}
 
-	return result, nil
+func groupListJID(client *whatsmeow.Client, groupID string) (types.JID, error) {
+	if client == nil {
+		return types.EmptyJID, pkgError.ErrWaCLI
+	}
+	return utils.ValidateJidWithLogin(client, groupID)
+}
+
+func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID string) (*types.GroupInfo, error) {
+	jid, err := groupListJID(client, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetGroupInfo(ctx, jid)
+}
+
+func fetchJoinRequests(ctx context.Context, client *whatsmeow.Client, groupID string) ([]types.GroupParticipantRequest, error) {
+	jid, err := groupListJID(client, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetGroupRequestParticipants(ctx, jid)
 }
 
 func (service serviceGroup) GetGroupParticipants(ctx context.Context, request domainGroup.GetGroupParticipantsRequest) (response domainGroup.GetGroupParticipantsResponse, err error) {
 	if err = validations.ValidateGetGroupParticipants(ctx, request); err != nil {
 		return response, err
 	}
-
+	if err = validations.ValidatePage(&request.Limit, request.Offset); err != nil {
+		return response, err
+	}
 	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return response, pkgError.ErrWaCLI
-	}
-
-	groupJID, err := utils.ValidateJidWithLogin(client, request.GroupID)
+	group, err := service.fetchGroupInfo(ctx, client, request.GroupID)
 	if err != nil {
 		return response, err
 	}
-
-	groupInfo, err := client.GetGroupInfo(ctx, groupJID)
-	if err != nil {
-		return response, err
-	}
-
-	response.GroupID = groupJID.String()
-	if groupInfo != nil {
-		response.Name = groupInfo.GroupName.Name
-		response.Participants = make([]domainGroup.GroupParticipant, 0, len(groupInfo.Participants))
-
-		userInfo := userInfoMapForJIDs(ctx, client, jidsForGetUserInfoGroup(ctx, client, groupInfo.Participants))
-
-		for _, participant := range groupInfo.Participants {
-			lookupJID := groupParticipantPhoneJID(ctx, client, participant)
-			displayName := resolveParticipantDisplayName(ctx, client, participant.DisplayName, lookupJID, participant.JID, userInfo)
-
-			participantData := domainGroup.GroupParticipant{
-				JID:          participant.JID.String(),
-				PhoneNumber:  groupParticipantPhoneUser(ctx, client, participant),
-				LID:          participant.LID.String(),
-				DisplayName:  displayName,
-				IsAdmin:      participant.IsAdmin,
-				IsSuperAdmin: participant.IsSuperAdmin,
-			}
-
-			response.Participants = append(response.Participants, participantData)
-		}
-	}
-
+	participants := slices.Clone(group.Participants)
+	slices.SortFunc(participants, func(a, b types.GroupParticipant) int { return cmp.Compare(a.JID.String(), b.JID.String()) })
+	page := pagination.Slice(participants, request.Limit, request.Offset)
+	response.GroupID = group.JID.String()
+	response.Name = group.Name
+	response.Pagination = page.Pagination
+	response.Data = groupParticipantRows(ctx, client, page.Data)
 	return response, nil
 }
 
-func (service serviceGroup) GetGroupRequestParticipants(ctx context.Context, request domainGroup.GetGroupRequestParticipantsRequest) (result []domainGroup.GetGroupRequestParticipantsResponse, err error) {
+func (service serviceGroup) ExportGroupParticipants(ctx context.Context, groupID string) (result domainGroup.GroupParticipantsExport, err error) {
+	if err = validations.ValidateGetGroupParticipants(ctx, domainGroup.GetGroupParticipantsRequest{GroupID: groupID}); err != nil {
+		return result, err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	group, err := service.fetchGroupInfo(ctx, client, groupID)
+	if err != nil {
+		return result, err
+	}
+	return domainGroup.GroupParticipantsExport{
+		GroupID:      group.JID.String(),
+		Participants: groupParticipantRows(ctx, client, group.Participants),
+	}, nil
+}
+
+func groupParticipantRows(ctx context.Context, client *whatsmeow.Client, participants []types.GroupParticipant) []domainGroup.GroupParticipant {
+	result := make([]domainGroup.GroupParticipant, 0, len(participants))
+	userInfo := userInfoMapForJIDs(ctx, client, jidsForGetUserInfoGroup(ctx, client, participants))
+	for _, participant := range participants {
+		lookupJID := groupParticipantPhoneJID(ctx, client, participant)
+		result = append(result, domainGroup.GroupParticipant{
+			JID:          participant.JID.String(),
+			PhoneNumber:  groupParticipantPhoneUser(ctx, client, participant),
+			LID:          participant.LID.String(),
+			DisplayName:  resolveParticipantDisplayName(ctx, client, participant.DisplayName, lookupJID, participant.JID, userInfo),
+			IsAdmin:      participant.IsAdmin,
+			IsSuperAdmin: participant.IsSuperAdmin,
+		})
+	}
+	return result
+}
+
+func (service serviceGroup) GetGroupRequestParticipants(ctx context.Context, request domainGroup.GetGroupRequestParticipantsRequest) (result domainGroup.GroupJoinRequestsResponse, err error) {
 	if err = validations.ValidateGetGroupRequestParticipants(ctx, request); err != nil {
 		return result, err
 	}
-
+	if err = validations.ValidatePage(&request.Limit, request.Offset); err != nil {
+		return result, err
+	}
 	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return result, pkgError.ErrWaCLI
-	}
-
-	groupJID, err := utils.ValidateJidWithLogin(client, request.GroupID)
+	requests, err := service.fetchJoinRequests(ctx, client, request.GroupID)
 	if err != nil {
 		return result, err
 	}
-
-	participants, err := client.GetGroupRequestParticipants(ctx, groupJID)
-	if err != nil {
-		return result, err
-	}
-
-	userInfo := userInfoMapForJIDs(ctx, client, jidsForGetUserInfoWireJIDs(ctx, client, participants))
-
-	for _, participant := range participants {
+	requests = slices.Clone(requests)
+	slices.SortFunc(requests, func(a, b types.GroupParticipantRequest) int {
+		if order := cmp.Compare(a.JID.String(), b.JID.String()); order != 0 {
+			return order
+		}
+		return a.RequestedAt.Compare(b.RequestedAt)
+	})
+	page := pagination.Slice(requests, request.Limit, request.Offset)
+	result.Pagination = page.Pagination
+	result.Data = make([]domainGroup.GetGroupRequestParticipantsResponse, 0, len(page.Data))
+	userInfo := userInfoMapForJIDs(ctx, client, jidsForGetUserInfoWireJIDs(ctx, client, page.Data))
+	for _, participant := range page.Data {
 		lookupJID, phoneDigits := wireParticipantLookupAndPhone(ctx, client, participant.JID)
-		displayName := resolveParticipantDisplayName(ctx, client, "", lookupJID, participant.JID, userInfo)
-
-		result = append(result, domainGroup.GetGroupRequestParticipantsResponse{
+		result.Data = append(result.Data, domainGroup.GetGroupRequestParticipantsResponse{
 			JID:         participant.JID.String(),
 			PhoneNumber: phoneDigits,
-			DisplayName: displayName,
+			DisplayName: resolveParticipantDisplayName(ctx, client, "", lookupJID, participant.JID, userInfo),
 			RequestedAt: participant.RequestedAt,
 		})
 	}
-
 	return result, nil
 }
 
@@ -276,23 +296,22 @@ func (service serviceGroup) ManageGroupRequestParticipants(ctx context.Context, 
 		return result, err
 	}
 
-	for _, participant := range participants {
+	return participantStatuses(participants, string(request.Action)), nil
+}
+
+func participantStatuses(participants []types.GroupParticipant, action string) []domainGroup.ParticipantStatus {
+	result := make([]domainGroup.ParticipantStatus, len(participants))
+	for i, participant := range participants {
+		result[i].Participant = participant.JID.String()
 		if participant.Error != 0 {
-			result = append(result, domainGroup.ParticipantStatus{
-				Participant: participant.JID.String(),
-				Status:      "error",
-				Message:     fmt.Sprintf("Action %s failed (code %d)", request.Action, participant.Error),
-			})
+			result[i].Status = "error"
+			result[i].Message = fmt.Sprintf("Action %s failed (code %d)", action, participant.Error)
 		} else {
-			result = append(result, domainGroup.ParticipantStatus{
-				Participant: participant.JID.String(),
-				Status:      "success",
-				Message:     fmt.Sprintf("Action %s success", request.Action),
-			})
+			result[i].Status = "success"
+			result[i].Message = fmt.Sprintf("Action %s success", action)
 		}
 	}
-
-	return result, nil
+	return result
 }
 
 func (service serviceGroup) participantToJID(ctx context.Context, participants []string) ([]types.JID, error) {
@@ -475,9 +494,8 @@ func (service serviceGroup) GroupInfo(ctx context.Context, request domainGroup.G
 		return response, err
 	}
 
-	// Map the response
 	if groupInfo != nil {
-		response.Data = *groupInfo
+		response = groupInfoResponse(groupInfo)
 	}
 
 	return response, nil
@@ -626,4 +644,49 @@ func verifiedNameFromUserInfo(info types.UserInfo) string {
 		return info.VerifiedName.Details.GetVerifiedName()
 	}
 	return ""
+}
+
+func groupInfoResponse(info *types.GroupInfo) domainGroup.GroupInfoResponse {
+	admins := 0
+	for _, participant := range info.Participants {
+		if participant.IsAdmin || participant.IsSuperAdmin {
+			admins++
+		}
+	}
+	count := info.ParticipantCount
+	if count <= 0 {
+		count = len(info.Participants)
+	}
+	jidString := func(jid types.JID) string {
+		if jid.IsEmpty() {
+			return ""
+		}
+		return jid.ToNonAD().String()
+	}
+	return domainGroup.GroupInfoResponse{
+		JID:                    jidString(info.JID),
+		Name:                   info.Name,
+		NameSetAt:              info.NameSetAt,
+		Topic:                  info.Topic,
+		TopicSetAt:             info.TopicSetAt,
+		TopicDeleted:           info.TopicDeleted,
+		OwnerJID:               jidString(info.OwnerJID),
+		OwnerPN:                jidString(info.OwnerPN),
+		CreatedAt:              info.GroupCreated,
+		CreatorCountryCode:     info.CreatorCountryCode,
+		ParticipantCount:       count,
+		AdminCount:             admins,
+		IsLocked:               info.IsLocked,
+		IsAnnounce:             info.IsAnnounce,
+		IsEphemeral:            info.IsEphemeral,
+		DisappearingTimer:      info.DisappearingTimer,
+		IsIncognito:            info.IsIncognito,
+		IsJoinApprovalRequired: info.IsJoinApprovalRequired,
+		MemberAddMode:          string(info.MemberAddMode),
+		AddressingMode:         string(info.AddressingMode),
+		IsParent:               info.IsParent,
+		LinkedParentJID:        jidString(info.LinkedParentJID),
+		IsDefaultSubGroup:      info.IsDefaultSubGroup,
+		IsSuspended:            info.Suspended,
+	}
 }

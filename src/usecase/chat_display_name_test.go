@@ -183,7 +183,7 @@ func TestSavedContactNamesForLiveAndExistingChats(t *testing.T) {
 	now := time.Now()
 	receive := func(peer types.JID, push string, at time.Time) {
 		t.Helper()
-		require.NoError(t, repo.CreateMessage(ctx, &events.Message{
+		require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, &events.Message{
 			Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: peer, Sender: peer}, ID: peer.User, PushName: push, Timestamp: at},
 			Message: &waE2E.Message{Conversation: proto.String("hello")},
 		}))

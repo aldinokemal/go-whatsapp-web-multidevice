@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,14 +59,10 @@ func CreateFolder(folderPath ...string) error {
 	return nil
 }
 
-// PanicIfNeeded is panic if error is not nil
-func PanicIfNeeded(err any, message ...string) {
+// PanicIfNeeded passes a failed operation to the transport's recovery handler.
+func PanicIfNeeded(err error) {
 	if err != nil {
-		if fmt.Sprintf("%s", err) == "record not found" && len(message) > 0 {
-			panic(message[0])
-		} else {
-			panic(err)
-		}
+		panic(err)
 	}
 }
 
@@ -343,219 +340,130 @@ func ContainsMention(message string) []string {
 	return phoneNumbers
 }
 
-func DownloadImageFromURL(ctx context.Context, url string) ([]byte, string, error) {
-	return downloadImageFromURL(ctx, url, false)
+func DownloadImageFromURL(ctx context.Context, rawURL string) ([]byte, string, error) {
+	return downloadMediaBytes(ctx, rawURL, "image")
 }
 
 // DownloadStickerFromURL also accepts GIF sources for the sticker converter.
-func DownloadStickerFromURL(ctx context.Context, url string) ([]byte, string, error) {
-	return downloadImageFromURL(ctx, url, true)
+func DownloadStickerFromURL(ctx context.Context, rawURL string) ([]byte, string, error) {
+	return downloadMediaBytes(ctx, rawURL, "sticker")
 }
 
-func downloadImageFromURL(ctx context.Context, rawURL string, allowGIF bool) ([]byte, string, error) {
-	client := newUntrustedHTTPClient(30 * time.Second)
+func DownloadAudioFromURL(ctx context.Context, rawURL string) ([]byte, string, error) {
+	return downloadMediaBytes(ctx, rawURL, "audio")
+}
+
+func DownloadVideoFromURL(ctx context.Context, rawURL string) ([]byte, string, error) {
+	return downloadMediaBytes(ctx, rawURL, "video")
+}
+
+func DownloadFileFromURL(ctx context.Context, rawURL string) ([]byte, string, error) {
+	return downloadMediaBytes(ctx, rawURL, "file")
+}
+
+func downloadMediaBytes(ctx context.Context, rawURL, kind string) ([]byte, string, error) {
+	var buf bytes.Buffer
+	name, err := downloadMedia(ctx, rawURL, kind, &buf)
+	if err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), name, nil
+}
+
+// DownloadVideoToFile stages the source for ffmpeg without buffering a second
+// copy in memory. The caller supplies a fresh path in its private work directory.
+func DownloadVideoToFile(ctx context.Context, rawURL, path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = downloadMedia(ctx, rawURL, "video", file)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
+}
+
+func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
-	response, err := doUntrusted(client, req)
+	resp, err := doUntrusted(newUntrustedHTTPClient(30*time.Second), req)
 	if err != nil {
-		return nil, "", err
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("HTTP request failed with status: %s", response.Status)
-	}
-
-	contentType := response.Header.Get("Content-Type")
-	if !strings.HasPrefix(contentType, "image/") {
-		return nil, "", fmt.Errorf("invalid content type: %s", contentType)
-	}
-	// Check content length if available
-	if contentLength := response.ContentLength; contentLength > int64(config.WhatsappSettingMaxImageSize) {
-		return nil, "", fmt.Errorf("image size %d exceeds maximum allowed size %d", contentLength, config.WhatsappSettingMaxImageSize)
-	}
-	// Limit the size from config
-	limit := config.WhatsappSettingMaxImageSize
-	if limit < math.MaxInt64 {
-		limit++
-	}
-	reader := io.LimitReader(response.Body, limit)
-	// Extract the file name from the URL and remove query parameters if present
-	fileName := url.PathEscape(filepath.Base(strings.ReplaceAll(req.URL.Path, "\\", "/")))
-	// Check if the file extension is supported
-	allowedExtensions := map[string]bool{
-		".jpg":  true,
-		".jpeg": true,
-		".png":  true,
-		".webp": true,
-		".gif":  allowGIF,
-	}
-	extension := strings.ToLower(filepath.Ext(fileName))
-	if !allowedExtensions[extension] {
-		return nil, "", fmt.Errorf("unsupported file type: %s", extension)
-	}
-	imageData, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, "", err
-	}
-	if int64(len(imageData)) > config.WhatsappSettingMaxImageSize {
-		return nil, "", fmt.Errorf("image exceeds maximum allowed size %d", config.WhatsappSettingMaxImageSize)
-	}
-	return imageData, fileName, nil
-}
-
-// DownloadAudioFromURL downloads an audio file from the provided URL and returns the bytes and sanitized filename.
-// It validates that the content-type returned by the server starts with "audio/" and that the size is below
-// WhatsappSettingMaxDownloadSize limit to avoid memory exhaustion. Only the MIME types defined in audio validation
-// are allowed to ensure WhatsApp compatibility.
-func DownloadAudioFromURL(ctx context.Context, audioURL string) ([]byte, string, error) {
-	client := newUntrustedHTTPClient(30 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, audioURL, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	resp, err := doUntrusted(client, req)
-	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("HTTP request failed with status: %s", resp.Status)
+		return "", fmt.Errorf("HTTP request failed with status: %s", resp.Status)
 	}
 
-	// Extract only the MIME type portion (ignore parameters like charset)
-	contentType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
-
-	// Align audio MIME validation with the one used for uploaded files to ensure consistency with WhatsApp requirements.
-	allowedMimes := map[string]bool{
-		"audio/aac":          true,
-		"audio/amr":          true,
-		"audio/flac":         true,
-		"audio/m4a":          true,
-		"audio/m4r":          true,
-		"audio/mp3":          true,
-		"audio/mpeg":         true,
-		"audio/ogg":          true,
-		"audio/wma":          true,
-		"audio/x-ms-wma":     true,
-		"audio/wav":          true,
-		"audio/vnd.wav":      true,
-		"audio/vnd.wave":     true,
-		"audio/wave":         true,
-		"audio/x-pn-wav":     true,
-		"audio/x-wav":        true,
-		"video/mp4":          true, // Sometimes audio is served as mp4
-		"application/ogg":    true, // Ogg audio
-		"application/x-mpeg": true,
-		"audio/webm":         true, // WebM audio
-		"video/webm":         true, // WebM audio/video
-		"audio/mp4":          true,
+	// Use the path alone. A signed query can contain slashes and secrets.
+	path := strings.ReplaceAll(req.URL.Path, "\\", "/")
+	name := url.PathEscape(filepath.Base(path))
+	if path == "" || strings.HasSuffix(path, "/") || name == "." || name == ".." {
+		name = fmt.Sprintf("%s_%d", kind, time.Now().Unix())
+		if kind == "video" {
+			name += ".mp4"
+		}
+	}
+	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	contentType = strings.ToLower(strings.TrimSpace(contentType))
+	switch kind {
+	case "image", "sticker":
+		// CDN paths need not include an extension. Use the supported MIME
+		// type to supply one for image encoding and reject other formats.
+		ext := map[string]string{
+			"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+		}[contentType]
+		if kind == "sticker" && contentType == "image/gif" {
+			ext = ".gif"
+		}
+		if !strings.HasPrefix(contentType, "image/") {
+			return "", fmt.Errorf("invalid content type: %s", contentType)
+		}
+		if ext == "" {
+			return "", fmt.Errorf("unsupported file type: %s", contentType)
+		}
+		current := strings.ToLower(filepath.Ext(name))
+		if current != ext && !(current == ".jpeg" && ext == ".jpg") {
+			name = kind + ext
+		}
+	case "video":
+		switch contentType {
+		case "video/mp4", "video/x-matroska", "video/avi", "video/x-msvideo":
+		default:
+			return "", fmt.Errorf("invalid content type: %s", contentType)
+		}
+	case "audio":
+		// Chatwoot can serve audio with a generic or container content type.
+		// Leave detection to resolveAudioMIME, as for inline uploads.
+		containers := []string{"video/mp4", "video/webm", "application/ogg", "application/x-mpeg"}
+		if !strings.HasPrefix(contentType, "audio/") && !slices.Contains(containers, contentType) {
+			logrus.Warnf("DownloadAudioFromURL: unexpected content type '%s', proceeding anyway", contentType)
+		}
 	}
 
-	// If content type is generic or not in list, just warn but allow download (let WhatsApp reject if invalid)
-	if !allowedMimes[contentType] {
-		logrus.Warnf("DownloadAudioFromURL: unexpected content type '%s', proceeding anyway", contentType)
+	maxSize := min(config.MediaUploadLimit(kind), config.WhatsappSettingMaxDownloadSize)
+	if resp.ContentLength > maxSize {
+		return "", fmt.Errorf("%s size %d exceeds maximum allowed size %d", kind, resp.ContentLength, maxSize)
 	}
-
-	// Validate content length when it is provided by the server.
-	maxSize := config.WhatsappSettingMaxDownloadSize
-	if resp.ContentLength > 0 && resp.ContentLength > maxSize {
-		return nil, "", fmt.Errorf("audio size %d exceeds maximum allowed size %d", resp.ContentLength, maxSize)
-	}
-
-	// Guard against servers that do not set Content-Length by reading at most (maxSize+1) bytes
-	// and erroring if the limit is exceeded.
+	// Content-Length can be missing or inaccurate, including after decompression.
 	limit := maxSize
 	if limit < math.MaxInt64 {
 		limit++
 	}
-
-	limitedReader := &io.LimitedReader{R: resp.Body, N: limit}
-	audioData, err := io.ReadAll(limitedReader)
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
-	if int64(len(audioData)) > maxSize {
-		return nil, "", fmt.Errorf("downloaded audio size of %d bytes exceeds the maximum allowed size of %d bytes", len(audioData), maxSize)
+	if n > maxSize {
+		return "", fmt.Errorf("%s exceeds maximum allowed size %d", kind, maxSize)
 	}
-
-	// Derive filename from URL path (strip query parameters if present)
-	segments := strings.Split(audioURL, "/")
-	fileName := segments[len(segments)-1]
-	fileName = strings.Split(fileName, "?")[0]
-	if fileName == "" {
-		fileName = fmt.Sprintf("audio_%d", time.Now().Unix())
-	}
-
-	return audioData, fileName, nil
-}
-
-// DownloadVideoFromURL downloads a video file from the provided URL and returns the bytes and sanitized filename.
-// It validates that the content-type returned by the server is one of the supported WhatsApp video formats and
-// that the size does not exceed WhatsappSettingMaxDownloadSize to avoid memory exhaustion.
-func DownloadVideoFromURL(ctx context.Context, videoURL string) ([]byte, string, error) {
-	client := newUntrustedHTTPClient(30 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, videoURL, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	resp, err := doUntrusted(client, req)
-	if err != nil {
-		return nil, "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("HTTP request failed with status: %s", resp.Status)
-	}
-
-	// Extract MIME type without parameters
-	contentType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
-
-	allowedMimes := map[string]bool{
-		"video/mp4":        true,
-		"video/x-matroska": true, // mkv
-		"video/avi":        true,
-		"video/x-msvideo":  true,
-	}
-
-	if !allowedMimes[contentType] {
-		return nil, "", fmt.Errorf("invalid content type: %s", contentType)
-	}
-
-	// Validate content length if provided
-	maxSize := config.WhatsappSettingMaxDownloadSize
-	if resp.ContentLength > 0 && resp.ContentLength > maxSize {
-		return nil, "", fmt.Errorf("video size %d exceeds maximum allowed size %d", resp.ContentLength, maxSize)
-	}
-
-	// Guard against unknown Content-Length by limiting reader
-	limit := maxSize
-	if limit < math.MaxInt64 {
-		limit++
-	}
-
-	limitedReader := &io.LimitedReader{R: resp.Body, N: limit}
-	videoData, err := io.ReadAll(limitedReader)
-	if err != nil {
-		return nil, "", err
-	}
-	if int64(len(videoData)) > maxSize {
-		return nil, "", fmt.Errorf("downloaded video size of %d bytes exceeds the maximum allowed size of %d bytes", len(videoData), maxSize)
-	}
-
-	// Derive filename from URL path
-	segments := strings.Split(videoURL, "/")
-	fileName := segments[len(segments)-1]
-	fileName = strings.Split(fileName, "?")[0]
-	if fileName == "" {
-		fileName = fmt.Sprintf("video_%d.mp4", time.Now().Unix())
-	}
-
-	return videoData, fileName, nil
+	return name, nil
 }
 
 // FormatBusinessHourTime converts numeric time format (e.g., 600, 1200) to HH:MM format (e.g., "06:00", "12:00")
@@ -603,54 +511,4 @@ func UniqueStrings(input []string) []string {
 		}
 	}
 	return result
-}
-
-// DownloadFileFromURL downloads a file from the provided URL and returns the bytes and sanitized filename.
-// It enforces max file size limit.
-func DownloadFileFromURL(ctx context.Context, fileURL string) ([]byte, string, error) {
-	client := newUntrustedHTTPClient(30 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	resp, err := doUntrusted(client, req)
-	if err != nil {
-		return nil, "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("HTTP request failed with status: %s", resp.Status)
-	}
-
-	// Validate content length when it is provided by the server.
-	maxSize := config.WhatsappSettingMaxFileSize
-	if resp.ContentLength > 0 && resp.ContentLength > maxSize {
-		return nil, "", fmt.Errorf("file size %d exceeds maximum allowed size %d", resp.ContentLength, maxSize)
-	}
-
-	// Limit reader
-	limit := maxSize
-	if limit < math.MaxInt64 {
-		limit++
-	}
-
-	limitedReader := &io.LimitedReader{R: resp.Body, N: limit}
-	fileData, err := io.ReadAll(limitedReader)
-	if err != nil {
-		return nil, "", err
-	}
-	if int64(len(fileData)) > maxSize {
-		return nil, "", fmt.Errorf("downloaded file size of %d bytes exceeds the maximum allowed size of %d bytes", len(fileData), maxSize)
-	}
-
-	// Derive filename from URL path
-	segments := strings.Split(fileURL, "/")
-	fileName := segments[len(segments)-1]
-	fileName = strings.Split(fileName, "?")[0]
-	if fileName == "" {
-		fileName = fmt.Sprintf("file_%d", time.Now().Unix())
-	}
-
-	return fileData, fileName, nil
 }

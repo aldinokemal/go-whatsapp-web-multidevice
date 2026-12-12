@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -766,64 +767,64 @@ func BuildStoredDownloadableMessage(message *domainChatStorage.Message, directPa
 	)
 }
 
-// ExtractContextInfo returns the ContextInfo from whichever message sub-type
-// is present. Returns nil when the message has no ContextInfo.
+// Keep deterministic precedence even for a malformed message with several
+// content fields. A present field with no context still wins.
+type contextGetter func(*waE2E.Message) (*waE2E.ContextInfo, bool)
+
+func contextOf[T interface {
+	comparable
+	GetContextInfo() *waE2E.ContextInfo
+}](get func(*waE2E.Message) T) contextGetter {
+	return func(msg *waE2E.Message) (*waE2E.ContextInfo, bool) {
+		var absent T
+		part := get(msg)
+		if part == absent {
+			return nil, false
+		}
+		return part.GetContextInfo(), true
+	}
+}
+
+var messageContextGetters = [...]contextGetter{
+	contextOf((*waE2E.Message).GetExtendedTextMessage),
+	contextOf((*waE2E.Message).GetImageMessage),
+	contextOf((*waE2E.Message).GetVideoMessage),
+	contextOf((*waE2E.Message).GetAudioMessage),
+	contextOf((*waE2E.Message).GetDocumentMessage),
+	contextOf((*waE2E.Message).GetStickerMessage),
+	contextOf((*waE2E.Message).GetContactMessage),
+	contextOf((*waE2E.Message).GetLocationMessage),
+	contextOf((*waE2E.Message).GetPtvMessage),
+	contextOf((*waE2E.Message).GetLiveLocationMessage),
+	contextOf((*waE2E.Message).GetInteractiveMessage),
+	contextOf((*waE2E.Message).GetButtonsResponseMessage),
+	contextOf((*waE2E.Message).GetListResponseMessage),
+	contextOf((*waE2E.Message).GetTemplateButtonReplyMessage),
+	contextOf((*waE2E.Message).GetInteractiveResponseMessage),
+	contextOf((*waE2E.Message).GetContactsArrayMessage),
+	contextOf((*waE2E.Message).GetButtonsMessage),
+	contextOf((*waE2E.Message).GetListMessage),
+	contextOf((*waE2E.Message).GetTemplateMessage),
+	contextOf((*waE2E.Message).GetProductMessage),
+	contextOf((*waE2E.Message).GetOrderMessage),
+	contextOf((*waE2E.Message).GetGroupInviteMessage),
+	contextOf((*waE2E.Message).GetEventMessage),
+	contextOf((*waE2E.Message).GetAlbumMessage),
+}
+
+// ExtractContextInfo returns the context of the first present message part.
 func ExtractContextInfo(msg *waE2E.Message) *waE2E.ContextInfo {
 	if msg == nil {
 		return nil
 	}
-	switch {
-	case msg.GetExtendedTextMessage() != nil:
-		return msg.GetExtendedTextMessage().GetContextInfo()
-	case msg.GetImageMessage() != nil:
-		return msg.GetImageMessage().GetContextInfo()
-	case msg.GetVideoMessage() != nil:
-		return msg.GetVideoMessage().GetContextInfo()
-	case msg.GetAudioMessage() != nil:
-		return msg.GetAudioMessage().GetContextInfo()
-	case msg.GetDocumentMessage() != nil:
-		return msg.GetDocumentMessage().GetContextInfo()
-	case msg.GetStickerMessage() != nil:
-		return msg.GetStickerMessage().GetContextInfo()
-	case msg.GetContactMessage() != nil:
-		return msg.GetContactMessage().GetContextInfo()
-	case msg.GetLocationMessage() != nil:
-		return msg.GetLocationMessage().GetContextInfo()
-	case msg.GetPtvMessage() != nil:
-		return msg.GetPtvMessage().GetContextInfo()
-	case msg.GetLiveLocationMessage() != nil:
-		return msg.GetLiveLocationMessage().GetContextInfo()
-	case msg.GetInteractiveMessage() != nil:
-		return msg.GetInteractiveMessage().GetContextInfo()
-	case msg.GetButtonsResponseMessage() != nil:
-		return msg.GetButtonsResponseMessage().GetContextInfo()
-	case msg.GetListResponseMessage() != nil:
-		return msg.GetListResponseMessage().GetContextInfo()
-	case msg.GetTemplateButtonReplyMessage() != nil:
-		return msg.GetTemplateButtonReplyMessage().GetContextInfo()
-	case msg.GetInteractiveResponseMessage() != nil:
-		return msg.GetInteractiveResponseMessage().GetContextInfo()
-	case msg.GetContactsArrayMessage() != nil:
-		return msg.GetContactsArrayMessage().GetContextInfo()
-	case msg.GetButtonsMessage() != nil:
-		return msg.GetButtonsMessage().GetContextInfo()
-	case msg.GetListMessage() != nil:
-		return msg.GetListMessage().GetContextInfo()
-	case msg.GetTemplateMessage() != nil:
-		return msg.GetTemplateMessage().GetContextInfo()
-	case msg.GetProductMessage() != nil:
-		return msg.GetProductMessage().GetContextInfo()
-	case msg.GetOrderMessage() != nil:
-		return msg.GetOrderMessage().GetContextInfo()
-	case msg.GetGroupInviteMessage() != nil:
-		return msg.GetGroupInviteMessage().GetContextInfo()
-	case msg.GetEventMessage() != nil:
-		return msg.GetEventMessage().GetContextInfo()
+	for _, get := range messageContextGetters {
+		if ci, present := get(msg); present {
+			return ci
+		}
 	}
-	if poll, _ := ExtractPollCreationMessage(msg); poll != nil {
-		return poll.GetContextInfo()
-	}
-	return nil
+	// Poll v4 wraps its creation message in a FutureProofMessage.
+	poll, _ := ExtractPollCreationMessage(msg)
+	return poll.GetContextInfo()
 }
 
 // ExtractEphemeralExpiration extracts ephemeral expiration from a WhatsApp message
@@ -1084,22 +1085,57 @@ func mediaStorageName(displayName, extension string) string {
 	return name + extension
 }
 
-// ExtractMedia is a helper function to extract media from whatsapp
+// DownloadMediaToFile streams and verifies WhatsApp media using the same
+// limits for history imports and user downloads. The caller owns the file,
+// including closing and removing partial data on failure.
+func DownloadMediaToFile(ctx context.Context, client *whatsmeow.Client, mediaFile whatsmeow.DownloadableMessage, file *os.File) error {
+	if mediaFile == nil {
+		return errors.New("media message is missing")
+	}
+	// Refuse by the size the message announces before downloading anything, so
+	// an oversized document is not fetched in full only to be rejected.
+	maxFileSize := config.WhatsappSettingMaxDownloadSize
+	if sized, ok := mediaFile.(interface{ GetFileLength() uint64 }); ok && sized.GetFileLength() > uint64(maxFileSize) {
+		return fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
+	}
+
+	// Match DownloadToFile: missing or identical hashes mean plaintext.
+	encHash := mediaFile.GetFileEncSHA256()
+	encrypted := encHash != nil && !bytes.Equal(encHash, mediaFile.GetFileSHA256())
+	writer := downloadFile{File: file, maxWireBytes: downloadWireLimit(ctx, encrypted)}
+	inlineType := inlineMediaType(ctx)
+	err := client.DownloadToFile(ctx, mediaFile, writer)
+	if errors.Is(err, errFileTooLarge) {
+		// Cancellation stops whatsmeow retries. Report the size error to callers.
+		err = errFileTooLarge
+		if inlineType != "" && maxFileSize >= InlineMediaMaxBytes {
+			err = InlineMediaSizeError(inlineType, InlineMediaMaxBytes+1, true)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	// Verify the actual plaintext size after removing encryption overhead.
+	if inlineType != "" && info.Size() > InlineMediaMaxBytes {
+		return InlineMediaSizeError(inlineType, uint64(info.Size()), false)
+	}
+	if info.Size() > maxFileSize {
+		return fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
+	}
+	return nil
+}
+
+// ExtractMedia stores a verified download under a unique, sanitized name.
 func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (extractedMedia ExtractedMedia, err error) {
 	if mediaFile == nil {
 		logrus.Info("Skip download because data is nil")
 		return extractedMedia, nil
 	}
 
-	// Refuse by the size the message announces before downloading anything, so
-	// an oversized document is not fetched in full only to be rejected.
-	maxFileSize := config.WhatsappSettingMaxDownloadSize
-	if sized, ok := mediaFile.(interface{ GetFileLength() uint64 }); ok && sized.GetFileLength() > uint64(maxFileSize) {
-		return extractedMedia, fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
-	}
-
-	// Decrypt straight to disk: Download holds the whole file in memory.
-	// DownloadToFile checks the MAC and the SHA-256 like Download does.
 	file, err := os.CreateTemp(storageLocation, ".download-*")
 	if err != nil {
 		return extractedMedia, err
@@ -1109,20 +1145,7 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 			_ = os.Remove(file.Name())
 		}
 	}()
-	writer := downloadFile{File: file}
-	inlineType := inlineMediaType(ctx)
-	if inlineType != "" {
-		// Whatsmeow first writes the wire representation, then checks its
-		// hashes and decrypts in place. Encrypted media adds padding and a MAC.
-		writer.maxWireBytes = InlineMediaMaxBytes
-		if mediaFile.GetFileEncSHA256() != nil {
-			writer.maxWireBytes += aesBlockSize + mediaHMACLength
-		}
-	}
-	err = client.DownloadToFile(ctx, mediaFile, writer)
-	if errors.Is(err, errFileTooLarge) && inlineType != "" {
-		err = InlineMediaSizeError(inlineType, InlineMediaMaxBytes+1, true)
-	}
+	err = DownloadMediaToFile(ctx, client, mediaFile, file)
 	head := make([]byte, mediaSniffLength)
 	var n int
 	if err == nil {
@@ -1131,25 +1154,12 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 			err = nil
 		}
 	}
-	var info os.FileInfo
-	if err == nil {
-		info, err = file.Stat()
-	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return extractedMedia, err
 	}
-	// The announced size can be missing or wrong.
-	if inlineType != "" && info.Size() > InlineMediaMaxBytes {
-		return extractedMedia, InlineMediaSizeError(inlineType, uint64(info.Size()), false)
-	}
-	if info.Size() > maxFileSize {
-		err = fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
-		return extractedMedia, err
-	}
-
 	extractedMedia = describeExtractedMedia(storageLocation, mediaFile, head[:n])
 	err = os.Rename(file.Name(), extractedMedia.MediaPath)
 	return extractedMedia, err
@@ -1159,7 +1169,22 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 // sniffing: the longest ADTS or MP3 frame plus the header of the next one.
 const mediaSniffLength = 16 << 10
 
-// downloadFile is the file ExtractMedia hands to DownloadToFile. Not being an
+// Bound the wire bytes before trusting or decrypting the file. Both the
+// initial download and a phone re-upload need room for PKCS#7 padding, a
+// trailing MAC and the extra byte that detects a stream exceeding the limit.
+func downloadWireLimit(ctx context.Context, encrypted bool) int64 {
+	limit := config.WhatsappSettingMaxDownloadSize
+	if inlineMediaType(ctx) != "" {
+		limit = min(limit, InlineMediaMaxBytes)
+	}
+	if encrypted {
+		const overhead = aesBlockSize + mediaHMACLength
+		return min(limit, math.MaxInt64-overhead-1) + overhead
+	}
+	return min(limit, math.MaxInt64-1)
+}
+
+// downloadFile is the file GOWA hands to DownloadToFile. Not being an
 // *os.File, it skips whatsmeow's fallocate, which fails on filesystems that do
 // not support it. whatsmeow copies each download attempt into the file with
 // one io.Copy, which calls ReadFrom, but does not rewind the file when it falls
@@ -1175,9 +1200,6 @@ func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
 	}
 	if err := f.Truncate(0); err != nil {
 		return 0, err
-	}
-	if f.maxWireBytes == 0 {
-		return f.File.ReadFrom(r)
 	}
 	n, err := f.File.ReadFrom(io.LimitReader(r, f.maxWireBytes+1))
 	if n > f.maxWireBytes {
@@ -1456,7 +1478,7 @@ func ValidateJidWithLogin(client *whatsmeow.Client, jid string) (types.JID, erro
 // MustLogin ensures the WhatsApp client is logged in
 func MustLogin(client *whatsmeow.Client) {
 	if client == nil {
-		panic(pkgError.InternalServerError("Whatsapp client is not initialized"))
+		panic(pkgError.ErrWaCLI)
 	}
 	if !client.IsConnected() {
 		panic(pkgError.ErrNotConnected)
@@ -1469,7 +1491,7 @@ func MustLogin(client *whatsmeow.Client) {
 // Returns the original JID if it's not an @lid or if LID lookup fails
 func ResolveLIDToPhone(ctx context.Context, jid types.JID, client *whatsmeow.Client) types.JID {
 	// Only process @lid JIDs
-	if jid.Server != "lid" {
+	if jid.Server != types.HiddenUserServer {
 		return jid
 	}
 

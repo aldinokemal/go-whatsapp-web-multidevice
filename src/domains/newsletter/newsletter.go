@@ -3,18 +3,18 @@ package newsletter
 import (
 	"context"
 
-	"go.mau.fi/whatsmeow/types"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 )
 
 type INewsletterUsecase interface {
 	Follow(ctx context.Context, request FollowRequest) (err error)
 	Unfollow(ctx context.Context, request UnfollowRequest) (err error)
-	GetInfo(ctx context.Context, request GetInfoRequest) (response types.NewsletterMetadata, err error)
+	GetInfo(ctx context.Context, request GetInfoRequest) (response Metadata, err error)
 	GetMessages(ctx context.Context, request GetMessagesRequest) (response GetMessagesResponse, err error)
 	GetMessageUpdates(ctx context.Context, request GetMessageUpdatesRequest) (response GetMessagesResponse, err error)
 	SubscribeLiveUpdates(ctx context.Context, request LiveUpdatesRequest) (response LiveUpdatesSubscription, err error)
 	UnsubscribeLiveUpdates(ctx context.Context, request LiveUpdatesRequest) (err error)
-	ListLiveUpdates(ctx context.Context) (response ListLiveUpdatesResponse, err error)
+	ListLiveUpdates(ctx context.Context, request pagination.Request) (response ListLiveUpdatesResponse, err error)
 	Directory(ctx context.Context, request DirectoryRequest) (response DirectoryResponse, err error)
 	DownloadMedia(ctx context.Context, request DownloadMediaRequest) (response DownloadMediaResponse, err error)
 }
@@ -40,7 +40,7 @@ type GetInfoRequest struct {
 // directly from WhatsApp servers.
 type GetMessagesRequest struct {
 	NewsletterID string `json:"newsletter_id" query:"newsletter_id"`
-	// Count limits how many messages are returned. Defaults to 50, capped at 100.
+	// Count limits how many messages are returned. Defaults to 25, capped at 100.
 	Count int `json:"count" query:"count"`
 	// Before paginates backwards from a given message server ID (exclusive),
 	// used to load older messages than the ones already fetched.
@@ -51,7 +51,7 @@ type GetMessagesRequest struct {
 // reactions) of newsletter messages, without the message content.
 type GetMessageUpdatesRequest struct {
 	NewsletterID string `json:"newsletter_id" query:"newsletter_id"`
-	// Count limits how many message updates are returned. Defaults to 50, capped at 100.
+	// Count limits how many message updates are returned. Defaults to 25, capped at 100.
 	Count int `json:"count" query:"count"`
 	// Since only returns messages whose counters changed after this Unix timestamp (seconds).
 	Since int64 `json:"since" query:"since"`
@@ -73,8 +73,11 @@ type Message struct {
 	Text           string         `json:"text,omitempty"`
 }
 
+// A nonempty page supplies its exclusive continuation. The next page can be empty.
 type GetMessagesResponse struct {
-	Data []Message `json:"data"`
+	Data       []Message `json:"data"`
+	NextBefore int       `json:"next_before,omitempty"`
+	NextAfter  int       `json:"next_after,omitempty"`
 }
 
 type LiveUpdatesRequest struct {
@@ -92,9 +95,7 @@ type LiveUpdatesSubscription struct {
 	LastError       string `json:"last_error,omitempty"`
 }
 
-type ListLiveUpdatesResponse struct {
-	Data []LiveUpdatesSubscription `json:"data"`
-}
+type ListLiveUpdatesResponse = pagination.Page[LiveUpdatesSubscription]
 
 // DirectoryRequest searches the public channel directory (the "Find channels"
 // screen of the official clients).
@@ -110,16 +111,16 @@ type DirectoryRequest struct {
 	// Categories filters by BUSINESS, ENTERTAINMENT, LIFESTYLE, NEWS,
 	// ORGANIZATIONS, PEOPLE or SPORTS.
 	Categories []string `json:"categories" query:"categories"`
-	// Limit caps how many channels are returned. Defaults to 20, capped at 50.
+	// Limit caps how many channels are returned. Defaults to 25, capped at 50.
 	Limit int `json:"limit" query:"limit"`
 	// Cursor continues a previous page (the next_cursor from the last response).
 	Cursor string `json:"cursor" query:"cursor"`
 }
 
 type DirectoryResponse struct {
-	Data       []types.NewsletterMetadata `json:"data"`
-	NextCursor string                     `json:"next_cursor,omitempty"`
-	HasMore    bool                       `json:"has_more"`
+	Data       []Metadata `json:"data"`
+	NextCursor string     `json:"next_cursor,omitempty"`
+	HasMore    bool       `json:"has_more"`
 }
 
 type DownloadMediaRequest struct {

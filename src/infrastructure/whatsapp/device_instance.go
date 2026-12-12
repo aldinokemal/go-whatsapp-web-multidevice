@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 
 // DeviceInstance bundles a WhatsApp client with device metadata and scoped storage.
 type DeviceInstance struct {
+	ensureMu        sync.Mutex // serialize lazy client creation without blocking other slots
+	loginLock       chan struct{}
 	mu              sync.RWMutex
 	id              string
 	client          *whatsmeow.Client
@@ -40,6 +43,29 @@ func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRep
 	}
 	instance.refreshIdentityLocked()
 	return instance
+}
+
+// LockLogin serializes pairing while an unpaired slot swaps its client. The
+// lock lives with the slot, so deleted or unknown IDs leave no registry entries.
+func (d *DeviceInstance) LockLogin(ctx context.Context) (func(), error) {
+	d.mu.Lock()
+	if d.loginLock == nil {
+		d.loginLock = make(chan struct{}, 1)
+	}
+	lock := d.loginLock
+	d.mu.Unlock()
+
+	select {
+	case lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	// A cancelled request can win the select when both cases are ready.
+	if err := ctx.Err(); err != nil {
+		<-lock
+		return nil, err
+	}
+	return func() { <-lock }, nil
 }
 
 func (d *DeviceInstance) ID() string {
@@ -137,7 +163,7 @@ func (d *DeviceInstance) refreshChatStorageLocked() {
 	if scoped, ok := d.chatStorageRepo.(*deviceChatStorage); ok {
 		previous := scoped.device
 		if previous.client != d.client || previous.id != d.id || previous.jid != d.jid || previous.adJID != d.adJID {
-			d.chatStorageRepo = bindChatStorage(d.eventSnapshotLocked(), scoped.base)
+			d.chatStorageRepo = bindChatStorage(d.eventSnapshotLocked(), scoped.IChatStorageRepository)
 		}
 	}
 }

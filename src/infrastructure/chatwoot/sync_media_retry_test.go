@@ -84,9 +84,9 @@ func newHistoryMediaFixture(t *testing.T, downloadErr error) *historyMediaFixtur
 		AccountID:  1,
 		InboxID:    2,
 		HTTPClient: server.Client(),
-	}, newChatwootSyncLinkTestRepo())
-	f.svc.downloadFn = func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage) ([]byte, error) {
-		return nil, downloadErr
+	}, newChatwootSyncChatRepo())
+	f.svc.downloadFn = func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage, *os.File) error {
+		return downloadErr
 	}
 	return f
 }
@@ -212,11 +212,12 @@ func TestSyncMessageDownloadsMediaStoredWithDirectPathOnly(t *testing.T) {
 			f := newHistoryMediaFixture(t, nil)
 			f.msg.URL = ""
 			f.msg.DirectPath = "/v/t62.7118-24/direct.enc"
-			f.svc.downloadFn = func(_ context.Context, _ *whatsmeow.Client, media whatsmeow.DownloadableMessage) ([]byte, error) {
+			f.svc.downloadFn = func(_ context.Context, _ *whatsmeow.Client, media whatsmeow.DownloadableMessage, file *os.File) error {
 				if media.GetDirectPath() != f.msg.DirectPath {
 					t.Errorf("download direct path = %q, want %q", media.GetDirectPath(), f.msg.DirectPath)
 				}
-				return []byte("direct"), nil
+				_, err := file.WriteString("direct")
+				return err
 			}
 
 			err := f.svc.syncMessageWithOptions(context.Background(), 42, f.msg, &whatsmeow.Client{}, SyncOptions{IncludeMedia: true}, false, requireMediaAttachment)
@@ -244,8 +245,9 @@ func TestSyncMessageUsesSafeHistoryAttachmentSuffix(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newHistoryMediaFixture(t, nil)
 			f.msg.MediaType, f.msg.Filename = tt.mediaType, tt.filename
-			f.svc.downloadFn = func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage) ([]byte, error) {
-				return []byte("media"), nil
+			f.svc.downloadFn = func(_ context.Context, _ *whatsmeow.Client, _ whatsmeow.DownloadableMessage, file *os.File) error {
+				_, err := file.WriteString("media")
+				return err
 			}
 			if err := f.sync(nil); err != nil {
 				t.Fatalf("syncMessage: %v", err)
@@ -257,5 +259,18 @@ func TestSyncMessageUsesSafeHistoryAttachmentSuffix(t *testing.T) {
 				t.Errorf("attachment = (%q, %q), want (%q, %q)", f.filename, f.contentType, tt.wantName, tt.wantType)
 			}
 		})
+	}
+}
+
+func TestSyncMediaEnforcesDownloadLimitBeforeContactingWhatsApp(t *testing.T) {
+	f := newHistoryMediaFixture(t, nil)
+	f.svc.downloadFn = nil
+	f.msg.FileLength = 2 << 30
+	_, err := f.svc.downloadMedia(t.Context(), f.msg, &whatsmeow.Client{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "exceeds the maximum limit") {
+		t.Fatalf("downloadMedia error = %v, want a size error", err)
+	}
+	if files, err := os.ReadDir(f.tempDir); err != nil || len(files) != 0 {
+		t.Fatalf("expected an empty temp directory, got %v (%v)", files, err)
 	}
 }

@@ -18,7 +18,7 @@ import (
 
 // newScheduleTestServiceAt builds a scheduler with its own connection to the
 // database at path, as a restarted process or a second worker has.
-func newScheduleTestServiceAt(t *testing.T, path, mediaRoot string, base domainSend.ISendUsecase, now time.Time) (*ScheduleService, domainChatStorage.IChatStorageRepository) {
+func newScheduleTestServiceAt(t *testing.T, path, mediaRoot string, base domainSend.ISendUsecase, now time.Time) (*ScheduleService, scheduleStore) {
 	t.Helper()
 	db, err := sql.Open(sqlite.DriverName, path)
 	require.NoError(t, err)
