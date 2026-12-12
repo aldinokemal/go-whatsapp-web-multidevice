@@ -1,182 +1,192 @@
-# Migrasi ke GOWA v10 — paginasi daftar
+# Migrating to GOWA v10
 
-Branch `v10` mencakup 17 operasi daftar pada server. Versi klien dan SDK perlu dicocokkan sebelum rilis.
+The `v10` branch changes 17 list operations. Check client and SDK compatibility before releasing the server.
 
-## Perubahan bagi pengguna v9
+## What changes for v9 users
 
-**Urutan rilis.** Server mengunduh rilis [gowa-ui](https://github.com/aldinokemal/gowa-ui) terbaru saat berjalan. Rilis gowa-ui sebelum v10 membaca `/devices` sebagai array dan grup dengan `Name` serta `Participants`, sehingga dashboard lama menampilkan daftar perangkat kosong dan grup tanpa nama pada server v10. Rilis gowa-ui v10 (yang menerima kedua format) lebih dulu, baru rilis server v10.
+**Release [gowa-ui](https://github.com/aldinokemal/gowa-ui) v10 first.** The server downloads the latest dashboard at runtime. Older dashboards expect an array from `/devices` and read group details from `Name` and `Participants`. On a v10 server they show an empty device picker and unnamed groups. The v10 dashboard reads both formats.
 
-Di v10, semua daftar memakai objek `{data, pagination}`. Ada dua jenis bawaan:
+List responses use `{data, pagination}`. The default page size depends on the operation.
 
-- **Daftar dari database GOWA** (chat, riwayat pesan, jadwal, log panggilan) dan daftar kanal berkursor mengembalikan **25 item** saat ukuran halaman dihilangkan.
-- **Sepuluh daftar yang di v9 mengembalikan seluruh koleksi** (grup, anggota grup, permintaan bergabung, kontak, kontak terperinci, daftar blokir, kanal yang diikuti, langganan pembaruan kanal, daftar perangkat, konfigurasi Chatwoot) tetap mengembalikan **seluruh item** saat `limit` dihilangkan atau bernilai `0`. Kirim `limit` 1–100 untuk membaca per halaman. WhatsApp mengirim data ini sekaligus, sehingga paginasi hanya membatasi ukuran respons.
+- Chats, message history, schedules and call logs come from the GOWA database. These lists and cursor-based channel queries return 25 items by default.
+- Ten collections still return all items when you omit `limit` or set it to `0`. These include groups, members, join requests, contacts, detailed contacts, the blocklist, followed channels, live update subscriptions, devices and Chatwoot configurations. Set `limit` to 1 through 100 to request a page. For collections WhatsApp sends in full, pagination reduces only the response size.
 
-Klien v9 yang membaca daftar lengkap cukup berpindah dari `results` ke `results.data`; isi baris berubah hanya pada ringkasan grup dan anggota grup.
+Clients that read full collections in v9 should switch from `results` to `results.data`. Only group summaries and group members have different row formats.
 
-Rute dan tindakan utama langsung memakai kontrak v10. Versi server menjadi batas kompatibilitas; alias sementara seperti `/page` dan `_page` tidak diperlukan. Pertahankan instalasi pada v9 sampai klien siap atau uji kandidat v10 pada lingkungan terpisah. Perilaku ekspor eksplisit seperti CSV anggota grup tetap mencakup seluruh hasil.
+The existing routes and actions use the v10 contract directly. There are no temporary aliases such as `/page` or `_page`. Stay on v9 until your clients are ready, or test v10 in a separate environment. Explicit exports such as the group member CSV still include every row.
 
-| Operasi | Perilaku v9 | Target v10 |
+| Operation | v9 | v10 |
 |---|---|---|
-| Daftar chat, jadwal pengiriman, log panggilan | 25 per halaman | Tetap 25. Selaraskan filter daftar chat, termasuk tiga keadaan `archived` (dihilangkan, benar, salah). |
-| Riwayat pesan chat | 50 per halaman | 25. Kirim `limit=50` bila klien memerlukan ukuran lama. |
-| Direktori kanal | 20 per halaman, kursor | 25, tetap gunakan `cursor` dan `next_cursor`. Ukuran eksplisit maksimum 50. |
-| Pesan kanal, pembaruan pesan kanal | 50 per halaman, penanda ID | 25. Kirim `count=50` untuk ukuran lama. Pertahankan arah `before` atau `after` dan filter `since`. |
-| Grup yang diikuti, anggota grup, permintaan bergabung | Daftar lengkap; daftar grup menyertakan roster | Tetap lengkap secara bawaan, dalam daftar terpisah. Ringkasan grup berisi `jid`, `name`, `participant_count`, dan `created_at`. |
-| Kontak, kontak terperinci, daftar blokir | Daftar lengkap | Tetap lengkap secara bawaan. Identitas PN/LID yang terbukti berpasangan digabung sebelum menghitung total dan mengambil halaman. |
-| Kanal yang diikuti, langganan pembaruan kanal aktif | Daftar lengkap | Tetap lengkap secara bawaan dalam perangkat yang dipilih. |
-| Registrasi perangkat dan konfigurasi Chatwoot | Daftar lengkap | Tetap lengkap secara bawaan dalam kewenangan operasi masing-masing. |
+| Chats, scheduled sends and call logs | 25 per page | 25. The chat filter `archived` distinguishes omitted, true and false. |
+| Chat history | 50 per page | 25. Send `limit=50` to keep the previous size. |
+| Channel directory | 20 per page with a cursor | 25. Keep using `cursor` and `next_cursor`. The maximum is 50. |
+| Channel messages and updates | 50 per page with ID markers | 25. Send `count=50` for the previous size. Keep the same direction (`before` or `after`) and `since` filter. |
+| Joined groups, members and join requests | Full lists with members embedded in groups | Separate lists, complete by default. Group summaries contain `jid`, `name`, `participant_count` and `created_at`. |
+| Contacts, detailed contacts and blocklist | Full lists | Complete by default. GOWA merges verified PN/LID pairs before counting and paging. |
+| Followed channels and active live update subscriptions | Full lists | Complete by default for the selected device. |
+| Device registry and Chatwoot configurations | Full lists | Complete by default within each operation's access rules. |
 
-## Migrasi tahap pertama
+## Chats, messages, scheduled sends and call logs
 
-| REST (GET) | MCP | Perubahan untuk klien |
+| REST (GET) | MCP | Client changes |
 |---|---|---|
-| `/chats` | `whatsapp_chat`, tindakan `list_chats` | Bawaan tetap 25. Pada kedua transport, hilangkan `archived` untuk semua chat, gunakan `true` hanya untuk arsip dan `false` hanya untuk chat aktif. |
-| `/chat/{chat_jid}/messages` | `whatsapp_chat`, tindakan `get_messages` | Bawaan turun dari 50 ke 25. Klien yang memerlukan 50 pesan cukup mengirim `limit=50` di REST atau `"limit": 50` di MCP. |
-| `/send/schedules` | `whatsapp_schedule`, tindakan `list` | Bawaan tetap 25. Pertahankan filter status, jenis pesan, dan pencarian saat mengambil halaman berikutnya. |
-| `/call/logs` | Hanya REST | Bawaan tetap 25. Pertahankan perangkat dan filter `chat_jid` saat berpindah halaman. |
+| `/chats` | `whatsapp_chat`, action `list_chats` | Still 25 by default. On both transports, omit `archived` for all chats, use `true` for archived chats or `false` for active chats. |
+| `/chat/{chat_jid}/messages` | `whatsapp_chat`, action `get_messages` | The default drops from 50 to 25. To keep 50 messages, send `limit=50` over REST or `"limit": 50` over MCP. |
+| `/send/schedules` | `whatsapp_schedule`, action `list` | Still 25 by default. Keep the status, message type and search filters on subsequent pages. |
+| `/call/logs` | REST only | Still 25 by default. Keep the device and `chat_jid` filter unchanged. |
 
-Keempat operasi memakai `limit` 1–100 dan `offset` mulai dari 0. Hilangkan kedua parameter untuk halaman awal. Klien v9 yang mengirim `limit=0` untuk memperoleh nilai bawaan harus menghilangkan parameter itu di v10. Parameter kosong atau salah tipe kini ditolak dengan HTTP 400: `limit=` dan `offset=` di semua daftar, serta filter boolean chat `archived=`, `has_media=`, `media_only=`, dan `is_from_me=`. Di v9 nilai kosong itu diabaikan; di v10 hilangkan parameternya, jangan kirim kosong. Perangkat dan filter menentukan jumlah kecocokan di `pagination.total`.
+All four operations accept `limit` from 1 to 100 and `offset` starting at 0. Omit both for the first page. If you sent `limit=0` to request the default in v9, omit it in v10. Empty or mistyped parameters now return HTTP 400. This includes `limit=` and `offset=` on all lists and the chat filters `archived=`, `has_media=`, `media_only=` and `is_from_me=`. Omit unused parameters instead of sending empty values as v9 allowed. The selected device and filters determine `pagination.total`.
 
-Contoh berikut memakai perangkat yang sama dengan 26 chat dalam arsip. Ambil halaman pertama dengan `GET /chats?archived=true` atau panggil alat MCP melalui `tools/call` dengan parameter berikut.
+Suppose one device has 26 archived chats. Request the first page with `GET /chats?archived=true` or pass these parameters to MCP `tools/call`.
 
 ```json
 {"name":"whatsapp_chat","arguments":{"action":"list_chats","archived":true}}
 ```
 
-Kedua hasil berisi 25 chat dengan `pagination` bernilai `{"limit":25,"offset":0,"total":26}`. Untuk satu chat terakhir, panggil `GET /chats?archived=true&offset=25`, atau tambahkan `"offset": 25` ke `arguments` MCP. Pertahankan nilai `X-Device-Id` pada kedua permintaan. Baca halaman dari `results` di REST dan `structuredContent` di MCP. Untuk riwayat pesan, gunakan JID chat lengkap yang sama di REST dan MCP (misalnya `628123456789@s.whatsapp.net`). Objek halaman juga memuat `chat_info`. Di v10, `search` dapat digabung dengan filter waktu, media, dan pengirim. Nilai `pagination.total` menghitung seluruh pesan yang cocok dengan gabungan filter itu dan `offset` diterapkan sesudah penyaringan.
+Both return 25 chats with `pagination` set to `{"limit":25,"offset":0,"total":26}`. For the last chat, request `GET /chats?archived=true&offset=25` or add `"offset": 25` to the MCP `arguments`. Keep `X-Device-Id` unchanged. Read the page from `results` in REST or `structuredContent` in MCP.
 
-## Migrasi tahap kedua
+For message history, use the same full chat JID on both transports (for example, `628123456789@s.whatsapp.net`). The page also includes `chat_info`. You can combine `search` with time, media and sender filters. `pagination.total` counts all matches across those filters. GOWA applies `offset` after filtering.
 
-| REST (GET) | MCP | Perubahan dari v9 |
+## Groups, members and join requests
+
+| REST (GET) | MCP | Changes from v9 |
 |---|---|---|
-| `/user/my/groups` | `whatsapp_user`, tindakan `my_groups` | Setiap entri `data` kini hanya memuat `jid`, `name`, `participant_count`, dan `created_at`. Ganti akses ke `JID`, `Name`, `ParticipantCount`, dan `GroupCreated` dengan nama baru tersebut. |
-| `/group/participants` | `whatsapp_group`, tindakan `participants` | Baca anggota dari `data` (sebelumnya `participants`). Objek halaman masih menyertakan `group_id` dan `name`. |
-| `/group/participant-requests` | `whatsapp_group`, tindakan `join_requests` | Hasil yang sebelumnya berbentuk larik langsung kini berbentuk objek dengan `data` dan `pagination`. |
+| `/user/my/groups` | `whatsapp_user`, action `my_groups` | Each entry in `data` contains only `jid`, `name`, `participant_count` and `created_at`. These replace `JID`, `Name`, `ParticipantCount` and `GroupCreated` respectively. |
+| `/group/participants` | `whatsapp_group`, action `participants` | Read members from `data` (previously `participants`). The page still includes `group_id` and `name`. |
+| `/group/participant-requests` | `whatsapp_group`, action `join_requests` | The former array is now an object with `data` and `pagination`. |
 
-Ketiganya mengembalikan seluruh item saat `limit` dihilangkan atau `0`; kirim `limit` 1–100 untuk membaca per halaman. Pada daftar grup, `search` mencocokkan sebagian nama atau JID tanpa membedakan huruf besar dan kecil. Untuk melanjutkan pencarian, pertahankan perangkat serta nilai `search` pada setiap halaman. Untuk daftar anggota atau permintaan bergabung, pertahankan `group_id` dan perangkat.
+All three return every row if you omit `limit` or set it to `0`. Set `limit` to 1 through 100 to request a page. For groups, `search` matches part of a name or JID regardless of case. Keep the device and `search` unchanged across pages. For members and join requests, keep the same `group_id` and device.
 
-Jika workflow lama membaca `Participants` di setiap grup, pilih `jid` grup lalu panggil daftar anggota. Pada grup dengan 26 anggota, `GET /group/participants?group_id=120363000000000000@g.us` memuat ke-26 anggota. Dengan `limit=25`, halaman pertama memuat 25 anggota, lalu `limit=25&offset=25` mengembalikan anggota terakhir. Permintaan MCP yang setara untuk halaman kedua memakai argumen berikut.
+If your workflow read `Participants` from each group, use the group `jid` to request its members. For a group with 26 members, `GET /group/participants?group_id=120363000000000000@g.us` returns all 26. With `limit=25`, the first page contains 25 members and `limit=25&offset=25` returns the last one. The equivalent MCP request for page two uses these arguments.
 
 ```json
 {"name":"whatsapp_group","arguments":{"action":"participants","group_id":"120363000000000000@g.us","limit":25,"offset":25}}
 ```
 
-Untuk mengunduh seluruh daftar anggota dalam satu berkas, gunakan `GET /group/participants/export?group_id=120363000000000000@g.us`. Endpoint ini menghasilkan CSV lengkap, termasuk ketika jumlah anggota melebihi batas halaman JSON sebesar 100.
+Download the complete CSV with `GET /group/participants/export?group_id=120363000000000000@g.us`. The export includes every member even when the group exceeds the JSON page limit of 100.
 
-## Migrasi tahap ketiga
+## Contacts and blocklist
 
-| REST (GET) | MCP | Isi setiap baris |
+| REST (GET) | MCP | Row fields |
 |---|---|---|
-| `/user/my/contacts` | `whatsapp_chat`, tindakan `list_contacts` | `jid` dan satu `name` untuk ditampilkan. |
-| `/user/my/contacts/detailed` | `whatsapp_user`, tindakan `my_contacts_detailed` | Kontak perorangan dengan `jid`, serta `lid`, `full_name`, `first_name`, `push_name`, dan `business_name` bila tersedia. |
-| `/user/my/blocklist` | Hanya REST | `lid`, `pn` bila tersedia, dan `active` yang bernilai `true` atau `null` (status tidak diketahui). |
+| `/user/my/contacts` | `whatsapp_chat`, action `list_contacts` | `jid` and one display `name`. |
+| `/user/my/contacts/detailed` | `whatsapp_user`, action `my_contacts_detailed` | Individual contacts with `jid` and, when available, `lid`, `full_name`, `first_name`, `push_name` and `business_name`. |
+| `/user/my/blocklist` | REST only | `lid`, optional `pn` and `active`, which is either `true` or `null` (unknown). |
 
-Ketiga operasi tetap menyediakan baris dalam `data` dan menambahkan `pagination`. Tanpa `limit` (atau `limit=0`) seluruh baris dikembalikan; gunakan `limit` 1–100 dan `offset` mulai dari 0 untuk membaca per halaman. Daftar diurutkan menurut JID. Untuk kontak, PN adalah JID nomor telepon dan LID adalah identitas lokal WhatsApp. Jika penyimpanan identitas perangkat mengaitkan dua entri tersebut, GOWA menampilkan satu kontak dengan JID nomor telepon. Kontak yang hanya mempunyai LID tetap menggunakan LID. Nama atau deretan angka yang sama tidak cukup untuk menyatukan kontak. Pada daftar terperinci, nilai dari entri PN diprioritaskan untuk setiap jenis nama. Jika bidang itu kosong, GOWA mengisinya dari bidang yang sama pada entri LID yang terhubung. Jika pembacaan pemetaan yang diperlukan gagal, permintaan mengembalikan galat agar klien dapat mencoba kembali. Pemetaan yang belum tersedia membiarkan kedua identitas terpisah.
+All three keep rows in `data` and add `pagination`. Omit `limit` or send `limit=0` for all rows. For pages, use `limit` from 1 to 100 and `offset` starting at 0. GOWA sorts rows by JID.
 
-Contohnya, 27 entri kontak perorangan dengan tepat satu pasangan PN/LID menghasilkan 26 kontak, dan `pagination.total` bernilai 26. Tanpa `limit`, ke-26 kontak dikembalikan. Dengan `limit=25`, ambil kontak terakhir melalui `GET /user/my/contacts/detailed?limit=25&offset=25` atau kirim parameter berikut ke MCP pada perangkat yang sama.
+A PN is a phone number JID. A LID is a WhatsApp local identifier. When the device identity store links both entries, GOWA returns one contact under the phone number JID. Contacts with only a LID keep it. Matching names or digits alone never merge contacts.
+
+For detailed contacts, each name field comes from the PN entry first. If that field is empty, GOWA uses the corresponding field from the linked LID entry. A failed mapping lookup returns an error so the client can retry. If no mapping exists yet, the two entries remain separate.
+
+With exactly one PN/LID pair among 27 individual entries, GOWA returns 26 contacts and sets `pagination.total` to 26. Omit `limit` for all 26. With `limit=25`, get the last contact with `GET /user/my/contacts/detailed?limit=25&offset=25` or send these MCP parameters on the same device.
 
 ```json
 {"name":"whatsapp_user","arguments":{"action":"my_contacts_detailed","limit":25,"offset":25}}
 ```
 
-Pada daftar blokir, GOWA menyatukan entri PN dengan entri LID jika WhatsApp memberikan hubungan aktif yang tidak ambigu. Bidang `lid` dapat berisi JID nomor telepon jika itu identitas entri dari WhatsApp. Untuk mengecek keberadaan seseorang setelah operasi blokir, baca halaman berikutnya bila diperlukan. Perubahan paginasi hanya berlaku untuk pembacaan daftar; `POST /user/block` dan `POST /user/unblock` tetap mengembalikan entri yang dikirim WhatsApp untuk perintah tersebut.
+GOWA merges blocklist entries only when WhatsApp supplies an unambiguous active PN/LID link. The `lid` field can hold a phone number JID if WhatsApp supplied that identifier. Check subsequent pages when confirming a block. Only list reads change. `POST /user/block` and `POST /user/unblock` still return the entries WhatsApp sends for each command.
 
-## Migrasi tahap keempat
+## Followed channels and live updates
 
-| REST (GET) | MCP | Isi `data` |
+| REST (GET) | MCP | Contents of `data` |
 |---|---|---|
-| `/user/my/newsletters` | `whatsapp_user`, tindakan `my_newsletters` | Kanal yang diikuti perangkat, dengan metadata seperti `id` dan `thread_metadata.subscribers_count`. |
-| `/newsletter/live-updates` | `whatsapp_newsletter`, tindakan `live_updates_list` | Langganan yang didaftarkan perangkat agar GOWA memperbarui izin penerimaan pembaruan kanal. |
+| `/user/my/newsletters` | `whatsapp_user`, action `my_newsletters` | Channels the device follows, with metadata such as `id` and `thread_metadata.subscribers_count`. |
+| `/newsletter/live-updates` | `whatsapp_newsletter`, action `live_updates_list` | Subscriptions the device registered so GOWA can renew permission to receive channel updates. |
 
-Kedua daftar diurutkan menurut JID kanal. Tanpa `limit` (atau `limit=0`) seluruh entri dikembalikan seperti di v9; gunakan `limit` 1–100 dan `offset` mulai dari 0 untuk membaca per halaman pada perangkat yang sama. Dengan 26 kanal yang diikuti dan `limit=25`, kanal terakhir tersedia melalui `GET /user/my/newsletters?limit=25&offset=25` atau permintaan MCP berikut.
+Both lists sort by channel JID. Omit `limit` or send `limit=0` for the full v9 collection. To read pages on the same device, use `limit` from 1 to 100 and `offset` starting at 0. With 26 followed channels and `limit=25`, fetch the last channel with `GET /user/my/newsletters?limit=25&offset=25` or this MCP request.
 
 ```json
 {"name":"whatsapp_user","arguments":{"action":"my_newsletters","limit":25,"offset":25}}
 ```
 
-GOWA mengambil daftar kanal dari WhatsApp, memilih baris yang diminta, lalu meminta detail hanya untuk kanal di baris tersebut yang jumlah pelanggannya belum tersedia atau bernilai nol. Jika permintaan detail gagal, klien tetap menerima metadata kanal dari daftar awal.
+GOWA fetches the channel list from WhatsApp and selects the requested rows. It requests details only for channels on that page with a missing or zero subscriber count. If a detail request fails, the client still receives the original metadata.
 
-Untuk langganan pembaruan, `pagination.total` menghitung semua langganan yang masih terdaftar untuk perpanjangan pada perangkat yang dipilih. Langganan tetap terhitung saat GOWA mencoba kembali perpanjangan, termasuk setelah izin sebelumnya kedaluwarsa. Periksa `expires_at` dan `last_error` untuk melihat keadaan izin tersebut.
+For live updates, `pagination.total` counts all subscriptions registered for renewal on the selected device. They still count during retries, even after the previous permission expires. Check `expires_at` and `last_error` for renewal status.
 
-## Migrasi tahap kelima
+## Channel directory, messages and updates
 
-Ketiga operasi tersedia di REST dan alat MCP `whatsapp_newsletter`. Ambil penanda dari `results` di REST atau `structuredContent` di MCP. Perangkat, kanal, dan filter harus sama sepanjang pembacaan.
+REST and the `whatsapp_newsletter` MCP tool support all three operations. Read continuation markers from `results` in REST or `structuredContent` in MCP. Keep the device, channel and filters unchanged throughout.
 
-| REST (GET) | Tindakan MCP | Ukuran bawaan v9 → v10 | Cara melanjutkan |
+| REST (GET) | MCP action | Default size (v9 to v10) | How to continue |
 |---|---|---|---|
-| `/newsletter/directory` | `directory` | `limit` 20 → 25 (maksimum 50) | Selama `has_more=true`, teruskan `next_cursor` sebagai `cursor` dengan pencarian atau filter penjelajahan yang sama. Berhenti ketika `has_more=false`. |
-| `/newsletter/messages` | `messages` | `count` 50 → 25 (maksimum 100) | Hilangkan `before` untuk pesan terbaru. Gunakan `next_before` dari setiap halaman berisi data untuk mengambil pesan yang lebih lama. |
-| `/newsletter/message-updates` | `message_updates` | `count` 50 → 25 (maksimum 100) | Mulai dengan `after` berupa ID server positif yang sudah diketahui. Ganti `after` dengan `next_after` pada setiap halaman berikutnya. Jika memakai `since`, pertahankan waktu Unix awal dalam detik. |
+| `/newsletter/directory` | `directory` | `limit` changes from 20 to 25 (maximum 50) | While `has_more=true`, pass `next_cursor` as `cursor` with the same search or browsing filters. Stop when `has_more=false`. |
+| `/newsletter/messages` | `messages` | `count` changes from 50 to 25 (maximum 100) | Omit `before` for the latest messages. Use `next_before` from each nonempty page to fetch older messages. |
+| `/newsletter/message-updates` | `message_updates` | `count` changes from 50 to 25 (maximum 100) | Start with a known positive server ID in `after`. Replace `after` with `next_after` on each subsequent request. If you use `since`, keep the original Unix timestamp in seconds. |
 
-Misalnya, pencarian direktori `search_text=news` mengembalikan `next_cursor` bernilai `abc+/=`. Untuk REST, kirim `GET /newsletter/directory?search_text=news&cursor=abc%2B%2F%3D`. Untuk MCP, kirim nilai asli `"cursor":"abc+/="` bersama `"search_text":"news"`. Kursor hanya berlaku untuk hasil kueri yang menghasilkannya.
+Suppose a directory query for `search_text=news` returns `next_cursor` with the value `abc+/=`. Over REST, send `GET /newsletter/directory?search_text=news&cursor=abc%2B%2F%3D`. Over MCP, send the original `"cursor":"abc+/="` with `"search_text":"news"`. A cursor works only for the query that produced it.
 
-Untuk pesan dengan ID server 138, 145, dan 141, respons membawa `next_before=138`, yaitu ID terkecil pada halaman. Untuk pembaruan dengan ID yang sama, respons membawa `next_after=145`, yaitu ID terbesar. Gunakan nilai tersebut langsung sebagai batas eksklusif, termasuk ketika ID tidak berurutan atau beberapa pembaruan memiliki waktu yang sama. Contoh berikut melanjutkan pembaruan melalui MCP dengan filter waktu yang sama.
+For server IDs 138, 145 and 141, a message page returns `next_before=138`, the smallest ID. An update page with the same IDs returns `next_after=145`, the largest. Use those values directly as exclusive bounds even when IDs have gaps or several updates share a timestamp. This MCP request keeps the same time filter.
 
 ```json
 {"name":"whatsapp_newsletter","arguments":{"action":"message_updates","newsletter_id":"120363024512399999@newsletter","after":145,"since":1782777600}}
 ```
 
-Pada daftar pesan dan pembaruan, penanda menunjukkan posisi untuk permintaan berikutnya. Halaman pendek tetap dapat dilanjutkan; pemeriksaan terakhir dapat menghasilkan `data: []` tanpa penanda. Jika WhatsApp memberi kursor yang tidak maju atau halaman pesan dengan ID ganda, ID tidak valid, atau ID di luar batas yang diminta, GOWA mengembalikan galat. Simpan penanda setelah seluruh halaman berhasil diproses. Klien yang membaca seluruh direktori sebaiknya mencatat kursor yang sudah dipakai dan melaporkan galat jika kursor lama muncul kembali dalam rangkaian permintaan. Ketiga operasi membaca keadaan WhatsApp saat tiap permintaan berlangsung, sehingga perubahan data upstream di tengah pembacaan dapat memengaruhi hasil.
+A short message or update page can still have a successor. The final request may return `data: []` without a marker. GOWA reports an error if WhatsApp returns a cursor that fails to advance or a message page with duplicate, invalid or out-of-range IDs.
 
-## Migrasi tahap keenam
+Save each marker only after processing the whole page. When reading the full directory, track every cursor and report an error if one repeats. Each request reads the current WhatsApp data, so changes between requests can affect the results.
 
-Kedua operasi berikut tersedia melalui REST dan mengikuti autentikasi API yang dikonfigurasi di server. Pada v9, seluruh baris berada langsung di `results`. Di v10, baca `results.data` dan `results.pagination`. Tanpa `limit` (atau `limit=0`) seluruh baris dikembalikan; `limit` eksplisit maksimum 100, dengan offset awal 0.
+## Device registry and Chatwoot configurations
 
-| Rute GET | Cakupan dan isi baris |
+Both REST operations use the server's configured API authentication. In v9, rows appeared directly in `results`. In v10, read `results.data` and `results.pagination`. Omit `limit` or send `limit=0` for the full list. The maximum explicit `limit` is 100 and the initial offset is 0.
+
+| GET route | Access and row fields |
 |---|---|
-| `/devices` | Rute administrasi ini dapat dipanggil tanpa memilih perangkat. Hasil memuat inventaris slot dari pengelola perangkat yang sama dengan `id`, `state`, dan `created_at`; `jid`, `phone_number`, dan `display_name` muncul bila tersedia. |
-| `/chatwoot/configs` | Saat `CHATWOOT_ENABLED=true`, rute administrasi ini mengembalikan konfigurasi per perangkat yang tersimpan tanpa perlu memilih perangkat. Token API tetap tersamarkan pada setiap halaman. Bidang `webhook_secret_set` menunjukkan apakah rahasia webhook telah diisi. |
+| `/devices` | This administrative route needs no device selection. It lists slots from the same device manager with `id`, `state` and `created_at`. It includes `jid`, `phone_number` and `display_name` when available. |
+| `/chatwoot/configs` | With `CHATWOOT_ENABLED=true`, this administrative route lists saved per-device configurations without a device selection. API tokens stay masked on every page. `webhook_secret_set` indicates whether a webhook secret exists. |
 
-Daftar perangkat memakai urutan waktu pembuatan terlama lalu ID perangkat. Konfigurasi Chatwoot diurutkan berdasarkan `device_id`. Untuk 26 slot, `GET /devices` mengembalikan ke-26 baris dengan `total=26`. Dengan `limit=25`, halaman pertama berisi 25 baris, lalu `GET /devices?limit=25&offset=25` mengembalikan satu baris.
+Devices sort by creation time, oldest first, then by device ID. Chatwoot configurations sort by `device_id`. For 26 slots, `GET /devices` returns all 26 with `total=26`. With `limit=25`, the first page contains 25 rows and `GET /devices?limit=25&offset=25` returns one.
 
-## Rute perangkat dan bentuk respons
+## Device routes and response formats
 
-v10 memakai satu API siklus perangkat, yaitu `/devices/{device_id}/...`, dengan perangkat dipilih dari path. Rute `/app` yang memilih perangkat lewat header dihapus tanpa alias:
+In v10, `/devices/{device_id}/...` selects the device in the path for all lifecycle operations. The old `/app` routes that selected a device by header have no aliases.
 
-| Rute v9 (dihapus) | Pengganti di v10 |
+| Removed v9 route | v10 replacement |
 |---|---|
 | `GET /app/login` | `GET /devices/{device_id}/login` |
-| `GET /app/login-with-code?phone=` | `POST /devices/{device_id}/login/code` dengan JSON `{"phone":"628912344551"}` |
+| `GET /app/login-with-code?phone=` | `POST /devices/{device_id}/login/code` with JSON `{"phone":"628912344551"}` |
 | `GET /app/logout` | `POST /devices/{device_id}/logout` |
 | `GET /app/reconnect` | `POST /devices/{device_id}/reconnect` |
-| `GET /app/status` | `GET /devices/{device_id}/status` (kini juga memuat `jid`) |
+| `GET /app/status` | `GET /devices/{device_id}/status` (now includes `jid`) |
 | `GET /app/devices` | `GET /devices` |
 | `GET /app/passkey` | `GET /devices/{device_id}/passkey` |
 | `POST /app/passkey/response` | `POST /devices/{device_id}/passkey/response` |
 | `POST /app/passkey/confirm` | `POST /devices/{device_id}/passkey/confirm` |
 
-`/app` kini hanya berisi rute server: `/app/info` dan `/app/metrics`. Logout dan reconnect memakai POST, dan hasilnya memuat `device_id` seperti rute perangkat lain.
+Only server routes remain under `/app`, namely `/app/info` and `/app/metrics`. Logout and reconnect use POST and return `device_id` like the other device routes.
 
-`GET /group/info` (dan tindakan MCP `whatsapp_group` `info`) kini mengembalikan bidang snake_case yang sama dengan daftar grup dan pratinjau tautan undangan: `jid`, `name`, `topic`, `owner_jid`, `owner_pn`, `created_at`, `participant_count`, `admin_count`, `is_locked`, `is_announce`, `is_ephemeral`, `disappearing_timer`, `is_join_approval_required`, `member_add_mode`, `addressing_mode`, `is_parent`, `linked_parent_jid`, `is_default_sub_group`, dan `is_suspended`. REST dan MCP kini memakai bentuk yang sama; sebelumnya MCP membungkusnya dalam `data`. Daftar anggota tidak lagi disertakan; baca dari `GET /group/participants`.
+`GET /group/info` and the MCP `whatsapp_group` action `info` now use the same snake_case fields as group lists and invitation previews. The fields are `jid`, `name`, `topic`, `owner_jid`, `owner_pn`, `created_at`, `participant_count`, `admin_count`, `is_locked`, `is_announce`, `is_ephemeral`, `disappearing_timer`, `is_join_approval_required`, `member_add_mode`, `addressing_mode`, `is_parent`, `linked_parent_jid`, `is_default_sub_group` and `is_suspended`. REST and MCP return the same object. MCP previously wrapped it in `data`. Fetch the roster separately with `GET /group/participants`.
 
-Setiap entri `devices` pada `GET /user/info` kini memakai `user`, `agent`, `device`, `server`, dan `ad` (huruf kecil), bukan `User`, `Agent`, `Device`, `Server`, dan `AD`.
+Each `devices` entry in `GET /user/info` now uses `user`, `agent`, `device`, `server` and `ad` in place of `User`, `Agent`, `Device`, `Server` and `AD`.
 
-**Identitas webhook berubah.** `device_id` pada webhook kini berisi ID perangkat yang sama dengan REST (`X-Device-Id` dan `/devices/{device_id}`), sedangkan JID akun pindah ke `device_jid`. `session_id` dihapus. Nama `device_id` tetap ada tetapi nilainya berubah, jadi konsumen yang membaca `device_id` sebagai JID tidak akan mendapat error; ganti pembacaannya ke `device_jid` sebelum memakai server v10. Event yang JID-nya belum terpetakan ke perangkat tidak memuat `device_id`, sedangkan event perangkat selalu memuatnya.
+**Check webhook routing before upgrading.** Webhook `device_id` now holds the REST device ID (`X-Device-Id` and `/devices/{device_id}`). The account JID moves to `device_jid` and GOWA removes `session_id`. The `device_id` field keeps its name, so consumers that interpret `device_id` as a JID can fail silently. Switch them to `device_jid` before upgrading. Events with no mapping from JID to device omit `device_id`. Device events always include it.
 
-Pesan kontak memakai `display_name` dan lokasi memakai `latitude` serta `longitude`. Untuk pesan daftar, baca `button_text`, `footer_text`, `list_type` dan `sections[].rows[].id`. Pesanan hanya mengirim bidang snake_case, termasuk `order_id`, `item_count` dan `currency`. Lihat [contoh payload](webhook-payload.md) untuk bentuk lengkap. Konteks protokol dan kunci media kutipan tidak disertakan.
+Contact messages use `display_name` and locations use `latitude` and `longitude`. For list messages, read `button_text`, `footer_text`, `list_type` and `sections[].rows[].id`. Orders use only snake_case fields, including `order_id`, `item_count` and `currency`. See the [payload examples](webhook-payload.md). Webhooks omit protocol context and quoted media keys.
 
-Saat sesi WhatsApp belum siap atau koneksi terputus, tangani HTTP 409 `DEVICE_NOT_READY` dengan memeriksa status perangkat. HTTP 401 tetap menandakan masalah autentikasi API.
+If a WhatsApp session is starting or disconnected, check device status when you receive HTTP 409 `DEVICE_NOT_READY`. HTTP 401 still indicates an API authentication problem.
 
-Setiap webhook kini memuat `timestamp` di tingkat atas, termasuk event `message`, `message.reaction`, `message.revoked`, `message.edited`, dan `message.deleted`. Event pesan tetap menyimpan salinannya di `payload.timestamp`.
+Every webhook now includes a top-level `timestamp`, including `message`, `message.reaction`, `message.revoked`, `message.edited` and `message.deleted`. Message events keep a copy in `payload.timestamp`.
 
-## Scope MCP OAuth
+## MCP OAuth permissions
 
-Token OAuth untuk `/mcp` kini membawa izin eksplisit: `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, dan `whatsapp:session`. Otorisasi kini dua langkah. Langkah pertama hanya meminta username dan password `APP_BASIC_AUTH`. Setelah login berhasil, halaman persetujuan menampilkan izin yang dapat dicabut satu per satu dan daftar perangkat terdaftar. Izin `whatsapp:delete` dan `whatsapp:session` tidak pernah dicentang otomatis, meskipun diminta klien. Pengguna wajib mencentang perangkat yang boleh dipakai klien atau sengaja mencentang **All devices**, karena opsi itu tidak dicentang secara bawaan. Daftar perangkat tidak pernah tampil sebelum login. Tool tanpa aksi yang diizinkan tidak muncul di `tools/list`, dan aksi di luar izin atau perangkat di luar grant menghasilkan galat tool. Basic Auth tetap memiliki akses penuh.
+OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. Only then does the consent page show the registered devices and let users deselect individual permissions.
 
-Grant lama dengan scope `mcp` dicabut saat penyimpanan OAuth dibuka, sehingga klien seperti connector Claude perlu mengotorisasi ulang setelah upgrade. Rincian ada di [MCP OAuth](mcp-oauth.md#permissions-and-devices).
+The page leaves `whatsapp:delete` and `whatsapp:session` unchecked even when the client requests them. Users must select devices individually or explicitly check **All devices**, which starts unchecked. Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error. Basic Auth retains full access.
 
-GOWA v9 mengabaikan scope tersebut sehingga token v10 yang terbatas mendapat akses penuh di v9. Sebelum downgrade ke v9, cabut seluruh grant OAuth: hentikan GOWA lalu hapus database OAuth (bawaan `storages/oauth.db`).
+When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Clients such as the Claude connector must authorize again after the upgrade. See [MCP OAuth](mcp-oauth.md#permissions-and-devices).
 
-## Webhook dan perangkat
+**Revoke all OAuth grants before downgrading.** GOWA v9 ignores these scopes and gives restricted v10 tokens full access. Stop GOWA and delete the OAuth database (default `storages/oauth.db`).
 
-- `webhook_url` perangkat (`POST /devices`, `PATCH /devices/{device_id}/webhook`) kini harus berupa URL `http` atau `https` dan boleh berisi beberapa URL yang dipisah koma. Nilai lain ditolak dengan `VALIDATION_ERROR`. `webhook_headers` baru dikirim hanya ke URL perangkat; header global `WHATSAPP_WEBHOOK_HEADERS` hanya ke URL global. Respons hanya mengembalikan penanda `webhook_secret_set` dan `webhook_headers_set`. `PATCH` mempertahankan kolom yang tidak dikirim. Saat daftar URL berubah, kirim ulang kredensial yang diperlukan karena server menghapus kredensial lama. Untuk menghapus salah satunya, kirim `"webhook_secret":""` atau `"webhook_headers":{}`.
-- Setiap URL webhook dikirim paralel. Retry mengikuti `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`, `WHATSAPP_WEBHOOK_RETRY_DELAY`, dan `WHATSAPP_WEBHOOK_TIMEOUT` (bawaan 5 kali, 1s berlipat, 10s), tidak lagi berhenti setelah 30 detik. Penerima kini melihat `X-Webhook-Request-Id`, `X-Webhook-Attempt`, `X-Webhook-Timestamp`, dan `X-Webhook-Signature-256` di samping `X-Hub-Signature-256` yang tidak berubah.
-- Proxy per perangkat (`PUT /devices/{device_id}/proxy`) mengalahkan `WHATSAPP_PROXY`. Kolom ini baru di v10; setelah downgrade ke v9 perangkat kembali memakai `WHATSAPP_PROXY`.
-- Header `Idempotency-Key` pada endpoint kirim REST mencegah pesan ganda saat permintaan diulang. Untuk jadwal, kunci yang sama pada slot yang sama mengembalikan jadwal semula. Server v9 mengabaikan header itu, jadi klien jangan mengandalkannya sebelum server v10 terpasang.
+## Webhook delivery and device settings
 
-## Cara membaca hasil
+- A device `webhook_url` (`POST /devices` or `PATCH /devices/{device_id}/webhook`) accepts one or more comma-separated `http` or `https` URLs. Other values return `VALIDATION_ERROR`. GOWA sends `webhook_headers` only to device URLs and `WHATSAPP_WEBHOOK_HEADERS` only to global URLs. Responses expose only `webhook_secret_set` and `webhook_headers_set` for credentials. `PATCH` preserves omitted fields unless the URL list changes. When it changes, GOWA clears the old credentials, so resend any you need. To clear a setting, send `"webhook_secret":""` or `"webhook_headers":{}`.
+- GOWA delivers to each URL in parallel. `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`, `WHATSAPP_WEBHOOK_RETRY_DELAY` and `WHATSAPP_WEBHOOK_TIMEOUT` replace the old 30-second cutoff. By default, GOWA makes five attempts, doubles the initial one-second delay between retries and allows ten seconds per attempt. Receivers get `X-Webhook-Request-Id`, `X-Webhook-Attempt`, `X-Webhook-Timestamp` and `X-Webhook-Signature-256` alongside the unchanged `X-Hub-Signature-256`.
+- A device proxy (`PUT /devices/{device_id}/proxy`) overrides `WHATSAPP_PROXY`. After a downgrade to v9, the device uses `WHATSAPP_PROXY` again.
+- The `Idempotency-Key` header prevents duplicate sends on REST retries. For scheduled sends, reusing the same key on the same slot returns the original schedule. Wait until the server runs v10 before relying on this header because v9 ignores it.
 
-REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangkat, hak akses, filter, serta keadaan data yang sama, daftar item, bidang, urutan, dan metadata halaman harus sama. Untuk daftar offset, REST meletakkan objek halaman di `results` dan MCP di `structuredContent`. Berikut contoh isi objek untuk satu grup.
+## Reading results
+
+REST and MCP share the same DTO and use case for each operation. Given the same device, permissions, filters and data, both should return identical rows, fields, order and page metadata. REST places offset pages in `results` and MCP places them in `structuredContent`. A page with one group looks like this.
 
 ```json
 {
@@ -192,51 +202,51 @@ REST dan MCP memakai satu DTO dan use case untuk operasi yang sama. Pada perangk
 }
 ```
 
-- **Offset.** Terapkan scope dan filter sebelum menghitung total. Mulai dari 0. Tambahkan jumlah item yang diterima untuk offset berikutnya; berhenti pada halaman kosong atau ketika offset berikutnya mencapai total. Gunakan pengurutan deterministik dengan ID unik sebagai pembeda. Data yang berubah di tengah pembacaan dapat memengaruhi halaman berikutnya.
-- **Kursor dan ID.** Teruskan kursor asli atau penanda ID yang sah sambil mempertahankan filter dan perangkat. Pembaruan kanal tetap membutuhkan `after`. Gunakan aturan akhir per operasi pada bagian migrasi tahap kelima. Total hanya tersedia jika disediakan oleh sumber.
-- **Ukuran.** Daftar dari database dan kanal berkursor: default 25, rentang 1–100, maksimum direktori 50; nol eksplisit ditolak. Sepuluh daftar yang dahulu lengkap: tanpa `limit` atau `limit=0` berarti seluruh item, rentang eksplisit 1–100, dan `pagination.limit` bernilai 0 saat tidak dibatasi. Tolak ukuran salah tipe, negatif, atau melebihi batas. Hasil kosong memakai `data: []`.
-- **Biaya upstream.** Pada revisi whatsmeow `f9f3b1a41006`, `Client.GetJoinedGroups` meminta peserta dalam satu kueri grup. GOWA mengambil halaman dari hasil kueri itu dan hanya mengirim ringkasan grup ke klien.
+- Start at offset 0. Apply access rules and filters before counting rows. Advance by the number of rows returned and stop on an empty page or when the next offset reaches the total. Use a unique ID to break sort ties. Changes between requests can affect later pages.
+- Pass the original cursor or valid ID marker with the same filters and device. Channel updates still require `after`. Follow the stopping rules for each [channel operation](#channel-directory-messages-and-updates). Totals appear only when the source supplies them.
+- Database lists and cursor-based channel queries default to 25 and accept 1 through 100, with a maximum of 50 for the directory. They reject zero. For the ten full collections, omitting `limit` or sending `limit=0` returns all rows. Positive sizes range from 1 to 100. An unlimited response sets `pagination.limit` to 0. Invalid types, negative sizes and values above the limit fail. Empty results use `data: []`.
+- At whatsmeow revision `f9f3b1a41006`, `Client.GetJoinedGroups` requests participants in the same group query. GOWA selects the page from that response and sends only group summaries to the client.
 
-## Pembagian pekerjaan
+## Implementation and acceptance criteria
 
-Perubahan server ditujukan ke branch `v10`. Repositori UI, n8n, dokumentasi publik, dan SDK memiliki siklus versi masing-masing. Gunakan kandidat server dari branch ini untuk pengujian integrasi sebelum rilis.
+Server changes target `v10`. The UI, n8n node, public documentation and SDKs have independent release cycles. Run integration tests against the server candidate from this branch before release.
 
-| PR yang direncanakan | Lingkup | Kriteria penerimaan |
+| Planned PR | Scope | Acceptance criteria |
 |---|---|---|
-| 1 · Server | Daftar chat, riwayat chat, jadwal, log panggilan (4 operasi) | Tes dasar melalui Fiber dan MCP, default 25, filter archived utuh, halaman SQL stabil pada waktu yang sama termasuk jalur pencarian. |
-| 2 · Server | Grup, anggota, permintaan bergabung (3) | Ringkasan tanpa data anggota/pemilik, hitungan anggota benar ketika ukuran upstream kosong namun roster tersedia, ekspor CSV lengkap. |
-| 3 · Server | Kontak, kontak terperinci, blokir (3) | Pertahankan semantik PN/LID dan hak akses; buktikan deduplikasi lintas batas halaman. |
-| 4 · Server | Kanal yang diikuti dan langganan aktif (2) | Scope perangkat, urutan stabil, pengayaan mahal hanya pada halaman terpilih jika tidak memengaruhi seleksi. |
-| 5 · Server | Direktori, pesan kanal, pembaruan pesan kanal (3) | Verifikasi arah kelanjutan, halaman akhir, batas direktori dan field yang tersedia dari versi whatsmeow terpasang. |
-| 6 · Server | Registrasi perangkat dan konfigurasi Chatwoot (2) | Pertahankan perbedaan inventaris dan akses, uji konfigurasi dengan token tersamarkan. |
-| 7 · UI | Tampilan dan pemilih yang membaca daftar | Perangkat dan grup ke-26 dapat ditemukan; mengganti filter atau perangkat kembali ke halaman awal. Uji UI yang dapat diperbarui otomatis terhadap versi server yang didukung. |
-| 8 · n8n | Versi node dan migrasi workflow | Daftar lengkap membaca seluruh item secara bawaan (Page Size 0), daftar lain satu halaman 25; pilihan ambil semua meneruskan halaman sampai tuntas. Kesalahan halaman kedua tidak menghasilkan sukses parsial. Workflow yang butuh roster memakai operasi anggota atau ekspor. |
-| 9 · Dokumentasi dan SDK | OpenAPI, dokumentasi REST/MCP, SDK Go, Node, PHP | Setiap operasi berubah memiliki contoh v9/v10, bidang yang pindah/hilang, ukuran lama/baru dan contoh halaman berikutnya. SDK kandidat dapat mendeserialisasi dan melanjutkan halaman. |
-| 10 · Verifikasi rilis | Uji lintas klien dan catatan perubahan | Matriks seluruh 17 operasi lulus pada nama utama. Panduan migrasi menyebut versi klien dan paket SDK yang benar-benar tersedia serta risiko upgrade sebelum alur lama dimigrasikan. |
+| 1 · Server | Chats, chat history, schedules and call logs (4 operations) | Exercise Fiber and MCP. Verify the default of 25, all archived filter states and stable SQL pages for equal timestamps, including search results. |
+| 2 · Server | Groups, members and join requests (3) | Summaries omit member and owner details. Counts use the roster when the upstream size is missing. CSV exports include every member. |
+| 3 · Server | Contacts, detailed contacts and blocklist (3) | Preserve PN/LID handling and access rules. Test deduplication across page boundaries. |
+| 4 · Server | Followed channels and active subscriptions (2) | Check device scope and stable ordering. Fetch expensive details only for the selected page when they do not affect selection. |
+| 5 · Server | Directory, channel messages and updates (3) | Verify direction, final pages, directory limits and fields available in the installed whatsmeow version. |
+| 6 · Server | Device registry and Chatwoot configurations (2) | Preserve inventory and access differences. Check that configuration responses mask tokens. |
+| 7 · UI | List views and pickers | Users can find the 26th device and group. Changing a filter or device resets pagination. Test the dashboard's automatic updates against supported server versions. |
+| 8 · n8n | Node versions and workflow migration | Complete lists default to Page Size 0. Others start with 25 rows. Fetching all pages must finish or fail without partial success on a second-page error. Use the member operation or export for rosters. |
+| 9 · Documentation and SDKs | OpenAPI, REST and MCP documentation, Go, Node and PHP SDKs | For every changed operation, show v9 and v10 examples, moved or removed fields, old and new sizes and the next request. Candidate SDKs must decode and continue pages. |
+| 10 · Release verification | Cross-client tests and release notes | Test all 17 operations under their primary names. List available client and SDK versions and explain the risks of upgrading before migrating existing workflows. |
 
-Pada tiap PR server, ubah DTO, use case, adapter yang tersedia, OpenAPI dan skema MCP bersama-sama. Rangkaian PR 1–6 langsung menerapkan perilaku akhir di branch v10. PR 10 memverifikasi dan mendokumentasikan hasilnya.
+Update DTOs, use cases, applicable adapters, OpenAPI and MCP schemas together in each server PR. PRs 1 through 6 implement the final behavior directly on v10. PR 10 verifies and documents the results.
 
-## Urutan migrasi klien
+## Client migration order
 
-1. Siapkan kandidat server v10 dan spesifikasi yang terkait dengan revisinya. Pin deployment v9 yang masih dipakai workflow lama.
-2. Bangun SDK kandidat dari spesifikasi tersebut. Uji UI dan n8n terhadap v9 dan kandidat v10 sesuai versi yang diklaim didukung. Pastikan pembaruan otomatis UI tidak menyebabkan UI baru memanggil kontrak v10 pada server v9.
-3. Migrasikan konsumen. Pada n8n bedakan pekerjaan satu halaman, pekerjaan yang membaca seluruh halaman, dan pekerjaan yang membutuhkan data detail. Bandingkan jumlah serta isi hasil untuk dataset tetap, termasuk kegagalan di tengah iterasi. Catat dukungan server minimum secara eksplisit untuk klien khusus v10.
-4. Publikasikan panduan upgrade dan matriks versi sebelum pengguna diarahkan beralih. Koordinasikan tag server, publikasi SDK sesuai `info.version`, dan rilis klien. Selama paket kompatibel belum tersedia bagi konsumen terkait, pertahankan deployment tersebut pada v9.
+1. Prepare the v10 server candidate and the specification from the same revision. Pin deployments that still serve legacy workflows to v9.
+2. Build candidate SDKs from that specification. Test the UI and n8n against v9 and the v10 candidate according to their stated support. Check that an automatic dashboard update never sends v10 requests to a v9 server.
+3. Migrate consumers. For n8n, distinguish single-page jobs, jobs that read all pages and jobs that need detailed records. Compare counts and contents against a fixed dataset and test failures midway through a read. State the minimum server version for v10-only clients.
+4. Publish the upgrade guide and version matrix before asking users to switch. Coordinate server tags, SDK releases based on `info.version` and client releases. Keep affected deployments on v9 until compatible packages are available.
 
-## Verifikasi sebelum rilis
+## Release verification
 
-- Untuk 13 operasi REST dan MCP, gunakan database sementara atau fixture WhatsApp deterministik dengan use case produksi. Kirim permintaan melalui Fiber dan MCP `tools/call` dengan skema aktif. Isi parameter bisnis wajib dan hilangkan ukuran halaman. Bandingkan dengan urutan ID dan isi yang sudah ditentukan dari fixture.
-- Dengan 26 entri pada perangkat A serta entri pengecoh di B, uji ukuran eksplisit 25 pada kedua transport. Keduanya harus mengembalikan 25 entri identik lalu satu entri. Uji nilai waktu/nama yang sama di batas halaman. Bandingkan tipe, nilai, nama bidang, urutan dan metadata, termasuk JSON dalam teks fallback MCP bila tersedia. Saat ukuran dihilangkan, verifikasi hasil sesuai jenis daftar. Daftar lengkap harus mengembalikan 26 entri dan daftar berhalaman harus mengembalikan 25.
-- Untuk empat operasi yang hanya tersedia di REST (log panggilan, daftar blokir, registrasi perangkat, konfigurasi Chatwoot), gunakan acuan dan asersi setara sesuai scope. Periksa token tersamarkan serta hak akses administratif.
-- Uji kolom, pencarian, hasil kosong dan offset lewat akhir. Uji ukuran 1, 25, 100, 101 dan batas direktori 50/51, selain input salah tipe atau negatif. Untuk sumber berkursor, uji kelanjutan dan terminasi sesuai kontrak asli pada sumber tetap.
-- Uji 450 grup dan anggota dengan nomor penanda. Ukur hasil REST serta kedua representasi MCP, pastikan nomor penanda tidak terserialisasi dalam ringkasan, dan verifikasi ekspor serta pembacaan semua halaman klien lengkap.
-- Jalankan tes, vet, dan build dari `src/`, validasi OpenAPI dan skema MCP, serta jalankan pengujian UI, n8n, dan SDK yang terdampak. Dokumentasikan apa yang diverifikasi dengan fixture dan apa yang diverifikasi terhadap WhatsApp.
+- For the 13 operations available over both REST and MCP, use a temporary database or deterministic WhatsApp fixtures with production use cases. Send requests through Fiber and MCP `tools/call` using the active schema. Supply required business parameters and omit page size. Compare IDs, order and contents against the fixture.
+- Put 26 entries on device A and unrelated entries on B. With an explicit size of 25, both transports must return the same 25 rows followed by one row. Test equal timestamps and names at page boundaries. Compare types, values, field names, order and metadata, including JSON in the MCP fallback text when present. Without a size, expect 26 rows for full collections and 25 for paged lists.
+- Apply equivalent checks within each operation's scope for the four REST-only lists (call logs, blocklist, device registry and Chatwoot configurations). Check token masking and administrative access.
+- Test fields, search, empty results and offsets past the end. Try sizes 1, 25, 100 and 101, directory sizes 50 and 51, negative numbers and invalid types. Use fixed data to test cursor continuation and termination against the source contract.
+- Test 450 groups and members with identifiable test numbers. Measure REST and both MCP representations. Verify that group summaries exclude those numbers and that exports and clients reading all pages return complete results.
+- Run tests, vet and build from `src/`. Validate OpenAPI and MCP schemas and run the affected UI, n8n and SDK tests. Record which checks used fixtures and which used WhatsApp.
 
-## Pemeriksaan sebelum memperbarui server
+## Before upgrading the server
 
-- Pastikan flag yang diatur eksplisit memang diinginkan. Flag kini mengalahkan variabel lingkungan. Gunakan satuan waktu, misalnya `1h` atau `300s`. Nilai interval tanpa satuan menghentikan startup.
-- Rotasi kredensial yang pernah masuk ke log melalui `WHATSAPP_WEBHOOK_HEADERS`. Periksa juga arsip log dan berkas lama `storages/history-*.json`. Server tidak lagi membuat dump tersebut dan tidak menghapus berkas lama.
-- Untuk instalasi yang pernah mengimpor riwayat langsung ke PostgreSQL Chatwoot, jalankan ulang impor untuk rentang terdampak agar tautan percakapan lama memakai `display_id`. Lakukan pencadangan dan verifikasi pemetaan akun, inbox, serta kontak terlebih dahulu. Impor membaca maksimal 500 pesan per chat. Periksa tautan lama di luar batas tersebut secara terpisah.
-- Jika memakai `DB_KEYS_URI`, uji sesi yang dulu dipasangkan saat server sudah berjalan. Perbaikan pemasangan baru tidak memindahkan kunci lama secara otomatis.
-- Pilih slot yang akan dipasangkan di `/ws?device_id=...` sebelum meminta kode. `/app/info` menandai dukungan nomor telepon dalam badan permintaan melalui `login_code_body`.
-- Untuk meneruskan media dengan referensi kedaluwarsa, aktifkan `force_reupload` sebelum pengiriman. Handler forward tidak mengirim ulang dengan ID baru bila konfirmasi WhatsApp belum diterima. Aksi bintang dan hapus untuk diri sendiri memerlukan salinan pesan pada chat serta akun yang dipilih.
+- Review explicit flags because they now override environment variables. Include units in durations, such as `1h` or `300s`. Intervals without units prevent startup.
+- Rotate credentials previously logged through `WHATSAPP_WEBHOOK_HEADERS`. Check archived logs and old `storages/history-*.json` files. The server no longer creates these dumps and leaves existing files in place.
+- If you imported history directly into Chatwoot PostgreSQL, back up the databases and verify account, inbox and contact mappings. Repeat the import for the affected period so existing conversation links use `display_id`. The import reads up to 500 messages per chat. Check older links beyond that limit separately.
+- If you use `DB_KEYS_URI`, test sessions paired while the server was already running. The fix for new pairings does not migrate existing keys automatically.
+- Select the pairing slot in `/ws?device_id=...` before requesting a code. `/app/info` advertises support for a phone number in the request body through `login_code_body`.
+- To forward media with expired references, enable `force_reupload` before sending. The forward handler does not retry with a new ID when WhatsApp has yet to acknowledge the send. Starring a message or deleting it for yourself requires a stored copy in the selected chat and account.
