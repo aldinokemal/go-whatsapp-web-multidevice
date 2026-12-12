@@ -70,6 +70,9 @@ func TestDevicePhoneNumberLogoutRetry(t *testing.T) {
 	cancel()
 	require.Error(t, manager.LogoutDeviceKeepSlot(cancelled, slot.ID()))
 	require.Equal(t, ad.String(), slot.ADJID())
+	jid, phone, _ := slot.Identity()
+	require.Empty(t, jid)
+	require.Empty(t, phone)
 
 	require.NoError(t, manager.LogoutDeviceKeepSlot(ctx, slot.ID()))
 	assertStoreLacksJID(t, ctx, container, ad.ToNonAD().String())
