@@ -5231,6 +5231,72 @@ paths:
                         type: string
                         example: 'my-device-id'
 
+  /send/interactive-reply:
+    post:
+      operationId: sendInteractiveReply
+      tags: [send]
+      summary: Answer a received list, buttons, template or native-flow message (experimental)
+      description: |
+        Experimental, immediate-only REST send that builds the response message for a chosen
+        option: ListResponseMessage (kind=list, selected_id = row id), ButtonsResponseMessage
+        (kind=buttons), TemplateButtonReplyMessage (kind=template, optional index) or
+        InteractiveResponseMessage with a native-flow response (kind=native_flow, name and
+        params_json; version 3 for every flow). Not supported by scheduled sends or MCP.
+        Uses an unofficial protocol: a success response only confirms that WhatsApp accepted
+        the submission; whether the recipient bot recognized the choice is a separate check.
+
+        The reply quotes reply_message_id, which must be stored for this device and belong to
+        the same chat as phone (otherwise 400; a chat storage failure is a 500). The quote
+        carries the stored text of that message in QuotedMessage.Conversation, not the
+        original list or buttons message.
+
+        For quick_reply and single_select native-flow replies, the outgoing params always
+        contain a non-empty string id: params_json.id, or selected_id when params_json has no
+        id (one of them is required).
+
+        Verified end to end: kind=list, answering a third-party bot's ListMessage (the bot
+        advanced to the selected row's next menu). kind=buttons, kind=template and
+        kind=native_flow are built from the matching waE2E types but have not yet been
+        verified against a real recipient.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, reply_message_id, kind, title]
+              properties:
+                phone: {type: string, example: '6281234567890'}
+                reply_message_id: {type: string, description: ID of the received business message being answered}
+                kind: {type: string, enum: [list, buttons, template, native_flow, button, template_button], description: 'button and template_button (as reported in webhook interactive_reply.kind) are aliases of buttons and template'}
+                selected_id: {type: string, description: 'Row id (list) or button id (buttons, template). Required for those kinds.'}
+                title: {type: string, description: Visible text of the chosen option}
+                description: {type: string, description: List row description (list only)}
+                index: {type: integer, description: Template button position (template only)}
+                name: {type: string, description: Native-flow button name (native_flow only)}
+                params_json: {type: string, description: 'Native-flow response params as a JSON object string (native_flow only), at most 8192 UTF-8 bytes. For quick_reply/single_select, defaults to {"id": selected_id}; one of the two is required.'}
+            example:
+              phone: '6281234567890'
+              reply_message_id: 3EB0B430B6F8F1D0E053AC120E0A9E5C
+              kind: list
+              selected_id: '2'
+              title: Sales
+              description: Quotes and orders
+      responses:
+        '200':
+          description: Accepted for send; whether the recipient handled the choice is unverified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResponse'
+        '400':
+          description: Invalid recipient, kind, missing selected_id/name, or unknown reply_message_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
   /send/interactive:
     post:
       operationId: sendInteractive
