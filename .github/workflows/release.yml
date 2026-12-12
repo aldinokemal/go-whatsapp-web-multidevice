@@ -142,6 +142,7 @@ jobs:
 
           release:
             draft: false
+            make_latest: false
             github:
               owner: "aldinokemal"
               name: "go-whatsapp-web-multidevice"
@@ -216,6 +217,7 @@ jobs:
 
           release:
             draft: false
+            make_latest: false
             github:
               owner: "aldinokemal"
               name: "go-whatsapp-web-multidevice"

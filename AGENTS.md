@@ -55,6 +55,8 @@ enabled; both transports share the same device manager and usecases.
   constant in `src/config/settings.go`; release builds do not inject it with ldflags.
   Release jobs require a pushed tag and generate GoReleaser configuration in `/tmp`;
   there is no committed `.goreleaser.yml`. Docker image publication is tag/manual driven.
+  On the v9 maintenance line, keep both GoReleaser configs at `make_latest: false`
+  and publish only versioned Docker manifests. Never promote v9 to `latest`.
 - Publishing a stable release: use [new-release](.agents/skills/new-release/SKILL.md)
   only when explicitly invoked. For an existing release's notes, use
   [update-release-note](.agents/skills/update-release-note/SKILL.md).
