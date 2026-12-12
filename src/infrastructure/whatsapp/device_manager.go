@@ -483,10 +483,12 @@ func (m *DeviceManager) keepSlotLogout(ctx context.Context, deviceID string) err
 	jid := storeIdentity(inst)
 	newsletterLiveUpdates.stopDevice(deviceID)
 
-	var firstErr error
-	firstErr = errors.Join(firstErr, m.deleteStoreRowsForJID(ctx, jid))
-	firstErr = errors.Join(firstErr, m.resetDeviceKeepSlot(deviceID))
-	return firstErr
+	if err := m.deleteStoreRowsForJID(ctx, jid); err != nil {
+		// Detach the disconnected client but keep the exact companion JID for retry.
+		inst.SetClient(nil)
+		return err
+	}
+	return m.resetDeviceKeepSlot(deviceID)
 }
 
 // resetDeviceKeepSlot detaches the in-memory client and clears the persisted session
