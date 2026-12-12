@@ -87,6 +87,15 @@ var (
 	WhatsappPresencePulseInterval              = 24 * time.Hour
 	WhatsappPresencePulseDuration              = 5 * time.Minute
 
+	// WhatsappClientVersionSync keeps the WhatsApp Web client version advertised
+	// by this build in sync with the version web.whatsapp.com currently
+	// advertises. WhatsApp rejects outdated clients with a 405 handshake
+	// failure, so a build that is a few weeks old cannot connect until it is
+	// rebuilt. Syncing only ever moves forward: the fetched version is applied
+	// when it is newer than the embedded one.
+	WhatsappClientVersionSyncEnabled  = true
+	WhatsappClientVersionSyncInterval = 12 * time.Hour
+
 	// WhatsappProxy is forwarded to whatsmeow's *Client.SetProxyAddress before
 	// Connect. Accepts SOCKS5/HTTP/HTTPS schemes, e.g.
 	// "socks5://user:pass@host:1080" or "http://host:8080". Empty = direct
