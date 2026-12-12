@@ -5226,6 +5226,16 @@ paths:
                     the shared `/chatwoot/webhook`) instead of
                     CHATWOOT_WEBHOOK_SECRET. Omit to keep the stored value; send an empty
                     string to remove it. Never returned by the API.
+                sign_msg:
+                  type: boolean
+                  nullable: true
+                  description: Prefix agent replies sent from this device with the agent's name. Replaces CHATWOOT_SIGN_MSG. Omitted keeps the stored value; null goes back to the global setting.
+                  example: false
+                sign_delimiter:
+                  type: string
+                  nullable: true
+                  description: Text between the agent's name and the reply; a literal `\n` is a line break. Replaces CHATWOOT_SIGN_DELIMITER. Omitted keeps the stored value; null goes back to the global setting.
+                  example: ': '
                 enabled:
                   type: boolean
                   default: true
@@ -5492,6 +5502,16 @@ components:
           type: boolean
           description: Whether this device has its own webhook secret (the secret itself is never returned)
           example: true
+        sign_msg:
+          type: boolean
+          nullable: true
+          description: This device's agent signature setting, or null while CHATWOOT_SIGN_MSG applies
+          example: false
+        sign_delimiter:
+          type: string
+          nullable: true
+          description: This device's signature delimiter, or null while CHATWOOT_SIGN_DELIMITER applies
+          example: ': '
         created_at:
           type: string
           format: date-time

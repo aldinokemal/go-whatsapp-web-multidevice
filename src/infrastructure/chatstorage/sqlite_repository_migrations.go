@@ -398,5 +398,11 @@ func (r *SQLiteRepository) getMigrations() []string {
 		// Migration 61: Keep the call list ordered without indexing every ordinary message.
 		`CREATE INDEX IF NOT EXISTS idx_messages_device_calls
 			ON messages(device_id, timestamp DESC, id DESC, chat_jid) WHERE media_type = 'call'`,
+
+		// Migration 62: Per-device agent signature (NULL inherits CHATWOOT_SIGN_MSG)
+		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_msg BOOLEAN DEFAULT NULL`,
+
+		// Migration 63: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
+		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_delimiter TEXT DEFAULT NULL`,
 	}
 }

@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"encoding/json"
 	"net/url"
 	"strings"
 
@@ -27,6 +28,23 @@ type chatwootConfigRequest struct {
 	// Omitted keeps the stored value; an empty string clears it (the global
 	// CHATWOOT_WEBHOOK_SECRET then applies).
 	WebhookSecret *string `json:"webhook_secret"`
+	// SignMsg and SignDelimiter replace CHATWOOT_SIGN_MSG and
+	// CHATWOOT_SIGN_DELIMITER for this device. Omitted keeps the stored value;
+	// null clears it (the global setting then applies).
+	SignMsg       optionalField[bool]   `json:"sign_msg"`
+	SignDelimiter optionalField[string] `json:"sign_delimiter"`
+}
+
+// optionalField tells an omitted JSON key (Set false) from an explicit null
+// (Set true, Value nil).
+type optionalField[T any] struct {
+	Set   bool
+	Value *T
+}
+
+func (o *optionalField[T]) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	return json.Unmarshal(data, &o.Value)
 }
 
 // maskAPIToken redacts a stored token for read responses, revealing only the
@@ -70,8 +88,11 @@ func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]
 		"webhook_url":  perDeviceWebhookURL(cfg.DeviceID),
 		// The secret itself is never returned, only whether one is set.
 		"webhook_secret_set": strings.TrimSpace(cfg.WebhookSecret) != "",
-		"created_at":         cfg.CreatedAt,
-		"updated_at":         cfg.UpdatedAt,
+		// null while the global setting applies.
+		"sign_msg":       cfg.SignMsg,
+		"sign_delimiter": cfg.SignDelimiter,
+		"created_at":     cfg.CreatedAt,
+		"updated_at":     cfg.UpdatedAt,
 	}
 }
 
@@ -209,6 +230,14 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 	if existing != nil {
 		cfg.ID = existing.ID
 		cfg.CreatedAt = existing.CreatedAt
+		cfg.SignMsg = existing.SignMsg
+		cfg.SignDelimiter = existing.SignDelimiter
+	}
+	if req.SignMsg.Set {
+		cfg.SignMsg = req.SignMsg.Value
+	}
+	if req.SignDelimiter.Set {
+		cfg.SignDelimiter = req.SignDelimiter.Value
 	}
 
 	if err := h.ChatStorageRepo.SaveChatwootDeviceConfig(cfg); err != nil {
