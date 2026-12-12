@@ -96,7 +96,7 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	if toChatwoot && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
 		// The parent already holds a webhook slot. Use a separate pool so
 		// Chatwoot can finish after webhook delivery releases its context.
-		startMessageTask(ctx, chatwootForwardSlots, 30*time.Second, func(forwardCtx context.Context) {
+		startChatwootForward(ctx, func(forwardCtx context.Context) {
 			forwardToChatwoot(forwardCtx, payload, eventName)
 		})
 	}

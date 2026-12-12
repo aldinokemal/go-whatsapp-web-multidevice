@@ -31,12 +31,13 @@ var (
 // Acquire before spawning so a slow receiver cannot accumulate goroutines.
 // Only a full pool applies backpressure, after local storage. DisconnectAll
 // waits for admitted work after removing the event handlers.
-func startMessageTask(ctx context.Context, slots chan struct{}, timeout time.Duration, run func(context.Context)) {
+// It reports whether run was started.
+func startMessageTask(ctx context.Context, slots chan struct{}, timeout time.Duration, run func(context.Context)) bool {
 	select {
 	case slots <- struct{}{}:
 	case <-ctx.Done():
 		log.Warnf("Message task cancelled before dispatch: %v", ctx.Err())
-		return
+		return false
 	}
 	incomingMessageTasks.Go(func() {
 		defer func() { <-slots }()
@@ -44,6 +45,7 @@ func startMessageTask(ctx context.Context, slots chan struct{}, timeout time.Dur
 		defer cancel()
 		run(workCtx)
 	})
+	return true
 }
 
 func handleMessage(ctx context.Context, evt *events.Message, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
@@ -248,9 +250,27 @@ func handleWebhookForward(ctx context.Context, evt *events.Message, client *what
 		return
 	}
 
-	startMessageTask(ctx, messageWebhookSlots, MessageWebhookTimeout, func(ctx context.Context) {
+	// Reserved here, where a device's messages still arrive one by one.
+	var turn *chatwootTurn
+	if config.ChatwootEnabled {
+		deviceID := ""
+		if instance, ok := DeviceFromContext(ctx); ok && instance != nil {
+			deviceID = instance.ID()
+		}
+		turn = chatwootChatTurns.reserve(deviceID, evt.Info.Chat.ToNonAD().String())
+		ctx = contextWithChatwootTurn(ctx, turn)
+	}
+	started := startMessageTask(ctx, messageWebhookSlots, MessageWebhookTimeout, func(ctx context.Context) {
+		defer func() {
+			if turn != nil && !turn.handedOver {
+				turn.finish()
+			}
+		}()
 		if err := forwardMessageToWebhook(ctx, client, evt, preparedPoll...); err != nil {
 			logrus.Error("Failed to forward message to webhook: ", err)
 		}
 	})
+	if turn != nil && !started {
+		turn.finish()
+	}
 }
