@@ -6,6 +6,7 @@ services:
         restart: "on-failure"
         ports:
             - "${HOST_IP}:${HOST_PORT}:3000"
+        env_file: .env
         volumes:
             # Persist WhatsApp + chat DBs; entrypoint chowns for gowauser (uid 20001, gid 20000) on start.
             - storages:/app/storages
