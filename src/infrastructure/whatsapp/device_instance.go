@@ -24,6 +24,7 @@ type DeviceInstance struct {
 	displayName     string
 	jid             string // bare-number (NonAD) JID: chat storage / webhook partition key
 	adJID           string // full AD JID (number:NN@s.whatsapp.net): pins the exact companion session
+	registryOnly    bool   // Stored JID is a routing hint until a WhatsApp session confirms it.
 	createdAt       time.Time
 	onLoggedOut     func(deviceID string) // Callback for remote logout cleanup
 
@@ -111,8 +112,11 @@ func (d *DeviceInstance) PhoneNumber() string {
 // cannot mix the phone number of one session with the JID of another.
 func (d *DeviceInstance) Identity() (jid, phone, displayName string) {
 	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.registryOnly {
+		return "", "", d.displayName
+	}
 	jid, displayName = d.jid, d.displayName
-	d.mu.RUnlock()
 
 	// Restored slots can have a JID before a client is attached.
 	if pn, err := utils.ParsePhoneJID(jid); err == nil {
@@ -156,6 +160,7 @@ func (d *DeviceInstance) ResetClient() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.client = nil
+	d.registryOnly = false
 	d.jid = ""
 	d.adJID = ""
 	d.refreshChatStorageLocked()
@@ -222,6 +227,7 @@ func (d *DeviceInstance) UpdateStateFromClient() domainDevice.DeviceState {
 
 func (d *DeviceInstance) refreshIdentityLocked() {
 	if d.client != nil && d.client.Store != nil && d.client.Store.ID != nil {
+		d.registryOnly = false
 		d.jid = d.client.Store.ID.ToNonAD().String()
 		d.adJID = d.client.Store.ID.String()
 		d.displayName = d.client.Store.PushName
@@ -246,7 +252,7 @@ func (d *DeviceInstance) eventDevice(client *whatsmeow.Client) *DeviceInstance {
 
 func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
 	return &DeviceInstance{
-		id: d.id, jid: d.jid, adJID: d.adJID,
+		id: d.id, jid: d.jid, adJID: d.adJID, registryOnly: d.registryOnly,
 		client: d.client, chatStorageRepo: d.chatStorageRepo,
 	}
 }

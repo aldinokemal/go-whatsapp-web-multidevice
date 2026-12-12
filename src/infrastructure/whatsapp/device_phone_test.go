@@ -1,24 +1,18 @@
 package whatsapp
 
 import (
+	"errors"
 	"testing"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
 func TestDevicePhoneNumberFromIdentity(t *testing.T) {
-	const number = "6280000000000"
-	inst := &DeviceInstance{id: "sales", jid: number + "@s.whatsapp.net"}
-	if got := inst.PhoneNumber(); got != number {
-		t.Errorf("restored slot: got %q, want %q", got, number)
-	}
-
-	inst.ResetClient()
-	if got := inst.PhoneNumber(); got != "" {
-		t.Errorf("logged out: got %q", got)
-	}
+	inst := NewDeviceInstance("sales", nil, nil)
 	for _, tc := range []struct {
 		jid  types.JID
 		want string
@@ -29,8 +23,34 @@ func TestDevicePhoneNumberFromIdentity(t *testing.T) {
 		{types.NewJID("invalid", types.DefaultUserServer), ""},
 	} {
 		inst.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &tc.jid}})
-		if got := inst.PhoneNumber(); got != tc.want {
-			t.Errorf("JID %s: got %q, want %q", tc.jid, got, tc.want)
-		}
+		require.Equal(t, tc.want, inst.PhoneNumber(), "JID %s", tc.jid)
 	}
+}
+
+func TestDevicePhoneNumberAfterFailedLogoutSave(t *testing.T) {
+	ctx := t.Context()
+	container := newTestSQLStore(t)
+	ad := types.NewADJID("6280000000002", types.WhatsAppDomain, 7)
+	require.NoError(t, newTestStoreDevice(container, ad, "sales").Save(ctx))
+	registry := &keepSlotStubStorage{deviceRecords: []*domainChatStorage.DeviceRecord{
+		{DeviceID: "sales", JID: ad.ToNonAD().String(), ADJID: ad.String()},
+	}}
+	load := func() (*DeviceManager, *DeviceInstance) {
+		manager := NewDeviceManager(container, nil, registry)
+		require.NoError(t, manager.LoadExistingDevices(ctx))
+		slot, ok := manager.GetDevice("sales")
+		require.True(t, ok)
+		return manager, slot
+	}
+	manager, slot := load()
+	require.Equal(t, ad.User, slot.PhoneNumber())
+	registry.saveErr = errors.New("disk full")
+	require.ErrorIs(t, manager.LogoutDeviceKeepSlot(ctx, "sales"), registry.saveErr)
+	assertStoreLacksJID(t, ctx, container, ad.ToNonAD().String())
+	_, restored := load()
+	jid, phone, _ := restored.Identity()
+	require.Empty(t, jid)
+	require.Empty(t, phone)
+	restored.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &ad}})
+	require.Equal(t, ad.User, restored.PhoneNumber())
 }
