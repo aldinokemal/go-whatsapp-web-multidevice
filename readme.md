@@ -562,6 +562,22 @@ call can override it with an optional `device_id` argument.
 
 ### MCP Configuration
 
+#### Connect with Codex CLI or Claude Code
+
+With GOWA running, run the command for your client. Replace `http://localhost:3000/mcp` with your full endpoint (for example, `https://gowa.example.com/mcp`) if you use a remote server or a base path.
+
+```bash
+# Codex CLI
+codex mcp add gowa-local --url http://localhost:3000/mcp
+
+# Claude Code
+claude mcp add --transport http gowa-local http://localhost:3000/mcp
+```
+
+Run `codex mcp list` or `claude mcp list` to check that `gowa-local` is registered. If OAuth is enabled, follow the sign-in prompts. For Basic Auth or multiple devices, configure the headers below in your client.
+
+#### Client headers
+
 Point your MCP client at the `/mcp` endpoint. It inherits the REST server's Basic Auth, so include the same
 `Authorization` header your REST calls use:
 
