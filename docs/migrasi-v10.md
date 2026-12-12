@@ -1,10 +1,10 @@
 # Migrating to GOWA v10
 
-The `v10` branch changes 17 list operations. Check client and SDK compatibility before releasing the server.
+GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
 ## What changes for v9 users
 
-**Release [gowa-ui](https://github.com/aldinokemal/gowa-ui) v10 first.** The server downloads the latest dashboard at runtime. Older dashboards expect an array from `/devices` and read group details from `Name` and `Participants`. On a v10 server they show an empty device picker and unnamed groups. The v10 dashboard reads both formats.
+**Upgrade to [gowa-ui v1.14.0](https://github.com/aldinokemal/gowa-ui/releases/tag/v1.14.0) or later first.** The server downloads the latest dashboard at runtime. Older dashboards expect an array from `/devices` and read group details from `Name` and `Participants`. On a v10 server they show an empty device picker and unnamed groups. Dashboard v1.14.0 reads both formats.
 
 List responses use `{data, pagination}`. The default page size depends on the operation.
 

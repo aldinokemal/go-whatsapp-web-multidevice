@@ -11,6 +11,16 @@
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-on%20GitHub-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/aldinokemal)
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
 
+## Upgrading to GOWA v10
+
+GOWA v10 changes device routes, list responses, webhook identities, and MCP permissions.
+Read the [migration guide](docs/migrasi-v10.md) before upgrading. If you pin the dashboard,
+install [gowa-ui v1.14.0](https://github.com/aldinokemal/gowa-ui/releases/tag/v1.14.0) or later first.
+
+**We will continue updating WhatsApp protocol definitions (proto) for GOWA v9 for several months after v10.0.0 ships.**
+If you need more time to migrate, pin a specific v9 release instead of using `latest`.
+Watch the [releases](https://github.com/aldinokemal/go-whatsapp-web-multidevice/releases) for v9 proto updates and update your pin when they ship.
+
 ## Support GOWA
 
 **Does GOWA save you development time or power your business? Help sustain the project through GitHub Sponsors.**
@@ -76,7 +86,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 | v8 | Webhooks | Payloads include a top-level `device_id` identifying the device that received the event. |
 | v9 | MCP | Run `./whatsapp rest` for both REST and MCP. MCP is available at `/mcp`. See the [MCP migration guide](#mcp-server-model-context-protocol). |
 | v9 | Web dashboard | The server downloads the latest [gowa-ui](https://github.com/aldinokemal/gowa-ui) release at startup, verifies its SHA-256 digest, caches `gowa-ui.html` under `storages/ui/`, and serves it at `/`. See [Web dashboard](#web-dashboard-gowa-ui) for `APP_UI_*` settings, pinning, and offline deployment. |
-| v10 | Lists | List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. Release [gowa-ui](https://github.com/aldinokemal/gowa-ui) v10 before the v10 server. See the [v10 migration guide](docs/migrasi-v10.md). |
+| v10 | Lists | List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. See the [v10 migration guide](docs/migrasi-v10.md). |
 | v10 | WebSocket | Select the pairing slot with `/ws?device_id=<id>` before login. Each socket receives events for its selected device only. Without a selection it receives no device events. `FETCH_DEVICES` replies to that socket with at most the selected slot. Use `GET /devices` for the full inventory. |
 | v10 | MCP OAuth | Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices). |
 | v10 | Webhooks | `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). Device `webhook_url` values must be `http` or `https` URLs and may list several, comma-separated. Webhook URLs are delivered in parallel, and retries follow `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` instead of stopping after 30 seconds. |
