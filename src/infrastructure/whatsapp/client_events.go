@@ -2,12 +2,9 @@ package whatsapp
 
 import (
 	"context"
-	"fmt"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
-	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // Resolve ownership at admission: a startup client can move into a persisted slot.
@@ -53,12 +50,6 @@ func (m *DeviceManager) attachClientLocked(instance *DeviceInstance, client *wha
 	if instance.GetClient() != client {
 		instance.SetClient(client)
 		instance.UpdateStateFromClient()
-		// A stored session is created before its slot is known, so it got the
-		// global proxy. Apply the slot's own proxy before anything connects it.
-		if client != nil && !client.IsConnected() && instance.ID() != "" {
-			applyClientProxy(client, effectiveProxyURL(m.storage, instance.ID()),
-				waLog.Stdout(fmt.Sprintf("Client-%s", instance.ID()), config.WhatsappLogLevel, true), instance.ID())
-		}
 	}
 	instance.SetOnLoggedOut(func(deviceID string) {
 		if deviceID == "" {

@@ -754,6 +754,13 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		inst.SetChatStorage(newDeviceChatStorage(deviceID, m.storage))
 	}
 	if existing := inst.GetClient(); existing != nil {
+		// This includes the startup client adopted from a companion JID.
+		if !existing.IsConnected() {
+			if err := m.applyClientProxy(existing, deviceID); err != nil {
+				existing.Disconnect()
+				return nil, err
+			}
+		}
 		inst.UpdateStateFromClient()
 		return inst, nil
 	}
@@ -771,6 +778,9 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 
 	baseLogger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
 	client := whatsmeow.NewClient(storeDevice, newFilteredLogger(baseLogger))
+	if err := m.applyClientProxy(client, deviceID); err != nil {
+		return nil, err
+	}
 	client.EnableAutoReconnect = true
 	client.AutoTrustIdentity = true
 

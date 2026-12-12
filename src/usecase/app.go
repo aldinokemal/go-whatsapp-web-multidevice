@@ -308,8 +308,14 @@ func (service *serviceApp) Logout(ctx context.Context, deviceID string) error {
 	return nil
 }
 
-func (service *serviceApp) Reconnect(_ context.Context, deviceID string) (err error) {
-	instance, client, err := service.ensureClient(context.Background(), deviceID)
+func (service *serviceApp) Reconnect(ctx context.Context, deviceID string) (err error) {
+	unlock, err := service.lockLogin(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	instance, client, err := service.ensureClient(ctx, deviceID)
 	if err != nil {
 		return err
 	}

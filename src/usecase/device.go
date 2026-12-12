@@ -243,6 +243,20 @@ func (s *serviceDevice) SetDeviceProxy(ctx context.Context, deviceID string, pro
 	if err != nil {
 		return domainDevice.ProxySettings{}, err
 	}
+	// Keep a login or reconnect from using the previous route between the
+	// settings write and the transport swap.
+	slot, ok := s.manager.GetDevice(deviceID)
+	if !ok {
+		return domainDevice.ProxySettings{}, pkgError.ErrDeviceNotFound
+	}
+	unlock, err := slot.LockLogin(ctx)
+	if err != nil {
+		return domainDevice.ProxySettings{}, err
+	}
+	defer unlock()
+	if current, _ := s.manager.GetDevice(deviceID); current != slot {
+		return domainDevice.ProxySettings{}, pkgError.ErrDeviceNotFound
+	}
 	if err := storage.SetDeviceProxyURL(deviceID, proxyURL); err != nil {
 		return domainDevice.ProxySettings{}, fmt.Errorf("failed to set device proxy: %w", err)
 	}

@@ -549,12 +549,13 @@ func (*registryStubStorage) GetDeviceProxyURL(string) (string, error) { return "
 
 type proxyLookupStorage struct {
 	registryStubStorage
-	asked []string
+	asked    []string
+	proxyErr error
 }
 
 func (s *proxyLookupStorage) GetDeviceProxyURL(deviceID string) (string, error) {
 	s.asked = append(s.asked, deviceID)
-	return "", nil
+	return "", s.proxyErr
 }
 
 // The stored session is created under its JID at startup; once the registry hands it
@@ -572,7 +573,39 @@ func TestLoadFromRegistry_AppliesSlotProxyToAdoptedSession(t *testing.T) {
 	if owner := manager.eventOwner(client); owner == nil || owner.ID() != "org_2" {
 		t.Fatalf("expected the session to move into slot org_2, got %v", owner)
 	}
+	storage.proxyErr = errors.New("slot proxy unavailable")
+	if _, err := manager.EnsureClient(t.Context(), "org_2"); !errors.Is(err, storage.proxyErr) {
+		t.Fatalf("adopted client: expected slot proxy error, got %v", err)
+	}
 	if !slices.Contains(storage.asked, "org_2") {
 		t.Fatalf("expected the proxy of slot org_2 to be looked up, asked %v", storage.asked)
+	}
+}
+
+func TestDeviceProxyLookupFailureBlocksClientUntilRecovery(t *testing.T) {
+	storage := &proxyLookupStorage{proxyErr: errors.New("proxy lookup unavailable")}
+	manager := NewDeviceManager(newTestSQLStore(t), nil, storage)
+	slot := NewDeviceInstance("sales", nil, nil)
+	manager.AddDevice(slot)
+	if _, err := manager.EnsureClient(t.Context(), slot.ID()); !errors.Is(err, storage.proxyErr) {
+		t.Fatalf("new client: expected proxy lookup error, got %v", err)
+	}
+	if slot.GetClient() != nil {
+		t.Fatal("published a client without its proxy")
+	}
+
+	storage.proxyErr = nil
+	if _, err := manager.EnsureClient(t.Context(), slot.ID()); err != nil {
+		t.Fatal(err)
+	}
+	storage.proxyErr = errors.New("proxy unavailable after update")
+	if reconnected, err := manager.ApplyDeviceProxy(slot.ID()); reconnected || !errors.Is(err, storage.proxyErr) {
+		t.Fatalf("proxy update: reconnected=%v, error=%v", reconnected, err)
+	}
+	if _, err := manager.EnsureClient(t.Context(), slot.ID()); !errors.Is(err, storage.proxyErr) {
+		t.Fatalf("existing client: expected proxy lookup error, got %v", err)
+	}
+	if slot.IsConnected() {
+		t.Fatal("reconnected without reading the device proxy")
 	}
 }

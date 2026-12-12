@@ -12,11 +12,8 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
-	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
-	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
-	waLog "go.mau.fi/whatsmeow/util/log"
 	"golang.org/x/net/proxy"
 )
 
@@ -45,38 +42,29 @@ func redactProxyURL(raw string) string {
 // RedactProxyURL masks a proxy URL's credentials for API responses and logs.
 func RedactProxyURL(raw string) string { return redactProxyURL(raw) }
 
-// effectiveProxyURL returns the device's own proxy, else WHATSAPP_PROXY.
-func effectiveProxyURL(storage domainChatStorage.IChatStorageRepository, deviceID string) string {
-	if storage != nil && deviceID != "" {
-		own, err := storage.GetDeviceProxyURL(deviceID)
+// Resolve the proxy only after registry adoption identifies the actual slot.
+// A failed read must not route the device through the global or default proxy.
+func (m *DeviceManager) applyClientProxy(client *whatsmeow.Client, deviceID string) error {
+	proxyURL := config.WhatsappProxy
+	if m.storage != nil {
+		own, err := m.storage.GetDeviceProxyURL(deviceID)
 		if err != nil {
-			logrus.Warnf("Could not read the proxy of device %s, using WHATSAPP_PROXY: %v", deviceID, err)
-		} else if own != "" {
-			return own
+			return fmt.Errorf("read proxy for device %s: %w", deviceID, err)
+		}
+		if own != "" {
+			proxyURL = own
 		}
 	}
-	return config.WhatsappProxy
-}
-
-// applyClientProxy points the client's websocket and media transport at
-// proxyURL. Empty restores whatsmeow's default, which follows HTTPS_PROXY.
-// whatsmeow reads the transport on Connect, so a connected client keeps its
-// current route until it reconnects.
-func applyClientProxy(client *whatsmeow.Client, proxyURL string, logger waLog.Logger, deviceID string) {
 	if proxyURL == "" {
 		client.SetProxy(http.ProxyFromEnvironment)
-		return
+		return nil
 	}
 	if err := client.SetProxyAddress(proxyURL); err != nil {
-		// url.Parse errors include the raw URL, so log only its scheme and host.
-		reason := err.Error()
-		if errors.As(err, new(*url.Error)) {
-			reason = utils.FormatProxyParseFailure(proxyURL)
-		}
-		logger.Errorf("failed to apply proxy %q for device %s: %s", redactProxyURL(proxyURL), deviceID, reason)
-		return
+		// url.Parse errors include the raw URL, so report only the scheme and host.
+		return fmt.Errorf("failed to apply proxy for device %s: %s", deviceID, utils.FormatProxyParseFailure(proxyURL))
 	}
-	logger.Infof("applied outbound proxy %s for device %s", redactProxyURL(proxyURL), deviceID)
+	client.Log.Infof("applied outbound proxy %s for device %s", redactProxyURL(proxyURL), deviceID)
+	return nil
 }
 
 // ApplyDeviceProxy applies the device's current proxy setting to its client
@@ -99,7 +87,11 @@ func (m *DeviceManager) ApplyDeviceProxy(deviceID string) (bool, error) {
 	if wasConnected {
 		client.Disconnect()
 	}
-	applyClientProxy(client, effectiveProxyURL(m.storage, deviceID), waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true), deviceID)
+	if err := m.applyClientProxy(client, deviceID); err != nil {
+		// Stop any pending automatic reconnect on the previous route.
+		client.Disconnect()
+		return false, err
+	}
 	if !wasConnected {
 		return false, nil
 	}

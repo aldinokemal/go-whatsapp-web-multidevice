@@ -39,9 +39,11 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   header settings live in `config`. Global headers go only to global URLs, device
   headers only to device URLs. Keep connection pools separate by TLS verification
   policy. Test stubs of `submitWebhookFn` must be goroutine-safe.
-- Proxy: `applyClientProxy` uses the device's stored `proxy_url`, else
-  `WHATSAPP_PROXY`. whatsmeow reads it on `Connect`, so a change reconnects a
-  connected client (`DeviceManager.ApplyDeviceProxy`).
+- Proxy: `EnsureClient` resolves the proxy under the final slot ID after startup
+  reconciliation. Use `WHATSAPP_PROXY` only when the device has no proxy. A
+  lookup or configuration failure must leave the client disconnected. Serialize
+  proxy updates with login and reconnect using the slot's `LockLogin`. whatsmeow
+  reads the transport on `Connect`, so `ApplyDeviceProxy` reconnects live clients.
 - Chatwoot retries: `RunChatwootForwardRetryWorker` uses durable chat-storage jobs
   keyed by device, event name, and WhatsApp message ID. Initialize the client registry
   before the retry worker; preserve device routing when replaying queued events.
