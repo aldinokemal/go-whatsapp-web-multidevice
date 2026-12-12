@@ -31,6 +31,10 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	switch evt := rawEvt.(type) {
 	case *events.DeleteForMe:
 		handleDeleteForMe(ctx, evt, chatStorageRepo, device.JID(), client)
+	case *events.AppStateSyncError:
+		scheduleAppStateRecovery(ctx, instance.ID(), evt, func(recovery context.Context, name appstate.WAPatchName) error {
+			return resyncAppState(recovery, client, name)
+		})
 	case *events.AppStateSyncComplete:
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
