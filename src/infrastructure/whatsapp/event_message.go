@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"regexp"
+	"slices"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -308,6 +309,9 @@ func addJIDField(ctx context.Context, client *whatsmeow.Client, payload map[stri
 // as sent, mirroring from/from_lid. Duplicates are dropped and order is kept;
 // both keys are omitted when nothing is mentioned. "mentions_everyone" is true
 // when the message mentions the whole group, and omitted otherwise.
+//
+// "group_mentions" lists the community groups a message @mentions. Like
+// @everyone, each notifies a whole group without naming its members.
 func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {
 	var mentions, lids []string
 	seen := make(map[string]bool)
@@ -336,6 +340,15 @@ func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *even
 	}
 	if utils.MentionsEveryone(evt.Message) {
 		payload["mentions_everyone"] = true
+	}
+	var groups []string
+	for _, group := range utils.ExtractContextInfo(utils.UnwrapMessage(evt.Message)).GetGroupMentions() {
+		if jid := group.GetGroupJID(); jid != "" && !slices.Contains(groups, jid) {
+			groups = append(groups, jid)
+		}
+	}
+	if len(groups) > 0 {
+		payload["group_mentions"] = groups
 	}
 }
 

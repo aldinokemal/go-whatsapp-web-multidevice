@@ -258,3 +258,25 @@ func TestBuildEventPayloadMentionsEveryone(t *testing.T) {
 		assert.NotContains(t, build(msg), "mentions_everyone", name)
 	}
 }
+
+// A community group mention notifies a whole group without listing members in
+// mentionedJID, so it gets its own payload key.
+func TestBuildEventPayloadGroupMentions(t *testing.T) {
+	quietLog(t)
+	community := "120363000000000009@g.us"
+	mention := func() *waE2E.Message {
+		return textWithContext("@Travelers see you there", &waE2E.ContextInfo{GroupMentions: []*waE2E.GroupMention{
+			{GroupJID: protoString(community), GroupSubject: protoString("Travelers")}, {GroupJID: protoString(community)},
+		}})
+	}
+	for name, msg := range map[string]*waE2E.Message{
+		"text":      mention(),
+		"ephemeral": {EphemeralMessage: &waE2E.FutureProofMessage{Message: mention()}},
+	} {
+		_, payload := buildEventPayload(context.Background(), mentionClient(), groupMessage(msg))
+		assert.Equal(t, []string{community}, payload["group_mentions"], name)
+		assert.NotContains(t, payload, "mentions", name)
+	}
+	_, payload := buildEventPayload(context.Background(), mentionClient(), groupMessage(textWithContext("hi", &waE2E.ContextInfo{})))
+	assert.NotContains(t, payload, "group_mentions")
+}
