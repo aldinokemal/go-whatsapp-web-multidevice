@@ -77,12 +77,22 @@ func (d *DeviceInstance) DisplayName() string {
 }
 
 func (d *DeviceInstance) PhoneNumber() string {
+	_, phone, _ := d.Identity()
+	return phone
+}
+
+// Identity reads the account fields together so a concurrent logout or re-pair
+// cannot mix the phone number of one session with the JID of another.
+func (d *DeviceInstance) Identity() (jid, phone, displayName string) {
+	d.mu.RLock()
+	jid, displayName = d.jid, d.displayName
+	d.mu.RUnlock()
+
 	// Restored slots can have a JID before a client is attached.
-	jid, err := utils.ParsePhoneJID(d.JID())
-	if err != nil {
-		return ""
+	if pn, err := utils.ParsePhoneJID(jid); err == nil {
+		phone = pn.User
 	}
-	return jid.User
+	return jid, phone, displayName
 }
 
 func (d *DeviceInstance) JID() string {

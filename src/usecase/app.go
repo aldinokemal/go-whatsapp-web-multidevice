@@ -390,15 +390,15 @@ func (service *serviceApp) FetchDevices(_ context.Context) (response []domainApp
 
 	for _, inst := range service.deviceManager.ListDevices() {
 		inst.UpdateStateFromClient()
-		name := inst.DisplayName()
+		jid, phone, name := inst.Identity()
 		if name == "" {
-			name = inst.PhoneNumber()
+			name = phone
 		}
 
 		response = append(response, domainApp.DevicesResponse{
 			Name:   name,
 			Device: inst.ID(),
-			JID:    inst.JID(),
+			JID:    jid,
 		})
 	}
 
