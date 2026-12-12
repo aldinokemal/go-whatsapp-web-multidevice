@@ -7,6 +7,7 @@ import (
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -21,9 +22,10 @@ type DeviceInstance struct {
 	chatStorageRepo domainChatStorage.IChatStorageRepository
 	state           domainDevice.DeviceState
 	displayName     string
-	phoneNumber     string
 	jid             string // bare-number (NonAD) JID: chat storage / webhook partition key
 	adJID           string // full AD JID (number:NN@s.whatsapp.net): pins the exact companion session
+	logoutPending   bool   // Guarded by DeviceManager.mu to serialize cleanup with client attachment.
+	registryOnly    bool   // Stored JID is a routing hint until a WhatsApp session confirms it.
 	createdAt       time.Time
 	onLoggedOut     func(deviceID string) // Callback for remote logout cleanup
 
@@ -103,9 +105,25 @@ func (d *DeviceInstance) DisplayName() string {
 }
 
 func (d *DeviceInstance) PhoneNumber() string {
+	_, phone, _ := d.Identity()
+	return phone
+}
+
+// Identity reads the account fields together so a concurrent logout or re-pair
+// cannot mix the phone number of one session with the JID of another.
+func (d *DeviceInstance) Identity() (jid, phone, displayName string) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.phoneNumber
+	if d.registryOnly {
+		return "", "", d.displayName
+	}
+	jid, displayName = d.jid, d.displayName
+
+	// Restored slots can have a JID before a client is attached.
+	if pn, err := utils.ParsePhoneJID(jid); err == nil {
+		phone = pn.User
+	}
+	return jid, phone, displayName
 }
 
 func (d *DeviceInstance) JID() string {
@@ -131,6 +149,10 @@ func (d *DeviceInstance) SetClient(client *whatsmeow.Client) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.client = client
+	if client == nil {
+		// Keep the routing JID for a cleanup retry without advertising the old account.
+		d.registryOnly = true
+	}
 	d.refreshIdentityLocked()
 	d.state = domainDevice.DeviceStateDisconnected
 }
@@ -143,10 +165,10 @@ func (d *DeviceInstance) ResetClient() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.client = nil
+	d.registryOnly = false
 	d.jid = ""
 	d.adJID = ""
 	d.refreshChatStorageLocked()
-	d.phoneNumber = ""
 	d.state = domainDevice.DeviceStateDisconnected
 }
 
@@ -210,6 +232,7 @@ func (d *DeviceInstance) UpdateStateFromClient() domainDevice.DeviceState {
 
 func (d *DeviceInstance) refreshIdentityLocked() {
 	if d.client != nil && d.client.Store != nil && d.client.Store.ID != nil {
+		d.registryOnly = false
 		d.jid = d.client.Store.ID.ToNonAD().String()
 		d.adJID = d.client.Store.ID.String()
 		d.displayName = d.client.Store.PushName
@@ -234,7 +257,7 @@ func (d *DeviceInstance) eventDevice(client *whatsmeow.Client) *DeviceInstance {
 
 func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
 	return &DeviceInstance{
-		id: d.id, jid: d.jid, adJID: d.adJID,
+		id: d.id, jid: d.jid, adJID: d.adJID, registryOnly: d.registryOnly,
 		client: d.client, chatStorageRepo: d.chatStorageRepo,
 	}
 }
