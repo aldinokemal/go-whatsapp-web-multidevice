@@ -464,7 +464,7 @@ func (m *DeviceManager) CreateDevice(ctx context.Context, request domainDevice.A
 	defer m.mu.Unlock()
 
 	if _, exists := m.devices[id]; exists {
-		return nil, fmt.Errorf("device %s already exists", id)
+		return nil, domainChatStorage.ErrDeviceAlreadyExists
 	}
 
 	instance := NewDeviceInstance(id, nil, newDeviceChatStorage(id, m.storage))

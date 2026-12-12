@@ -21,6 +21,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/disintegration/imaging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
@@ -83,7 +84,8 @@ func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg is required to generate and prepare the video")
 	}
-	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "2", "-c:v", "rawvideo", "-f", "avi", "pipe:1").Output()
+	// A one-second clip has no frame at the one-second mark.
+	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", "rawvideo", "-f", "avi", "pipe:1").Output()
 	require.NoError(t, err)
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
@@ -329,28 +331,46 @@ func TestBuildStickerWebPFFmpegArgs(t *testing.T) {
 	assert.NotContains(t, got, "-vsync", "ffmpeg 9 removed -vsync; passing it fails the whole conversion")
 }
 
-func TestBuildStickerWebPFFmpegArgsConvertWithInstalledFFmpeg(t *testing.T) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not installed")
+func TestStaticStickerConversion(t *testing.T) {
+	_, ffmpegErr := exec.LookPath("ffmpeg")
+	_, cwebpErr := exec.LookPath("cwebp")
+	if ffmpegErr != nil && cwebpErr != nil {
+		t.Skip("ffmpeg or cwebp required")
 	}
 
 	dir := t.TempDir()
 	pngPath := filepath.Join(dir, "sticker.png")
-	webpPath := filepath.Join(dir, "sticker.webp")
 
-	pngFile, err := os.Create(pngPath)
-	require.NoError(t, err)
-	require.NoError(t, png.Encode(pngFile, image.NewNRGBA(image.Rect(0, 0, 4, 4))))
-	require.NoError(t, pngFile.Close())
+	require.NoError(t, imaging.Save(image.NewNRGBA(image.Rect(0, 0, 4, 4)), pngPath))
 
-	output, err := exec.Command("ffmpeg", buildStickerWebPFFmpegArgs(pngPath, webpPath)...).CombinedOutput()
-	require.NoError(t, err, string(output))
-
-	webp, err := os.ReadFile(webpPath)
+	webp, _, err := staticStickerBytes(t.Context(), pngPath)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(webp), 12)
 	assert.Equal(t, "RIFF", string(webp[0:4]))
 	assert.Equal(t, "WEBP", string(webp[8:12]))
+}
+
+func TestStaticStickerFallsBackWhenFFmpegCannotEncode(t *testing.T) {
+	cwebp, err := exec.LookPath("cwebp")
+	if err != nil {
+		t.Skip("cwebp required")
+	}
+	original := runExternalOutput
+	t.Cleanup(func() { runExternalOutput = original })
+	var commands []string
+	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		commands = append(commands, name)
+		if name == "ffmpeg" {
+			return nil, errors.New("unknown encoder libwebp")
+		}
+		return original(ctx, name, args...)
+	}
+	input := filepath.Join(t.TempDir(), "input.png")
+	require.NoError(t, imaging.Save(image.NewNRGBA(image.Rect(0, 0, 4, 4)), input))
+	data, _, err := staticStickerBytes(t.Context(), input)
+	require.NoError(t, err)
+	require.Equal(t, []string{"ffmpeg", cwebp}, commands)
+	require.Equal(t, "image/webp", http.DetectContentType(data))
 }
 
 func TestBuildVideoTranscodeArgsSelectsRequestedQuality(t *testing.T) {

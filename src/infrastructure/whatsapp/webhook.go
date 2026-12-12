@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -47,7 +48,7 @@ func webhookDeliveryBudget() time.Duration {
 	return budget
 }
 
-func submitWebhook(ctx context.Context, payload map[string]any, url string, webhookConfig *chatstorage.DeviceWebhookConfig) error {
+func submitWebhook(ctx context.Context, payload map[string]any, endpoint string, webhookConfig *chatstorage.DeviceWebhookConfig) error {
 	// Device TLS is resolved separately from the signing secret. A nil device
 	// config keeps the global bypass; an explicit device flag, including false,
 	// replaces it. Secret selection is unchanged.
@@ -74,7 +75,7 @@ func submitWebhook(ctx context.Context, payload map[string]any, url string, webh
 	// Building the request with a nil body makes Go fall back to chunked transfer
 	// encoding with no Content-Length, which some receivers (notably PHP reading
 	// php://input behind nginx/FPM) deliver to the application as an empty body.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(postBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(postBody))
 	if err != nil {
 		return pkgError.WebhookError(fmt.Sprintf("error when create http object %v", err))
 	}
@@ -96,9 +97,9 @@ func submitWebhook(ctx context.Context, payload map[string]any, url string, webh
 
 	delays := webhookRetryDelays()
 	maxAttempts := len(delays) + 1
-	var attempt int
+	var lastErr error
 
-	for attempt = 0; attempt < maxAttempts; attempt++ {
+	for attempt := range maxAttempts {
 		// Rewind the body for each attempt. GetBody returns a fresh reader while
 		// leaving ContentLength intact, unlike assigning req.Body directly.
 		body, err := req.GetBody()
@@ -122,7 +123,11 @@ func submitWebhook(ctx context.Context, payload map[string]any, url string, webh
 				return nil
 			}
 			err = fmt.Errorf("webhook returned status %d", resp.StatusCode)
+		} else if requestErr, ok := err.(*url.Error); ok {
+			// The URL may contain a private receiver token.
+			err = requestErr.Err
 		}
+		lastErr = err
 		logrus.Warnf("Attempt %d to submit webhook failed: %v", attempt+1, err)
 		if attempt < maxAttempts-1 {
 			// Wait on the context, not the wall clock, so a cancelled delivery
@@ -137,7 +142,7 @@ func submitWebhook(ctx context.Context, payload map[string]any, url string, webh
 	}
 
 	metrics.Inc(metrics.WebhookDeliveries, "result", "failure")
-	return pkgError.WebhookError(fmt.Sprintf("error when submit webhook after %d attempts: %v", attempt, err))
+	return pkgError.WebhookError(fmt.Sprintf("error when submit webhook after %d attempts: %v", maxAttempts, lastErr))
 }
 
 // setWebhookTimestampSignature signs "<timestamp>.<body>" so a receiver can

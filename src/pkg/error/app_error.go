@@ -26,6 +26,12 @@ func (err DeviceStateError) Error() string   { return string(err) }
 func (err DeviceStateError) ErrCode() string { return "DEVICE_NOT_READY" }
 func (err DeviceStateError) StatusCode() int { return http.StatusConflict }
 
+type DeviceAlreadyExistsError string
+
+func (err DeviceAlreadyExistsError) Error() string   { return string(err) }
+func (err DeviceAlreadyExistsError) ErrCode() string { return "DEVICE_ALREADY_EXISTS" }
+func (err DeviceAlreadyExistsError) StatusCode() int { return http.StatusConflict }
+
 type qrChannelError string
 
 func (err qrChannelError) Error() string {

@@ -176,13 +176,22 @@ func (r *SQLiteRepository) CreateDeviceRecord(ctx context.Context, id string, cr
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `
+	result, err := r.db.ExecContext(ctx, `
 		INSERT INTO devices (device_id, display_name, jid, created_at, updated_at, proxy_url,
 			webhook_url, webhook_secret, webhook_events, webhook_insecure_skip_verify, webhook_headers)
-		VALUES (?, '', '', ?, ?, ?, NULLIF(?, ''), ?, ?, ?, COALESCE(?, ''))`,
+		VALUES (?, '', '', ?, ?, ?, NULLIF(?, ''), ?, ?, ?, COALESCE(?, ''))
+		ON CONFLICT(device_id) DO NOTHING`,
 		id, createdAt, createdAt, proxyURL, webhook.WebhookURL, webhook.WebhookSecret,
 		webhook.WebhookEvents, webhook.WebhookInsecureSkipVerify, headers)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return domainChatStorage.ErrDeviceAlreadyExists
+	}
+	return nil
 }
 
 func encodeWebhookHeaders(headers map[string]string) (*string, error) {

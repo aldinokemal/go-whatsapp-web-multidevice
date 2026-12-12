@@ -42,12 +42,10 @@ func (s *addDeviceStubUsecase) LoginDevice(_ context.Context, _ string) (domainA
 	return domainApp.LoginResponse{ImagePath: "statics/qrcode/scan-qr-dev1.png", Duration: 30 * time.Second}, nil
 }
 
-func newAddDeviceTestApp(stub *addDeviceStubUsecase) *fiber.App {
+func newAddDeviceTestApp(service domainDevice.IDeviceUsecase) *fiber.App {
 	app := fiber.New()
 	app.Use(middleware.Recovery())
-	controller := Device{Service: stub}
-	app.Post("/devices", controller.AddDevice)
-	app.Get("/devices/:device_id/login", controller.LoginDevice)
+	InitRestDevice(app, service)
 	return app
 }
 
@@ -199,9 +197,7 @@ func TestDeviceRegistrationAndWebhookUpdates(t *testing.T) {
 	repo := storage.NewStorageRepository(db)
 	require.NoError(t, repo.InitializeSchema())
 	dm := whatsapp.NewDeviceManager(nil, nil, repo)
-	app := fiber.New()
-	app.Use(middleware.Recovery())
-	InitRestDevice(app, usecase.NewDeviceService(dm, nil, nil))
+	app := newAddDeviceTestApp(usecase.NewDeviceService(dm, nil, nil))
 	const path = "/devices/sales/webhook"
 	const registration = `{"device_id":"sales","proxy_url":"socks5://user:proxy-pass@localhost:1080","webhook_url":"https://a.test","webhook_secret":"private-signing-key","webhook_headers":{"Authorization":"Bearer test-token"},"webhook_insecure_skip_verify":true}`
 	// A failed write must not leave a usable slot with default settings.
@@ -230,6 +226,15 @@ func TestDeviceRegistrationAndWebhookUpdates(t *testing.T) {
 	}
 	added := verify("POST", "/devices", registration, true, true)
 	require.Equal(t, "socks5://***@localhost:1080", added["proxy_url"])
+	// A second process can see a persisted ID before loading it into memory.
+	other := whatsapp.NewDeviceManager(nil, nil, repo)
+	for _, server := range []*fiber.App{app, newAddDeviceTestApp(usecase.NewDeviceService(other, nil, nil))} {
+		resp, body := doJSON(t, server, "POST", "/devices", `{"device_id":"sales"}`)
+		require.Equal(t, http.StatusConflict, resp.StatusCode, body)
+		require.Contains(t, body, "DEVICE_ALREADY_EXISTS")
+	}
+	require.Len(t, dm.ListDevices(), 1)
+	require.Empty(t, other.ListDevices())
 	proxy, err := repo.GetDeviceProxyURL("sales")
 	require.NoError(t, err)
 	require.Equal(t, "socks5://user:proxy-pass@localhost:1080", proxy)

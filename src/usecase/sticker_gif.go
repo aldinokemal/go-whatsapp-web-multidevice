@@ -240,11 +240,17 @@ func stickerToolOutput(cmd *exec.Cmd, overrideEnv string) ([]byte, error) {
 		path = cmd.Path
 		switch runtime.GOOS {
 		case "darwin":
-			prefix := "/usr/local/bin"
+			prefix := "/usr/local"
 			if runtime.GOARCH == "arm64" {
-				prefix = "/opt/homebrew/bin"
+				prefix = "/opt/homebrew"
 			}
-			path = filepath.Join(prefix, filepath.Base(path))
+			path = filepath.Join(prefix, "bin", filepath.Base(path))
+			// Homebrew's standard FFmpeg may lack the animated WebP encoder.
+			if overrideEnv == ffmpegPathEnv {
+				if full, err := exec.LookPath(filepath.Join(prefix, "opt/ffmpeg-full/bin/ffmpeg")); err == nil {
+					path = full
+				}
+			}
 		case "windows":
 			return nil, fmt.Errorf("set %s to the absolute executable path", overrideEnv)
 		}

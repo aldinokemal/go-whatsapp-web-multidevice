@@ -21,6 +21,14 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
+func TestPrivacySettingsResponse(t *testing.T) {
+	got := privacySettingsResponse(&types.PrivacySettings{
+		LastSeen: types.PrivacySettingContacts,
+		Online:   types.PrivacySettingMatchLastSeen,
+	})
+	require.Equal(t, "contacts", got.LastSeen)
+}
+
 func TestIsOnWhatsAppRejectsInvalidPhoneBeforeLookup(t *testing.T) {
 	ctx := whatsapp.ContextWithDevice(context.Background(), &whatsapp.DeviceInstance{})
 	for _, phone := range []string{

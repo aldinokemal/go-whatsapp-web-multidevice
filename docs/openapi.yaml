@@ -319,6 +319,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The device ID is already registered (DEVICE_ALREADY_EXISTS).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+              example:
+                code: DEVICE_ALREADY_EXISTS
+                message: device sales already exists
         '500':
           description: Internal Server Error
           content:

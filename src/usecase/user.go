@@ -358,11 +358,17 @@ func (service serviceUser) MyPrivacySetting(ctx context.Context) (response domai
 		return
 	}
 
-	response.GroupAdd = string(resp.GroupAdd)
-	response.Status = string(resp.Status)
-	response.ReadReceipts = string(resp.ReadReceipts)
-	response.Profile = string(resp.Profile)
-	return response, nil
+	return privacySettingsResponse(resp), nil
+}
+
+func privacySettingsResponse(settings *types.PrivacySettings) domainUser.MyPrivacySettingResponse {
+	return domainUser.MyPrivacySettingResponse{
+		GroupAdd:     string(settings.GroupAdd),
+		LastSeen:     string(settings.LastSeen),
+		Status:       string(settings.Status),
+		Profile:      string(settings.Profile),
+		ReadReceipts: string(settings.ReadReceipts),
+	}
 }
 
 func (service serviceUser) ChangeAvatar(ctx context.Context, request domainUser.ChangeAvatarRequest) (err error) {

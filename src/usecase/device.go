@@ -76,6 +76,9 @@ func (s *serviceDevice) AddDevice(ctx context.Context, req domainDevice.AddReque
 		}
 	}
 	inst, err := s.manager.CreateDevice(ctx, req)
+	if errors.Is(err, chatstorage.ErrDeviceAlreadyExists) {
+		return nil, pkgError.DeviceAlreadyExistsError(fmt.Sprintf("device %s already exists", req.DeviceID))
+	}
 	if err != nil {
 		return nil, err
 	}

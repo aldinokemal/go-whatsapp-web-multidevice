@@ -81,7 +81,6 @@ func openImageForSend(imagePath string, hd bool) (image.Image, error) {
 func videoThumbnailFFmpegArgs(inputPath, outputPath string) []string {
 	return []string{
 		"-i", inputPath,
-		"-ss", "00:00:01.000",
 		"-vframes", "1",
 		"-vf", "scale=100:512:force_original_aspect_ratio=decrease",
 		outputPath,
@@ -1814,30 +1813,21 @@ func staticStickerBytes(ctx context.Context, stickerPath string) ([]byte, image.
 		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to save temporary PNG: %v", err))
 	}
 
-	// Try to use ffmpeg first (most common), then cwebp
-	var convertCmd *exec.Cmd
-
-	// Add execution timeout for conversion
 	convCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	// Check if ffmpeg is available
-	if _, err := exec.LookPath("ffmpeg"); err == nil {
-		// Use ffmpeg to convert to WebP with transparency support, overwrite if exists
-		convertCmd = exec.CommandContext(convCtx, "ffmpeg", buildStickerWebPFFmpegArgs(pngPath, webpPath)...)
-	} else if _, err := exec.LookPath("cwebp"); err == nil {
-		// Use cwebp as fallback
-		convertCmd = exec.CommandContext(convCtx, "cwebp", "-q", "60", "-o", webpPath, pngPath)
-	} else {
-		// If neither tool is available, return error
-		return nil, image.Point{}, pkgError.InternalServerError("neither ffmpeg nor cwebp is installed for WebP conversion")
+	// Some FFmpeg builds omit libwebp. Both attempts share the same deadline.
+	_, err = runExternalOutput(convCtx, "ffmpeg", buildStickerWebPFFmpegArgs(pngPath, webpPath)...)
+	if err != nil && convCtx.Err() == nil {
+		if path, lookupErr := exec.LookPath("cwebp"); lookupErr == nil {
+			_, err = runExternalOutput(convCtx, path, "-q", "60", "-o", webpPath, pngPath)
+		}
 	}
-
-	var stderr bytes.Buffer
-	convertCmd.Stderr = &stderr
-
-	if err := convertCmd.Run(); err != nil {
-		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to convert sticker to WebP: %v, stderr: %s", err, stderr.String()))
+	if err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			logrus.Warnf("sticker encoder failed: %.300s", strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, image.Point{}, pkgError.InternalServerError(fmt.Sprintf("failed to convert sticker to WebP: %v", err))
 	}
 
 	// Read the WebP file

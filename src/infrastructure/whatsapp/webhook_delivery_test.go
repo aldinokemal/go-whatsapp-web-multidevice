@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -105,10 +106,11 @@ func TestSubmitWebhookDeviceHeadersReplaceGlobal(t *testing.T) {
 
 func TestSubmitWebhookHonoursMaxAttempts(t *testing.T) {
 	setWebhookDeliveryConfig(t, 2, time.Millisecond, nil)
-	srv, capture := startHeaderServer(t, http.StatusInternalServerError)
+	srv, capture := startHeaderServer(t, http.StatusBadGateway, http.StatusServiceUnavailable)
 
-	if err := submitWebhook(context.Background(), map[string]any{"event": "message"}, srv.URL, nil); err == nil {
-		t.Fatal("expected an error after every attempt failed")
+	err := submitWebhook(t.Context(), map[string]any{"event": "message"}, srv.URL, nil)
+	if err == nil || !strings.Contains(err.Error(), "status 503") {
+		t.Fatalf("expected the last HTTP error after retries, got %v", err)
 	}
 	if len(capture.headers) != 2 {
 		t.Fatalf("attempts = %d, want 2", len(capture.headers))
@@ -126,6 +128,16 @@ func TestWebhookRetryDelaysDoubleAndCap(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("delays = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestSubmitWebhookKeepsTransportErrorPrivate(t *testing.T) {
+	setWebhookDeliveryConfig(t, 1, 0, nil)
+	srv, _ := startHeaderServer(t, http.StatusOK)
+	srv.Close()
+	err := submitWebhook(t.Context(), nil, srv.URL+"/private-token", nil)
+	if err == nil || strings.Contains(err.Error(), "private-token") || strings.Contains(err.Error(), "<nil>") {
+		t.Fatalf("expected a transport failure without the private URL, got %v", err)
 	}
 }
 

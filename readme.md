@@ -412,6 +412,7 @@ Run `./whatsapp --help` to see all command-line flags.
 
 - macOS:
   - `brew install ffmpeg webp`
+  - For animated GIF stickers, install `ffmpeg-full` if your FFmpeg lacks the `libwebp` encoder. GOWA prefers Homebrew's `ffmpeg-full` for GIF conversion when installed.
   - `export CGO_CFLAGS_ALLOW="-Xpreprocessor"`
 - Linux:
   - `sudo apt update`
@@ -422,7 +423,7 @@ Run `./whatsapp --help` to see all command-line flags.
     to `PATH`.
 
 > **Note**: The `webp` package provides `cwebp` (encoder), `dwebp` (decoder), and `webpmux` (frame extractor) tools.
-> FFmpeg is required for media processing. The libwebp tools (`webpmux` + `dwebp`) are used for animated WebP sticker support.
+> Static stickers use `cwebp` if FFmpeg cannot encode WebP. Animated WebP stickers use `webpmux` and `dwebp`.
 
 ## How to use
 
