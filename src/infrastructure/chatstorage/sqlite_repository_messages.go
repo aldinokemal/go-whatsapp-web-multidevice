@@ -206,11 +206,11 @@ func filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) 
 	if filter == nil || filter.DeviceID == "" {
 		return "", nil, fmt.Errorf("device_id is required for message queries (data isolation)")
 	}
-	projection := "SELECT COUNT(*)"
-	if !count {
-		projection = "SELECT " + messageListColumns
+	projection := messageListColumns
+	if count {
+		projection = "COUNT(*)"
 	}
-	parts := []string{projection, " FROM messages WHERE device_id = ? AND chat_jid = ?"}
+	parts := []string{"SELECT ", projection, " FROM messages WHERE device_id = ? AND chat_jid = ?"}
 	args := []any{filter.DeviceID, filter.ChatJID}
 	if filter.Search != "" {
 		if strings.TrimSpace(filter.Search) == "" {
