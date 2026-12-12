@@ -281,6 +281,10 @@ not sent to Chatwoot, which mirrors API sends itself. Revokes, edits, and reacti
 included. The default is `false`. A bot that replies to every `message` event must skip `is_from_me: true` once this is
 enabled, or it will answer its own messages.
 
+With outgoing webhooks enabled, the sender reserves one of 64 slots before sending to WhatsApp.
+If all slots are busy, new sends wait for a slot or their request deadline. Delivery runs in
+the background after WhatsApp acknowledges the send. Incoming events use a separate pool.
+
 ### Text Message
 
 ```json
@@ -2421,7 +2425,10 @@ A delivery that fails (network error or a non-2xx status) is retried with expone
 | Wait before the first retry (0 to 1 minute); doubles after each failure, capped at 1 minute | `1s` | `WHATSAPP_WEBHOOK_RETRY_DELAY` / `--webhook-retry-delay` |
 | HTTP timeout of one attempt (at most 2 minutes) | `10s` | `WHATSAPP_WEBHOOK_TIMEOUT` / `--webhook-timeout` |
 
-With the defaults an unreachable URL is tried at 0s, 1s, 3s, 7s and 15s. Each URL is delivered in parallel with the others, so a slow receiver does not delay the rest. Retries are kept in memory: events still being retried when GOWA stops are lost.
+If each attempt fails immediately, the default attempts start at 0, 1, 3, 7 and 15 seconds.
+If every attempt times out, delivery can take up to **65 seconds per URL** (five 10-second attempts
+plus waits of 1, 2, 4 and 8 seconds). Payload preparation has a separate deadline. GOWA delivers to
+all URLs in parallel and keeps retries in memory. Pending retries are lost when the process exits.
 
 Ensure your webhook endpoint:
 

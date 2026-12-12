@@ -232,6 +232,7 @@ type sendStore interface {
 type serviceSend struct {
 	chatStorageRepo sendStore
 	pending         sync.WaitGroup
+	webhookSlots    chan struct{}
 
 	validateRecipient func(*whatsmeow.Client, string) (types.JID, error)
 	sendMessage       func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
@@ -244,11 +245,16 @@ type serviceSend struct {
 }
 
 func NewSendService(chatStorageRepo sendStore) *serviceSend {
-	return &serviceSend{
+	service := &serviceSend{
 		validateRecipient: utils.ValidateJidWithLogin,
 		sendMessage:       (*whatsmeow.Client).SendMessage,
 		chatStorageRepo:   chatStorageRepo,
 	}
+	if config.WhatsappWebhookIncludeOutgoing {
+		// Match the incoming pool's capacity without taking slots from device events.
+		service.webhookSlots = make(chan struct{}, 64)
+	}
+	return service
 }
 
 // Wait drains acknowledged sends after the HTTP server and scheduler stop.
@@ -296,15 +302,34 @@ func (service *serviceSend) wrapSendMessage(ctx context.Context, client *whatsme
 func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	sender := sentMessageDevice(ctx, client)
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
-	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, client, recipient)
+	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, client, recipient, msg.GetStickerMessage().GetIsAnimated())
 	if err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
 	if replayed {
 		return prior, nil
 	}
+	if msg.GetPollCreationMessage() != nil && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
+		if err := pinPollSecret(ctx, client, recipient, msg); err != nil {
+			finish(nil)
+			return whatsmeow.SendResponse{}, err
+		}
+	}
+	// Reserve capacity before sending. A full pool must not strand an
+	// acknowledged message or leave an unbounded queue of waiting writers.
+	if service.webhookSlots != nil {
+		select {
+		case service.webhookSlots <- struct{}{}:
+		case <-ctx.Done():
+			finish(nil)
+			return whatsmeow.SendResponse{}, ctx.Err()
+		}
+	}
 	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
 	if err != nil {
+		if service.webhookSlots != nil {
+			<-service.webhookSlots
+		}
 		finish(nil)
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
@@ -316,6 +341,9 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
 	// also report a chat update error after saving the message for quotes.
 	service.pending.Go(func() {
+		if service.webhookSlots != nil {
+			defer func() { <-service.webhookSlots }()
+		}
 		store := func() error {
 			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
 			defer cancel()
@@ -330,6 +358,9 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 		if mirror != nil {
 			mirror()
+		}
+		if service.webhookSlots == nil {
+			return
 		}
 		webhookCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), whatsapp.MessageWebhookTimeout)
 		defer cancel()
@@ -497,6 +528,11 @@ func (service *serviceSend) SendText(ctx context.Context, request domainSend.Mes
 	return response, nil
 }
 
+func mediaReceipt(ts whatsmeow.SendResponse, action, phone, recipient string) domainSend.GenericResponse {
+	return domainSend.GenericResponse{MessageID: ts.ID, RecipientJID: recipient,
+		Status: fmt.Sprintf("%s %s (server timestamp: %s)", action, phone, ts.Timestamp.String())}
+}
+
 func (service *serviceSend) SendImage(ctx context.Context, request domainSend.ImageRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendImage(ctx, request)
 	if err != nil {
@@ -511,6 +547,11 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
 	if err != nil {
 		return response, err
+	}
+	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
+		return response, err
+	} else if prior != nil {
+		return mediaReceipt(prior.resp, "Message sent to", request.Phone, dataWaRecipient.String()), nil
 	}
 
 	var (
@@ -635,10 +676,7 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 		return response, err
 	}
 
-	response.RecipientJID = dataWaRecipient.String()
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Message sent to %s (server timestamp: %s)", request.BaseRequest.Phone, ts.Timestamp.String())
-	return response, nil
+	return mediaReceipt(ts, "Message sent to", request.Phone, dataWaRecipient.String()), nil
 }
 
 func imageMessageForUpload(data []byte, thumbnailSource image.Image) (*waE2E.ImageMessage, error) {
@@ -684,6 +722,11 @@ func (service *serviceSend) SendFile(ctx context.Context, request domainSend.Fil
 	if err != nil {
 		return response, err
 	}
+	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
+		return response, err
+	} else if prior != nil {
+		return mediaReceipt(prior.resp, "Document sent to", request.Phone, dataWaRecipient.String()), nil
+	}
 
 	var (
 		fileBytes []byte
@@ -728,10 +771,7 @@ func (service *serviceSend) SendFile(ctx context.Context, request domainSend.Fil
 		return response, err
 	}
 
-	response.RecipientJID = dataWaRecipient.String()
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Document sent to %s (server timestamp: %s)", request.BaseRequest.Phone, ts.Timestamp.String())
-	return response, nil
+	return mediaReceipt(ts, "Document sent to", request.Phone, dataWaRecipient.String()), nil
 }
 
 func buildDocumentMessage(request domainSend.FileRequest, fileName string, fileBytes []byte, uploadedFile whatsmeow.UploadResponse) *waE2E.DocumentMessage {
@@ -1111,6 +1151,11 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	if err != nil {
 		return response, err
 	}
+	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
+		return response, err
+	} else if prior != nil {
+		return mediaReceipt(prior.resp, "Video sent to", request.Phone, dataWaRecipient.String()), nil
+	}
 
 	video, err := prepareVideoForSend(ctx, request)
 	if err != nil {
@@ -1160,10 +1205,7 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 		return response, err
 	}
 
-	response.RecipientJID = dataWaRecipient.String()
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Video sent to %s (server timestamp: %s)", request.BaseRequest.Phone, ts.Timestamp.String())
-	return response, nil
+	return mediaReceipt(ts, "Video sent to", request.Phone, dataWaRecipient.String()), nil
 }
 
 func (service *serviceSend) SendContact(ctx context.Context, request domainSend.ContactRequest) (response domainSend.GenericResponse, err error) {
@@ -1223,6 +1265,11 @@ func (service *serviceSend) SendLink(ctx context.Context, request domainSend.Lin
 	if err != nil {
 		return response, err
 	}
+	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
+		return response, err
+	} else if prior != nil {
+		return mediaReceipt(prior.resp, "Link sent to", request.Phone, ""), nil
+	}
 
 	messageText := buildLinkMessageText(request.Caption, request.Link)
 
@@ -1238,9 +1285,7 @@ func (service *serviceSend) SendLink(ctx context.Context, request domainSend.Lin
 		return response, err
 	}
 
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Link sent to %s (server timestamp: %s)", request.BaseRequest.Phone, ts.Timestamp.String())
-	return response, nil
+	return mediaReceipt(ts, "Link sent to", request.Phone, ""), nil
 }
 
 // buildLinkPreviewMessage builds an ExtendedTextMessage carrying a rich preview for link.
@@ -1356,6 +1401,11 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 	if err != nil {
 		return response, err
 	}
+	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
+		return response, err
+	} else if prior != nil {
+		return mediaReceipt(prior.resp, "Send audio success", request.Phone, dataWaRecipient.String()), nil
+	}
 
 	var audioBytes []byte
 	var audioFilename, audioMimeType string
@@ -1448,10 +1498,27 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 		return response, err
 	}
 
-	response.RecipientJID = dataWaRecipient.String()
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Send audio success %s (server timestamp: %s)", request.BaseRequest.Phone, ts.Timestamp.String())
-	return response, nil
+	return mediaReceipt(ts, "Send audio success", request.Phone, dataWaRecipient.String()), nil
+}
+
+// whatsmeow stores the first secret before delivery and ignores later inserts.
+// Reuse it under the send lock, even after a failed send or a process restart.
+func pinPollSecret(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message) error {
+	id := whatsapp.SendMessageIDFromContext(ctx)
+	if id == "" || client == nil || client.Store == nil || client.Store.MsgSecrets == nil {
+		return errors.New("cannot pin poll secret without a message ID and secret store")
+	}
+	sender := client.Store.GetJID()
+	secret, _, err := client.Store.MsgSecrets.GetMessageSecret(ctx, recipient, sender, id)
+	if err != nil {
+		return fmt.Errorf("load poll secret: %w", err)
+	}
+	if secret != nil {
+		msg.MessageContextInfo.MessageSecret = secret
+	} else if err := client.Store.MsgSecrets.PutMessageSecret(ctx, recipient, sender, id, msg.GetMessageContextInfo().GetMessageSecret()); err != nil {
+		return fmt.Errorf("store poll secret: %w", err)
+	}
+	return nil
 }
 
 // buildPollCreation uses whatsmeow's builder and preserves the scheduled
@@ -1653,6 +1720,8 @@ func (service *serviceSend) getMentionsFromList(ctx context.Context, mentions []
 	return result
 }
 
+const animatedStickerContent = "🎨 Animated Sticker"
+
 func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.StickerRequest) (response domainSend.GenericResponse, err error) {
 	// Validate request
 	err = validations.ValidateSendSticker(ctx, request)
@@ -1668,6 +1737,15 @@ func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.
 	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
 	if err != nil {
 		return response, err
+	}
+	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
+		return response, err
+	} else if prior != nil {
+		action := "Sticker sent to"
+		if prior.animatedSticker {
+			action = "Animated sticker sent to"
+		}
+		return mediaReceipt(prior.resp, action, request.Phone, ""), nil
 	}
 
 	base, err := filepath.Abs(config.PathSendItems)
@@ -1694,7 +1772,7 @@ func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.
 	}
 	animated := stickerBytes != nil
 	size := image.Pt(stickerMaxEdge, stickerMaxEdge)
-	content, label := "🎨 Animated Sticker", "Animated sticker"
+	content, label := animatedStickerContent, "Animated sticker"
 	if !animated {
 		stickerBytes, size, err = staticStickerBytes(ctx, stickerPath)
 		if err != nil {
@@ -1731,9 +1809,7 @@ func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.
 		return response, err
 	}
 
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("%s sent to %s (server timestamp: %s)", label, request.Phone, ts.Timestamp.String())
-	return response, nil
+	return mediaReceipt(ts, label+" sent to", request.Phone, ""), nil
 }
 
 func staticStickerBytes(ctx context.Context, stickerPath string) ([]byte, image.Point, error) {

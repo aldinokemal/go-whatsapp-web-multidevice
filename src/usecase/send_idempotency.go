@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -35,9 +36,10 @@ const maxIdempotencyRecords = 100_000
 const idempotencySweepInterval = time.Minute
 
 type sentRecord struct {
-	resp      whatsmeow.SendResponse
-	recipient string
-	expires   time.Time
+	resp            whatsmeow.SendResponse
+	recipient       string
+	expires         time.Time
+	animatedSticker bool
 }
 
 // idempotencyGuard serialises sends that share a message id and remembers
@@ -86,11 +88,11 @@ func (g *idempotencyGuard) lookup(id string, now time.Time) (sentRecord, bool) {
 	return rec, true
 }
 
-func (g *idempotencyGuard) remember(id, recipient string, resp whatsmeow.SendResponse, now time.Time) {
+func (g *idempotencyGuard) remember(id string, rec sentRecord, now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	// Scan for expired records at most once a minute, or when the cache is full.
-	if now.After(g.nextSweep) || len(g.sent) >= maxIdempotencyRecords {
+	// At capacity, still sweep at most once a minute, not on every send.
+	if now.After(g.nextSweep) {
 		for key, rec := range g.sent {
 			if now.After(rec.expires) {
 				delete(g.sent, key)
@@ -98,64 +100,86 @@ func (g *idempotencyGuard) remember(id, recipient string, resp whatsmeow.SendRes
 		}
 		g.nextSweep = now.Add(idempotencySweepInterval)
 	}
-	// shortcut: past the cap an arbitrary live record is dropped; its key then
-	// relies on chat storage. Track expiry order if the cap is reached in practice.
-	for key := range g.sent {
-		if len(g.sent) < maxIdempotencyRecords {
+	// Evict one record at capacity. History still covers evicted sends.
+	if len(g.sent) >= maxIdempotencyRecords {
+		for key := range g.sent {
+			delete(g.sent, key)
 			break
 		}
-		delete(g.sent, key)
 	}
-	g.sent[id] = sentRecord{resp: resp, recipient: recipient, expires: now.Add(idempotencyWindow)}
+	rec.expires = now.Add(idempotencyWindow)
+	g.sent[id] = rec
 }
 
-// priorIdempotentSend finds an earlier send with this id: in memory first,
-// then in chat storage, which also covers sends from before a restart. The
-// recipient is known only for sends remembered in memory.
-func priorIdempotentSend(repo messageLookup, account string, id types.MessageID) (whatsmeow.SendResponse, string, bool) {
-	if rec, ok := sendIdempotency.lookup(account+"/"+string(id), time.Now()); ok {
-		return rec.resp, rec.recipient, true
+func keyedMessage(ctx context.Context, client *whatsmeow.Client) (string, types.MessageID) {
+	key := whatsapp.IdempotencyKeyFromContext(ctx)
+	if key == "" || client == nil || client.Store == nil || client.Store.ID == nil {
+		return "", ""
+	}
+	account := client.Store.ID.ToNonAD().String()
+	return account, idempotentMessageID(account, key)
+}
+
+// Check for completed sends before preparing media. A concurrent send may
+// finish during preparation, so beginIdempotentSend checks again under the lock.
+func (service *serviceSend) completedSend(ctx context.Context, client *whatsmeow.Client, recipient types.JID) (*sentRecord, error) {
+	account, id := keyedMessage(ctx, client)
+	if id == "" {
+		return nil, nil
+	}
+	return priorIdempotentSend(service.chatStorageRepo, account, id, recipient)
+}
+
+func priorIdempotentSend(repo messageLookup, account string, id types.MessageID, recipient types.JID) (*sentRecord, error) {
+	if rec, ok := sendIdempotency.lookup(account+"/"+id, time.Now()); ok {
+		if rec.recipient != recipient.String() {
+			return nil, pkgError.IdempotencyKeyReusedError("Idempotency-Key was already used for a send to a different recipient")
+		}
+		metrics.Inc(metrics.IdempotentReplays)
+		return &rec, nil
 	}
 	if repo == nil {
-		return whatsmeow.SendResponse{}, "", false
+		return nil, nil
 	}
-	stored, err := repo.GetMessageByIDAndDevice(account, string(id))
-	if err != nil || stored == nil || !stored.IsFromMe {
-		return whatsmeow.SendResponse{}, "", false
+	stored, err := repo.GetMessageByIDAndDevice(account, id)
+	if err != nil {
+		return nil, fmt.Errorf("check prior send: %w", err)
 	}
-	// Stored chat JIDs can be normalised (LID, device), so they are not compared.
-	return whatsmeow.SendResponse{ID: id, Timestamp: stored.Timestamp}, "", true
+	if stored == nil || !stored.IsFromMe {
+		return nil, nil
+	}
+	// Stored chat JIDs may have been normalized from a LID or device JID.
+	metrics.Inc(metrics.IdempotentReplays)
+	return &sentRecord{resp: whatsmeow.SendResponse{ID: id, Timestamp: stored.Timestamp}, animatedSticker: stored.Content == animatedStickerContent}, nil
 }
 
 // beginIdempotentSend prepares a send that carries an Idempotency-Key. When a
 // send with the same key already succeeded it returns that result and
 // replayed=true; otherwise it returns ctx pinned to the derived id and a
 // finish func the caller must call with the send's outcome.
-func beginIdempotentSend(ctx context.Context, repo messageLookup, client *whatsmeow.Client, recipient types.JID) (context.Context, whatsmeow.SendResponse, bool, func(*whatsmeow.SendResponse), error) {
-	key := whatsapp.IdempotencyKeyFromContext(ctx)
-	if key == "" || client == nil || client.Store == nil || client.Store.ID == nil {
+func beginIdempotentSend(ctx context.Context, repo messageLookup, client *whatsmeow.Client, recipient types.JID, animatedSticker bool) (context.Context, whatsmeow.SendResponse, bool, func(*whatsmeow.SendResponse), error) {
+	account, id := keyedMessage(ctx, client)
+	if id == "" {
 		return ctx, whatsmeow.SendResponse{}, false, func(*whatsmeow.SendResponse) {}, nil
 	}
-	account := client.Store.ID.ToNonAD().String()
-	id := idempotentMessageID(account, key)
 	guardKey := account + "/" + string(id)
 
 	release, err := sendIdempotency.acquire(ctx, guardKey)
 	if err != nil {
 		return ctx, whatsmeow.SendResponse{}, false, nil, err
 	}
-	if prior, priorRecipient, ok := priorIdempotentSend(repo, account, id); ok {
+	prior, err := priorIdempotentSend(repo, account, id, recipient)
+	if err != nil {
 		release()
-		if priorRecipient != "" && priorRecipient != recipient.String() {
-			return ctx, whatsmeow.SendResponse{}, false, nil, pkgError.IdempotencyKeyReusedError(
-				"Idempotency-Key was already used for a send to a different recipient")
-		}
-		metrics.Inc(metrics.IdempotentReplays)
-		return ctx, prior, true, nil, nil
+		return ctx, whatsmeow.SendResponse{}, false, nil, err
+	}
+	if prior != nil {
+		release()
+		return ctx, prior.resp, true, nil, nil
 	}
 	finish := func(sent *whatsmeow.SendResponse) {
 		if sent != nil {
-			sendIdempotency.remember(guardKey, recipient.String(), *sent, time.Now())
+			sendIdempotency.remember(guardKey, sentRecord{resp: *sent, recipient: recipient.String(), animatedSticker: animatedSticker}, time.Now())
 		}
 		release()
 	}

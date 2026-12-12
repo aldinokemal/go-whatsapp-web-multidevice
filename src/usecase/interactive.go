@@ -85,6 +85,14 @@ func (service *serviceSend) SendInteractive(ctx context.Context, req domainSend.
 	if to.Server != types.DefaultUserServer && to.Server != types.HiddenUserServer && to.Server != types.GroupServer {
 		return response, pkgError.ValidationError("interactive messages require a user or group recipient")
 	}
+	receipt := func(ts whatsmeow.SendResponse) domainSend.GenericResponse {
+		return domainSend.GenericResponse{MessageID: ts.ID, Status: fmt.Sprintf("Experimental interactive message accepted for %s at %s; recipient rendering is unverified", req.Phone, ts.Timestamp.String())}
+	}
+	if prior, err := service.completedSend(ctx, client, to); err != nil {
+		return response, err
+	} else if prior != nil {
+		return receipt(prior.resp), nil
+	}
 	name := ""
 	if len(req.Buttons) > 0 {
 		name = req.Buttons[0].Name
@@ -107,9 +115,7 @@ func (service *serviceSend) SendInteractive(ctx context.Context, req domainSend.
 	if err != nil {
 		return response, err
 	}
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Experimental interactive message accepted for %s at %s; recipient rendering is unverified", req.Phone, ts.Timestamp.String())
-	return response, nil
+	return receipt(ts), nil
 }
 
 // populateInteractiveCardImage converts an image to JPEG and maps uploaded media into the card header.

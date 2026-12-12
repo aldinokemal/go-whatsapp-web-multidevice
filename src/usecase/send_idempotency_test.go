@@ -3,13 +3,19 @@ package usecase
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -149,15 +155,87 @@ func TestIdempotencyKeyReusedForAnotherRecipientIsRejected(t *testing.T) {
 func TestIdempotencyCacheSweepsExpiredRecords(t *testing.T) {
 	guard := &idempotencyGuard{inflight: map[string]chan struct{}{}, sent: map[string]sentRecord{}}
 	start := time.Unix(1700000000, 0)
-	guard.remember("old", "a", whatsmeow.SendResponse{ID: "1"}, start)
+	guard.remember("old", sentRecord{}, start)
 	// Within the sweep interval the expired record is not scanned yet...
-	guard.remember("new", "a", whatsmeow.SendResponse{ID: "2"}, start.Add(30*time.Second))
+	guard.remember("new", sentRecord{}, start.Add(30*time.Second))
 	if len(guard.sent) != 2 {
 		t.Fatalf("records = %d, want 2", len(guard.sent))
 	}
 	// ...but a later write past its expiry drops it.
-	guard.remember("newer", "a", whatsmeow.SendResponse{ID: "3"}, start.Add(idempotencyWindow+time.Minute))
+	guard.remember("newer", sentRecord{}, start.Add(idempotencyWindow+time.Minute))
 	if _, ok := guard.sent["old"]; ok {
 		t.Fatal("expired record was not swept")
 	}
+}
+
+func TestIdempotentLookupFailureReleasesKeyWithoutSending(t *testing.T) {
+	unavailable := errors.New("history unavailable")
+	repo := &replyMessageRepo{err: unavailable}
+	service := NewSendService(repo)
+	service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		t.Fatal("sent despite failed lookup")
+		return whatsmeow.SendResponse{}, nil
+	}
+	ctx, cancel := context.WithTimeout(whatsapp.ContextWithIdempotencyKey(scopeContext(scopeDeviceA), t.Name()), time.Second)
+	defer cancel()
+	for range 2 {
+		_, err := service.wrapSendMessage(ctx, whatsapp.ClientFromContext(ctx), scopeGroup, &waE2E.Message{}, "test")
+		require.ErrorIs(t, err, unavailable)
+	}
+}
+
+func TestIdempotentFileReplaySkipsExpiredURL(t *testing.T) {
+	t.Cleanup(utils.AllowUntrustedLoopbackForTest())
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if downloads.Add(1) > 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte("document"))
+	}))
+	defer server.Close()
+	f := newScopeFixture(t)
+	service := NewSendService(f.repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
+	uploads, sends := 0, 0
+	service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
+		uploads++
+		return whatsmeow.UploadResponse{}, nil
+	}
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sends++
+		return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: time.Now().UTC()}, nil
+	}
+	ctx := whatsapp.ContextWithIdempotencyKey(scopeContext(scopeDeviceA), t.Name())
+	req := domainSend.FileRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeMember.String()}, FileURL: proto.String(server.URL + "/doc.txt")}
+	first, err := service.SendFile(ctx, req)
+	require.NoError(t, err)
+	service.Wait()
+	for range 2 {
+		replay, err := service.SendFile(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, first.MessageID, replay.MessageID)
+		require.Equal(t, first.RecipientJID, replay.RecipientJID)
+		sendIdempotency.mu.Lock()
+		delete(sendIdempotency.sent, scopeDeviceA+"/"+first.MessageID)
+		sendIdempotency.mu.Unlock()
+	}
+	require.EqualValues(t, 1, downloads.Load())
+	require.Equal(t, 1, uploads)
+	require.Equal(t, 1, sends)
+}
+
+func TestAnimatedStickerReplayFromHistory(t *testing.T) {
+	f := newScopeFixture(t)
+	id := idempotentMessageID(scopeDeviceA, t.Name())
+	f.storeMessage(t, domainChatStorage.Message{ID: id, DeviceID: scopeDeviceA, IsFromMe: true, Content: animatedStickerContent, MediaType: "sticker"})
+	service := NewSendService(f.repo)
+	service.validateRecipient = f.service.validateJIDFn
+	ctx := whatsapp.ContextWithIdempotencyKey(scopeContext(scopeDeviceA), t.Name())
+	got, err := service.SendSticker(ctx, domainSend.StickerRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeGroup.String()}, StickerURL: proto.String("https://example.invalid/expired.gif")})
+	require.NoError(t, err)
+	require.Equal(t, id, got.MessageID)
+	require.Contains(t, got.Status, "Animated sticker sent to")
 }

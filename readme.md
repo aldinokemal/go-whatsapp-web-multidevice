@@ -111,8 +111,9 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
   send. GOWA derives the WhatsApp message id from the key and the sending account, so repeating the request with the
   same key returns the first send's `message_id` instead of sending again. GOWA remembers keys in memory for 24 hours and, with chat
   storage on, in the message history after that or after a restart. Reusing a key for a send to a different recipient
-  within that memory window returns `409 IDEMPOTENCY_KEY_REUSED` instead of silently skipping the second message. Media is still uploaded again before the repeat
-  is answered.
+  within that memory window returns `409 IDEMPOTENCY_KEY_REUSED`. GOWA checks for a completed send before fetching or
+  uploading media. Concurrent requests may both prepare media, but only one sends it. If the history lookup fails,
+  GOWA returns an error so you can retry with the same key. Poll retries reuse the original vote encryption secret.
   For scheduled REST sends, the key is scoped to the device slot. Repeating the key for the same recipient
   returns the original `schedule_id` and times while the schedule is retained, even after a restart or cancellation.
   Changing the recipient returns `409 IDEMPOTENCY_KEY_REUSED`. Use a fresh key for each new schedule.

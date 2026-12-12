@@ -37,9 +37,9 @@ func webhookRetryDelays() []time.Duration {
 	return delays
 }
 
-// webhookDeliveryBudget is the longest one URL can take: every attempt timing
-// out plus every retry wait. Deliveries run on this budget rather than the
-// event handler's, so raising the retry settings takes effect.
+// webhookDeliveryBudget covers every attempt and retry wait for one URL.
+// The default is 65s: five 10s timeouts plus waits of 1s, 2s, 4s and 8s.
+// Delivery has its own deadline, independent of payload preparation.
 func webhookDeliveryBudget() time.Duration {
 	budget := time.Duration(max(config.WhatsappWebhookMaxAttempts, 1)) * config.WhatsappWebhookTimeout
 	for _, delay := range webhookRetryDelays() {

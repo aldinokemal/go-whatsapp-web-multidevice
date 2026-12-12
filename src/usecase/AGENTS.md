@@ -28,6 +28,10 @@ to drain pending writes before shutdown.
   `sendAndStore` also applies an `Idempotency-Key` from the context
   (`send_idempotency.go`): the key derives the message id per account, concurrent
   repeats wait on one send, and a repeat is answered from memory or chat storage.
+  Check completed sends before preparing media and again under the key lock.
+  A storage lookup error must stop the send. Keyed polls reuse the secret from
+  whatsmeow's message secret store. When outgoing webhooks are enabled, reserve
+  capacity before sending and release it after delivery or on send failure.
 - `schedule.go` owns the worker and the `scheduledSendService` decorator. Keep
   `scheduleStore` limited to `ScheduledSendRepository` and scoped forward lookups.
   Branch on `IsScheduled()` in the decorator and register each schedulable type

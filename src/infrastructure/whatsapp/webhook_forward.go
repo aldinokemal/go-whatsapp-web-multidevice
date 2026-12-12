@@ -164,11 +164,8 @@ func forwardPayloadWithWebhookConfig(ctx context.Context, payload map[string]any
 		return nil
 	}
 
-	// Run the two legs concurrently. They share the caller's deadline, and each URL
-	// can spend up to ~15s in retry backoff, so running the device leg first would
-	// let one slow endpoint consume the whole budget and leave the global leg a dead
-	// context — precisely the silent drop this flag exists to prevent. Both legs only
-	// read the payload from here on, so sharing it is safe.
+	// Both legs read the same payload and run concurrently so a slow device
+	// receiver cannot delay the global URLs. Each has its own delivery budget.
 	var (
 		globalErr  error
 		globalDone chan struct{}

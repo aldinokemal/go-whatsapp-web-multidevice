@@ -43,6 +43,11 @@ func (service *serviceSend) SendForward(ctx context.Context, request domainSend.
 	if err != nil {
 		return response, err
 	}
+	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
+		return response, err
+	} else if prior != nil {
+		return mediaReceipt(prior.resp, "Message forwarded to", request.Phone, ""), nil
+	}
 
 	opts := utils.ForwardBuildOptions{Duration: forwardDurationOption(ctx, service, request, dataWaRecipient)}
 	content := forwardStoredContent(message)
@@ -66,9 +71,7 @@ func (service *serviceSend) SendForward(ctx context.Context, request domainSend.
 		return response, err
 	}
 
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Message forwarded to %s (server timestamp: %s)", request.Phone, ts.Timestamp.String())
-	return response, nil
+	return mediaReceipt(ts, "Message forwarded to", request.Phone, ""), nil
 }
 
 func forwardDurationOption(ctx context.Context, service *serviceSend, request domainSend.ForwardRequest, recipient types.JID) *int {
