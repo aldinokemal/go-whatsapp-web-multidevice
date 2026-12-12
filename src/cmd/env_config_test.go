@@ -39,7 +39,7 @@ func TestEnvironmentFlagPrecedence(t *testing.T) {
 
 	binary, err := os.Executable()
 	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestEnvironmentFlagPrecedence$")
+	cmd := &exec.Cmd{Path: binary, Args: []string{binary, "-test.run=^TestEnvironmentFlagPrecedence$"}}
 	cmd.Dir = t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(cmd.Dir, ".env"), []byte(
 		"APP_HOST=file-host\nAPP_DEBUG=true\nWHATSAPP_WEBHOOK_HEADERS=Authorization: Bearer test-only\n"), 0600))

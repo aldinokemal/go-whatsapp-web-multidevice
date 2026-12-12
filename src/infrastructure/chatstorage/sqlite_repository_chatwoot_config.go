@@ -156,11 +156,12 @@ func (r *SQLiteRepository) GetChatwootDeviceConfigByInbox(accountID, inboxID int
 	return match, rows.Err()
 }
 
-const listChatwootConfigsSQL = "SELECT " + chatwootDeviceConfigColumns + " FROM chatwoot_device_configs ORDER BY device_id"
+const listChatwootConfigsSQL = `SELECT id, device_id, device_jid, chatwoot_url, account_id, inbox_id, api_token, enabled, created_at, updated_at, webhook_secret
+ FROM chatwoot_device_configs ORDER BY device_id LIMIT ? OFFSET ?`
 const countChatwootConfigsSQL = "SELECT COUNT(*) FROM chatwoot_device_configs"
 
 func (r *SQLiteRepository) ListChatwootDeviceConfigs() ([]*domainChatStorage.ChatwootDeviceConfig, error) {
-	rows, err := r.db.Query(listChatwootConfigsSQL)
+	rows, err := r.db.Query(listChatwootConfigsSQL, -1, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -183,8 +184,7 @@ func (r *SQLiteRepository) ListChatwootDeviceConfigsPage(ctx context.Context, re
 	if limit == 0 {
 		limit = -1 // SQLite: no row limit
 	}
-	const query = listChatwootConfigsSQL + " LIMIT ? OFFSET ?"
-	rows, err := tx.QueryContext(ctx, query, limit, request.Offset)
+	rows, err := tx.QueryContext(ctx, listChatwootConfigsSQL, limit, request.Offset)
 	if err != nil {
 		return page, err
 	}

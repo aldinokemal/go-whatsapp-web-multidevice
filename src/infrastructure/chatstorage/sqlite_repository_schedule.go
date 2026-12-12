@@ -39,11 +39,7 @@ func (r *SQLiteRepository) CreateScheduledSend(job *domainChatStorage.ScheduledS
 	return err
 }
 
-// Both queries use the same filters and parameter order.
-const scheduledSendScope = ` FROM scheduled_sends WHERE device_id = ?1
-		AND (?2 = '' OR status = ?2) AND (?3 = '' OR message_type = ?3)
-		AND (?4 = '' OR phone LIKE ?4 OR summary LIKE ?4)`
-
+// Keep the filter arguments in the same order for the page and its count.
 func scheduledSendArgs(filter domainChatStorage.ScheduledSendFilter) []any {
 	search := strings.TrimSpace(filter.Search)
 	if search != "" {
@@ -59,7 +55,14 @@ func (r *SQLiteRepository) ListScheduledSends(filter domainChatStorage.Scheduled
 		return nil, fmt.Errorf("device id is required")
 	}
 	// Upcoming work first by due time, then history newest first.
-	const query = `SELECT ` + scheduledSendColumns + scheduledSendScope + `
+	const query = `SELECT id, device_id, message_type, payload_json, assets_json, phone, summary,
+			scheduled_at, next_run_at, timezone, recurrence, weekdays_json, day_of_month,
+			end_at, occurrence_limit, occurrence_count, attempts, status, lease_token,
+			lease_until, last_run_at, last_message_id, last_error, created_at, updated_at,
+			pending_message_id, pending_poll_secret, legacy_attempt_unknown
+		FROM scheduled_sends WHERE device_id = ?1
+		AND (?2 = '' OR status = ?2) AND (?3 = '' OR message_type = ?3)
+		AND (?4 = '' OR phone LIKE ?4 OR summary LIKE ?4)
 		ORDER BY CASE WHEN status IN ('active', 'running', 'paused') THEN 0 ELSE 1 END,
 		CASE WHEN status IN ('active', 'running', 'paused') THEN next_run_at END ASC,
 		updated_at DESC, id ASC LIMIT ? OFFSET ?`
@@ -87,14 +90,21 @@ func (r *SQLiteRepository) CountScheduledSends(filter domainChatStorage.Schedule
 	if strings.TrimSpace(filter.DeviceID) == "" {
 		return 0, fmt.Errorf("device id is required")
 	}
-	const query = "SELECT COUNT(*)" + scheduledSendScope
+	const query = `SELECT COUNT(*) FROM scheduled_sends WHERE device_id = ?1
+		AND (?2 = '' OR status = ?2) AND (?3 = '' OR message_type = ?3)
+		AND (?4 = '' OR phone LIKE ?4 OR summary LIKE ?4)`
 	var total int
 	err := r.db.QueryRow(query, scheduledSendArgs(filter)...).Scan(&total)
 	return total, err
 }
 
 func (r *SQLiteRepository) GetScheduledSend(deviceID, id string) (*domainChatStorage.ScheduledSend, error) {
-	const query = `SELECT ` + scheduledSendColumns + ` FROM scheduled_sends WHERE device_id = ? AND id = ?`
+	const query = `SELECT id, device_id, message_type, payload_json, assets_json, phone, summary,
+			scheduled_at, next_run_at, timezone, recurrence, weekdays_json, day_of_month,
+			end_at, occurrence_limit, occurrence_count, attempts, status, lease_token,
+			lease_until, last_run_at, last_message_id, last_error, created_at, updated_at,
+			pending_message_id, pending_poll_secret, legacy_attempt_unknown
+		FROM scheduled_sends WHERE device_id = ? AND id = ?`
 	row := r.db.QueryRow(query, deviceID, id)
 	job, err := scanScheduledSend(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -108,7 +118,11 @@ func (r *SQLiteRepository) GetScheduledSend(deviceID, id string) (*domainChatSto
 func (r *SQLiteRepository) ClaimNextScheduledSend(now, leaseUntil time.Time, leaseToken string) (*domainChatStorage.ScheduledSend, error) {
 	const query = `UPDATE scheduled_sends SET status = 'running', lease_token = ?, lease_until = ?, updated_at = ?
 		WHERE id = (SELECT id FROM scheduled_sends WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at ASC, created_at ASC LIMIT 1)
-		RETURNING ` + scheduledSendColumns
+		RETURNING id, device_id, message_type, payload_json, assets_json, phone, summary,
+			scheduled_at, next_run_at, timezone, recurrence, weekdays_json, day_of_month,
+			end_at, occurrence_limit, occurrence_count, attempts, status, lease_token,
+			lease_until, last_run_at, last_message_id, last_error, created_at, updated_at,
+			pending_message_id, pending_poll_secret, legacy_attempt_unknown`
 	row := r.db.QueryRow(query, leaseToken, leaseUntil, now, now)
 	job, err := scanScheduledSend(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -121,7 +135,11 @@ func (r *SQLiteRepository) ClaimNextScheduledSend(now, leaseUntil time.Time, lea
 func (r *SQLiteRepository) ClaimExpiredScheduledSend(now, leaseUntil time.Time, leaseToken string) (*domainChatStorage.ScheduledSend, error) {
 	const query = `UPDATE scheduled_sends SET lease_token = ?, lease_until = ?, updated_at = ?
 		WHERE id = (SELECT id FROM scheduled_sends WHERE status = 'running' AND lease_until <= ? ORDER BY lease_until, id LIMIT 1)
-		RETURNING ` + scheduledSendColumns
+		RETURNING id, device_id, message_type, payload_json, assets_json, phone, summary,
+			scheduled_at, next_run_at, timezone, recurrence, weekdays_json, day_of_month,
+			end_at, occurrence_limit, occurrence_count, attempts, status, lease_token,
+			lease_until, last_run_at, last_message_id, last_error, created_at, updated_at,
+			pending_message_id, pending_poll_secret, legacy_attempt_unknown`
 	row := r.db.QueryRow(query, leaseToken, leaseUntil, now, now)
 	job, err := scanScheduledSend(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -198,12 +216,6 @@ func (r *SQLiteRepository) SetScheduledSendStatus(deviceID, id string, from []st
 	affected, err := result.RowsAffected()
 	return affected > 0, err
 }
-
-const scheduledSendColumns = `id, device_id, message_type, payload_json, assets_json, phone, summary,
-	scheduled_at, next_run_at, timezone, recurrence, weekdays_json, day_of_month,
-	end_at, occurrence_limit, occurrence_count, attempts, status, lease_token,
-	lease_until, last_run_at, last_message_id, last_error, created_at, updated_at,
-	pending_message_id, pending_poll_secret, legacy_attempt_unknown`
 
 func scanScheduledSend(scanner interface{ Scan(...any) error }) (*domainChatStorage.ScheduledSend, error) {
 	job := &domainChatStorage.ScheduledSend{}

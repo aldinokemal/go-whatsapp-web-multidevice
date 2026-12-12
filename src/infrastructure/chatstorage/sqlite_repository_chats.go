@@ -112,7 +112,7 @@ func (r *SQLiteRepository) GetPrivateChatNames(deviceID string) (map[string]stri
 }
 
 // filteredChatsQuery keeps the page and its total on the same name and device filters.
-func filteredChatsQuery(columns string, filter *domainChatStorage.ChatFilter) (string, []any) {
+func filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (string, []any) {
 	var prefix, join string
 	var conditions []string
 	var args []any
@@ -154,25 +154,34 @@ func filteredChatsQuery(columns string, filter *domainChatStorage.ChatFilter) (s
 		}
 	}
 
-	query := prefix + "SELECT " + columns + " FROM chats c" + join
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
+	var query strings.Builder
+	query.WriteString(prefix)
+	if count {
+		query.WriteString("SELECT COUNT(*) FROM chats c")
+	} else {
+		query.WriteString("SELECT c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived FROM chats c")
 	}
-	return query, args
+	query.WriteString(join)
+	if len(conditions) > 0 {
+		query.WriteString(" WHERE ")
+		query.WriteString(strings.Join(conditions, " AND "))
+	}
+	if !count {
+		query.WriteString(" ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC LIMIT ? OFFSET ?")
+		limit, offset := -1, 0
+		if filter.Limit > 0 {
+			filter.Limit = min(filter.Limit, 1000)
+			limit, offset = filter.Limit, max(0, filter.Offset)
+		}
+		args = append(args, limit, offset)
+	}
+	return query.String(), args
 }
 
-// GetChats retrieves chats with filtering
+// GetChats retrieves chats with filtering.
 func (r *SQLiteRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
-	query, args := filteredChatsQuery("c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived", filter)
-
-	query += " ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC LIMIT ? OFFSET ?"
-
-	limit, offset := -1, 0
-	if filter.Limit > 0 {
-		filter.Limit = min(filter.Limit, 1000)
-		limit, offset = filter.Limit, max(0, filter.Offset)
-	}
-	rows, err := r.db.Query(query, append(args, limit, offset)...)
+	query, args := filteredChatsQuery(filter, false)
+	rows, err := r.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -202,6 +211,6 @@ func (r *SQLiteRepository) scanChat(scanner interface{ Scan(...any) error }) (*d
 
 // GetFilteredChatCount returns the count of chats matching the given filter
 func (r *SQLiteRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFilter) (int64, error) {
-	query, args := filteredChatsQuery("COUNT(*)", filter)
+	query, args := filteredChatsQuery(filter, true)
 	return r.getCount(query, args...)
 }

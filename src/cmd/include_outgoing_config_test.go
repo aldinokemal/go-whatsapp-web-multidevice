@@ -35,7 +35,7 @@ func TestIncludeOutgoingConfigPrecedence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			binary, err := os.Executable()
 			require.NoError(t, err)
-			cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestIncludeOutgoingConfigPrecedence$")
+			cmd := &exec.Cmd{Path: binary, Args: []string{binary, "-test.run=^TestIncludeOutgoingConfigPrecedence$"}}
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(),
 				"GOWA_OUTGOING_CONFIG_HELPER=1",

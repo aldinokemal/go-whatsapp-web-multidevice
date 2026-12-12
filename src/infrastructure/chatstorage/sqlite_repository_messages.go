@@ -202,66 +202,74 @@ func (r *SQLiteRepository) StoreReaction(reaction *domainChatStorage.Reaction) e
 	return err
 }
 
-func filteredMessagesScope(filter *domainChatStorage.MessageFilter) (string, []any, error) {
+func filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (string, []any, error) {
 	if filter == nil || filter.DeviceID == "" {
 		return "", nil, fmt.Errorf("device_id is required for message queries (data isolation)")
 	}
-	scope := " FROM messages WHERE device_id = ? AND chat_jid = ?"
+	var query strings.Builder
+	if count {
+		query.WriteString("SELECT COUNT(*)")
+	} else {
+		query.WriteString("SELECT " + messageListColumns)
+	}
+	query.WriteString(" FROM messages WHERE device_id = ? AND chat_jid = ?")
 	args := []any{filter.DeviceID, filter.ChatJID}
 	if filter.Search != "" {
 		if strings.TrimSpace(filter.Search) == "" {
-			return scope + " AND 0", args, nil
+			query.WriteString(" AND 0")
+			return query.String(), args, nil
 		}
-		scope += " AND LOWER(content) LIKE ?"
+		query.WriteString(" AND LOWER(content) LIKE ?")
 		args = append(args, "%"+strings.ToLower(filter.Search)+"%")
 	}
 
 	// Timestamps are stored as UTC text and compared as strings, so bounds must be UTC too.
 	if filter.StartTime != nil {
-		scope += " AND timestamp >= ?"
+		query.WriteString(" AND timestamp >= ?")
 		args = append(args, formatMessageTime(*filter.StartTime))
 	}
 
 	if filter.EndTime != nil {
-		scope += " AND timestamp <= ?"
+		query.WriteString(" AND timestamp <= ?")
 		args = append(args, formatMessageTime(*filter.EndTime))
 	}
 
 	if filter.MediaOnly {
-		scope += " AND media_type NOT IN ('', 'call')"
+		query.WriteString(" AND media_type NOT IN ('', 'call')")
 	}
 
 	if filter.IsFromMe != nil {
-		scope += " AND is_from_me = ?"
+		query.WriteString(" AND is_from_me = ?")
 		args = append(args, *filter.IsFromMe)
 	}
 
-	return scope, args, nil
+	if !count {
+		query.WriteString(" ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?")
+		limit, offset := -1, 0
+		if filter.Limit > 0 {
+			filter.Limit = min(filter.Limit, 1000)
+			limit, offset = filter.Limit, max(0, filter.Offset)
+		}
+		args = append(args, limit, offset)
+	}
+	return query.String(), args, nil
 }
 
 func (r *SQLiteRepository) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
-	scope, args, err := filteredMessagesScope(filter)
+	query, args, err := filteredMessagesQuery(filter, true)
 	if err != nil {
 		return 0, err
 	}
-	return r.getCount("SELECT COUNT(*)"+scope, args...)
+	return r.getCount(query, args...)
 }
 
 // GetMessages retrieves messages with filtering.
 func (r *SQLiteRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
-	scope, args, err := filteredMessagesScope(filter)
+	query, args, err := filteredMessagesQuery(filter, false)
 	if err != nil {
 		return nil, err
 	}
-	const selectMessages = "SELECT " + messageListColumns
-	query := selectMessages + scope + " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?"
-
-	limit, offset := -1, 0
-	if filter.Limit > 0 {
-		filter.Limit = min(filter.Limit, 1000)
-		limit, offset = filter.Limit, max(0, filter.Offset)
-	}
-	rows, err := r.db.Query(query, append(args, limit, offset)...)
+	rows, err := r.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

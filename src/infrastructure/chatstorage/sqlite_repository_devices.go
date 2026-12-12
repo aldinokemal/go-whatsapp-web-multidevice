@@ -213,9 +213,6 @@ func encodeWebhookHeaders(headers map[string]string) (*string, error) {
 	return new(string(encoded)), nil
 }
 
-const webhookColumns = `webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''),
-	COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, '')`
-
 // PatchDeviceWebhookConfig merges against the stored row atomically. Never carry
 // credentials across destinations, even when two dashboards edit the same slot.
 func (r *SQLiteRepository) PatchDeviceWebhookConfig(ctx context.Context, deviceID string, patch domainChatStorage.DeviceWebhookPatch) (*domainChatStorage.DeviceWebhookConfig, error) {
@@ -234,7 +231,8 @@ func (r *SQLiteRepository) PatchDeviceWebhookConfig(ctx context.Context, deviceI
 			webhook_events = COALESCE(?4, webhook_events),
 			webhook_insecure_skip_verify = COALESCE(?5, webhook_insecure_skip_verify),
 			updated_at = ?6
-		WHERE device_id = ?7 RETURNING ` + webhookColumns
+		WHERE device_id = ?7 RETURNING webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''),
+			COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, '')`
 	return scanWebhookConfig(r.db.QueryRowContext(ctx, query,
 		patch.WebhookURL, patch.WebhookSecret, headers, patch.WebhookEvents, patch.WebhookInsecureSkipVerify, time.Now(), deviceID))
 }
@@ -243,7 +241,9 @@ func (r *SQLiteRepository) GetDeviceWebhookConfig(ctx context.Context, deviceID 
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, fmt.Errorf("device id is required")
 	}
-	const query = `SELECT ` + webhookColumns + ` FROM devices WHERE device_id = ?`
+	const query = `SELECT webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''),
+			COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, '')
+		FROM devices WHERE device_id = ?`
 	config, err := scanWebhookConfig(r.db.QueryRowContext(ctx, query, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
