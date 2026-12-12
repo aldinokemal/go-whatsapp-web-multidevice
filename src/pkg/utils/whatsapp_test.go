@@ -551,6 +551,22 @@ func TestExtractMessageTextFromProtoContactsArrayMessage(t *testing.T) {
 	}
 }
 
+func TestExtractMediaInfoMarksProductPhotos(t *testing.T) {
+	msg := &waE2E.Message{ProductMessage: &waE2E.ProductMessage{
+		Product: &waE2E.ProductMessage_ProductSnapshot{
+			Title:        proto.String("Day trip"),
+			ProductImage: &waE2E.ImageMessage{DirectPath: proto.String("/v/t62/abc")},
+		},
+	}}
+	mediaType, filename, _, _, _, _, _, _ := ExtractMediaInfo(msg)
+	if mediaType != "image" || !IsProductMedia(filename) {
+		t.Fatalf("got type %q filename %q, want an image with a product filename", mediaType, filename)
+	}
+	if IsProductMedia("image_20260101_120000.jpg") {
+		t.Fatal("a regular image must not count as a product photo")
+	}
+}
+
 func TestExtractMediaInfoIncludesDirectPath(t *testing.T) {
 	mediaKey := []byte("media-key")
 	fileSHA256 := []byte("file-sha")
@@ -636,6 +652,23 @@ func TestExtractMediaInfoIncludesDirectPath(t *testing.T) {
 				FileLength:    proto.Uint64(fileLength),
 			}},
 			wantType: "sticker",
+		},
+		{
+			name: "ProductImage",
+			msg: &waE2E.Message{ProductMessage: &waE2E.ProductMessage{
+				Product: &waE2E.ProductMessage_ProductSnapshot{
+					Title: proto.String("Day trip"),
+					ProductImage: &waE2E.ImageMessage{
+						URL:           proto.String(mediaURL),
+						DirectPath:    proto.String(directPath),
+						MediaKey:      mediaKey,
+						FileSHA256:    fileSHA256,
+						FileEncSHA256: fileEncSHA256,
+						FileLength:    proto.Uint64(fileLength),
+					},
+				},
+			}},
+			wantType: "image",
 		},
 	}
 

@@ -331,6 +331,13 @@ func ExtractMediaCaption(msg *waE2E.Message) string {
 }
 
 // ExtractMediaInfo extracts media information from a WhatsApp message
+// IsProductMedia reports whether a stored media filename is the photo of a
+// catalog product. It downloads like an image, but WhatsApp ignores caption
+// edits to a product message.
+func IsProductMedia(filename string) bool {
+	return strings.HasPrefix(filename, "product_")
+}
+
 func ExtractMediaInfo(msg *waE2E.Message) (mediaType string, filename string, mediaURL string, directPath string, mediaKey []byte, fileSHA256 []byte, fileEncSHA256 []byte, fileLength uint64) {
 	if msg == nil {
 		return "", "", "", "", nil, nil, nil, 0
@@ -393,6 +400,15 @@ func ExtractMediaInfo(msg *waE2E.Message) (mediaType string, filename string, me
 		return "sticker", filename,
 			sticker.GetURL(), sticker.GetDirectPath(), sticker.GetMediaKey(), sticker.GetFileSHA256(),
 			sticker.GetFileEncSHA256(), sticker.GetFileLength()
+	}
+
+	// A catalog product carries its photo as a regular image. The "product"
+	// filename prefix keeps it recognizable (see IsProductMedia).
+	if img := msg.GetProductMessage().GetProduct().GetProductImage(); img != nil {
+		filename = GenerateMediaFilename("product", "jpg", msg.GetProductMessage().GetProduct().GetTitle())
+		return "image", filename,
+			img.GetURL(), img.GetDirectPath(), img.GetMediaKey(), img.GetFileSHA256(),
+			img.GetFileEncSHA256(), img.GetFileLength()
 	}
 
 	return "", "", "", "", nil, nil, nil, 0
