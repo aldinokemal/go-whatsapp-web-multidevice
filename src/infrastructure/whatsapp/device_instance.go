@@ -7,6 +7,7 @@ import (
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -21,7 +22,6 @@ type DeviceInstance struct {
 	chatStorageRepo domainChatStorage.IChatStorageRepository
 	state           domainDevice.DeviceState
 	displayName     string
-	phoneNumber     string
 	jid             string // bare-number (NonAD) JID: chat storage / webhook partition key
 	adJID           string // full AD JID (number:NN@s.whatsapp.net): pins the exact companion session
 	createdAt       time.Time
@@ -103,9 +103,12 @@ func (d *DeviceInstance) DisplayName() string {
 }
 
 func (d *DeviceInstance) PhoneNumber() string {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.phoneNumber
+	// Restored slots can have a JID before a client is attached.
+	jid, err := utils.ParsePhoneJID(d.JID())
+	if err != nil {
+		return ""
+	}
+	return jid.User
 }
 
 func (d *DeviceInstance) JID() string {
@@ -146,7 +149,6 @@ func (d *DeviceInstance) ResetClient() {
 	d.jid = ""
 	d.adJID = ""
 	d.refreshChatStorageLocked()
-	d.phoneNumber = ""
 	d.state = domainDevice.DeviceStateDisconnected
 }
 
