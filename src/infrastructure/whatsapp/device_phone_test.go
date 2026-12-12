@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -53,4 +54,24 @@ func TestDevicePhoneNumberAfterFailedLogoutSave(t *testing.T) {
 	require.Empty(t, phone)
 	restored.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &ad}})
 	require.Equal(t, ad.User, restored.PhoneNumber())
+}
+
+func TestDevicePhoneNumberLogoutRetry(t *testing.T) {
+	ctx := t.Context()
+	container := newTestSQLStore(t)
+	ad := types.NewADJID("6280000000003", types.WhatsAppDomain, 9)
+	require.NoError(t, newTestStoreDevice(container, ad, "sales").Save(ctx))
+	manager := NewDeviceManager(container, nil, nil)
+	require.NoError(t, manager.LoadExistingDevices(ctx))
+	slot, ok := manager.GetDevice(ad.ToNonAD().String())
+	require.True(t, ok)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.Error(t, manager.LogoutDeviceKeepSlot(cancelled, slot.ID()))
+	require.Equal(t, ad.String(), slot.ADJID())
+
+	require.NoError(t, manager.LogoutDeviceKeepSlot(ctx, slot.ID()))
+	assertStoreLacksJID(t, ctx, container, ad.ToNonAD().String())
+	require.Empty(t, slot.PhoneNumber())
 }
