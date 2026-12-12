@@ -418,8 +418,11 @@ func (m *DeviceManager) keepSlotLogout(ctx context.Context, deviceID string) err
 	newsletterLiveUpdates.stopDevice(deviceID)
 
 	if err := m.deleteStoreRowsForJID(ctx, jid); err != nil {
-		// Detach the disconnected client but keep the exact companion JID for retry.
+		// Keep the exact companion JID for retry, but never reconnect the surviving row.
+		m.mu.Lock()
+		inst.logoutPending = true
 		inst.SetClient(nil)
+		m.mu.Unlock()
 		return err
 	}
 	return m.resetDeviceKeepSlot(deviceID)
@@ -434,7 +437,10 @@ func (m *DeviceManager) resetDeviceKeepSlot(deviceID string) error {
 	if !ok || inst == nil {
 		return pkgError.ErrDeviceNotFound
 	}
+	m.mu.Lock()
 	inst.ResetClient()
+	inst.logoutPending = false
+	m.mu.Unlock()
 
 	if m.storage != nil && strings.TrimSpace(deviceID) != "" {
 		if err := m.storage.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
@@ -735,6 +741,8 @@ func (m *DeviceManager) EnsureDefault(instance *DeviceInstance) {
 	m.devices[instance.ID()] = instance
 }
 
+var errLogoutPending = errors.New("device cleanup pending: retry logout before login")
+
 // EnsureClient returns a device instance with an initialized WhatsApp client.
 // It lazily creates the underlying store device and registers event handlers.
 func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*DeviceInstance, error) {
@@ -769,6 +777,14 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		return inst, nil
 	}
 
+	// Avoid restoring keys for a failed logout. Recheck under the attachment lock below.
+	m.mu.RLock()
+	pending := inst.logoutPending
+	m.mu.RUnlock()
+	if pending {
+		return nil, errLogoutPending
+	}
+
 	storeDevice, err := m.getOrCreateStoreDevice(ctx, inst)
 	if err != nil {
 		return nil, err
@@ -791,6 +807,9 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	client.AddEventHandler(m.eventHandler(client))
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if inst.logoutPending {
+		return nil, errLogoutPending
+	}
 	// The slot may have been removed or replaced while its store was loading.
 	if m.devices[deviceID] != inst {
 		return nil, pkgError.ErrDeviceNotFound

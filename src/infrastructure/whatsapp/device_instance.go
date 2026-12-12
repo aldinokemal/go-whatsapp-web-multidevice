@@ -24,6 +24,7 @@ type DeviceInstance struct {
 	displayName     string
 	jid             string // bare-number (NonAD) JID: chat storage / webhook partition key
 	adJID           string // full AD JID (number:NN@s.whatsapp.net): pins the exact companion session
+	logoutPending   bool   // Guarded by DeviceManager.mu to serialize cleanup with client attachment.
 	registryOnly    bool   // Stored JID is a routing hint until a WhatsApp session confirms it.
 	createdAt       time.Time
 	onLoggedOut     func(deviceID string) // Callback for remote logout cleanup
