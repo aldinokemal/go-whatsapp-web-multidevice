@@ -411,17 +411,10 @@ func (s *Server) authorizeConsent(c fiber.Ctx, req authorizationRequest, client 
 	if grantErr != "" {
 		return s.renderAuthorize(c, fiber.StatusBadRequest, req, client, grantErr)
 	}
-	if err := s.store.consumeConsent(c.Context(), token); err != nil {
+	code, err := s.store.exchangeConsent(c.Context(), token, grant.String(), s.now(), codeTTL)
+	if errors.Is(err, ErrInvalidGrant) {
 		return expired()
 	}
-	code, err := s.store.issueAuthorizationCode(c.Context(), AuthorizationGrant{
-		ClientID:      req.ClientID,
-		Subject:       ticket.Subject,
-		RedirectURI:   req.RedirectURI,
-		CodeChallenge: req.CodeChallenge,
-		Resource:      req.Resource,
-		Scope:         grant.String(),
-	}, s.now(), codeTTL)
 	if err != nil {
 		return oauthError(c, fiber.StatusInternalServerError, "server_error", "could not issue authorization code")
 	}

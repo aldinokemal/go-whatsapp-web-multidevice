@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS oauth_consents (
     FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_consents_expires_at ON oauth_consents(expires_at);
+CREATE INDEX IF NOT EXISTS idx_oauth_consents_client_id ON oauth_consents(client_id);
 `
 
 func storageURIOrDefault(uri string) string {
@@ -184,13 +185,33 @@ func revokeRemovedAccounts(ctx context.Context, db *sql.DB, usernames []string) 
 			return err
 		}
 	}
+	// Dormant v9 stores have no consent table. A pending ticket can be the
+	// only proof of sign-in, before the account has any codes or tokens.
+	var hasConsents, revokeConsents bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (
+    SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'oauth_consents'
+)`).Scan(&hasConsents); err != nil {
+		return err
+	}
+	if hasConsents {
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (
+    SELECT 1 FROM oauth_consents WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts)
+)`).Scan(&revokeConsents); err != nil {
+			return err
+		}
+	}
 	// An unchanged roster can start even when the dormant database is read-only.
 	var needsRevocation bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (
     SELECT 1 FROM (SELECT subject FROM oauth_tokens UNION ALL SELECT subject FROM oauth_authorization_codes)
     WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts)
-)`).Scan(&needsRevocation); err != nil || !needsRevocation {
+)`).Scan(&needsRevocation); err != nil || (!needsRevocation && !revokeConsents) {
 		return err
+	}
+	if revokeConsents {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM oauth_consents WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts)`); err != nil {
+			return err
+		}
 	}
 	if _, err := conn.ExecContext(ctx, `
 DELETE FROM oauth_authorization_codes WHERE subject NOT IN (SELECT username FROM temp.active_oauth_accounts);
@@ -306,7 +327,9 @@ FROM oauth_clients WHERE client_id = ?`, clientID).Scan(
 	return client, nil
 }
 
-func (s *store) issueAuthorizationCode(ctx context.Context, grant AuthorizationGrant, now time.Time, ttl time.Duration) (string, error) {
+// Replace the ticket with a code atomically so registration cleanup never
+// sees the client as unused between the two steps.
+func (s *store) exchangeConsent(ctx context.Context, token, scope string, now time.Time, ttl time.Duration) (string, error) {
 	code, err := randomSecret("gowa_code_", 32)
 	if err != nil {
 		return "", err
@@ -319,23 +342,22 @@ func (s *store) issueAuthorizationCode(ctx context.Context, grant AuthorizationG
 	if err := cleanupExpiredTx(ctx, tx, now); err != nil {
 		return "", err
 	}
-	_, err = tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 INSERT INTO oauth_authorization_codes (
     code_hash, client_id, subject, redirect_uri, code_challenge,
     resource, scope, expires_at, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		hashSecret(code),
-		grant.ClientID,
-		grant.Subject,
-		grant.RedirectURI,
-		grant.CodeChallenge,
-		grant.Resource,
-		grant.Scope,
-		now.Add(ttl).Unix(),
-		now.Unix(),
-	)
+)
+SELECT ?, client_id, subject, redirect_uri, code_challenge, resource, ?, ?, ?
+FROM oauth_consents WHERE consent_hash = ?`,
+		hashSecret(code), scope, now.Add(ttl).Unix(), now.Unix(), hashSecret(token))
 	if err != nil {
 		return "", fmt.Errorf("store authorization code: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return "", ErrInvalidGrant
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_consents WHERE consent_hash = ?`, hashSecret(token)); err != nil {
+		return "", err
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err
@@ -583,6 +605,10 @@ func cleanupUnusedClientsTx(ctx context.Context, tx *sql.Tx, cutoff time.Time) e
 	if _, err := tx.ExecContext(ctx, `
 DELETE FROM oauth_clients
 WHERE created_at <= ?
+  AND NOT EXISTS (
+      SELECT 1 FROM oauth_consents
+      WHERE oauth_consents.client_id = oauth_clients.client_id
+  )
   AND NOT EXISTS (
       SELECT 1 FROM oauth_authorization_codes
       WHERE oauth_authorization_codes.client_id = oauth_clients.client_id

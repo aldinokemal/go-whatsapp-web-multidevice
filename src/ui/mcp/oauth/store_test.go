@@ -13,6 +13,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func (s *store) issueAuthorizationCode(ctx context.Context, grant AuthorizationGrant, now time.Time, ttl time.Duration) (string, error) {
+	token, err := s.issueConsent(ctx, consentTicket{
+		ClientID: grant.ClientID, Subject: grant.Subject, RedirectURI: grant.RedirectURI,
+		CodeChallenge: grant.CodeChallenge, Resource: grant.Resource,
+	}, now)
+	if err != nil {
+		return "", err
+	}
+	return s.exchangeConsent(ctx, token, grant.Scope, now, ttl)
+}
+
 func TestStorePersistsOnlyHashesForCodesAndTokens(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "oauth.db")
@@ -208,6 +219,30 @@ SELECT (SELECT COUNT(*) FROM oauth_authorization_codes WHERE subject = ?),
 	require.NoError(t, err)
 }
 
+func TestRevokeStoredGrantsRevokesPendingConsents(t *testing.T) {
+	ctx := t.Context()
+	uri := filepath.Join(t.TempDir(), "oauth.db")
+	s, err := openStore(uri)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	now := time.Now().UTC()
+	client := Client{ID: "shared", CreatedAt: now}
+	require.NoError(t, s.createClient(ctx, client))
+	removed, err := s.issueConsent(ctx, consentTicket{ClientID: client.ID, Subject: "former"}, now)
+	require.NoError(t, err)
+	retained, err := s.issueConsent(ctx, consentTicket{ClientID: client.ID, Subject: "current"}, now)
+	require.NoError(t, err)
+
+	// Neither account has a code or token. Restore both before presenting a ticket.
+	require.NoError(t, RevokeStoredGrants(uri, []string{"current"}))
+	require.NoError(t, RevokeStoredGrants(uri, []string{"former", "current"}))
+	_, err = s.consent(ctx, removed, now)
+	require.ErrorIs(t, err, ErrInvalidGrant)
+	_, err = s.consent(ctx, retained, now)
+	require.NoError(t, err)
+}
+
 func TestRevokeStoredGrantsWaitsForWriter(t *testing.T) {
 	ctx := t.Context()
 	uri := filepath.Join(t.TempDir(), "oauth.db")
@@ -219,6 +254,9 @@ func TestRevokeStoredGrantsWaitsForWriter(t *testing.T) {
 	client := Client{ID: "fixture-client", RedirectURIs: []string{testRedirect}, CreatedAt: now}
 	require.NoError(t, s.createClient(ctx, client))
 	_, err = s.issueAuthorizationCode(ctx, AuthorizationGrant{ClientID: client.ID, Subject: "fixture"}, now, codeTTL)
+	require.NoError(t, err)
+	// A dormant v9 store has grants but no consent table.
+	_, err = s.db.ExecContext(ctx, "DROP TABLE oauth_consents")
 	require.NoError(t, err)
 
 	writer, err := s.db.BeginTx(ctx, nil)
@@ -251,6 +289,13 @@ func TestStoreRegistrationPrunesStaleUnusedClients(t *testing.T) {
 	require.NoError(t, store.createClient(ctx, stale))
 
 	fresh := Client{ID: "fresh", Name: "Fresh", RedirectURIs: []string{testRedirect}, ApplicationType: "web", TokenEndpointAuthMethod: "none", CreatedAt: now}
+	ticket, err := store.issueConsent(ctx, consentTicket{ClientID: stale.ID, Subject: "user"}, now)
+	require.NoError(t, err)
+	require.ErrorIs(t, store.registerClient(ctx, fresh), ErrRegistrationLimit)
+	_, err = store.consent(ctx, ticket, now)
+	require.NoError(t, err)
+
+	fresh.CreatedAt = now.Add(consentTTL)
 	require.NoError(t, store.registerClient(ctx, fresh))
 
 	_, err = store.getClient(ctx, stale.ID)

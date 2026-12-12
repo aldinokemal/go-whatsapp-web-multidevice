@@ -56,20 +56,8 @@ func (s *store) consent(ctx context.Context, token string, now time.Time) (conse
 SELECT client_id, subject, redirect_uri, code_challenge, resource
 FROM oauth_consents WHERE consent_hash = ? AND expires_at > ?`, hashSecret(token), now.Unix()).Scan(
 		&ticket.ClientID, &ticket.Subject, &ticket.RedirectURI, &ticket.CodeChallenge, &ticket.Resource)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !s.allowsSubject(ticket.Subject)) {
 		return consentTicket{}, ErrInvalidGrant
 	}
 	return ticket, err
-}
-
-// consumeConsent makes a ticket single-use; a concurrent second submit loses.
-func (s *store) consumeConsent(ctx context.Context, token string) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM oauth_consents WHERE consent_hash = ?`, hashSecret(token))
-	if err != nil {
-		return err
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return ErrInvalidGrant
-	}
-	return nil
 }

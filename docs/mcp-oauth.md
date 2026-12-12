@@ -46,7 +46,7 @@ Claude can dynamically register itself with GOWA and start the authorization-cod
 
 GOWA implements RFC 7591 Dynamic Client Registration for compatibility with clients such as Claude. DCR is retained by the current MCP specification for backwards compatibility; GOWA does not advertise Client ID Metadata Document support until that mechanism is implemented.
 
-Because registration is unauthenticated, GOWA limits registration documents to 16 KiB, each redirect URI to 2 KiB, new registrations to 40 per hour, and stored dynamic clients to 1,000. Registrations that remain unused for 24 hours are pruned before accepting new clients. These durable global limits protect the OAuth SQLite database across restarts. If a deployment still reaches the client cap, remove obsolete rows from `oauth_clients` during a maintenance window or replace the OAuth database to start with a new authorization-server state; deleting clients also invalidates their grants and tokens.
+Because registration is unauthenticated, GOWA limits registration documents to 16 KiB, each redirect URI to 2 KiB, new registrations to 40 per hour, and stored dynamic clients to 1,000. Before accepting new clients, GOWA prunes registrations at least 24 hours old that have no active consent ticket, authorization code, or token. These durable global limits protect the OAuth SQLite database across restarts. If a deployment still reaches the client cap, remove obsolete rows from `oauth_clients` during a maintenance window or replace the OAuth database to start with a new authorization-server state; deleting clients also invalidates their grants and tokens.
 
 ## `APP_BASE_PATH`
 
@@ -144,7 +144,7 @@ The implementation intentionally uses opaque tokens rather than JWTs:
 - the OAuth `resource` value is bound to the canonical MCP resource at authorization and checked when access tokens are used; token requests may omit `resource`, in which case the resource bound to the code or refresh-token family is used, while a supplied value must match;
 - successful authorization responses include RFC 9207 `iss` for authorization-server mix-up protection.
 
-At REST startup, GOWA revokes stored authorization codes, access tokens, and refresh tokens for usernames absent from `APP_BASIC_AUTH`. This also applies when MCP or OAuth is disabled and the configured OAuth database already exists. An empty account list on a permitted REST-only startup revokes every account's grants. OAuth-enabled startup still requires a valid account configuration.
+At REST startup, GOWA revokes pending consent tickets, authorization codes, access tokens, and refresh tokens for usernames absent from `APP_BASIC_AUTH`. This also applies when MCP or OAuth is disabled and the configured OAuth database already exists. An empty account list on a permitted REST-only startup revokes every account's grants. OAuth-enabled startup still requires a valid account configuration.
 
 After GOWA observes a removal, adding the username again requires fresh authorization. During rolling updates, each instance checks grant subjects against its own account list. After the last instance using the old account list stops, start GOWA with the reduced list against each persistent OAuth database before restoring the username. This revokes any grants issued during the rollout. A removal and re-addition between startups leaves GOWA with no record of the change. If the stored grants cannot be reconciled, startup fails before the server accepts requests.
 
