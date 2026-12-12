@@ -36,6 +36,10 @@ type SyncOptions struct {
 	BatchSize           int           // Messages per batch (for rate limiting)
 	DelayBetweenBatches time.Duration // Delay between batches
 
+	// IgnoreJids is the device's own ignore list, applied on top of
+	// CHATWOOT_IGNORE_JIDS.
+	IgnoreJids []string
+
 	// RecoverExpiredMedia re-requests media that expired on WhatsApp's servers
 	// from the phone. Nil imports such media as unavailable.
 	RecoverExpiredMedia ExpiredMediaRecoverer

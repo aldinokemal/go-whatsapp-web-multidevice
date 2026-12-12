@@ -3,6 +3,7 @@ package chatstorage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -11,16 +12,20 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 )
 
-const chatwootDeviceConfigColumns = `id, device_id, device_jid, chatwoot_url, account_id, inbox_id, api_token, enabled, created_at, updated_at, webhook_secret, sign_msg, sign_delimiter`
+const chatwootDeviceConfigColumns = `id, device_id, device_jid, chatwoot_url, account_id, inbox_id, api_token, enabled, created_at, updated_at, webhook_secret, sign_msg, sign_delimiter, ignore_jids`
 
 func (r *SQLiteRepository) scanChatwootDeviceConfig(scanner interface{ Scan(...any) error }) (*domainChatStorage.ChatwootDeviceConfig, error) {
 	cfg := &domainChatStorage.ChatwootDeviceConfig{}
+	var ignoreJids []byte
 	err := scanner.Scan(
 		&cfg.ID, &cfg.DeviceID, &cfg.DeviceJID, &cfg.ChatwootURL,
 		&cfg.AccountID, &cfg.InboxID, &cfg.APIToken, &cfg.Enabled,
 		&cfg.CreatedAt, &cfg.UpdatedAt, &cfg.WebhookSecret,
-		&cfg.SignMsg, &cfg.SignDelimiter,
+		&cfg.SignMsg, &cfg.SignDelimiter, &ignoreJids,
 	)
+	if err == nil && len(ignoreJids) > 0 {
+		err = json.Unmarshal(ignoreJids, &cfg.IgnoreJids)
+	}
 	return cfg, err
 }
 
@@ -39,20 +44,31 @@ func (r *SQLiteRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatw
 	}
 	cfg.UpdatedAt = now
 
+	var ignoreJids any // NULL without a list
+	if len(cfg.IgnoreJids) > 0 {
+		data, err := json.Marshal(cfg.IgnoreJids)
+		if err != nil {
+			return err
+		}
+		ignoreJids = string(data)
+	}
+
 	return r.db.QueryRow(`
 		INSERT INTO chatwoot_device_configs (
 			device_id, device_jid, chatwoot_url, account_id, inbox_id,
-			api_token, enabled, webhook_secret, sign_msg, sign_delimiter, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			api_token, enabled, webhook_secret, sign_msg, sign_delimiter, ignore_jids, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			device_jid = excluded.device_jid, chatwoot_url = excluded.chatwoot_url,
 			account_id = excluded.account_id, inbox_id = excluded.inbox_id,
 			api_token = excluded.api_token, enabled = excluded.enabled,
 			webhook_secret = excluded.webhook_secret, sign_msg = excluded.sign_msg,
-			sign_delimiter = excluded.sign_delimiter, updated_at = excluded.updated_at
+			sign_delimiter = excluded.sign_delimiter, ignore_jids = excluded.ignore_jids,
+			updated_at = excluded.updated_at
 		RETURNING id
 	`, cfg.DeviceID, cfg.DeviceJID, cfg.ChatwootURL, cfg.AccountID, cfg.InboxID,
-		cfg.APIToken, cfg.Enabled, cfg.WebhookSecret, cfg.SignMsg, cfg.SignDelimiter, cfg.CreatedAt, cfg.UpdatedAt).Scan(&cfg.ID)
+		cfg.APIToken, cfg.Enabled, cfg.WebhookSecret, cfg.SignMsg, cfg.SignDelimiter, ignoreJids,
+		cfg.CreatedAt, cfg.UpdatedAt).Scan(&cfg.ID)
 }
 
 // UpdateChatwootDeviceConfigJID stamps the current WhatsApp JID onto the

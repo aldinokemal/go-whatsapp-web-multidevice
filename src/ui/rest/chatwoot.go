@@ -1113,6 +1113,7 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 	// Build sync options
 	opts := chatwoot.DefaultSyncOptions()
 	opts.DaysLimit = req.DaysLimit
+	opts.IgnoreJids = resolved.IgnoreJids
 	if req.IncludeMedia != nil {
 		opts.IncludeMedia = *req.IncludeMedia
 	} else if c.Query("media") != "" {

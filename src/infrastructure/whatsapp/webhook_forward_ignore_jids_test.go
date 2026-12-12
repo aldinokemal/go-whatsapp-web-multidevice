@@ -96,7 +96,7 @@ func TestChatwootExclusionIgnoresGroupJIDKey(t *testing.T) {
 	defer func() { config.ChatwootIgnoreJids = original }()
 
 	data := map[string]any{"from": "628111@s.whatsapp.net", "group_jid": "120363999000111@g.us"}
-	if chatwootPayloadExcluded(data) {
+	if chatwootPayloadExcluded(data, config.ChatwootIgnoreJids) {
 		t.Fatal("CHATWOOT_IGNORE_JIDS should not match group_jid")
 	}
 }

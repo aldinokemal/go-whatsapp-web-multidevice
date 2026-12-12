@@ -2,6 +2,7 @@ package rest
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -33,6 +34,9 @@ type chatwootConfigRequest struct {
 	// null clears it (the global setting then applies).
 	SignMsg       optionalField[bool]   `json:"sign_msg"`
 	SignDelimiter optionalField[string] `json:"sign_delimiter"`
+	// IgnoreJids adds to CHATWOOT_IGNORE_JIDS for this device. Omitted keeps
+	// the stored list; an empty list clears it.
+	IgnoreJids *[]string `json:"ignore_jids"`
 }
 
 // optionalField tells an omitted JSON key (Set false) from an explicit null
@@ -45,6 +49,34 @@ type optionalField[T any] struct {
 func (o *optionalField[T]) UnmarshalJSON(data []byte) error {
 	o.Set = true
 	return json.Unmarshal(data, &o.Value)
+}
+
+// normalizeChatwootIgnoreJids trims, de-duplicates and validates a per-device
+// ignore list. Entries follow CHATWOOT_IGNORE_JIDS: an exact JID
+// ("user@server") or an address-space wildcard ("@g.us", "@s.whatsapp.net",
+// "@lid"). Blank entries are dropped.
+func normalizeChatwootIgnoreJids(jids []string) ([]string, error) {
+	out := make([]string, 0, len(jids))
+	seen := make(map[string]struct{}, len(jids))
+	for _, jid := range jids {
+		jid = strings.TrimSpace(jid)
+		if jid == "" {
+			continue
+		}
+		at := strings.Index(jid, "@")
+		if at < 0 || at == len(jid)-1 || strings.Count(jid, "@") != 1 || strings.ContainsAny(jid, " \t\r\n,") {
+			return nil, fmt.Errorf("invalid ignore_jids entry %q: expected a JID such as 628123456789@s.whatsapp.net or 120363000000000000@g.us, or a wildcard such as @g.us", jid)
+		}
+		if at == 0 && jid != "@g.us" && jid != "@s.whatsapp.net" && jid != "@lid" {
+			return nil, fmt.Errorf("invalid ignore_jids wildcard %q: expected @g.us, @s.whatsapp.net or @lid", jid)
+		}
+		if _, dup := seen[jid]; dup {
+			continue
+		}
+		seen[jid] = struct{}{}
+		out = append(out, jid)
+	}
+	return out, nil
 }
 
 // maskAPIToken redacts a stored token for read responses, revealing only the
@@ -91,6 +123,7 @@ func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]
 		// null while the global setting applies.
 		"sign_msg":       cfg.SignMsg,
 		"sign_delimiter": cfg.SignDelimiter,
+		"ignore_jids":    append([]string{}, cfg.IgnoreJids...),
 		"created_at":     cfg.CreatedAt,
 		"updated_at":     cfg.UpdatedAt,
 	}
@@ -232,6 +265,12 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		cfg.CreatedAt = existing.CreatedAt
 		cfg.SignMsg = existing.SignMsg
 		cfg.SignDelimiter = existing.SignDelimiter
+		cfg.IgnoreJids = existing.IgnoreJids
+	}
+	if req.IgnoreJids != nil {
+		if cfg.IgnoreJids, err = normalizeChatwootIgnoreJids(*req.IgnoreJids); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: err.Error()})
+		}
 	}
 	if req.SignMsg.Set {
 		cfg.SignMsg = req.SignMsg.Value

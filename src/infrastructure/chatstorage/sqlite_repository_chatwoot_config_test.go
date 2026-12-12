@@ -607,3 +607,48 @@ func TestSQLiteRepositoryChatwootDeviceConfigSignature(t *testing.T) {
 	check(&off, &dash)
 	check(nil, nil)
 }
+
+func TestSQLiteRepositoryChatwootDeviceConfigIgnoreJids(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	cfg := &domainChatStorage.ChatwootDeviceConfig{
+		DeviceID: "dev", ChatwootURL: "https://chat.example.com", AccountID: 1, InboxID: 5, APIToken: "tok", Enabled: true,
+	}
+	for _, want := range [][]string{nil, {"120363000000000001@g.us", "@lid"}, nil} {
+		cfg.IgnoreJids = want
+		require.NoError(t, repo.SaveChatwootDeviceConfig(cfg))
+		got, err := repo.GetChatwootDeviceConfig("dev")
+		require.NoError(t, err)
+		require.Equal(t, want, got.IgnoreJids)
+	}
+}
+
+// The newest messages come from ignored senders: the limit must count only the
+// messages that are returned.
+func TestGetMessagesIgnoresSendersBeforeLimit(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for i, sender := range []string{
+		"628111@s.whatsapp.net", "628222@s.whatsapp.net", "999@lid", "628999@s.whatsapp.net", "628999@s.whatsapp.net",
+	} {
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
+			ID: fmt.Sprint(i), DeviceID: "dev", ChatJID: "120@g.us", Sender: sender, Content: "text", Timestamp: at.Add(time.Duration(i) * time.Minute),
+		}))
+	}
+	for _, tc := range []struct {
+		ignore []string
+		want   []string
+	}{
+		{nil, []string{"4", "3"}},
+		{[]string{"628999@s.whatsapp.net"}, []string{"2", "1"}},
+		{[]string{"628999@s.whatsapp.net", "@lid"}, []string{"1", "0"}},
+		{[]string{"@s.whatsapp.net"}, []string{"2"}},
+	} {
+		messages, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: "dev", ChatJID: "120@g.us", Limit: 2, IgnoreSenders: tc.ignore})
+		require.NoError(t, err)
+		var ids []string
+		for _, message := range messages {
+			ids = append(ids, message.ID)
+		}
+		require.Equal(t, tc.want, ids, tc.ignore)
+	}
+}

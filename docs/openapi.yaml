@@ -5236,6 +5236,12 @@ paths:
                   nullable: true
                   description: Text between the agent's name and the reply; a literal `\n` is a line break. Replaces CHATWOOT_SIGN_DELIMITER. Omitted keeps the stored value; null goes back to the global setting.
                   example: ': '
+                ignore_jids:
+                  type: array
+                  items:
+                    type: string
+                  description: JIDs, or the wildcards `@g.us`, `@s.whatsapp.net` and `@lid`, never mirrored to Chatwoot for this device, in addition to CHATWOOT_IGNORE_JIDS. Omitted keeps the stored list; an empty list clears it.
+                  example: ['120363000000000001@g.us']
                 enabled:
                   type: boolean
                   default: true
@@ -5512,6 +5518,12 @@ components:
           nullable: true
           description: This device's signature delimiter, or null while CHATWOOT_SIGN_DELIMITER applies
           example: ': '
+        ignore_jids:
+          type: array
+          items:
+            type: string
+          description: This device's own ignore list, applied in addition to CHATWOOT_IGNORE_JIDS
+          example: ['120363000000000001@g.us']
         created_at:
           type: string
           format: date-time

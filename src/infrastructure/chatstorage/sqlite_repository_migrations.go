@@ -404,5 +404,8 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 63: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
 		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_delimiter TEXT DEFAULT NULL`,
+
+		// Migration 64: Per-device ignore list (JSON array)
+		`ALTER TABLE chatwoot_device_configs ADD COLUMN ignore_jids TEXT DEFAULT NULL`,
 	}
 }

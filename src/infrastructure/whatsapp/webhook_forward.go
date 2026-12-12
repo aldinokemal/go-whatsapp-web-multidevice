@@ -524,7 +524,7 @@ func extractChatwootContactInfo(ctx context.Context, data map[string]any) (*chat
 	// chat_id/from are not enough: a resolved LID keeps its original id in
 	// chat_lid/from_lid, and an exclusion written against that alias must
 	// still match.
-	if chatwootPayloadExcluded(data) {
+	if chatwootPayloadExcluded(data, config.ChatwootIgnoreJids) {
 		return nil, fmt.Errorf("skipping ignored JID chat=%s from=%s", chatID, from)
 	}
 
@@ -1285,24 +1285,20 @@ func addChatwootIdentityAliases(payload map[string]any, chat, sender, senderAlt,
 	}
 }
 
-func chatwootPayloadExcluded(data map[string]any) bool {
-	if len(config.ChatwootIgnoreJids) == 0 || data == nil {
+func chatwootPayloadExcluded(data map[string]any, ignore []string) bool {
+	if len(ignore) == 0 || data == nil {
 		return false
 	}
 	for i, key := range payloadIdentityKeys {
 		jid, _ := data[key].(string)
 		// Wildcards such as "@lid" apply to chat_id and from, as before the
 		// aliases were added; an alias matches exact entries only.
-		if i < 2 && utils.MatchesIgnoredJID(jid, config.ChatwootIgnoreJids) ||
-			i >= 2 && utils.MatchesIgnoredAliasJID(jid, config.ChatwootIgnoreJids) {
+		if i < 2 && utils.MatchesIgnoredJID(jid, ignore) ||
+			i >= 2 && utils.MatchesIgnoredAliasJID(jid, ignore) {
 			return true
 		}
 	}
 	return false
-}
-
-func chatwootJIDExcluded(jid string) bool {
-	return utils.MatchesIgnoredJID(jid, config.ChatwootIgnoreJids)
 }
 
 // IsGroupAdmin reports whether any of one user's addresses (LID or phone) is
@@ -1500,7 +1496,7 @@ func chatwootRevokeAuthorized(deviceID string, linkRepo domainChatStorage.IChatS
 	return domainChatStorage.MessageAuthorMatches(msg.Sender, msg.IsFromMe, from, alias, isFromMe)
 }
 
-func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, data map[string]any) {
+func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, ignore []string, data map[string]any) {
 	receiptType, _ := data["receipt_type"].(string)
 	if receiptType != string(types.ReceiptTypeRead) && receiptType != string(types.ReceiptTypeReadSelf) {
 		return
@@ -1509,7 +1505,7 @@ func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo d
 		logrus.Warn("Chatwoot: Cannot sync read receipt without message-link storage")
 		return
 	}
-	if chatwootPayloadExcluded(data) {
+	if chatwootPayloadExcluded(data, ignore) {
 		logrus.Debugf("Chatwoot: skipping read receipt for excluded chat")
 		return
 	}
@@ -1529,7 +1525,7 @@ func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo d
 			// means nothing on the current destination.
 			continue
 		}
-		if chatwootJIDExcluded(link.WhatsAppChatJID) {
+		if utils.MatchesIgnoredJID(link.WhatsAppChatJID, ignore) {
 			logrus.Debugf("Chatwoot: skipping read receipt for excluded chat %s", link.WhatsAppChatJID)
 			continue
 		}
@@ -1553,11 +1549,11 @@ func syncReadReceiptsToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo d
 	}
 }
 
-func deleteLinkedChatwootMessage(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, eventName string, data map[string]any) bool {
+func deleteLinkedChatwootMessage(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, ignore []string, eventName string, data map[string]any) bool {
 	if !config.ChatwootMessageDelete || deviceID == "" || linkRepo == nil {
 		return false
 	}
-	if chatwootPayloadExcluded(data) {
+	if chatwootPayloadExcluded(data, ignore) {
 		logrus.Debugf("Chatwoot: skipping linked delete for excluded chat")
 		return false
 	}
@@ -1580,7 +1576,7 @@ func deleteLinkedChatwootMessage(cw *chatwoot.Client, deviceID string, linkRepo 
 		// message) ids would address an unrelated message on the current destination.
 		return false
 	}
-	if chatwootJIDExcluded(link.WhatsAppChatJID) {
+	if utils.MatchesIgnoredJID(link.WhatsAppChatJID, ignore) {
 		logrus.Debugf("Chatwoot: skipping linked delete for excluded chat %s", link.WhatsAppChatJID)
 		return false
 	}
@@ -1737,7 +1733,8 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 	// Exclusion covers the normalized phone and every original or alt LID
 	// carried on the payload. It runs before read receipts, hard deletes, and
 	// tombstone notes.
-	if chatwootPayloadExcluded(data) {
+	ignore := resolved.IgnoredJIDs()
+	if chatwootPayloadExcluded(data, ignore) {
 		logrus.Debugf("Chatwoot: skipping %s for excluded chat", eventName)
 		return nil
 	}
@@ -1751,18 +1748,18 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 
 	switch eventName {
 	case EventTypeMessageAck:
-		syncReadReceiptsToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
+		syncReadReceiptsToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, ignore, data)
 		return nil
 	case EventTypeMessageRevoked, EventTypeMessageDeleted:
 		// The stored chat may be excluded under an address this payload does not
 		// carry (LID vs phone). Then skip both the hard delete and the tombstone.
 		if targetID := deleteTargetMessageID(eventName, data); targetID != "" && linkRepo != nil {
-			if link, err := linkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, targetID); err == nil && link != nil && chatwootJIDExcluded(link.WhatsAppChatJID) {
+			if link, err := linkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, targetID); err == nil && link != nil && utils.MatchesIgnoredJID(link.WhatsAppChatJID, ignore) {
 				logrus.Debugf("Chatwoot: skipping %s for excluded chat %s", eventName, link.WhatsAppChatJID)
 				return nil
 			}
 		}
-		if deleteLinkedChatwootMessage(cw, deviceID, linkRepo, resolved.ConfigID, eventName, data) {
+		if deleteLinkedChatwootMessage(cw, deviceID, linkRepo, resolved.ConfigID, ignore, eventName, data) {
 			return nil
 		}
 		// The hard delete was attempted (or there was no link to delete). The

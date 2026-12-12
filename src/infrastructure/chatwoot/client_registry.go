@@ -29,6 +29,8 @@ type ResolvedConfig struct {
 	// when it inherits the global ones. Read them through Signature.
 	SignMsg       *bool
 	SignDelimiter *string
+	// IgnoreJids is the device's own ignore list. Read it through IgnoredJIDs.
+	IgnoreJids []string
 }
 
 // Signature reports whether agent replies from this device are prefixed with
@@ -185,6 +187,7 @@ func resolveStoredConfig(cfg *domainChatStorage.ChatwootDeviceConfig) *ResolvedC
 		Client:        client,
 		SignMsg:       cfg.SignMsg,
 		SignDelimiter: cfg.SignDelimiter,
+		IgnoreJids:    cfg.IgnoreJids,
 	}
 }
 

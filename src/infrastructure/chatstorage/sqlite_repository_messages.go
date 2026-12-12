@@ -241,6 +241,16 @@ func filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) 
 		args = append(args, *filter.IsFromMe)
 	}
 
+	for _, sender := range filter.IgnoreSenders {
+		if strings.HasPrefix(sender, "@") {
+			parts = append(parts, " AND substr(sender, -length(?)) <> ?")
+			args = append(args, sender, sender)
+		} else {
+			parts = append(parts, " AND sender <> ?")
+			args = append(args, sender)
+		}
+	}
+
 	if !count {
 		parts = append(parts, " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?")
 		limit, offset := -1, 0
