@@ -14,12 +14,34 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
+
+func resolveChatArchived(ctx context.Context, client *whatsmeow.Client, chat *domainChatStorage.Chat) bool {
+	if client == nil || client.Store == nil || client.Store.ChatSettings == nil {
+		return chat.Archived
+	}
+	jid, err := types.ParseJID(chat.JID)
+	if err != nil || jid.IsEmpty() {
+		return chat.Archived
+	}
+	if settings, err := client.Store.ChatSettings.GetChatSettings(ctx, jid); err == nil && settings.Found {
+		return settings.Archived
+	}
+	if jid.Server == types.DefaultUserServer && client.Store.LIDs != nil {
+		if lid, err := client.Store.LIDs.GetLIDForPN(ctx, jid); err == nil && !lid.IsEmpty() {
+			if settings, err := client.Store.ChatSettings.GetChatSettings(ctx, lid); err == nil && settings.Found {
+				return settings.Archived
+			}
+		}
+	}
+	return chat.Archived
+}
 
 type serviceChat struct {
 	chatStorageRepo domainChatStorage.IChatStorageRepository
@@ -88,7 +110,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 			EphemeralExpiration: chat.EphemeralExpiration,
 			CreatedAt:           formatTimestamp(chat.CreatedAt),
 			UpdatedAt:           formatTimestamp(chat.UpdatedAt),
-			Archived:            chat.Archived,
+			Archived:            resolveChatArchived(ctx, client, chat),
 		}
 		chatInfos = append(chatInfos, chatInfo)
 	}
@@ -256,7 +278,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		EphemeralExpiration: chat.EphemeralExpiration,
 		CreatedAt:           formatTimestamp(chat.CreatedAt),
 		UpdatedAt:           formatTimestamp(chat.UpdatedAt),
-		Archived:            chat.Archived,
+		Archived:            resolveChatArchived(ctx, client, chat),
 	}
 
 	// Create pagination response

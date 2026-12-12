@@ -2453,6 +2453,17 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 		return nil
 	}
 
+	// Extract message content and media info before updating the chat so
+	// internal events without visible content never bump last_message_time.
+	content := utils.ExtractMessageTextFromProto(evt.Message)
+	mediaType, filename, mediaURL, directPath, mediaKey, fileSHA256, fileEncSHA256, fileLength := utils.ExtractMediaInfo(evt.Message)
+
+	// Skip if there's no content and no media
+	if content == "" && mediaType == "" {
+		logrus.Debugf("Skipping message %s - no content or media", evt.Info.ID)
+		return nil
+	}
+
 	// Extract ephemeral expiration from incoming message
 	ephemeralExpiration := utils.ExtractEphemeralExpiration(evt.Message)
 
@@ -2462,6 +2473,10 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 		JID:             chatJID,
 		Name:            chatName,
 		LastMessageTime: evt.Info.Timestamp,
+	}
+
+	if existingChat != nil && existingChat.LastMessageTime.After(chat.LastMessageTime) {
+		chat.LastMessageTime = existingChat.LastMessageTime
 	}
 
 	// Set ephemeral expiration: use incoming message value if > 0, otherwise preserve existing
@@ -2480,16 +2495,6 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	// Store or update the chat
 	if err := whatsapp.StoreChatWithGroupSubject(ctx, r, chat); err != nil {
 		return fmt.Errorf("failed to store chat: %w", err)
-	}
-
-	// Extract message content and media info
-	content := utils.ExtractMessageTextFromProto(evt.Message)
-	mediaType, filename, mediaURL, directPath, mediaKey, fileSHA256, fileEncSHA256, fileLength := utils.ExtractMediaInfo(evt.Message)
-
-	// Skip if there's no content and no media
-	if content == "" && mediaType == "" {
-		logrus.Debugf("Skipping message %s - no content or media", evt.Info.ID)
-		return nil
 	}
 
 	var referralMetadata string
