@@ -141,7 +141,7 @@ func TestSendAppliesChatTimerAlongsideMessageOptions(t *testing.T) {
 	f.storeMessage(t, domainChatStorage.Message{ID: "quote", DeviceID: scopeDeviceA, Sender: scopeMember.String(), Content: "original"})
 	ctx := scopeContext(scopeDeviceA)
 	service := NewSendService(f.repo)
-	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) {
+	service.validateRecipient = func(_ context.Context, _ *whatsmeow.Client, phone string) (types.JID, error) {
 		return types.ParseJID(phone)
 	}
 	service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {

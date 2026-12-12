@@ -327,7 +327,7 @@ func (service serviceGroup) participantToJID(ctx context.Context, participants [
 			return nil, pkgError.ErrUserNotRegistered
 		}
 
-		participantJID, onWhatsapp, err := utils.ResolveOnWhatsapp(client, participantJID)
+		participantJID, onWhatsapp, err := utils.ResolveOnWhatsapp(ctx, client, participantJID)
 		if err != nil {
 			return nil, err
 		}

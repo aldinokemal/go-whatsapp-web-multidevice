@@ -234,7 +234,7 @@ type serviceSend struct {
 	pending         sync.WaitGroup
 	webhookSlots    chan struct{}
 
-	validateRecipient func(*whatsmeow.Client, string) (types.JID, error)
+	validateRecipient func(context.Context, *whatsmeow.Client, string) (types.JID, error)
 	sendMessage       func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 
 	// Forward re-upload seams; nil uses the real whatsmeow/CDN implementations.
@@ -246,7 +246,7 @@ type serviceSend struct {
 
 func NewSendService(chatStorageRepo sendStore) *serviceSend {
 	service := &serviceSend{
-		validateRecipient: utils.ValidateJidWithLogin,
+		validateRecipient: utils.ValidateJidWithLoginContext,
 		sendMessage:       (*whatsmeow.Client).SendMessage,
 		chatStorageRepo:   chatStorageRepo,
 	}
@@ -503,7 +503,7 @@ func (service *serviceSend) SendText(ctx context.Context, request domainSend.Mes
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -544,7 +544,7 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -718,7 +718,7 @@ func (service *serviceSend) SendFile(ctx context.Context, request domainSend.Fil
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1147,7 +1147,7 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1219,7 +1219,7 @@ func (service *serviceSend) SendContact(ctx context.Context, request domainSend.
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1261,7 +1261,7 @@ func (service *serviceSend) SendLink(ctx context.Context, request domainSend.Lin
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1357,7 +1357,7 @@ func (service *serviceSend) SendLocation(ctx context.Context, request domainSend
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1397,7 +1397,7 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1542,7 +1542,7 @@ func (service *serviceSend) SendPoll(ctx context.Context, request domainSend.Pol
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1673,7 +1673,7 @@ func (service *serviceSend) getMentionFromText(ctx context.Context, messages str
 	mentions := utils.ContainsMention(messages)
 	for _, mention := range mentions {
 		// Get JID from phone number
-		if dataWaRecipient, err := service.validateRecipient(client, mention); err == nil {
+		if dataWaRecipient, err := service.validateRecipient(ctx, client, mention); err == nil {
 			result = append(result, dataWaRecipient.String())
 		}
 	}
@@ -1713,7 +1713,7 @@ func (service *serviceSend) getMentionsFromList(ctx context.Context, mentions []
 		}
 
 		// Validate phone number/JID with WhatsApp check
-		if dataWaRecipient, err := service.validateRecipient(client, mention); err == nil {
+		if dataWaRecipient, err := service.validateRecipient(ctx, client, mention); err == nil {
 			result = append(result, dataWaRecipient.String())
 		}
 	}
@@ -1734,7 +1734,7 @@ func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
+	dataWaRecipient, err := service.validateRecipient(ctx, client, request.Phone)
 	if err != nil {
 		return response, err
 	}

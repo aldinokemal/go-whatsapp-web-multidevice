@@ -1,6 +1,9 @@
 package error
 
-import "net/http"
+import (
+	"fmt"
+	"net/http"
+)
 
 type InvalidJID string
 
@@ -17,6 +20,34 @@ func (e InvalidJID) ErrCode() string {
 // StatusCode will return the HTTP status code based on the error data type
 func (e InvalidJID) StatusCode() int {
 	return http.StatusBadRequest
+}
+
+// RecipientLookupError means WhatsApp could not be asked whether a recipient
+// exists. Nothing was sent and the number was not rejected: the request can be
+// retried as is, unlike one that fails with InvalidJID.
+type RecipientLookupError struct {
+	Phone string
+	Err   error
+}
+
+// Error for complying the error interface
+func (e RecipientLookupError) Error() string {
+	return fmt.Sprintf("failed to check %s on WhatsApp: %v", e.Phone, e.Err)
+}
+
+// Unwrap returns the failed lookup's error
+func (e RecipientLookupError) Unwrap() error {
+	return e.Err
+}
+
+// ErrCode will return the error code based on the error data type
+func (e RecipientLookupError) ErrCode() string {
+	return "RECIPIENT_LOOKUP_FAILED"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (e RecipientLookupError) StatusCode() int {
+	return http.StatusServiceUnavailable
 }
 
 type WebhookError string

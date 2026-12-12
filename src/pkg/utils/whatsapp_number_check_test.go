@@ -3,9 +3,11 @@ package utils
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -30,7 +32,10 @@ type fakeWhatsappLookup struct {
 	userInfoJIDs  []types.JID
 }
 
-func (f *fakeWhatsappLookup) IsOnWhatsApp(_ context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
+func (f *fakeWhatsappLookup) IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f.phones = phones
 	return f.numberResults, f.numberErr
 }
@@ -116,10 +121,15 @@ func TestResolveOnWhatsapp(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, on, err := ResolveOnWhatsapp(tc.lookup, tc.jid)
+			got, on, err := ResolveOnWhatsapp(t.Context(), tc.lookup, tc.jid)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("ResolveOnWhatsapp() error = nil, want an error")
+				}
+				// Typed, so a caller can tell "could not ask, retry" from "not registered".
+				var lookup pkgError.RecipientLookupError
+				if !errors.As(err, &lookup) || lookup.StatusCode() != http.StatusServiceUnavailable {
+					t.Fatalf("ResolveOnWhatsapp() error = %T, want RecipientLookupError", err)
 				}
 				return
 			}
@@ -143,5 +153,14 @@ func TestResolveOnWhatsapp(t *testing.T) {
 				t.Errorf("phone-number lookup got %q, want [%s]", tc.lookup.phones, wantPhone)
 			}
 		})
+	}
+}
+
+func TestResolveOnWhatsappStopsWithItsCaller(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err := ResolveOnWhatsapp(ctx, &fakeWhatsappLookup{}, types.NewJID("5573912345678", types.DefaultUserServer))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ResolveOnWhatsapp() error = %v, want the caller's cancellation", err)
 	}
 }

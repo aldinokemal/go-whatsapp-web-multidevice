@@ -24,7 +24,7 @@ func TestImmediatePollRetryDecryptsVotesWithDeliveredSecret(t *testing.T) {
 	ctx = whatsapp.ContextWithIdempotencyKey(ctx, sender.GenerateMessageID())
 	service := NewSendService(newScopeFixture(t).repo)
 	t.Cleanup(service.Wait)
-	service.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return scopeGroup, nil }
+	service.validateRecipient = func(context.Context, *whatsmeow.Client, string) (types.JID, error) { return scopeGroup, nil }
 	request := domainSend.PollRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeGroup.String()}, Question: "Lunch?", Options: []string{"Pizza", "Sushi"}, MaxAnswer: 1}
 
 	var ids []string

@@ -436,7 +436,7 @@ func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.
 	}
 	utils.MustLogin(client)
 
-	_, response.IsOnWhatsApp, err = utils.ResolveOnWhatsapp(client, jid)
+	_, response.IsOnWhatsApp, err = utils.ResolveOnWhatsapp(ctx, client, jid)
 	return response, err
 }
 

@@ -198,7 +198,7 @@ func TestIdempotentFileReplaySkipsExpiredURL(t *testing.T) {
 	f := newScopeFixture(t)
 	service := NewSendService(f.repo)
 	t.Cleanup(service.Wait)
-	service.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
+	service.validateRecipient = func(context.Context, *whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
 	uploads, sends := 0, 0
 	service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
 		uploads++
@@ -232,7 +232,9 @@ func TestAnimatedStickerReplayFromHistory(t *testing.T) {
 	id := idempotentMessageID(scopeDeviceA, t.Name())
 	f.storeMessage(t, domainChatStorage.Message{ID: id, DeviceID: scopeDeviceA, IsFromMe: true, Content: animatedStickerContent, MediaType: "sticker"})
 	service := NewSendService(f.repo)
-	service.validateRecipient = f.service.validateJIDFn
+	service.validateRecipient = func(_ context.Context, client *whatsmeow.Client, jid string) (types.JID, error) {
+		return f.service.validateJIDFn(client, jid)
+	}
 	ctx := whatsapp.ContextWithIdempotencyKey(scopeContext(scopeDeviceA), t.Name())
 	got, err := service.SendSticker(ctx, domainSend.StickerRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeGroup.String()}, StickerURL: proto.String("https://example.invalid/expired.gif")})
 	require.NoError(t, err)

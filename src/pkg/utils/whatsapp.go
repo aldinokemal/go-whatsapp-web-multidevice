@@ -1402,7 +1402,7 @@ type whatsappLookup interface {
 
 // ResolveOnWhatsapp reports whether a phone JID is on WhatsApp and returns the JID
 // to message. Other JIDs (groups, newsletters, LIDs) are returned unchecked.
-func ResolveOnWhatsapp(lookup whatsappLookup, jid types.JID) (types.JID, bool, error) {
+func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID) (types.JID, bool, error) {
 	if jid.Server != types.DefaultUserServer {
 		return jid, true, nil
 	}
@@ -1412,14 +1412,14 @@ func ResolveOnWhatsapp(lookup whatsappLookup, jid types.JID) (types.JID, bool, e
 		return jid, false, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	// WhatsApp matches a phone number the way a phone book does, so it can answer with
 	// the spelling the account registered (Brazil's ninth digit, Mexico's 521 vs 52).
 	results, err := lookup.IsOnWhatsApp(ctx, []string{"+" + jid.User})
 	if err != nil {
-		return jid, false, fmt.Errorf("failed to check %s on WhatsApp: %w", jid.User, err)
+		return jid, false, pkgError.RecipientLookupError{Phone: jid.User, Err: err}
 	}
 	for _, result := range results {
 		if !result.IsIn {
@@ -1437,13 +1437,18 @@ func ResolveOnWhatsapp(lookup whatsappLookup, jid types.JID) (types.JID, bool, e
 	// Sending looks the JID up directly, so ask the same way before rejecting it.
 	info, err := lookup.GetUserInfo(ctx, []types.JID{jid})
 	if err != nil {
-		return jid, false, fmt.Errorf("failed to check %s on WhatsApp: %w", jid.User, err)
+		return jid, false, pkgError.RecipientLookupError{Phone: jid.User, Err: err}
 	}
 	return jid, !info[jid].LID.IsEmpty(), nil
 }
 
 // ValidateJidWithLogin validates JID with login check
 func ValidateJidWithLogin(client *whatsmeow.Client, jid string) (types.JID, error) {
+	return ValidateJidWithLoginContext(context.Background(), client, jid)
+}
+
+// ValidateJidWithLoginContext is ValidateJidWithLogin bounded by the caller's context.
+func ValidateJidWithLoginContext(ctx context.Context, client *whatsmeow.Client, jid string) (types.JID, error) {
 	MustLogin(client)
 
 	parsedJID, err := ParseJID(jid)
@@ -1453,7 +1458,7 @@ func ValidateJidWithLogin(client *whatsmeow.Client, jid string) (types.JID, erro
 
 	// If it's an @lid JID, try to resolve to phone number
 	if parsedJID.Server == "lid" {
-		resolved := ResolveLIDToPhone(context.Background(), parsedJID, client)
+		resolved := ResolveLIDToPhone(ctx, parsedJID, client)
 		if resolved.Server != "lid" {
 			parsedJID = resolved // Use resolved phone-based JID
 		}
@@ -1462,7 +1467,7 @@ func ValidateJidWithLogin(client *whatsmeow.Client, jid string) (types.JID, erro
 	}
 
 	if config.WhatsappAccountValidation {
-		resolved, onWhatsapp, err := ResolveOnWhatsapp(client, parsedJID)
+		resolved, onWhatsapp, err := ResolveOnWhatsapp(ctx, client, parsedJID)
 		if err != nil {
 			return types.JID{}, err
 		}
