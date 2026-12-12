@@ -1,0 +1,15 @@
+services:
+    golang:
+        build:
+            context: .
+            dockerfile: ./docker/golang.Dockerfile
+        restart: "on-failure"
+        ports:
+            - "100.70.105.61:13000:3000"
+        volumes:
+            # Persist WhatsApp + chat DBs; entrypoint chowns for gowauser (uid 20001, gid 20000) on start.
+            - storages:/app/storages
+            - statics:/app/statics
+volumes:
+    storages:
+    statics:
