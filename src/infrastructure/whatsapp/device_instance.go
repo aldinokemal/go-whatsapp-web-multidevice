@@ -122,6 +122,10 @@ func (d *DeviceInstance) SetClient(client *whatsmeow.Client) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.client = client
+	if client == nil {
+		// Keep the routing JID for a cleanup retry without advertising the old account.
+		d.registryOnly = true
+	}
 	d.refreshIdentityLocked()
 	d.state = domainDevice.DeviceStateDisconnected
 }
