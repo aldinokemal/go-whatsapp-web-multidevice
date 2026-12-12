@@ -27,6 +27,7 @@ The following events can be received via webhook:
 | `group.joined`       | You were added to a group                               |
 | `label.edit`         | WhatsApp label metadata changed                         |
 | `label.association`  | Label applied to or removed from a chat                 |
+| `chat.archive`       | Chat archived or unarchived on a linked device          |
 | `newsletter.joined`  | You subscribed to a newsletter/channel                  |
 | `newsletter.left`    | You unsubscribed from a newsletter                      |
 | `newsletter.message` | Live counter updates of a subscribed newsletter         |
@@ -198,7 +199,7 @@ All webhook payloads follow a consistent top-level structure:
 
 | **Field**    | **Type** | **Description**                                                                                                     |
 |--------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
+| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `chat.archive`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
 | `device_id`  | string   | JID of the device that received this event (e.g., `628123456789@s.whatsapp.net`)                                    |
 | `session_id` | string   | ID of the emitting slot. Device events always set this field; auto-created slots may use a WhatsApp JID. Other events may omit it when the JID cannot be mapped to a session. |
 | `payload`    | object   | Event-specific payload data                                                                                         |
@@ -757,6 +758,43 @@ Triggered when a chat-level label is applied to or removed from a chat.
 | `payload.labeled`        | boolean  | Whether the label was applied (`true`) or removed (`false`) on `label.association` |
 | `payload.chat_id`        | string   | Chat JID associated with the label on `label.association`                         |
 | `payload.chat_lid`       | string   | Original LID chat identifier when WhatsApp supplied a LID before normalization    |
+
+## Chat Archive Events
+
+Triggered when a chat is archived or unarchived on any device of the account, including the phone. The event comes
+from WhatsApp app-state sync and is forwarded as `chat.archive`, whether or not the chat is stored in chat storage.
+
+```json
+{
+  "event": "chat.archive",
+  "device_id": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-11-30T21:40:12.345Z",
+  "payload": {
+    "chat_id": "628987654321@s.whatsapp.net",
+    "archived": true,
+    "from_full_sync": false
+  }
+}
+```
+
+| **Field**                | **Type** | **Description**                                                                                  |
+|--------------------------|----------|--------------------------------------------------------------------------------------------------|
+| `timestamp`              | string   | When the chat was archived or unarchived on the device (RFC3339 with milliseconds, UTC), or processing time if WhatsApp sent none |
+| `payload.chat_id`        | string   | Chat JID without device suffix; `@g.us` for groups. A LID chat is resolved to its phone JID when known, otherwise it stays `@lid` |
+| `payload.chat_lid`       | string   | Original LID chat identifier, present only when WhatsApp supplied a LID                          |
+| `payload.archived`       | boolean  | `true` when the chat was archived, `false` when it was unarchived                                |
+| `payload.from_full_sync` | boolean  | `true` when the state was replayed by a full app-state sync (for example after pairing) rather than changed on a device. whatsmeow only emits these when `EmitAppStateEventsOnFullSync` is enabled, which GOWA does not do today, so it is normally `false` |
+
+Archiving through GOWA's own `POST /chat/{chat_jid}/archive` also produces a `chat.archive` event: after sending the
+change, WhatsApp returns it in the next app-state fetch, which is dispatched like a change from any other device.
+Consumers that archive through the API receive their own change back.
+
+Deliveries are not ordered: a retried delivery can arrive after a later change of the same chat. To keep the latest
+state, compare `timestamp` with the last change applied to the chat and ignore older ones.
+
+WhatsApp can also resend the current archive state of another chat in the same app-state patch, with the timestamp of
+when that chat was originally archived. Such an event is not necessarily a new action; compare `timestamp` with the last
+change applied to the chat.
 
 ## Group Events
 
