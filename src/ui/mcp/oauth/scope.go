@@ -23,14 +23,6 @@ const (
 // SupportedScopes lists the permission scopes in display order.
 var SupportedScopes = []string{ScopeRead, ScopeSend, ScopeManage, ScopeDelete, ScopeSession}
 
-var scopeLabels = map[string]string{
-	ScopeRead:    "Read chats, messages, contacts, groups, and channels",
-	ScopeSend:    "Send, react to, and edit messages",
-	ScopeManage:  "Manage chats, groups, channels, profile, and schedules",
-	ScopeDelete:  "Revoke or delete messages, leave groups, remove members",
-	ScopeSession: "Log in, log out, and reconnect devices",
-}
-
 // Grant is what an OAuth access token allows. Devices is nil when every
 // device is allowed.
 type Grant struct {

@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"html/template"
 	"net"
 	"net/url"
 	"path"
@@ -37,12 +36,6 @@ type Server struct {
 	validateCredential CredentialValidator
 	deviceIDs          func() []string
 	now                func() time.Time
-}
-
-type scopeOption struct {
-	Value   string
-	Label   string
-	Checked bool
 }
 
 type dynamicRegistrationRequest struct {
@@ -77,70 +70,6 @@ type tokenRequest struct {
 	RefreshToken string `form:"refresh_token"`
 	Resource     string `form:"resource"`
 }
-
-type authorizePageData struct {
-	ClientName          string
-	RedirectTarget      string
-	LocalRedirect       bool
-	AuthorizePath       string
-	ResponseType        string
-	ClientID            string
-	RedirectURI         string
-	CodeChallenge       string
-	CodeChallengeMethod string
-	Resource            string
-	Scope               string
-	State               string
-	ConsentToken        string
-	Scopes              []scopeOption
-	Devices             []string
-	Error               string
-}
-
-var authorizeTemplate = template.Must(template.New("oauth-authorize").Parse(`{{define "params"}}
-    <input type="hidden" name="response_type" value="{{.ResponseType}}">
-    <input type="hidden" name="client_id" value="{{.ClientID}}">
-    <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
-    <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
-    <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
-    <input type="hidden" name="resource" value="{{.Resource}}">
-    <input type="hidden" name="scope" value="{{.Scope}}">
-    <input type="hidden" name="state" value="{{.State}}">
-{{end}}<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Authorize {{.ClientName}}</title>
-  <style>body{font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem}label{display:block;margin-top:1rem}input{box-sizing:border-box;width:100%;padding:.65rem}label.check input{width:auto;padding:0}fieldset{margin-top:1rem}.hint{font-size:.85rem;color:#555}button{margin-top:1.25rem;padding:.7rem 1rem}.error{color:#a00}</style>
-</head>
-<body>
-  <h1>Authorize {{.ClientName}}</h1>
-  {{if .LocalRedirect}}<p>After authorization, you'll return to <strong>{{.ClientName}}</strong> on this device (<strong>{{.RedirectTarget}}</strong>).</p>
-  {{else}}<p>After authorization, you'll continue to <strong>{{.RedirectTarget}}</strong>.</p>{{end}}
-  {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
-  <form method="post" action="{{.AuthorizePath}}">
-    {{template "params" .}}
-  {{if .ConsentToken}}
-    <input type="hidden" name="consent_token" value="{{.ConsentToken}}">
-    <p>Choose what this MCP client may do through GOWA.</p>
-    <fieldset><legend>Permissions</legend>
-    {{range .Scopes}}<label class="check"><input type="checkbox" name="grant_scope" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Label}} <code>{{.Value}}</code></label>
-    {{end}}</fieldset>
-    <fieldset><legend>Devices</legend>
-    {{range .Devices}}<label class="check"><input type="checkbox" name="grant_device" value="{{.}}"> {{.}}</label>
-    {{end}}<label class="check"><input type="checkbox" name="all_devices" value="1"> All devices, including ones added later</label>
-    <p class="hint">Select the devices this client may use, or tick "All devices" to allow every device.</p></fieldset>
-    <button type="submit">Authorize</button>
-  {{else}}
-    <p>Sign in with an existing GOWA Basic Auth account. You'll choose permissions and devices next.</p>
-    <label>Username<input name="username" autocomplete="username" required></label>
-    <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
-    <button type="submit">Continue</button>
-  {{end}}
-  </form>
-</body>
-</html>`))
 
 func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 	if validateCredential == nil {
@@ -651,53 +580,6 @@ func (s *Server) knownDeviceIDs() []string {
 	return ids
 }
 
-func (s *Server) renderAuthorize(c fiber.Ctx, status int, req authorizationRequest, client Client, pageError string) error {
-	s.setNoStore(c)
-	c.Set(fiber.HeaderContentSecurityPolicy, authorizationPageCSP(req.RedirectURI))
-	c.Set(fiber.HeaderXFrameOptions, "DENY")
-	c.Set(fiber.HeaderReferrerPolicy, "no-referrer")
-	c.Type("html", "utf-8")
-	c.Status(status)
-	redirectTarget, localRedirect := redirectDisplay(req.RedirectURI)
-	// Device IDs appear only on the consent step, which needs a verified sign-in.
-	var devices []string
-	if req.ConsentToken != "" {
-		devices = s.knownDeviceIDs()
-	}
-	return authorizeTemplate.Execute(c, authorizePageData{
-		ClientName:          client.Name,
-		RedirectTarget:      redirectTarget,
-		LocalRedirect:       localRedirect,
-		AuthorizePath:       s.issuerEndpointPath("/oauth/authorize"),
-		ResponseType:        req.ResponseType,
-		ClientID:            req.ClientID,
-		RedirectURI:         req.RedirectURI,
-		CodeChallenge:       req.CodeChallenge,
-		CodeChallengeMethod: req.CodeChallengeMethod,
-		Resource:            req.Resource,
-		Scope:               req.Scope,
-		State:               req.State,
-		ConsentToken:        req.ConsentToken,
-		Scopes:              scopeOptions(req.Scope),
-		Devices:             devices,
-		Error:               pageError,
-	})
-}
-
-// scopeOptions pre-selects the requested permissions, or all of them when the
-// client asked for none we know (MCP clients default to scopes_supported).
-// Delete and session control are never pre-selected: the user ticks them.
-func scopeOptions(requested string) []scopeOption {
-	asked := ParseScope(requested)
-	options := make([]scopeOption, len(SupportedScopes))
-	for i, scope := range SupportedScopes {
-		risky := scope == ScopeDelete || scope == ScopeSession
-		checked := !risky && (len(asked.Scopes) == 0 || asked.Allows(scope))
-		options[i] = scopeOption{Value: scope, Label: scopeLabels[scope], Checked: checked}
-	}
-	return options
-}
-
 func authorizationPageCSP(redirectURI string) string {
 	formAction := "'self'"
 	if redirectOrigin := redirectOrigin(redirectURI); redirectOrigin != "" {
@@ -706,7 +588,7 @@ func authorizationPageCSP(redirectURI string) string {
 		// complete its redirect without weakening the rest of the page policy.
 		formAction += " " + redirectOrigin
 	}
-	return "default-src 'none'; style-src 'unsafe-inline'; form-action " + formAction + "; frame-ancestors 'none'; base-uri 'none'"
+	return "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action " + formAction + "; frame-ancestors 'none'; base-uri 'none'"
 }
 
 func redirectOrigin(raw string) string {
