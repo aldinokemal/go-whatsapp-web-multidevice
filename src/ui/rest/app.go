@@ -247,6 +247,14 @@ func (handler *App) Devices(c fiber.Ctx) error {
 	})
 }
 
+func isBusinessAccount(device *whatsapp.DeviceInstance) bool {
+	client := device.GetClient()
+	if client == nil || client.Store == nil {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(client.Store.Platform), "smb") || strings.TrimSpace(client.Store.BusinessName) != ""
+}
+
 func (handler *App) ConnectionStatus(c fiber.Ctx) error {
 	device, err := getDeviceInstance(c)
 	if err != nil {
@@ -265,6 +273,7 @@ func (handler *App) ConnectionStatus(c fiber.Ctx) error {
 			"is_logged_in": isLoggedIn,
 			"device_id":    device.ID(),
 			"jid":          device.JID(),
+			"is_business":  isBusinessAccount(device),
 		},
 	})
 }
