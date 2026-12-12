@@ -677,6 +677,7 @@ func (m *DeviceManager) applyStoreJID(instance *DeviceInstance, storeJID types.J
 	}
 	nonAD := storeJID.ToNonAD().String()
 	instance.mu.Lock()
+	instance.registryOnly = false
 	instance.jid = nonAD
 	instance.adJID = storeJID.String()
 	instance.chatStorageRepo = newDeviceChatStorage(nonAD, m.storage)
@@ -745,6 +746,7 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 
 		instance := NewDeviceInstance(rec.DeviceID, nil, newDeviceChatStorage(rec.DeviceID, m.storage))
 		instance.displayName = rec.DisplayName
+		instance.registryOnly = true
 		instance.jid = rec.JID
 		instance.adJID = rec.ADJID
 		instance.refreshChatStorageLocked()
