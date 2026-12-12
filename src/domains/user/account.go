@@ -4,6 +4,7 @@ import (
 	"mime/multipart"
 	"time"
 
+	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 
@@ -60,6 +61,9 @@ type MyListGroupsRequest struct {
 	Search string `json:"search" query:"search"`
 	Limit  int    `json:"limit" query:"limit"`
 	Offset int    `json:"offset" query:"offset"`
+	// Participants adds each group's members, which the one upstream query
+	// already returns, so a caller that needs all rosters makes no request per group.
+	Participants bool `json:"participants" query:"participants"`
 }
 
 type GroupSummary struct {
@@ -67,6 +71,9 @@ type GroupSummary struct {
 	Name             string    `json:"name"`
 	ParticipantCount int       `json:"participant_count"`
 	CreatedAt        time.Time `json:"created_at"`
+	// Participants is set only when the request asked for it. Display names are
+	// left out: resolving them can cost a WhatsApp query per group.
+	Participants []domainGroup.GroupParticipant `json:"participants,omitempty"`
 }
 
 type MyListGroupsResponse = pagination.Page[GroupSummary]

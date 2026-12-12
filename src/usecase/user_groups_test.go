@@ -66,3 +66,19 @@ func TestMyListGroupsRejectsInvalidPageBeforeFetch(t *testing.T) {
 	require.ErrorIs(t, err, failure)
 	require.Equal(t, 1, fetches)
 }
+
+func TestMyListGroupsAddsParticipantsOnRequest(t *testing.T) {
+	phone := types.NewJID("621919191", types.DefaultUserServer)
+	lid := types.NewJID("99887766", types.HiddenUserServer)
+	svc := serviceUser{getJoinedGroups: func(context.Context) ([]*types.GroupInfo, error) {
+		return []*types.GroupInfo{{
+			JID: types.NewJID("001", types.GroupServer), GroupName: types.GroupName{Name: "A"},
+			Participants: []types.GroupParticipant{{JID: lid, LID: lid, PhoneNumber: phone, IsAdmin: true}},
+		}}, nil
+	}}
+	page, err := svc.MyListGroups(t.Context(), domainUser.MyListGroupsRequest{Participants: true})
+	require.NoError(t, err)
+	encoded, err := json.Marshal(page.Data[0].Participants)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"jid":"99887766@lid","phone_number":"621919191","lid":"99887766@lid","is_admin":true,"is_super_admin":false}]`, string(encoded))
+}

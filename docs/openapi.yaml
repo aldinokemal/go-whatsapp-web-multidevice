@@ -1247,6 +1247,15 @@ paths:
           description: Case-insensitive substring of the group name or JID.
           schema:
             type: string
+        - name: participants
+          in: query
+          description: |
+            Add each group's `participants` (`jid`, `phone_number`, `lid`, `is_admin`,
+            `is_super_admin`). They come from the same WhatsApp query, so this costs no
+            request per group. `display_name` is left out.
+          schema:
+            type: boolean
+            default: false
         - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
       responses:
@@ -5695,6 +5704,17 @@ components:
         created_at:
           type: string
           format: date-time
+        participants:
+          type: array
+          description: Only with `participants=true`.
+          items:
+            type: object
+            properties:
+              jid: {type: string, example: "99887766@lid"}
+              phone_number: {type: string, example: "628123456789"}
+              lid: {type: string, example: "99887766@lid"}
+              is_admin: {type: boolean}
+              is_super_admin: {type: boolean}
 
     UserGroupResponse:
       type: object
