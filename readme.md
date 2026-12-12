@@ -59,7 +59,7 @@ Download:
 
 ## Documentation
 
-Read the detailed [GOWA documentation](https://gowa-docs.mintlify.site/) for setup,
+Read the detailed [GOWA documentation](https://docs.gowaoss.dev/) for setup,
 authentication, device management, webhooks, examples, and the API reference.
 The documentation tracks `main`. Check the
 release notes and `GET /app/info` when using a pinned binary or container tag.
