@@ -201,13 +201,14 @@ func convertInstance(inst *whatsapp.DeviceInstance) domainDevice.Device {
 	}
 
 	state := deriveState(inst)
+	jid, phone, name := inst.Identity()
 
 	return domainDevice.Device{
 		ID:          inst.ID(),
-		PhoneNumber: inst.PhoneNumber(),
-		DisplayName: inst.DisplayName(),
+		PhoneNumber: phone,
+		DisplayName: name,
 		State:       state,
-		JID:         inst.JID(),
+		JID:         jid,
 		CreatedAt:   inst.CreatedAt(),
 	}
 }

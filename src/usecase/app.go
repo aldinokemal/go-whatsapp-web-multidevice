@@ -369,11 +369,11 @@ func (service *serviceApp) FetchDevices(_ context.Context) (response []domainApp
 
 func sessionDevice(inst *whatsapp.DeviceInstance) domainApp.DevicesResponse {
 	inst.UpdateStateFromClient()
-	name := inst.DisplayName()
+	jid, phone, name := inst.Identity()
 	if name == "" {
-		name = inst.PhoneNumber()
+		name = phone
 	}
-	return domainApp.DevicesResponse{Name: name, Device: inst.ID(), JID: inst.JID()}
+	return domainApp.DevicesResponse{Name: name, Device: inst.ID(), JID: jid}
 }
 
 func (service *serviceApp) ensureClient(ctx context.Context, deviceID string) (*whatsapp.DeviceInstance, *whatsmeow.Client, error) {
