@@ -34,7 +34,7 @@ func newOAuthTestServer(t *testing.T, issuer, resource string) (*Server, *fiber.
 	srv, err := New(Config{
 		IssuerURL:   issuer,
 		ResourceURL: resource,
-		StorageURI:  "file:" + filepath.ToSlash(dbPath),
+		StorageURI:  dbPath,
 	}, func(username, password string) bool {
 		return username == "user" && password == "secret"
 	})
@@ -410,14 +410,10 @@ func TestDeletingClientWithoutForeignKeysInvalidatesGrants(t *testing.T) {
 	code, verifier := authorizeTestClient(t, app, clientID)
 	tokens := exchangeTestCode(t, app, clientID, code, verifier, testResource)
 	pending, verifier := authorizeTestClient(t, app, clientID)
-	// PRAGMA foreign_keys applies to a single SQLite connection.
-	conn, err := srv.store.db.Conn(t.Context())
+	_, err := srv.store.db.ExecContext(t.Context(), "PRAGMA foreign_keys = OFF")
 	require.NoError(t, err)
-	_, err = conn.ExecContext(t.Context(), "PRAGMA foreign_keys = OFF")
+	_, err = srv.store.db.ExecContext(t.Context(), "DELETE FROM oauth_clients WHERE client_id = ?", clientID)
 	require.NoError(t, err)
-	_, err = conn.ExecContext(t.Context(), "DELETE FROM oauth_clients WHERE client_id = ?", clientID)
-	require.NoError(t, err)
-	require.NoError(t, conn.Close())
 	_, err = srv.store.validateAccessToken(t.Context(), tokens.AccessToken, testResource, srv.now())
 	require.ErrorIs(t, err, ErrInvalidToken)
 	_, err = srv.store.rotateRefreshToken(t.Context(), RefreshExchange{ClientID: clientID, RefreshToken: tokens.RefreshToken}, srv.now(), accessTokenTTL, refreshTokenTTL)

@@ -117,17 +117,17 @@ func filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (strin
 	var conditions []string
 	var args []any
 	if filter.SearchName != "" {
-		name := "c.name"
+		nameFilter := "c.name LIKE '%' || ? || '%'"
 		if len(filter.ContactNames) > 0 && filter.DeviceID != "" {
 			// Materialize once so SQLite can index the address book by JID for the join.
 			names, _ := json.Marshal(filter.ContactNames) // map[string]string always encodes
 			prefix = `WITH contacts(jid,name) AS MATERIALIZED (SELECT key, value FROM json_each(?)) `
 			join = " LEFT JOIN contacts ON contacts.jid = c.jid"
-			name = "COALESCE(contacts.name, c.name)"
+			nameFilter = "COALESCE(contacts.name, c.name) LIKE '%' || ? || '%'"
 			args = append(args, string(names))
 		}
-		conditions = append(conditions, name+" LIKE ?")
-		args = append(args, "%"+filter.SearchName+"%")
+		conditions = append(conditions, nameFilter)
+		args = append(args, filter.SearchName)
 	}
 
 	if filter.HasMedia {
@@ -154,20 +154,16 @@ func filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (strin
 		}
 	}
 
-	var query strings.Builder
-	query.WriteString(prefix)
-	if count {
-		query.WriteString("SELECT COUNT(*) FROM chats c")
-	} else {
-		query.WriteString("SELECT c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived FROM chats c")
+	projection := "SELECT COUNT(*) FROM chats c"
+	if !count {
+		projection = "SELECT c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived FROM chats c"
 	}
-	query.WriteString(join)
+	parts := []string{prefix, projection, join}
 	if len(conditions) > 0 {
-		query.WriteString(" WHERE ")
-		query.WriteString(strings.Join(conditions, " AND "))
+		parts = append(parts, " WHERE ", strings.Join(conditions, " AND "))
 	}
 	if !count {
-		query.WriteString(" ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC LIMIT ? OFFSET ?")
+		parts = append(parts, " ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC LIMIT ? OFFSET ?")
 		limit, offset := -1, 0
 		if filter.Limit > 0 {
 			filter.Limit = min(filter.Limit, 1000)
@@ -175,7 +171,7 @@ func filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (strin
 		}
 		args = append(args, limit, offset)
 	}
-	return query.String(), args
+	return strings.Join(parts, ""), args
 }
 
 // GetChats retrieves chats with filtering.

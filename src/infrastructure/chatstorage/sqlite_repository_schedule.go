@@ -41,11 +41,7 @@ func (r *SQLiteRepository) CreateScheduledSend(job *domainChatStorage.ScheduledS
 
 // Keep the filter arguments in the same order for the page and its count.
 func scheduledSendArgs(filter domainChatStorage.ScheduledSendFilter) []any {
-	search := strings.TrimSpace(filter.Search)
-	if search != "" {
-		search = "%" + search + "%"
-	}
-	return []any{filter.DeviceID, strings.TrimSpace(filter.Status), strings.TrimSpace(filter.MessageType), search}
+	return []any{filter.DeviceID, strings.TrimSpace(filter.Status), strings.TrimSpace(filter.MessageType), strings.TrimSpace(filter.Search)}
 }
 
 // A limit of zero or less returns every row; the usecase validates the API's
@@ -62,7 +58,7 @@ func (r *SQLiteRepository) ListScheduledSends(filter domainChatStorage.Scheduled
 			pending_message_id, pending_poll_secret, legacy_attempt_unknown
 		FROM scheduled_sends WHERE device_id = ?1
 		AND (?2 = '' OR status = ?2) AND (?3 = '' OR message_type = ?3)
-		AND (?4 = '' OR phone LIKE ?4 OR summary LIKE ?4)
+		AND (?4 = '' OR phone LIKE '%' || ?4 || '%' OR summary LIKE '%' || ?4 || '%')
 		ORDER BY CASE WHEN status IN ('active', 'running', 'paused') THEN 0 ELSE 1 END,
 		CASE WHEN status IN ('active', 'running', 'paused') THEN next_run_at END ASC,
 		updated_at DESC, id ASC LIMIT ? OFFSET ?`
@@ -92,7 +88,7 @@ func (r *SQLiteRepository) CountScheduledSends(filter domainChatStorage.Schedule
 	}
 	const query = `SELECT COUNT(*) FROM scheduled_sends WHERE device_id = ?1
 		AND (?2 = '' OR status = ?2) AND (?3 = '' OR message_type = ?3)
-		AND (?4 = '' OR phone LIKE ?4 OR summary LIKE ?4)`
+		AND (?4 = '' OR phone LIKE '%' || ?4 || '%' OR summary LIKE '%' || ?4 || '%')`
 	var total int
 	err := r.db.QueryRow(query, scheduledSendArgs(filter)...).Scan(&total)
 	return total, err

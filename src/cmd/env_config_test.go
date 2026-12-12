@@ -1,9 +1,10 @@
 package cmd
 
 import (
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,20 +38,39 @@ func TestEnvironmentFlagPrecedence(t *testing.T) {
 		return
 	}
 
-	binary, err := os.Executable()
-	require.NoError(t, err)
-	cmd := &exec.Cmd{Path: binary, Args: []string{binary, "-test.run=^TestEnvironmentFlagPrecedence$"}}
-	cmd.Dir = t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(cmd.Dir, ".env"), []byte(
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte(
 		"APP_HOST=file-host\nAPP_DEBUG=true\nWHATSAPP_WEBHOOK_HEADERS=Authorization: Bearer test-only\n"), 0600))
-	cmd.Env = []string{"GOWA_ENV_CONFIG_HELPER=1", "APP_HOST=env-host", "APP_PORT=9999",
+	env := []string{"GOWA_ENV_CONFIG_HELPER=1", "APP_HOST=env-host", "APP_PORT=9999",
 		"APP_UI_UPDATE_INTERVAL=3600", "APP_BASIC_AUTH=user:env", "DB_KEYS_URI=file:keys.db",
 		"WHATSAPP_WEBHOOK_EVENTS=message.ack", "WHATSAPP_AUTO_DOWNLOAD_MEDIA=true",
 		"CHATWOOT_DAYS_LIMIT_IMPORT_MESSAGES=3", "CHATWOOT_ENABLED=false", "WHATSAPP_PRESENCE_PULSE_DURATION=30s",
 		"CHATWOOT_WEBHOOK_SIGNATURE_TOLERANCE=5m"}
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.NotContains(t, string(out), "test-only")
+	out := runConfigTest(t, dir, env)
+	require.NotContains(t, out, "test-only")
+}
+
+// Re-run just the parent test in a private directory with isolated Viper and flag state.
+func runConfigTest(t *testing.T, dir string, env []string) string {
+	t.Helper()
+	binary, err := os.Executable()
+	require.NoError(t, err)
+	output, err := os.CreateTemp(dir, "test-output-*")
+	require.NoError(t, err)
+	defer output.Close()
+	name, _, _ := strings.Cut(t.Name(), "/")
+	proc, err := os.StartProcess(binary, []string{binary, "-test.run=^" + name + "$"}, &os.ProcAttr{
+		Dir: dir, Env: env, Files: []*os.File{nil, output, output},
+	})
+	require.NoError(t, err)
+	state, err := proc.Wait()
+	require.NoError(t, err)
+	_, err = output.Seek(0, 0)
+	require.NoError(t, err)
+	data, err := io.ReadAll(output)
+	require.NoError(t, err)
+	require.True(t, state.Success(), "%s", data)
+	return string(data)
 }
 
 func TestRejectInvalidDurations(t *testing.T) {
