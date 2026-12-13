@@ -52,6 +52,13 @@ to drain pending writes before shutdown.
   the pinned id.
   Polls also persist `pending_poll_secret` with the id and reuse it in the builder.
   Legacy unknown attempts are skipped/failed; no exactly-once delivery is promised.
+- `blast.go` and `blast_worker.go` use the undecorated sender. Store one CSV
+  snapshot per blast with an ordered row per recipient, plus one shared upload.
+  Recheck slot ownership under the login lock when inserting and dispatching.
+  An offline slot consumes no row. Record an ambiguous attempt as unknown.
+  Cancellation affects pending rows immediately and leaves the current attempt
+  to settle. Preserve the account cooldown after every attempt across blasts.
+  Drain both workers before waiting on the base sender at shutdown.
 - `chat.go` owns history queries; `message.go` owns reactions, revokes, edits, and
   other message actions. Message actions read the calling device's own stored copy
   in the requested chat; a lookup by ID alone can return another device's row,

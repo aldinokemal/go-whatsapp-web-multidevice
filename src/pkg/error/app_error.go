@@ -113,5 +113,6 @@ var (
 	ErrSessionSaved          = sessionSavedError("your session have been saved, please wait to connect 2 second and refresh again")
 	ErrDeviceNotFound        = notFoundError("device not found")
 	ErrCallNotFound          = notFoundError("no matching call on this device")
+	ErrBlastNotFound         = notFoundError("blast not found")
 	ErrScheduledSendNotFound = notFoundError("scheduled send not found")
 )

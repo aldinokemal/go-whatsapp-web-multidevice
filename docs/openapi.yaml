@@ -215,6 +215,10 @@ paths:
                       chatwoot_enabled:
                         type: boolean
                         description: Whether Chatwoot integration routes are registered
+                      blast_sends:
+                        type: boolean
+                        description: Whether the REST Blast endpoints are available. Use this to enable Blast in the dashboard.
+                        example: true
                       scheduled_sends:
                         type: boolean
                         description: Whether send endpoints accept schedule fields and the /send/schedules routes exist
@@ -2529,6 +2533,239 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+  /send/blasts/preview:
+    post:
+      operationId: previewBlast
+      tags:
+        - send
+      summary: Preview a Blast
+      description: |
+        Check the CSV and discover template variables, or validate the full Blast
+        request before creating it. Send only `recipients_csv` for the initial
+        check. This mode uses the default interval and returns an empty `previews`
+        array. A full preview renders the first three valid rows at most and
+        validates every row, including rows outside the preview. Neither mode
+        persists anything.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/BlastUpload'
+            encoding:
+              recipients_csv:
+                contentType: text/csv
+              image:
+                contentType: 'image/jpeg, image/jpg, image/png'
+              video:
+                contentType: 'video/mp4, video/x-matroska, video/avi, video/x-msvideo'
+      responses:
+        '200':
+          description: Counts, variables, up to three rendered messages, and up to twenty row errors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastPreviewResponse'
+        '400':
+          description: Invalid multipart fields, CSV header or structure, or template syntax
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastValidationError'
+  /send/blasts:
+    post:
+      operationId: createBlast
+      tags:
+        - send
+      summary: Create a Blast
+      description: |
+        Queue a one-time Blast to private WhatsApp recipients who have consented
+        to receive the message. The server revalidates the entire request and
+        rejects it if any row is invalid or if there are no valid recipients.
+        Sends start when due and the original account is online. The original
+        CSV file is discarded after processing.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/BlastUpload'
+                - type: object
+                  required: [name, message_type]
+            encoding:
+              recipients_csv:
+                contentType: text/csv
+              image:
+                contentType: 'image/jpeg, image/jpg, image/png'
+              video:
+                contentType: 'video/mp4, video/x-matroska, video/avi, video/x-msvideo'
+      responses:
+        '200':
+          description: Blast queued, or the existing Blast returned for an identical replay
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastSummaryResponse'
+        '400':
+          description: Invalid form, CSV, template or attachment, or at least one invalid recipient row
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastValidationError'
+        '409':
+          description: |
+            DEVICE_NOT_READY if the slot is unpaired. IDEMPOTENCY_KEY_REUSED if
+            the key in this slot belongs to another account or different content.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastConflictError'
+    get:
+      operationId: listBlasts
+      tags:
+        - send
+      summary: List Blasts
+      description: Lists Blasts for the selected device slot.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: status
+          in: query
+          description: Filter by Blast status.
+          schema:
+            $ref: '#/components/schemas/BlastStatus'
+        - $ref: '#/components/parameters/BlastPageLimit'
+        - $ref: '#/components/parameters/PageOffset'
+      responses:
+        '200':
+          description: Page of Blasts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastListResponse'
+        '400':
+          description: Invalid status, limit, or offset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastValidationError'
+  /send/blasts/{id}:
+    get:
+      operationId: getBlast
+      tags:
+        - send
+      summary: Get a Blast
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          description: Blast summary including counts by recipient status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastSummaryResponse'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/recipients:
+    get:
+      operationId: listBlastRecipients
+      tags:
+        - send
+      summary: List Blast recipients
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+        - name: status
+          in: query
+          description: Filter by recipient status.
+          schema:
+            $ref: '#/components/schemas/BlastRecipientStatus'
+        - $ref: '#/components/parameters/BlastPageLimit'
+        - $ref: '#/components/parameters/PageOffset'
+      responses:
+        '200':
+          description: Page of recipient messages and outcomes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastRecipientListResponse'
+        '400':
+          description: Invalid status, limit, or offset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastValidationError'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/pause:
+    post:
+      operationId: pauseBlast
+      tags:
+        - send
+      summary: Pause a Blast
+      description: |
+        Pauses a queued or running Blast. A send already in flight can finish.
+        Once due, a paused Blast at the head of the queue blocks the next due
+        Blast in the same slot until it is resumed or cancelled.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastInvalidState'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/resume:
+    post:
+      operationId: resumeBlast
+      tags:
+        - send
+      summary: Resume a Blast
+      description: Resumes a paused Blast for the original sending account.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastInvalidState'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+        '409':
+          description: The original account is no longer paired in this slot (DEVICE_NOT_READY)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastConflictError'
+  /send/blasts/{id}/cancel:
+    post:
+      operationId: cancelBlast
+      tags:
+        - send
+      summary: Cancel a Blast
+      description: |
+        Cancels a queued, running, or paused Blast and marks pending rows
+        cancelled immediately. A send already in flight can finish. Poll the
+        summary while its `sending` count is above zero.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastInvalidState'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
   /message/{message_id}/revoke:
     post:
       operationId: revokeMessage
@@ -5612,6 +5849,27 @@ paths:
 
 components:
   responses:
+    BlastUpdated:
+      description: Updated Blast summary
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BlastSummaryResponse'
+    BlastInvalidState:
+      description: Action is unavailable in the Blast's current state
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BlastValidationError'
+    BlastNotFound:
+      description: Blast not found for the selected device slot (NOT_FOUND)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorNotFound'
+          example:
+            code: NOT_FOUND
+            message: blast not found
     VoiceCallStatus:
       description: Voice call status for the selected device
       content:
@@ -5680,6 +5938,36 @@ components:
       schema:
         type: string
         example: 'my-device-id'
+    BlastIdPath:
+      name: id
+      in: path
+      required: true
+      description: ID returned in the Blast summary.
+      schema:
+        type: string
+    BlastIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: |
+        Use 1 to 255 printable ASCII characters. Retrying the same request with
+        the same key, paired WhatsApp account, and device slot returns the
+        existing Blast. An unpaired slot returns 409 DEVICE_NOT_READY. Reusing
+        the key in that slot with different content or a different paired
+        account returns 409 IDEMPOTENCY_KEY_REUSED.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+      example: sample-blast-2027-01
+    BlastPageLimit:
+      name: limit
+      in: query
+      description: Maximum number of matching items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 25
     ScheduleIdPath:
       name: schedule_id
       in: path
@@ -6145,6 +6433,311 @@ components:
               format: date-time
               example: '2026-10-01T02:00:00Z'
               description: Scheduled sends only. When the worker sends next.
+    BlastUpload:
+      type: object
+      description: |
+        The entire multipart body, including the CSV, shared attachment, form
+        fields, and multipart framing, must fit within the `max_video_size` in
+        bytes reported by `GET /app/info`.
+      required: [recipients_csv]
+      properties:
+        recipients_csv:
+          type: string
+          format: binary
+          description: |
+            Comma-delimited UTF-8 CSV, up to 10 MiB. A UTF-8 BOM and quoted
+            multiline fields are accepted. A `phone` header is required.
+            Use international private phone numbers with up to 15 digits and an
+            optional leading plus. Duplicates after normalization are invalid.
+            Limits are 100,000 recipient rows, 256 columns, and 256 KiB per record.
+        name:
+          type: string
+          description: Blast name. Required for a full preview and for creation.
+          example: Sample appointment reminders
+        message_type:
+          type: string
+          enum: [text, image, video, file]
+          description: Required for a full preview and for creation.
+          example: text
+        template:
+          type: string
+          description: |
+            Required for text, optional caption for media. Refer to CSV headers
+            using `{{name}}` or `{{phone}}`. Substitution runs once for each
+            recipient. The template and each rendered message are limited to
+            64 KiB. The total rendered content is limited to 32 MiB.
+          example: 'Hi {{name}}, your appointment is at {{time}}.'
+        interval_seconds:
+          type: integer
+          minimum: 2
+          maximum: 60
+          default: 2
+          description: |
+            Minimum seconds before the next attempt, measured from the end of
+            the previous attempt, including failures. That attempt's interval
+            applies even if the next Blast uses a different interval. The
+            sending account shares this timing across Blasts and sibling slots.
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Future RFC 3339 start time. Omit to queue for sending now.
+          example: '2027-01-15T09:00:00+07:00'
+        timezone:
+          type: string
+          description: IANA timezone required when scheduling a Blast.
+          example: Asia/Jakarta
+        image:
+          type: string
+          format: binary
+          description: One shared upload, required for image Blasts.
+        video:
+          type: string
+          format: binary
+          description: One shared upload, required for video Blasts.
+        file:
+          type: string
+          format: binary
+          description: One shared upload, required for file Blasts.
+    BlastPreview:
+      type: object
+      required: [total, valid, invalid, estimated_duration_seconds, variables, previews, errors]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+          example: 2
+        valid:
+          type: integer
+          minimum: 0
+          example: 2
+        invalid:
+          type: integer
+          minimum: 0
+          example: 0
+        estimated_duration_seconds:
+          type: integer
+          minimum: 0
+          description: |
+            Minimum estimate from intervals alone, calculated as
+            `max(0, valid - 1) * interval_seconds`.
+          example: 5
+        variables:
+          type: array
+          description: CSV headers available as template variables, including phone.
+          items:
+            type: string
+          example: [phone, name, time]
+        previews:
+          type: array
+          maxItems: 3
+          description: Rendered messages for the first valid rows. Empty for a CSV-only preview.
+          items:
+            type: object
+            required: [phone, message]
+            properties:
+              phone:
+                type: string
+                example: '12025550101'
+              message:
+                type: string
+                example: Hi Sam, your appointment is at 09:30.
+        errors:
+          type: array
+          maxItems: 20
+          description: First 20 row errors. All invalid rows count toward `invalid`.
+          items:
+            type: object
+            required: [row, message]
+            properties:
+              row:
+                type: integer
+                minimum: 1
+                description: The physical CSV line where the row starts.
+                example: 2
+              message:
+                type: string
+                example: invalid phone number
+    BlastPreviewResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              $ref: '#/components/schemas/BlastPreview'
+    BlastStatus:
+      type: string
+      enum: [queued, running, paused, completed, cancelled]
+      description: A completed Blast can include failed or unknown recipient outcomes.
+    BlastRecipientStatus:
+      type: string
+      enum: [pending, sending, sent, failed, unknown, cancelled]
+      description: |
+        `sent` means the WhatsApp server acknowledged the send. `unknown` means
+        the outcome could not be confirmed. Unknown rows are never resent
+        automatically.
+    BlastSummary:
+      type: object
+      required: [id, name, message_type, interval_seconds, scheduled_at, created_at, updated_at, status, total, pending, sending, sent, failed, unknown, cancelled]
+      properties:
+        id:
+          type: string
+          example: '18df7328-9209-46d1-8bf5-220cb1312098'
+        name:
+          type: string
+          example: Sample appointment reminders
+        message_type:
+          type: string
+          enum: [text, image, video, file]
+          example: text
+        interval_seconds:
+          type: integer
+          minimum: 2
+          maximum: 60
+          example: 5
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Scheduled start time, or creation time when queued to send now.
+          example: '2027-01-15T02:00:00Z'
+        created_at:
+          type: string
+          format: date-time
+          example: '2027-01-12T03:00:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          example: '2027-01-12T03:00:00Z'
+        status:
+          $ref: '#/components/schemas/BlastStatus'
+        total: { type: integer, minimum: 0, example: 2 }
+        pending: { type: integer, minimum: 0, example: 2 }
+        sending: { type: integer, minimum: 0, example: 0 }
+        sent: { type: integer, minimum: 0, example: 0 }
+        failed: { type: integer, minimum: 0, example: 0 }
+        unknown: { type: integer, minimum: 0, example: 0 }
+        cancelled: { type: integer, minimum: 0, example: 0 }
+        last_error:
+          type: string
+          description: Most recent error associated with the Blast, when present.
+    BlastRecipient:
+      type: object
+      required: [row, phone, message, status]
+      properties:
+        row:
+          type: integer
+          minimum: 1
+          description: The physical CSV line where the row starts.
+          example: 2
+        phone:
+          type: string
+          description: International phone number normalized to digits.
+          example: '12025550101'
+        message:
+          type: string
+          description: Rendered message or caption.
+          example: Hi Sam, your appointment is at 09:30.
+        status:
+          $ref: '#/components/schemas/BlastRecipientStatus'
+        message_id:
+          type: string
+          description: WhatsApp message ID, when available.
+        last_error:
+          type: string
+          description: Most recent recipient error, when present.
+        sent_at:
+          type: string
+          format: date-time
+          description: Time of the WhatsApp server acknowledgement, when available.
+    BlastPagination:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of matching results across all pages.
+          example: 2
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          example: 25
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 0
+    BlastSuccess:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [SUCCESS]
+        message:
+          type: string
+    BlastSummaryResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              $ref: '#/components/schemas/BlastSummary'
+    BlastListResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              type: object
+              required: [data, pagination]
+              properties:
+                data:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/BlastSummary'
+                pagination:
+                  $ref: '#/components/schemas/BlastPagination'
+    BlastRecipientListResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              type: object
+              required: [data, pagination]
+              properties:
+                data:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/BlastRecipient'
+                pagination:
+                  $ref: '#/components/schemas/BlastPagination'
+    BlastValidationError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [VALIDATION_ERROR, DEVICE_ID_REQUIRED, INVALID_IDEMPOTENCY_KEY]
+          example: VALIDATION_ERROR
+        message:
+          type: string
+          example: 'cannot start blast: 1 valid, 1 invalid recipients. Check the CSV preview'
+    BlastConflictError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [DEVICE_NOT_READY, IDEMPOTENCY_KEY_REUSED]
+        message:
+          type: string
     ScheduleOptions:
       type: object
       description: |

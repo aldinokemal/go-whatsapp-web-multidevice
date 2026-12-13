@@ -79,6 +79,7 @@ type MediaUpdater interface {
 }
 
 type IChatStorageRepository interface {
+	BlastRepository
 	ScheduledSendRepository
 	MessageEventStore
 	SentMessageStore

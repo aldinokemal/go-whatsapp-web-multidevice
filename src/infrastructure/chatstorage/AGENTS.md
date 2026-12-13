@@ -22,6 +22,14 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   content and edit history together. `StoreSentMessage` preserves earlier edits.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
+- `blasts` also uses the slot alias. Its `account` binds the original sender and
+  shares one in-flight recipient across sibling slots. Keep the account deadline
+  in `blast_cooldowns` so removing a slot cannot advance a sibling’s turn. Compare
+  `formatMessageTime` UTC timestamps and compute deadlines in Go to keep nanoseconds.
+  A started job keeps its slot even while paused. Otherwise use the earliest
+  schedule, then creation time and ID to break ties. Recheck eligibility
+  at claim time, and update counters and recipient state in the same transaction.
+  On startup, recover interrupted sends as unknown and never retry them.
 - `scheduled_sends.pending_message_id` is the WhatsApp id of the occurrence being
   attempted: set under the lease before the first attempt, kept across retries,
   cleared when the occurrence completes or is given up (`RetryScheduledSend` with
@@ -47,7 +55,7 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - `CreateDeviceRecord` inserts a slot with proxy and webhook settings before
   it can be selected. `SaveDeviceRecord` updates session metadata only. Keep
   partial webhook updates atomic and clear credentials when URLs change.
-- `PurgeDeviceData` deletes the slot, its `scheduled_sends`, Chatwoot config
+- `PurgeDeviceData` deletes the slot, its `scheduled_sends`, blasts and recipients, Chatwoot config
   and unshared history in one transaction. Recheck persisted sibling slots
   before deleting account data. Scheduled media
   under `storages/scheduled/<id>` is removed on completion, failure, or cancel, and

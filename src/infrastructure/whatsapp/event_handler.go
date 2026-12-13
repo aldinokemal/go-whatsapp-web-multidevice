@@ -47,9 +47,9 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		instance.VoiceCalls(client).close()
 		handleLoggedOut(ctx, instance, evt)
 	case *events.TemporaryBan:
-		handleTemporaryBan(ctx, instance, evt)
+		handleTemporaryBan(ctx, device, evt)
 	case *events.NotifyAccountReachoutTimelock:
-		handleReachoutTimelock(ctx, instance, evt)
+		handleReachoutTimelock(ctx, device, evt)
 	case *events.Connected:
 		handleConnectionEvents(ctx, client, instance)
 		scheduleGroupBackfill(ctx, client, chatStorageRepo)

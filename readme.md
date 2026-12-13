@@ -65,6 +65,7 @@ The documentation tracks `main`. Check the
 release notes and `GET /app/info` when using a pinned binary or container tag.
 
 - [Experimental interactive messages](./docs/interactive-messages.md) covers native-flow buttons, location requests, and image carousels. `POST /send/interactive` (and MCP `whatsapp_send` `type: interactive`) is immediate-only; recipient compatibility varies.
+- [GOWA Blast guide](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast) covers CSV uploads, template previews, one-time scheduling, and recipient outcomes.
 - [Webhook payloads](./docs/webhook-payload.md) describes event schemas and signing.
 - [Chatwoot](./docs/chatwoot.md), [MCP OAuth](./docs/mcp-oauth.md), [Neon](./docs/neon.md), and [media storage](./docs/media-storage.md) provide integration and operations guides.
 - [OpenAPI](./docs/openapi.yaml) defines the machine-readable REST contract, including `/send/interactive`.
@@ -117,6 +118,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
     retried under a fresh identity. Poll retries also reuse the persisted secret. New-protocol occurrences
     interrupted by a restart resume the same way; legacy attempts with unknown outcomes are skipped or failed.
     This does not guarantee exactly-once delivery.
+- **GOWA Blast** — Personalize text, image, video, or document messages for consenting private recipients from a CSV. Start now or schedule once through the dashboard or the device-scoped REST API at `/send/blasts`. Preview up to three rendered messages before queueing. The server keeps the rendered recipient snapshots and discards the source CSV. Check `results.blast_sends` in `GET /app/info` for availability.
 - **Idempotent sends** — Add an `Idempotency-Key` header (1-255 printable ASCII characters) to an immediate REST
   send. GOWA derives the WhatsApp message id from the key and the sending account, so repeating the request with the
   same key returns the first send's `message_id` instead of sending again. GOWA remembers keys in memory for 24 hours and, with chat
@@ -856,6 +858,14 @@ You may also fork or modify the source code.
 | ✅       | Pause Scheduled Send                   | POST   | /send/schedules/:schedule_id/pause  |
 | ✅       | Resume Scheduled Send                  | POST   | /send/schedules/:schedule_id/resume |
 | ✅       | Cancel Scheduled Send                  | POST   | /send/schedules/:schedule_id/cancel |
+| ✅       | Preview a Blast                        | POST   | /send/blasts/preview                |
+| ✅       | Create a Blast                         | POST   | /send/blasts                        |
+| ✅       | List Blasts                            | GET    | /send/blasts                        |
+| ✅       | Get a Blast                            | GET    | /send/blasts/:id                    |
+| ✅       | List Blast Recipients                  | GET    | /send/blasts/:id/recipients         |
+| ✅       | Pause a Blast                          | POST   | /send/blasts/:id/pause              |
+| ✅       | Resume a Blast                         | POST   | /send/blasts/:id/resume             |
+| ✅       | Cancel a Blast                         | POST   | /send/blasts/:id/cancel             |
 | ✅       | Revoke Message                         | POST   | /message/:message_id/revoke         |
 | ✅       | React Message                          | POST   | /message/:message_id/reaction       |
 | ✅       | Delete Message                         | POST   | /message/:message_id/delete         |

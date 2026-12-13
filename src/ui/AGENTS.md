@@ -14,6 +14,10 @@ usecases. REST and MCP share the `rest` process and device manager.
   Only exact, nonempty slot matches receive device events. Startup injects
   `whatsapp.NotifyDeviceEvent` for bounded notifications. Never log event
   bodies or pairing credentials. `FETCH_DEVICES` replies only to the requester.
+- Blast is REST-only under `/send/blasts`, behind device middleware. Accept one
+  `recipients_csv` file and at most one matching media upload. CSV-only preview
+  discovers columns. Full preview and create use the same fields. Keep the
+  dashboard capability `blast_sends` and OpenAPI in sync.
 - Use the runtime `voip` status in `/app/info` for voice availability. Older
   clients still use the `voice_calls` and `call_media` booleans. Native reject
   and logs remain independent of the worker.

@@ -10,6 +10,10 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - Shutdown: cancel the boot and retry workers, drain HTTP, then call
   `DeviceManager.DisconnectAll` before closing chat storage. Keep client lookup
   scoped to the context. whatsmeow owns reconnects after startup.
+- On a temporary ban or active reach-out restriction, pause queued and running
+  blasts by the emitting account’s non-AD JID, including sibling slots.
+  Do not automatically resume when the restriction lifts. `TryLockLogin` lets
+  the worker skip a busy slot and prevents purge during a claimed attempt.
 - Voice calls are opt-in. Install the small ACK and stale-offer observer in
   `voice_adapter.go` before Connect and ahead of the normal event handler.
   Keep the original handlers and check the pinned nodeHandlers layout. Never

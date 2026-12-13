@@ -12,7 +12,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// PurgeDeviceData removes the slot, its schedules and Chatwoot config, and
+// PurgeDeviceData removes the slot, its schedules, blasts and Chatwoot config, and
 // any unshared chat partitions in a single local transaction.
 func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string) error {
 	if strings.TrimSpace(deviceID) == "" {
@@ -31,6 +31,13 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 	if _, err := tx.Exec("DELETE FROM scheduled_sends WHERE device_id = ?", deviceID); err != nil {
 		return fmt.Errorf("delete scheduled sends: %w", err)
 	}
+	// Some callers open SQLite without foreign key enforcement.
+	if _, err := tx.Exec("DELETE FROM blast_recipients WHERE blast_id IN (SELECT id FROM blasts WHERE device_id = ?)", deviceID); err != nil {
+		return fmt.Errorf("delete blast recipients: %w", err)
+	}
+	if _, err := tx.Exec("DELETE FROM blasts WHERE device_id = ?", deviceID); err != nil {
+		return fmt.Errorf("delete blasts: %w", err)
+	}
 	for _, key := range partitions {
 		// A legacy slot skipped during startup can still share the account.
 		var shared bool
@@ -43,6 +50,8 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 			continue
 		}
 		for _, query := range []string{
+			// A sibling can still have a queue even when no device record was persisted.
+			"DELETE FROM blast_cooldowns WHERE account = ?1 AND NOT EXISTS (SELECT 1 FROM blasts WHERE account = ?1)",
 			"DELETE FROM message_reactions WHERE device_id = ?",
 			"DELETE FROM message_edits WHERE device_id = ?",
 			"DELETE FROM chatwoot_message_links WHERE device_id = ?",

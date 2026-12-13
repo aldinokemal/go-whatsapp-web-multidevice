@@ -11,6 +11,9 @@ struct validation before the usecase touches WhatsApp, storage, or media helpers
   `config.MediaUploadLimit` for multipart, MCP inline and downloaded sources.
   Audio shares the file limit and stickers share the image limit.
   Keep `reply_message_id` optional.
+- Blast previews and creation share `ParseBlastCSV`. Validate all rows, retain
+  at most three valid previews and twenty error details, and expand each
+  parameter once. Keep CSV and rendered-size bounds aligned with OpenAPI.
 - `chat_validation.go` also applies pagination defaults. Preserve that mutation
   when changing validators or their callers.
 - `group_validation.go` uses whatsmeow participant action constants.

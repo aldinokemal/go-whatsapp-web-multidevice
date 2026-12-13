@@ -142,3 +142,29 @@ func TestDeviceEventSQLWebhookPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestRestrictionsPauseAccountBlasts(t *testing.T) {
+	for _, event := range []any{&events.TemporaryBan{}, &events.NotifyAccountReachoutTimelock{IsActive: true}, &events.NotifyAccountReachoutTimelock{}} {
+		_, repo, _ := eventSQLFixture(t)
+		config.WhatsappWebhook = nil
+		jid := types.NewADJID("12025550101", 0, 2)
+		inst := wa.NewDeviceInstance("a", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, repo)
+		b := domain.Blast{ID: "test", DeviceID: "sibling", Account: jid.ToNonAD().String(), Name: "Notice", MessageType: "text", IntervalSeconds: 2}
+		require.NoError(t, repo.CreateBlast(&b, []domain.BlastRecipient{{Row: 2, Phone: "12025550123", Message: "test"}}))
+		done := make(chan struct{})
+		go func() { defer close(done); wa.HandleDeviceEventForTest(context.Background(), inst, event) }()
+		select {
+		case <-websocket.Broadcast:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no event")
+		}
+		<-done
+		job, err := repo.GetBlast("sibling", b.ID)
+		require.NoError(t, err)
+		if e, ok := event.(*events.NotifyAccountReachoutTimelock); ok && !e.IsActive {
+			require.Equal(t, "queued", job.Status)
+		} else {
+			require.Equal(t, "paused", job.Status)
+		}
+	}
+}

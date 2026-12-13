@@ -331,7 +331,13 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			<-service.webhookSlots
 		}
 		finish(nil)
-		return whatsmeow.SendResponse{}, normalizeSendError(err)
+		err = normalizeSendError(err)
+		// A 463 can arrive without a restriction event. Pause the account
+		// captured before SendMessage, even if the slot has since re-paired.
+		if errors.Is(err, pkgError.ErrWaReachoutTimelock) {
+			whatsapp.PauseRestrictedBlasts(sender, blastReachoutReason)
+		}
+		return whatsmeow.SendResponse{}, err
 	}
 	finish(&ts)
 	metrics.Inc(metrics.MessagesSent, "device_id", sender.ID())
@@ -651,7 +657,6 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 	}
 	uploadedImage, err := service.uploadMedia(ctx, client, whatsmeow.MediaImage, dataWaImage, dataWaRecipient)
 	if err != nil {
-		fmt.Printf("failed to upload file: %v", err)
 		return response, err
 	}
 	imageMsg.Caption = proto.String(request.Caption)
@@ -749,7 +754,6 @@ func (service *serviceSend) SendFile(ctx context.Context, request domainSend.Fil
 	// Send to WA server
 	uploadedFile, err := service.uploadMedia(ctx, client, whatsmeow.MediaDocument, fileBytes, dataWaRecipient)
 	if err != nil {
-		fmt.Printf("Failed to upload file: %v", err)
 		return response, err
 	}
 

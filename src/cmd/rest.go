@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -79,6 +80,13 @@ func restServer(_ *cobra.Command, _ []string) {
 	defer stopWorkers()
 	ensureWebhookSigningSecret()
 	enforceAuthenticationPolicy()
+	// A second launch on the same address must fail before startup recovery
+	// can mark a live worker's in-flight recipients as interrupted.
+	listener, err := net.Listen("tcp", config.AppHost+":"+config.AppPort)
+	if err != nil {
+		logrus.WithError(err).Fatal("Failed to bind HTTP server")
+	}
+	defer listener.Close()
 	if config.WhatsappVoIPEnabled {
 		voip.Start(workerCtx, config.PathStorages, config.WhatsappVoIPPluginPath)
 	}
@@ -104,7 +112,7 @@ func restServer(_ *cobra.Command, _ []string) {
 	// the chat storage DB connection.
 	listenErr := make(chan error, 1)
 	go func() {
-		listenErr <- app.Listen(config.AppHost+":"+config.AppPort, fiber.ListenConfig{ListenerNetwork: "tcp"})
+		listenErr <- app.Listener(listener)
 	}()
 
 	sigCh := make(chan os.Signal, 1)
@@ -121,11 +129,11 @@ func restServer(_ *cobra.Command, _ []string) {
 	}
 
 	stopWorkers()
-	// An interrupted scheduled send is recovered on the next boot.
+	// Interrupted send jobs are recovered on the next boot.
 	select {
-	case <-svc.scheduleDone:
+	case <-svc.sendWorkersDone:
 	case <-time.After(10 * time.Second):
-		logrus.Warn("Timed out waiting for scheduled sends")
+		logrus.Warn("Timed out waiting for scheduled sends and blasts")
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -140,9 +148,9 @@ func restServer(_ *cobra.Command, _ []string) {
 	go func() {
 		workers.Wait()
 		svc.dm.DisconnectAll()
-		// Even a scheduler that exceeded its grace period can still enqueue
+		// Even a sender that exceeded its grace period can still enqueue
 		// a sent-message write. Stop all producers before waiting on those writes.
-		<-svc.scheduleDone
+		<-svc.sendWorkersDone
 		svc.waitSends()
 		close(drained)
 	}()
@@ -290,6 +298,7 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	rest.InitRestChat(r, svc.Chat)
 	rest.InitRestSend(r, svc.Send)
 	rest.InitRestSchedule(r, svc.Schedule)
+	rest.InitRestBlast(r, svc.Blast)
 	rest.InitRestUser(r, svc.User)
 	rest.InitRestMessage(r, svc.Message, svc.Send)
 	rest.InitRestGroup(r, svc.Group)

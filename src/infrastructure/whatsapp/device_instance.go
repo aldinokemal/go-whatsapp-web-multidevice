@@ -48,15 +48,30 @@ func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRep
 	return instance
 }
 
-// LockLogin serializes pairing while an unpaired slot swaps its client. The
-// lock lives with the slot, so deleted or unknown IDs leave no registry entries.
-func (d *DeviceInstance) LockLogin(ctx context.Context) (func(), error) {
+func (d *DeviceInstance) loginGate() chan struct{} {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.loginLock == nil {
 		d.loginLock = make(chan struct{}, 1)
 	}
-	lock := d.loginLock
-	d.mu.Unlock()
+	return d.loginLock
+}
+
+// TryLockLogin lets background senders skip a busy slot without holding up other accounts.
+func (d *DeviceInstance) TryLockLogin() (func(), bool) {
+	lock := d.loginGate()
+	select {
+	case lock <- struct{}{}:
+		return func() { <-lock }, true
+	default:
+		return nil, false
+	}
+}
+
+// LockLogin serializes pairing while an unpaired slot swaps its client. The
+// lock lives with the slot, so deleted or unknown IDs leave no registry entries.
+func (d *DeviceInstance) LockLogin(ctx context.Context) (func(), error) {
+	lock := d.loginGate()
 
 	select {
 	case lock <- struct{}{}:

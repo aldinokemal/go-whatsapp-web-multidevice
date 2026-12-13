@@ -15,6 +15,7 @@ import (
 	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
@@ -31,13 +32,14 @@ import (
 // REST and MCP share the same usecases and device manager.
 type services struct {
 	uimcp.Deps
-	Call         domainCall.ICallUsecase
-	Device       domainDevice.IDeviceUsecase
-	dm           *whatsapp.DeviceManager
-	repo         domainChatStorage.IChatStorageRepository
-	db           *sql.DB
-	scheduleDone <-chan struct{}
-	waitSends    func()
+	Blast           send.IBlastUsecase
+	Call            domainCall.ICallUsecase
+	Device          domainDevice.IDeviceUsecase
+	dm              *whatsapp.DeviceManager
+	repo            domainChatStorage.IChatStorageRepository
+	db              *sql.DB
+	sendWorkersDone <-chan struct{}
+	waitSends       func()
 }
 
 // rootCmd represents the base command when called without any subcommands
@@ -821,6 +823,17 @@ func initApp(ctx context.Context) services {
 	send := usecase.NewSendService(repo)
 	scheduler := usecase.NewScheduleService(repo, send, dm, config.PathStorages)
 	scheduler.Start(ctx)
+	blasts := usecase.NewBlastService(repo, send, dm, config.PathStorages)
+	blastDone, err := blasts.Start(ctx)
+	if err != nil {
+		logrus.WithError(err).Fatal("Failed to recover blast queue")
+	}
+	sendWorkersDone := make(chan struct{})
+	go func() {
+		<-scheduler.Done()
+		<-blastDone
+		close(sendWorkersDone)
+	}()
 	return services{
 		Deps: uimcp.Deps{
 			App:        app,
@@ -832,13 +845,14 @@ func initApp(ctx context.Context) services {
 			Group:      usecase.NewGroupService(),
 			Newsletter: usecase.NewNewsletterService(),
 		},
-		Call:         usecase.NewCallService(repo),
-		Device:       usecase.NewDeviceService(dm, app, whatsapp.NotifyDeviceEvent),
-		dm:           dm,
-		repo:         repo,
-		db:           db,
-		scheduleDone: scheduler.Done(),
-		waitSends:    send.Wait,
+		Call:            usecase.NewCallService(repo),
+		Device:          usecase.NewDeviceService(dm, app, whatsapp.NotifyDeviceEvent),
+		dm:              dm,
+		repo:            repo,
+		db:              db,
+		Blast:           blasts,
+		sendWorkersDone: sendWorkersDone,
+		waitSends:       send.Wait,
 	}
 }
 

@@ -398,5 +398,49 @@ func (r *SQLiteRepository) getMigrations() []string {
 		// Migration 61: Keep the call list ordered without indexing every ordinary message.
 		`CREATE INDEX IF NOT EXISTS idx_messages_device_calls
 			ON messages(device_id, timestamp DESC, id DESC, chat_jid) WHERE media_type = 'call'`,
+
+		// Migration 62: Keep blast summaries and per-row send outcomes together.
+		`CREATE TABLE blasts (
+			id TEXT PRIMARY KEY NOT NULL,
+			device_id TEXT NOT NULL,
+			account TEXT NOT NULL,
+			name TEXT NOT NULL,
+			message_type TEXT NOT NULL,
+			asset_json TEXT NOT NULL,
+			request_hash TEXT NOT NULL,
+			interval_seconds INTEGER NOT NULL CHECK(interval_seconds BETWEEN 2 AND 60),
+			scheduled_at TIMESTAMP NOT NULL,
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			status TEXT NOT NULL DEFAULT 'queued',
+			last_error TEXT NOT NULL DEFAULT '',
+			pending INTEGER NOT NULL,
+			sending INTEGER NOT NULL DEFAULT 0,
+			sent INTEGER NOT NULL DEFAULT 0,
+			failed INTEGER NOT NULL DEFAULT 0,
+			unknown INTEGER NOT NULL DEFAULT 0,
+			cancelled INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX idx_blasts_device ON blasts(device_id, created_at DESC, id);
+		CREATE INDEX idx_blasts_queue ON blasts(device_id, (sending+sent+failed+unknown>0) DESC, scheduled_at, created_at, id)
+			WHERE status IN ('queued','running','paused');
+		CREATE INDEX idx_blasts_due ON blasts(scheduled_at, created_at, id)
+			WHERE status IN ('queued','running');
+		CREATE UNIQUE INDEX idx_blasts_sending ON blasts(account) WHERE sending = 1;
+		CREATE TABLE blast_cooldowns (account TEXT PRIMARY KEY NOT NULL, next_at TIMESTAMP NOT NULL);
+		CREATE TABLE blast_recipients (
+			blast_id TEXT NOT NULL REFERENCES blasts(id) ON DELETE CASCADE,
+			row_num INTEGER NOT NULL,
+			phone TEXT NOT NULL,
+			message TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'pending',
+			message_id TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			sent_at TIMESTAMP,
+			PRIMARY KEY (blast_id, row_num)
+		);
+		CREATE INDEX idx_blast_recipients_status ON blast_recipients(blast_id, status, row_num);
+		CREATE UNIQUE INDEX idx_blast_recipients_message ON blast_recipients(blast_id, message_id)
+			WHERE message_id <> ''`,
 	}
 }

@@ -45,6 +45,9 @@ enabled; both transports share the same device manager and usecases.
 - Chatwoot routing, live sync, and history: [Chatwoot infrastructure](src/infrastructure/chatwoot/AGENTS.md).
   Setup or routing-mode changes: [configuration](docs/chatwoot.md).
   Direct Postgres changes: [scoped guide](src/infrastructure/chatwoot/pgimport/AGENTS.md).
+- CSV Blast runs in REST alongside Scheduled. See [the Blast usecase](src/usecase/blast.go)
+  and [its worker](src/usecase/blast_worker.go). The dashboard shows Messaging → Blast
+  when `/app/info` reports `blast_sends`. Use synthetic CSVs and fake senders for tests.
 - Dashboard: the separate gowa-ui repository, released as one HTML file that the
   server downloads and serves at `/`. Its contract is `/app/info`, `X-Device-Id`, and
   WebSocket query authentication.
