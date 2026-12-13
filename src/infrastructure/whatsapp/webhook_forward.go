@@ -98,6 +98,9 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		// Chatwoot can finish after webhook delivery releases its context.
 		startChatwootForward(ctx, func(forwardCtx context.Context) {
 			forwardToChatwoot(forwardCtx, payload, eventName)
+		}, func() {
+			deviceID, linkRepo := chatwootLinkStorageFromContext(ctx)
+			enqueueChatwootForwardRetry(linkRepo, deviceID, eventName, payload, errNoChatwootForwardSlot)
 		})
 	}
 
@@ -1651,6 +1654,8 @@ func isRetryableChatwootForwardEvent(eventName string) bool {
 
 // queuedAuthorizationKey carries an edit or revoke decision in a queued payload.
 const queuedAuthorizationKey = "chatwoot_authorized"
+
+var errNoChatwootForwardSlot = errors.New("no Chatwoot forward slot became free in time")
 
 func enqueueChatwootForwardRetry(linkRepo domainChatStorage.IChatStorageRepository, deviceID, eventName string, payload map[string]any, syncErr error) bool {
 	if !isRetryableChatwootForwardEvent(eventName) || linkRepo == nil || strings.TrimSpace(deviceID) == "" || !chatwoot.Retryable(syncErr) {

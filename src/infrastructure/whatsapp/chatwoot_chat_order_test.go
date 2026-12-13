@@ -8,14 +8,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 func useChatwootTurnsForTest(t *testing.T, maxWaiting int, timeout time.Duration) *chatwootTurns {
@@ -37,6 +40,10 @@ func requireForwarded(t *testing.T, forwarded <-chan string, want string) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("%q was not forwarded", want)
 	}
+}
+
+func unexpectedMiss(t *testing.T) func() {
+	return func() { t.Error("the forward got no slot") }
 }
 
 // The turn is reserved by the event handler: a text stays behind the message
@@ -113,7 +120,7 @@ func TestHandleWebhookForwardPassesOnUnusedChatwootTurn(t *testing.T) {
 	handleWebhookForward(t.Context(), textEventForTest("SKIPPED", chat), nil)
 	incomingMessageTasks.Wait()
 	forwarded := make(chan string, 1)
-	startChatwootForward(contextWithChatwootTurn(t.Context(), turns.reserve("", chat.String())), func(context.Context) { forwarded <- "text" })
+	startChatwootForward(contextWithChatwootTurn(t.Context(), turns.reserve("", chat.String())), func(context.Context) { forwarded <- "text" }, unexpectedMiss(t))
 	select {
 	case <-forwarded:
 		t.Fatal("the text overtook the photo two messages before it")
@@ -185,7 +192,7 @@ func TestChatwootForwardsWaitingForASlotStayBounded(t *testing.T) {
 
 	first := turns.reserve("dev", "chat")
 	forwarded := make(chan string, 1)
-	startChatwootForward(contextWithChatwootTurn(t.Context(), turns.reserve("dev", "chat")), func(context.Context) { forwarded <- "second" })
+	startChatwootForward(contextWithChatwootTurn(t.Context(), turns.reserve("dev", "chat")), func(context.Context) { forwarded <- "second" }, unexpectedMiss(t))
 	first.finish()
 	require.Never(t, func() bool { return len(turns.waiting) == 0 }, 50*time.Millisecond, 5*time.Millisecond)
 	release()
@@ -211,7 +218,7 @@ func TestStartChatwootForwardDoesNotWaitForever(t *testing.T) {
 			startChatwootForward(ctx, func(ctx context.Context) {
 				require.NoError(t, ctx.Err())
 				forwarded <- "next"
-			})
+			}, unexpectedMiss(t))
 			cancel()
 			requireForwarded(t, forwarded, "next")
 
@@ -220,6 +227,60 @@ func TestStartChatwootForwardDoesNotWaitForever(t *testing.T) {
 			stuck.finish()
 			require.Empty(t, turns.last)
 			require.Empty(t, turns.waiting)
+		})
+	}
+}
+
+type lateForwardRepo struct{ chatwootForwardQueueTestRepo }
+
+func (*lateForwardRepo) GetDeviceWebhookConfig(context.Context, string) (*domainChatStorage.DeviceWebhookConfig, error) {
+	return nil, nil
+}
+
+// A message that gets no forward slot in time is kept for the retry worker.
+func TestChatwootForwardWithoutASlotIsQueuedForRetry(t *testing.T) {
+	originalLog, originalSlots, originalEnabled, originalHooks := log, chatwootForwardSlots, config.ChatwootEnabled, config.WhatsappWebhook
+	log = waLog.Noop
+	t.Cleanup(func() {
+		log, chatwootForwardSlots, config.ChatwootEnabled, config.WhatsappWebhook = originalLog, originalSlots, originalEnabled, originalHooks
+	})
+	config.ChatwootEnabled, config.WhatsappWebhook = true, nil
+
+	for _, tc := range []struct {
+		name            string
+		inTurn, waiting bool
+	}{{"no turn", false, false}, {"its turn", true, false}, {"waited for its turn", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				turns := newChatwootTurns(10, time.Minute)
+				chatwootForwardSlots = make(chan struct{}) // never free
+				repo := &lateForwardRepo{}
+				device := &DeviceInstance{id: "slot", jid: "628999@s.whatsapp.net", chatStorageRepo: repo}
+				ctx, cancel := context.WithTimeout(ContextWithDevice(t.Context(), device), time.Second)
+				defer cancel()
+
+				var earlier *chatwootTurn
+				if tc.waiting {
+					earlier = turns.reserve("slot", "chat")
+				}
+				if tc.inTurn {
+					ctx = contextWithChatwootTurn(ctx, turns.reserve("slot", "chat"))
+				}
+				payload := map[string]any{"device_id": "slot", "payload": map[string]any{"id": "LATE", "body": "hello"}}
+				require.NoError(t, forwardPayload(ctx, payload, EventTypeMessage, true))
+				if tc.waiting {
+					earlier.finish()
+					time.Sleep(MessageWebhookTimeout + time.Second)
+				}
+				synctest.Wait()
+
+				require.Len(t, repo.events, 1)
+				require.Equal(t, "LATE", repo.events[0].WhatsAppMessageID)
+				require.Equal(t, "628999@s.whatsapp.net", repo.events[0].DeviceID)
+				require.JSONEq(t, `{"device_id":"slot","payload":{"id":"LATE","body":"hello"}}`, repo.events[0].PayloadJSON)
+				require.Empty(t, turns.last, "the next message of the chat may go")
+				require.Empty(t, turns.waiting)
+			})
 		})
 	}
 }

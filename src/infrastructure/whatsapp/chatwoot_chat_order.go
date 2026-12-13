@@ -119,11 +119,14 @@ func contextWithChatwootTurn(ctx context.Context, turn *chatwootTurn) context.Co
 }
 
 // startChatwootForward runs a forward once the chat's earlier messages are
-// through. Events without a turn, such as receipts, start right away.
-func startChatwootForward(ctx context.Context, run func(context.Context)) {
+// through. Events without a turn, such as receipts, start right away. A forward
+// that gets no slot before ctx ends goes to missed instead of run.
+func startChatwootForward(ctx context.Context, run func(context.Context), missed func()) {
 	turn, _ := ctx.Value(chatwootTurnContextKey{}).(*chatwootTurn)
 	if turn == nil {
-		startMessageTask(ctx, chatwootForwardSlots, chatwootForwardTimeout, run)
+		if !startMessageTask(ctx, chatwootForwardSlots, chatwootForwardTimeout, run) {
+			missed()
+		}
 		return
 	}
 
@@ -134,7 +137,8 @@ func startChatwootForward(ctx context.Context, run func(context.Context)) {
 			defer turn.finish()
 			run(ctx)
 		}) {
-			turn.finish()
+			defer turn.finish()
+			missed()
 		}
 	}
 	select {
