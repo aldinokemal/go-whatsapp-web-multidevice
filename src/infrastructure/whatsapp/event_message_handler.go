@@ -257,7 +257,10 @@ func handleWebhookForward(ctx context.Context, evt *events.Message, client *what
 		if instance, ok := DeviceFromContext(ctx); ok && instance != nil {
 			deviceID = instance.ID()
 		}
-		turn = chatwootChatTurns.reserve(deviceID, evt.Info.Chat.ToNonAD().String())
+		// The chat Chatwoot knows: WhatsApp can deliver one contact's messages
+		// under both its LID and its phone JID.
+		chat := NormalizeJIDFromLID(ctx, evt.Info.Chat, client).ToNonAD()
+		turn = chatwootChatTurns.reserve(deviceID, chat.String())
 		ctx = contextWithChatwootTurn(ctx, turn)
 	}
 	started := startMessageTask(ctx, messageWebhookSlots, MessageWebhookTimeout, func(ctx context.Context) {

@@ -14,15 +14,16 @@ import (
 // photo is still downloading.
 //
 // The event handler reserves a turn per message, in the order WhatsApp
-// delivered them, and the forward waits until the previous turn of its chat is
-// over. Other chats are not affected.
+// delivered them to the device, and the forward waits until the earlier turns
+// of its chat are over. Other chats and devices are not affected.
 
 const (
 	chatwootForwardTimeout = 30 * time.Second
-	// chatwootTurnTimeout releases a message whose predecessor takes too long.
+	// chatwootTurnTimeout releases a message whose predecessors take too long.
 	chatwootTurnTimeout = 30 * time.Second
-	// chatwootMaxWaitingTurns bounds the waiting forwards of all chats. Past
-	// it a message is forwarded without waiting.
+	// chatwootMaxWaitingTurns bounds the forwards of all chats that wait for a
+	// turn or, after it, for a forward slot. Past it a message does not wait
+	// for its turn.
 	chatwootMaxWaitingTurns = 256
 )
 
@@ -37,11 +38,14 @@ type chatwootTurns struct {
 }
 
 type chatwootTurn struct {
-	turns    *chatwootTurns
-	key      chatwootTurnKey
-	previous <-chan struct{} // nil when the chat had no unfinished turn
-	done     chan struct{}
-	end      sync.Once
+	turns *chatwootTurns
+	key   chatwootTurnKey
+	ready chan struct{} // closed when the earlier turns of the chat are over
+
+	// Guarded by turns.mu.
+	next     *chatwootTurn
+	started  bool // ready is closed
+	finished bool
 
 	// handedOver is set when a Chatwoot forward took the turn and will end it.
 	handedOver bool
@@ -58,37 +62,53 @@ func newChatwootTurns(maxWaiting int, timeout time.Duration) *chatwootTurns {
 }
 
 func (t *chatwootTurns) reserve(device, chat string) *chatwootTurn {
-	turn := &chatwootTurn{turns: t, key: chatwootTurnKey{device, chat}, done: make(chan struct{})}
+	turn := &chatwootTurn{turns: t, key: chatwootTurnKey{device, chat}, ready: make(chan struct{})}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if previous := t.last[turn.key]; previous != nil {
-		turn.previous = previous.done
+		previous.next = turn
+	} else {
+		turn.startLocked()
 	}
 	t.last[turn.key] = turn
 	return turn
 }
 
-// finish lets the next message of the chat go. It is safe to call twice.
-func (turn *chatwootTurn) finish() {
-	turn.end.Do(func() {
-		turn.turns.mu.Lock()
-		if turn.turns.last[turn.key] == turn {
-			delete(turn.turns.last, turn.key)
-		}
-		turn.turns.mu.Unlock()
-		close(turn.done)
-	})
+func (turn *chatwootTurn) startLocked() {
+	if !turn.started {
+		turn.started = true
+		close(turn.ready)
+	}
 }
 
-func (turn *chatwootTurn) ready() bool {
-	if turn.previous == nil {
-		return true
+// start begins the turn although an earlier one is not over. Later messages
+// then follow this one instead of waiting for the late one too.
+func (turn *chatwootTurn) start() {
+	turn.turns.mu.Lock()
+	defer turn.turns.mu.Unlock()
+	turn.startLocked()
+}
+
+// finish ends the turn. The next message of the chat may go once every earlier
+// one is over, so a message that is never forwarded does not let it overtake
+// the ones before. It is safe to call twice.
+func (turn *chatwootTurn) finish() {
+	turn.turns.mu.Lock()
+	defer turn.turns.mu.Unlock()
+	if turn.finished {
+		return
 	}
-	select {
-	case <-turn.previous:
-		return true
-	default:
-		return false
+	turn.finished = true
+	for turn.started && turn.finished {
+		if turn.next == nil {
+			// Newer turns can exist when this one did not wait for an earlier one.
+			if turn.turns.last[turn.key] == turn {
+				delete(turn.turns.last, turn.key)
+			}
+			return
+		}
+		turn = turn.next
+		turn.startLocked()
 	}
 }
 
@@ -109,6 +129,7 @@ func startChatwootForward(ctx context.Context, run func(context.Context)) {
 
 	turn.handedOver = true
 	startInTurn := func(ctx context.Context) {
+		turn.start()
 		if !startMessageTask(ctx, chatwootForwardSlots, chatwootForwardTimeout, func(ctx context.Context) {
 			defer turn.finish()
 			run(ctx)
@@ -116,9 +137,11 @@ func startChatwootForward(ctx context.Context, run func(context.Context)) {
 			turn.finish()
 		}
 	}
-	if turn.ready() {
+	select {
+	case <-turn.ready:
 		startInTurn(ctx)
 		return
+	default:
 	}
 	select {
 	case turn.turns.waiting <- struct{}{}:
@@ -130,14 +153,18 @@ func startChatwootForward(ctx context.Context, run func(context.Context)) {
 	// them. The caller's context ends with the webhook delivery.
 	ctx = context.WithoutCancel(ctx)
 	incomingMessageTasks.Go(func() {
+		// Kept until the forward has its slot, so the bound covers that wait too.
+		defer func() { <-turn.turns.waiting }()
 		timer := time.NewTimer(turn.turns.timeout)
 		defer timer.Stop()
 		select {
-		case <-turn.previous:
+		case <-turn.ready:
 		case <-timer.C:
 			logrus.Warnf("Chatwoot: an earlier message of the chat is still being forwarded after %s, not waiting for it", turn.turns.timeout)
 		}
-		<-turn.turns.waiting
-		startInTurn(ctx)
+		// A forward without a turn waits for a slot as long as its webhook task.
+		admission, cancel := context.WithTimeout(ctx, MessageWebhookTimeout)
+		defer cancel()
+		startInTurn(admission)
 	})
 }

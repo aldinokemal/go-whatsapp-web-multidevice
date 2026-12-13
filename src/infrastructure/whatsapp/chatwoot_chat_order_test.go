@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -95,8 +98,9 @@ func TestHandleWebhookForwardKeepsChatOrderInChatwoot(t *testing.T) {
 	require.Empty(t, turns.waiting)
 }
 
-// A message that never reaches Chatwoot must not hold up the chat.
-func TestHandleWebhookForwardEndsUnusedChatwootTurn(t *testing.T) {
+// A message that never reaches Chatwoot neither holds up its chat nor lets the
+// next message overtake the ones before it.
+func TestHandleWebhookForwardPassesOnUnusedChatwootTurn(t *testing.T) {
 	turns := useChatwootTurnsForTest(t, 10, time.Minute)
 	originalEnabled, originalEvents, originalHooks := config.ChatwootEnabled, config.ChatwootEvents, config.WhatsappWebhook
 	t.Cleanup(func() {
@@ -104,9 +108,90 @@ func TestHandleWebhookForwardEndsUnusedChatwootTurn(t *testing.T) {
 	})
 	config.ChatwootEnabled, config.ChatwootEvents, config.WhatsappWebhook = true, []string{"call.offer"}, nil
 
-	handleWebhookForward(t.Context(), textEventForTest("SKIPPED", types.NewJID("628111", types.DefaultUserServer)), nil)
+	chat := types.NewJID("628111", types.DefaultUserServer)
+	photo := turns.reserve("", chat.String())
+	handleWebhookForward(t.Context(), textEventForTest("SKIPPED", chat), nil)
+	incomingMessageTasks.Wait()
+	forwarded := make(chan string, 1)
+	startChatwootForward(contextWithChatwootTurn(t.Context(), turns.reserve("", chat.String())), func(context.Context) { forwarded <- "text" })
+	select {
+	case <-forwarded:
+		t.Fatal("the text overtook the photo two messages before it")
+	case <-time.After(50 * time.Millisecond):
+	}
+	photo.finish()
+	requireForwarded(t, forwarded, "text")
 	incomingMessageTasks.Wait()
 	require.Empty(t, turns.last)
+}
+
+func TestChatwootTurnsOfAContactShareTheirPhoneJID(t *testing.T) {
+	turns := useChatwootTurnsForTest(t, 10, time.Minute)
+	originalEnabled, originalEvents, originalHooks := config.ChatwootEnabled, config.ChatwootEvents, config.WhatsappWebhook
+	t.Cleanup(func() {
+		config.ChatwootEnabled, config.ChatwootEvents, config.WhatsappWebhook = originalEnabled, originalEvents, originalHooks
+	})
+	config.ChatwootEnabled, config.ChatwootEvents, config.WhatsappWebhook = true, []string{"call.offer"}, nil
+
+	phone, lid := types.NewJID("628111", types.DefaultUserServer), types.NewJID("998877", types.HiddenUserServer)
+	client := &whatsmeow.Client{Store: &store.Device{LIDs: &chatDisplayNameLIDStore{lid: lid, pn: phone}}}
+	earlier := turns.reserve("", phone.String())
+	handleWebhookForward(t.Context(), textEventForTest("UNDER-LID", lid), client)
+	require.Len(t, turns.last, 1)
+	require.NotNil(t, earlier.next, "the message under the LID must follow the one under the phone JID")
+	earlier.finish()
+	incomingMessageTasks.Wait()
+	require.Empty(t, turns.last)
+}
+
+// A message that stopped waiting still goes before the ones after it.
+func TestChatwootTurnStartedEarlyKeepsLaterMessagesBehind(t *testing.T) {
+	turns := newChatwootTurns(1, time.Minute)
+	stuck, early, later := turns.reserve("dev", "chat"), turns.reserve("dev", "chat"), turns.reserve("dev", "chat")
+	started := func(turn *chatwootTurn) bool {
+		select {
+		case <-turn.ready:
+			return true
+		default:
+			return false
+		}
+	}
+	early.start()
+	require.True(t, started(early))
+	require.False(t, started(later))
+	early.finish()
+	require.True(t, started(later))
+	later.finish()
+	require.Empty(t, turns.last)
+
+	newest := turns.reserve("dev", "chat")
+	stuck.finish()
+	require.Equal(t, newest, turns.last[newest.key], "a late turn must not drop a newer one")
+	require.False(t, started(turns.reserve("dev", "chat")))
+}
+
+// Forwards that wait for a slot after their turn count as waiting.
+func TestChatwootForwardsWaitingForASlotStayBounded(t *testing.T) {
+	turns := useChatwootTurnsForTest(t, 1, time.Minute)
+	originalSlots := chatwootForwardSlots
+	chatwootForwardSlots = make(chan struct{}, 1)
+	chatwootForwardSlots <- struct{}{}
+	release := sync.OnceFunc(func() { <-chatwootForwardSlots })
+	t.Cleanup(func() {
+		release()
+		incomingMessageTasks.Wait()
+		chatwootForwardSlots = originalSlots
+	})
+
+	first := turns.reserve("dev", "chat")
+	forwarded := make(chan string, 1)
+	startChatwootForward(contextWithChatwootTurn(t.Context(), turns.reserve("dev", "chat")), func(context.Context) { forwarded <- "second" })
+	first.finish()
+	require.Never(t, func() bool { return len(turns.waiting) == 0 }, 50*time.Millisecond, 5*time.Millisecond)
+	release()
+	requireForwarded(t, forwarded, "second")
+	incomingMessageTasks.Wait()
+	require.Empty(t, turns.waiting)
 }
 
 func TestStartChatwootForwardDoesNotWaitForever(t *testing.T) {
