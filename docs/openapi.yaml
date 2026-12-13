@@ -1576,7 +1576,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
-
         '503':
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/message:
@@ -3222,7 +3221,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
-
         '503':
           $ref: '#/components/responses/RecipientLookupFailed'
 
@@ -3824,7 +3822,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
-
         '503':
           $ref: '#/components/responses/RecipientLookupFailed'
   /chat/{chat_jid}/disappearing:
@@ -3874,7 +3871,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
-
         '503':
           $ref: '#/components/responses/RecipientLookupFailed'
   /chat/{chat_jid}/archive:
@@ -3936,7 +3932,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
-
         '503':
           $ref: '#/components/responses/RecipientLookupFailed'
   /chat/{chat_jid}/read:
@@ -3993,7 +3988,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
-
         '503':
           $ref: '#/components/responses/RecipientLookupFailed'
   /group/info:
@@ -5690,7 +5684,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
-
         '503':
           $ref: '#/components/responses/RecipientLookupFailed'
 components:
