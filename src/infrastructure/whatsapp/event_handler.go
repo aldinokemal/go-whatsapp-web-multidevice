@@ -44,6 +44,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.PairPasskeyError:
 		handlePairPasskeyError(instance, evt)
 	case *events.LoggedOut:
+		instance.VoiceCalls(client).close()
 		handleLoggedOut(ctx, instance, evt)
 	case *events.TemporaryBan:
 		handleTemporaryBan(ctx, instance, evt)
@@ -55,6 +56,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		newsletterLiveUpdates.renewDevice(instance.ID())
 		forwardDeviceEvent(ctx, EventTypeDeviceConnected, instance, map[string]any{})
 	case *events.Disconnected:
+		instance.VoiceCalls(client).Disconnect()
 		// whatsmeow emits this for an unexpected close; it retries only a paired client.
 		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectConnectionLost, reconnectsByItself(client)))
 	case *events.ConnectFailure:
@@ -66,6 +68,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.PushNameSetting:
 		handleConnectionEvents(ctx, client, instance)
 	case *events.StreamReplaced:
+		instance.VoiceCalls(client).Disconnect()
 		handleStreamReplaced(ctx, instance)
 	case *events.Message:
 		if !evt.Info.IsFromMe {
@@ -104,6 +107,11 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.NewsletterMuteChange:
 		handleNewsletterMuteChange(ctx, evt, device.JID(), client)
 	case *events.CallOffer:
+		if calls := instance.VoiceCalls(client); calls != nil {
+			if status, err := calls.Status(); err == nil && status.State == "ringing" && status.CallID == evt.CallID {
+				broadcastDeviceEvent("CALL_INCOMING", "Incoming voice call", instance.ID(), nil)
+			}
+		}
 		handleCallOffer(ctx, evt, chatStorageRepo, device.JID(), client)
 	case *events.CallAccept:
 		handleCallState(ctx, EventTypeCallAccept, evt.BasicCallMeta, callAcceptExtra(evt), device.JID(), client)

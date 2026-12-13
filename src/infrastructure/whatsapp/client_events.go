@@ -3,9 +3,34 @@ package whatsapp
 import (
 	"context"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 )
+
+// Install the optional call handler first so a call is addressable by the
+// time GOWA publishes call.offer. Never hook a running or reconnecting client.
+func (m *DeviceManager) registerHandlers(client *whatsmeow.Client) *VoiceCalls {
+	var calls *VoiceCalls
+	if config.WhatsappVoIPEnabled {
+		calls = newVoiceCalls(client)
+	}
+	client.AddEventHandler(m.eventHandler(client))
+	return calls
+}
+
+// Startup reconciliation moves the same client and its already installed hooks.
+// Caller holds m.mu.
+func (m *DeviceManager) moveClientLocked(dst, src *DeviceInstance) {
+	src.mu.Lock()
+	client, calls := src.client, src.calls
+	src.calls = nil
+	src.mu.Unlock()
+	dst.setClient(client, calls)
+	dst.UpdateStateFromClient()
+	m.attachClientLocked(dst, client)
+	src.ResetClient()
+}
 
 // Resolve ownership at admission: a startup client can move into a persisted slot.
 // No registry lock is held while handlers perform network, storage or websocket work.

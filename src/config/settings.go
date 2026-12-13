@@ -78,6 +78,8 @@ var (
 	WhatsappWebhookTimeout            = 10 * time.Second         // HTTP timeout of one delivery attempt
 	WhatsappWebhookHeaders            map[string]string          // Extra headers sent to the global WHATSAPP_WEBHOOK URLs only
 	WhatsappAutoRejectCall                               = false // Auto-reject incoming calls
+	WhatsappVoIPEnabled                                  = false // Optional direct voice plugin
+	WhatsappVoIPPluginPath                               = ""
 	WhatsappLogLevel                                     = "ERROR"
 	WhatsappSettingMaxImageSize       int64              = 20000000  // 20MB
 	WhatsappSettingMaxFileSize        int64              = 50000000  // 50MB

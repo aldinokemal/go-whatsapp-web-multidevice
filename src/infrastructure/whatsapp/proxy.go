@@ -44,7 +44,12 @@ func RedactProxyURL(raw string) string { return redactProxyURL(raw) }
 
 // Resolve the proxy only after registry adoption identifies the actual slot.
 // A failed read must not route the device through the global or default proxy.
-func (m *DeviceManager) applyClientProxy(client *whatsmeow.Client, deviceID string) error {
+func (m *DeviceManager) applyClientProxy(client *whatsmeow.Client, deviceID string, calls *VoiceCalls) error {
+	// Relay media uses a separate UDP socket. Fail closed on proxy lookup
+	// errors and never silently bypass a device's proxy.
+	if calls != nil {
+		calls.setDirect(false)
+	}
 	proxyURL := config.WhatsappProxy
 	if m.storage != nil {
 		own, err := m.storage.GetDeviceProxyURL(deviceID)
@@ -57,6 +62,11 @@ func (m *DeviceManager) applyClientProxy(client *whatsmeow.Client, deviceID stri
 	}
 	if proxyURL == "" {
 		client.SetProxy(http.ProxyFromEnvironment)
+		if calls != nil {
+			req, _ := http.NewRequest(http.MethodGet, "https://web.whatsapp.com", nil)
+			proxy, err := http.ProxyFromEnvironment(req)
+			calls.setDirect(err == nil && proxy == nil)
+		}
 		return nil
 	}
 	if err := client.SetProxyAddress(proxyURL); err != nil {
@@ -84,10 +94,12 @@ func (m *DeviceManager) ApplyDeviceProxy(deviceID string) (bool, error) {
 	// shortcut: whatsmeow swaps the media transport without a lock, so a media
 	// transfer still running can race the swap; needs a locked setter upstream.
 	wasConnected := client.IsConnected()
+	calls := inst.VoiceCalls(client)
+	calls.Disconnect()
 	if wasConnected {
 		client.Disconnect()
 	}
-	if err := m.applyClientProxy(client, deviceID); err != nil {
+	if err := m.applyClientProxy(client, deviceID, calls); err != nil {
 		// Stop any pending automatic reconnect on the previous route.
 		client.Disconnect()
 		return false, err

@@ -56,6 +56,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	}
 
 	// Disconnect first to ensure QR flow starts cleanly.
+	instance.VoiceCalls(client).Disconnect()
 	client.Disconnect()
 	instance.ClearPasskeyState()
 
@@ -324,6 +325,7 @@ func (service *serviceApp) Reconnect(ctx context.Context, deviceID string) (err 
 		return pkgError.ErrNotLoggedIn
 	}
 
+	instance.VoiceCalls(client).Disconnect()
 	client.Disconnect()
 	err = client.Connect()
 	instance.UpdateStateFromClient()

@@ -15,6 +15,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/uiasset"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
@@ -78,6 +79,9 @@ func restServer(_ *cobra.Command, _ []string) {
 	defer stopWorkers()
 	ensureWebhookSigningSecret()
 	enforceAuthenticationPolicy()
+	if config.WhatsappVoIPEnabled {
+		voip.Start(workerCtx, config.PathStorages, config.WhatsappVoIPPluginPath)
+	}
 	svc := initApp(workerCtx)
 	app, err := buildApp(workerCtx, svc)
 	if err != nil {
@@ -280,6 +284,9 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	// mounted after it. TestAdminListsPagination pins the order.
 	r := apiGroup.Group("", middleware.DeviceMiddleware(dm))
 	rest.InitRestCall(r, svc.Call)
+	if config.WhatsappVoIPEnabled {
+		websocket.RegisterCallAudio(r, svc.Call)
+	}
 	rest.InitRestChat(r, svc.Chat)
 	rest.InitRestSend(r, svc.Send)
 	rest.InitRestSchedule(r, svc.Schedule)
@@ -354,7 +361,7 @@ func newCORSMiddleware() fiber.Handler {
 	return cors.New(cors.Config{
 		AllowOrigins:  origins,
 		AllowMethods:  []string{"GET", "POST", "HEAD", "PUT", "PATCH", "DELETE"},
-		AllowHeaders:  []string{"Origin", "Content-Type", "Accept", "Authorization", middleware.DeviceIDHeader, "Idempotency-Key", "Mcp-Session-Id", "Mcp-Protocol-Version"},
+		AllowHeaders:  []string{"Origin", "Content-Type", "Accept", "Authorization", middleware.DeviceIDHeader, "X-Call-Token", "Idempotency-Key", "Mcp-Session-Id", "Mcp-Protocol-Version"},
 		ExposeHeaders: []string{"Mcp-Session-Id"},
 		Next: func(c fiber.Ctx) bool {
 			return oauthAuthorizePath != "" && c.Path() == oauthAuthorizePath

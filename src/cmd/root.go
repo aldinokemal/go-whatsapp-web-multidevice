@@ -283,6 +283,8 @@ func initEnvConfig() {
 	envBool("webhook-device-merge-global", "whatsapp_webhook_device_merge_global", &config.WhatsappWebhookDeviceMergeGlobal)
 	envBool("account-validation", "whatsapp_account_validation", &config.WhatsappAccountValidation)
 	envBool("auto-reject-call", "whatsapp_auto_reject_call", &config.WhatsappAutoRejectCall)
+	envBool("voip-enabled", "whatsapp_voip_enabled", &config.WhatsappVoIPEnabled)
+	envString("voip-plugin-path", "whatsapp_voip_plugin_path", &config.WhatsappVoIPPluginPath)
 	envString("presence-on-connect", "whatsapp_presence_on_connect", &config.WhatsappPresenceOnConnect)
 	envString("whatsapp-proxy", "whatsapp_proxy", &config.WhatsappProxy)
 	envBool("presence-pulse-enabled", "whatsapp_presence_pulse_enabled", &config.WhatsappPresencePulseEnabled)
@@ -577,6 +579,8 @@ func initFlags() {
 		config.WhatsappAutoRejectCall,
 		`auto reject incoming calls --auto-reject-call <true/false> | example: --auto-reject-call=true`,
 	)
+	rootCmd.PersistentFlags().BoolVar(&config.WhatsappVoIPEnabled, "voip-enabled", config.WhatsappVoIPEnabled, "enable direct voice calls via the signed VoIP plugin")
+	rootCmd.PersistentFlags().StringVar(&config.WhatsappVoIPPluginPath, "voip-plugin-path", config.WhatsappVoIPPluginPath, "use a signed local VoIP executable instead of downloading")
 	rootCmd.PersistentFlags().StringVarP(
 		&config.WhatsappPresenceOnConnect,
 		"presence-on-connect", "",

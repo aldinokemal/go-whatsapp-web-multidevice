@@ -171,6 +171,12 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 - Automatically reject incoming calls:
   - `--auto-reject-call=true` or `WHATSAPP_AUTO_REJECT_CALL=true` (see
     [Webhook Payload](./docs/webhook-payload.md#call-events) for call events).
+- [Experimental 1:1 voice calls](./docs/voice-calls.md) in v10.2.0 reuse the paired device.
+  Set `WHATSAPP_VOIP_ENABLED=true` or `--voip-enabled=true` for browser audio,
+  REST call controls, WAV/MP3 playback and recording with consent. The optional
+  voice engine is a free, signed binary plugin included in official Docker images.
+  GOWA runs it as a child process. No separate service or new login is needed.
+  See [offline installation](./docs/voice-calls.md#install-the-voice-plugin).
 - Configurable presence on connect:
   - `--presence-on-connect=unavailable` or `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`
   - `available` — Mark the account as online (suppresses phone notifications).
@@ -345,6 +351,8 @@ To use environment variables:
 | `WHATSAPP_AUTO_DOWNLOAD_MEDIA`          | Auto-download media from incoming messages                    | `true`                                       | `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`          |
 | `WHATSAPP_IGNORE_STATUS_MEDIA`          | Ignore downloading status media (status@broadcast)            | `false`                                      | `WHATSAPP_IGNORE_STATUS_MEDIA=true`           |
 | `WHATSAPP_AUTO_REJECT_CALL`             | Auto-reject incoming WhatsApp calls                           | `false`                                      | `WHATSAPP_AUTO_REJECT_CALL=true`              |
+| `WHATSAPP_VOIP_ENABLED`                 | Enable the optional signed voice plugin                       | `false`                                      | `WHATSAPP_VOIP_ENABLED=true`                  |
+| `WHATSAPP_VOIP_PLUGIN_PATH`             | Signed local executable for offline use                       | Empty                                        | `WHATSAPP_VOIP_PLUGIN_PATH=/opt/voice/worker` |
 | `WHATSAPP_WEBHOOK`                      | Webhook URL(s) for events (comma-separated)                   | -                                            | `WHATSAPP_WEBHOOK=https://webhook.site/xxx`   |
 | `WHATSAPP_WEBHOOK_SECRET`               | Webhook HMAC secret; generate one with `openssl rand -hex 32`. Empty or a published value (`secret`, `super-secret-key`, `your-private-key`) is replaced by a random per-process key | -            | `WHATSAPP_WEBHOOK_SECRET=<generated key>`    |
 | `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY` | Skip TLS verification for webhooks (insecure)                 | `false`                                      | `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY=true`  |
@@ -411,7 +419,7 @@ Run `./whatsapp --help` to see all command-line flags.
 
 ### System Requirements
 
-- **Go 1.26.0 or later** (when building from source)
+- **Go 1.27.5 or later** (when building from source)
 - **FFmpeg** (for media processing)
 
 ### Supported Platforms
@@ -450,6 +458,10 @@ Run `./whatsapp --help` to see all command-line flags.
 ### Docker
 
 Docker avoids the need to install Go, FFmpeg, and libwebp directly on the host.
+Official v10.2.0 images ship the [voice plugin](docs/voice-calls.md) for Linux
+AMD64, ARM64 and ARMv7 under `/opt/gowa-voip`. Voice is off by default.
+Building an image from source requires the pinned public plugin assets or
+an [offline release directory](docs/voice-plugin.md#docker-builds).
 
 1. Clone the repository: `git clone https://github.com/aldinokemal/go-whatsapp-web-multidevice`.
 2. Open the cloned directory in a terminal.
@@ -858,6 +870,13 @@ You may also fork or modify the source code.
 | ✅       | Download Message Media                 | GET    | /message/:message_id/download       |
 | ✅       | Reject Call                            | POST   | /call/reject                        |
 | ✅       | Get Call Logs                          | GET    | /call/logs                          |
+| Beta     | Start Voice Call                       | POST   | /call/start                         |
+| Beta     | Answer Voice Call                      | POST   | /call/answer                        |
+| Beta     | Hang Up Voice Call                     | POST   | /call/hangup                        |
+| Beta     | Voice Call Status                      | GET    | /call/status                        |
+| Beta     | Live Voice Audio                       | WS     | /call/audio                         |
+| Beta     | Playback and Recording Controls        | POST   | /call/media                         |
+| Beta     | Download Call Recording                | GET    | /call/recording                     |
 | ✅       | Join Group with Link                   | POST   | /group/join-with-link               |
 | ✅       | Get Group Info from Link               | GET    | /group/info-from-link               |
 | ✅       | Get Group Info                         | GET    | /group/info                         |

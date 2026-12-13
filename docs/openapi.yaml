@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.1.0"
+  version: "10.2.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -32,7 +32,7 @@ tags:
   - name: message
     description: Message manipulation (revoke/react/update).
   - name: call
-    description: Call management (reject incoming calls)
+    description: Incoming call logs, rejection and optional experimental voice controls
   - name: chat
     description: Chat conversations and messaging
   - name: group
@@ -97,7 +97,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.0.0 }
+                      version: { type: string, example: v10.2.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -110,7 +110,7 @@ paths:
                         properties:
                           started_at: { type: string, format: date-time }
                           uptime_seconds: { type: integer, example: 3600 }
-                          go_version: { type: string, example: go1.26.9 }
+                          go_version: { type: string, example: go1.27.5 }
                           cpu_seconds: { type: number, nullable: true, example: 17.9 }
                           memory:
                             type: object
@@ -186,7 +186,7 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.0.0'
+                        example: 'v10.2.0'
                       os:
                         type: string
                         example: 'GOWA'
@@ -224,6 +224,28 @@ paths:
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
+                      voip:
+                        type: object
+                        description: Optional voice worker status. Native call logs and rejection remain independent.
+                        properties:
+                          enabled:
+                            type: boolean
+                          available:
+                            type: boolean
+                          state:
+                            type: string
+                            enum: [disabled, checking, downloading, available, unavailable, incompatible, failed]
+                          version:
+                            type: string
+                            example: "0.1.0"
+                      voice_calls:
+                        type: boolean
+                        default: false
+                        description: Direct voice controls and browser audio are available on this server. Each device must also meet the proxy and login requirements.
+                      call_media:
+                        type: boolean
+                        default: false
+                        description: Playback and recording are available for opted-in calls.
                       webhook_headers:
                         type: boolean
                         description: Whether device webhooks accept webhook_headers and several comma-separated URLs. Absent before v10.
@@ -3143,6 +3165,247 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /call/start:
+    post:
+      operationId: startVoiceCall
+      tags: [call]
+      summary: Start a 1:1 voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true and a direct connection.
+        Only one call can run per device. A successful response does not
+        guarantee acceptance or two-way audio. Check /call/status before retrying.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                target:
+                  type: string
+                  description: International phone number, phone JID or LID for one person
+                  example: '+15550100101'
+                test_tone:
+                  $ref: '#/components/schemas/CallTestTone'
+                browser_audio:
+                  $ref: '#/components/schemas/BrowserCallAudio'
+                media_control:
+                  $ref: '#/components/schemas/CallMediaControl'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid target or missing device selection
+        '409':
+          description: Device busy or unavailable for calls
+        '500':
+          description: Could not send the offer
+
+  /call/answer:
+    post:
+      operationId: answerVoiceCall
+      tags: [call]
+      summary: Answer a ringing 1:1 voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true. Use the call_id from the
+        selected device's call.offer webhook or ringing status. Auto-reject
+        takes precedence when enabled.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [call_id]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+                test_tone:
+                  $ref: '#/components/schemas/CallTestTone'
+                browser_audio:
+                  $ref: '#/components/schemas/BrowserCallAudio'
+                media_control:
+                  $ref: '#/components/schemas/CallMediaControl'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid call ID or missing device selection
+        '404':
+          description: No matching call on this device
+        '409':
+          description: Device unavailable or call is no longer ringing
+        '500':
+          description: Could not send the answer
+
+  /call/hangup:
+    post:
+      operationId: hangupVoiceCall
+      tags: [call]
+      summary: End an answered call or cancel an outgoing call (beta)
+      description: Requires WHATSAPP_VOIP_ENABLED=true. Use /call/reject for an unanswered incoming call.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [call_id]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid call ID or missing device selection
+        '404':
+          description: No matching call on this device
+        '409':
+          description: Device unavailable or call cannot be ended in its current state
+        '500':
+          description: Local media stopped but the termination signal failed
+
+  /call/status:
+    get:
+      operationId: getVoiceCallStatus
+      tags: [call]
+      summary: Inspect the current or last ended voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true. Returns idle when no call
+        is known. Call state and audio counters are cleared on disconnect.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Missing device selection
+        '409':
+          description: Device unavailable for calls
+
+  /call/media:
+    post:
+      operationId: controlCallMedia
+      tags: [call]
+      summary: Play audio or control recording on an opted-in call (beta)
+      description: |
+        Use the media_token from start or answer with media_control=true.
+        Send play as multipart with one audio upload. Other actions accept JSON
+        or multipart. Recording requires consent=true and starts after acceptance.
+        A completed recording can be discarded even after hangup.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/CallToken'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [call_id, action]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+                action:
+                  type: string
+                  enum: [play, stop_playback, start_recording, stop_recording, discard_recording]
+                audio:
+                  type: string
+                  format: binary
+                  description: Required for play. WAV or MP3, up to 8 MiB and 120 seconds.
+                consent:
+                  type: boolean
+                  description: Must be true for start_recording after everyone agrees.
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallMediaCommand'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid action, upload or consent
+        '404':
+          description: No matching call or media token
+        '409':
+          description: Device or call unavailable for this action
+        '500':
+          description: FFmpeg unavailable for playback
+
+  /call/recording:
+    get:
+      operationId: downloadCallRecording
+      tags: [call]
+      summary: Download the completed recording as stereo WAV (beta)
+      description: |
+        The left channel is local audio and the right channel is the peer.
+        One completed recording is held in memory per client for up to 10 minutes.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/CallToken'
+        - in: query
+          name: call_id
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '200':
+          description: 16 kHz PCM16 stereo WAV
+          content:
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Invalid call ID or missing device selection
+        '404':
+          description: Recording unavailable or wrong token
+        '409':
+          description: Device unavailable
+
+  /call/audio:
+    get:
+      operationId: openVoiceCallAudio
+      tags: [call]
+      summary: Upgrade to a bidirectional voice WebSocket (beta)
+      description: |
+        Requires a start or answer response with browser_audio enabled.
+        Use the dashboard WebSocket authentication and trusted origin rules.
+        Send the one-use audio_token as the first text frame within 5 seconds.
+        After the server replies ready, exchange binary mono PCM at 16 kHz,
+        signed 16-bit little-endian. Send 960 samples (1920 bytes) per message.
+        Closing the audio socket ends the call. See docs/voice-calls.md.
+      parameters:
+        - in: query
+          name: device_id
+          required: true
+          description: Exact device slot that started or answered this call
+          schema:
+            type: string
+        - in: query
+          name: call_id
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '101':
+          description: WebSocket upgraded, waiting for the one-use token
+        '400':
+          description: Missing call or mismatched device selection
+        '401':
+          description: Authentication required
+        '403':
+          description: Browser origin is not trusted
+        '426':
+          description: A WebSocket upgrade is required
+
   /call/reject:
     post:
       operationId: rejectCall
@@ -5348,6 +5611,13 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
 components:
+  responses:
+    VoiceCallStatus:
+      description: Voice call status for the selected device
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/VoiceCallResponse'
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -5392,6 +5662,13 @@ components:
         format: int64
         minimum: 0
         default: 0
+    CallToken:
+      in: header
+      name: X-Call-Token
+      required: true
+      description: Private media_token issued to this call's controller
+      schema:
+        type: string
     DeviceIdHeader:
       name: X-Device-Id
       in: header
@@ -7000,6 +7277,88 @@ components:
                   close_time:
                     type: string
                     example: '18:00'
+
+    VoiceCallID:
+      type: string
+      minLength: 1
+      maxLength: 128
+      example: ABC123DEF456
+    CallTestTone:
+      type: boolean
+      default: false
+      description: Play two short beeps after acceptance. Mutually exclusive with browser_audio and media_control.
+    CallMediaControl:
+      type: boolean
+      default: false
+      description: Request a private media_token for playback and recording. May be used with browser_audio.
+    CallMediaCommand:
+      type: object
+      required: [call_id, action]
+      properties:
+        call_id:
+          $ref: '#/components/schemas/VoiceCallID'
+        action:
+          type: string
+          enum: [stop_playback, start_recording, stop_recording, discard_recording]
+        consent:
+          type: boolean
+          description: Must be true for start_recording after everyone agrees
+    BrowserCallAudio:
+      type: boolean
+      default: false
+      description: Request a one-use audio_token and attach the browser within 15 seconds. Mutually exclusive with test_tone.
+    VoiceCallResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Voice call status
+        results:
+          type: object
+          required: [state, received_frames, audio_detected]
+          properties:
+            call_id:
+              $ref: '#/components/schemas/VoiceCallID'
+            peer_jid:
+              type: string
+              description: JID of the other participant
+            audio_token:
+              type: string
+              readOnly: true
+              description: Only returned on start or answer with browser_audio enabled. Never logged or returned by status.
+            media_token:
+              type: string
+              readOnly: true
+              description: Returned only on start or answer with media_control enabled. Use as X-Call-Token.
+            playing:
+              type: boolean
+              default: false
+              description: Audio clip queued or playing
+            recording:
+              type: boolean
+              default: false
+              description: Currently capturing both channels
+            recording_ready:
+              type: boolean
+              default: false
+              description: The completed WAV is available to the media token holder
+            direction:
+              type: string
+              enum: [incoming, outgoing]
+            state:
+              type: string
+              enum: [idle, calling, ringing, connecting, active, ended]
+              description: Connecting means acceptance. Active means decoded audio has reached GOWA.
+            received_frames:
+              type: integer
+              minimum: 0
+              description: Decoded audio frames delivered after acceptance
+            audio_detected:
+              type: boolean
+              description: A sample exceeded 1% of full scale. Background noise can also trigger this.
 
     CallLogListResponse:
       type: object

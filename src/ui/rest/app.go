@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sysmetrics"
@@ -104,6 +105,7 @@ func appMetrics(c fiber.Ctx, dm *whatsapp.DeviceManager) error {
 }
 
 func AppInfo(c fiber.Ctx) error {
+	voice := voip.Status(config.WhatsappVoIPEnabled)
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
@@ -121,6 +123,9 @@ func AppInfo(c fiber.Ctx) error {
 			"device_proxy":         true,
 			"webhook_headers":      true,
 			"login_code_body":      true,
+			"voip":                 voice,
+			"voice_calls":          voice.Available,
+			"call_media":           voice.Available,
 		},
 	})
 }

@@ -14,6 +14,15 @@ usecases. REST and MCP share the `rest` process and device manager.
   Only exact, nonempty slot matches receive device events. Startup injects
   `whatsapp.NotifyDeviceEvent` for bounded notifications. Never log event
   bodies or pairing credentials. `FETCH_DEVICES` replies only to the requester.
+- Use the runtime `voip` status in `/app/info` for voice availability. Older
+  clients still use the `voice_calls` and `call_media` booleans. Native reject
+  and logs remain independent of the worker.
+- Voice calls use the same trusted-origin and authentication checks as `/ws`.
+  `CALL_INCOMING` prompts a status refresh. Keep `/call/audio` separate from
+  the event hub, require an exact slot, and accept the single-use token only
+  in the first text frame. Use the separate `X-Call-Token` header for media
+  commands and WAV downloads. Never log tokens or media. See
+  [voice calls](../../docs/voice-calls.md).
 - Use `webhookFields` for device registration and webhook responses. Never return
   signing secrets or custom headers. Omission in a PATCH preserves credentials
   only while the destination stays the same. Prefer a JSON body for pairing
