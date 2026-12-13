@@ -634,10 +634,16 @@ func TestGetMessagesIgnoresSendersBeforeLimit(t *testing.T) {
 			ID: fmt.Sprint(i), DeviceID: "dev", ChatJID: "120@g.us", Sender: sender, Content: "text", Timestamp: at.Add(time.Duration(i) * time.Minute),
 		}))
 	}
+	long := []string{"@lid"}
+	for i := range 5000 {
+		long = append(long, fmt.Sprintf("%d@g.us", i))
+	}
+	long = append(long, "628999@s.whatsapp.net")
 	for _, tc := range []struct {
 		ignore []string
 		want   []string
 	}{
+		{long, []string{"1", "0"}},
 		{nil, []string{"4", "3"}},
 		{[]string{"628999@s.whatsapp.net"}, []string{"2", "1"}},
 		{[]string{"628999@s.whatsapp.net", "@lid"}, []string{"1", "0"}},
@@ -649,6 +655,6 @@ func TestGetMessagesIgnoresSendersBeforeLimit(t *testing.T) {
 		for _, message := range messages {
 			ids = append(ids, message.ID)
 		}
-		require.Equal(t, tc.want, ids, tc.ignore)
+		require.Equal(t, tc.want, ids)
 	}
 }

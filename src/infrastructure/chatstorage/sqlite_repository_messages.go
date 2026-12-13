@@ -241,14 +241,17 @@ func filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) 
 		args = append(args, *filter.IsFromMe)
 	}
 
-	for _, sender := range filter.IgnoreSenders {
-		if strings.HasPrefix(sender, "@") {
-			parts = append(parts, " AND substr(sender, -length(?)) <> ?")
-			args = append(args, sender, sender)
-		} else {
-			parts = append(parts, " AND sender <> ?")
-			args = append(args, sender)
+	if len(filter.IgnoreSenders) > 0 {
+		// One bound value for the whole list: SQLite limits the depth of an
+		// expression, and a list can name hundreds of contacts.
+		ignored, err := json.Marshal(filter.IgnoreSenders)
+		if err != nil {
+			return "", nil, err
 		}
+		parts = append(parts, ` AND sender NOT IN (SELECT value FROM json_each(?))
+			AND NOT EXISTS (SELECT 1 FROM json_each(?) AS ignored
+				WHERE ignored.value LIKE '@%' AND substr(sender, -length(ignored.value)) = ignored.value)`)
+		args = append(args, string(ignored), string(ignored))
 	}
 
 	if !count {
