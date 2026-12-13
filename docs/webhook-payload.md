@@ -361,7 +361,7 @@ the background after WhatsApp acknowledges the send. Incoming events use a separ
 - `mentions_everyone` is `true` when the message mentions the whole group (`ContextInfo.nonJIDMentions`). Omitted
   otherwise, also when `body` only contains the same text typed by hand.
 - `group_mentions` lists the community groups the message @mentions (`ContextInfo.groupMentions`), in order, without
-  duplicates. Each notifies a whole group. Omitted when there are none.
+  duplicates. Omitted when there are none. Like the other mention fields, it applies to `message` events only.
 - Mentions in a media caption are rewritten from `@<lid>` to `@<phone>` in `body`, as they already are in text.
 
 ### Reaction Message

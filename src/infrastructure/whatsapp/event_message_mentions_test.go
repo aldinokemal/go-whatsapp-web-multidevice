@@ -259,13 +259,14 @@ func TestBuildEventPayloadMentionsEveryone(t *testing.T) {
 	}
 }
 
-// A community group mention notifies a whole group without listing members in
-// mentionedJID, so it gets its own payload key.
+// Community group mentions are separate from individual mentions.
 func TestBuildEventPayloadGroupMentions(t *testing.T) {
 	quietLog(t)
 	community := "120363000000000009@g.us"
 	mention := func() *waE2E.Message {
 		return textWithContext("@Travelers see you there", &waE2E.ContextInfo{GroupMentions: []*waE2E.GroupMention{
+			{GroupJID: protoString(mentionPhone.String())}, {GroupJID: protoString("@g.us")},
+			{GroupJID: protoString("123@g.us@invalid")},
 			{GroupJID: protoString(community), GroupSubject: protoString("Travelers")}, {GroupJID: protoString(community)},
 		}})
 	}

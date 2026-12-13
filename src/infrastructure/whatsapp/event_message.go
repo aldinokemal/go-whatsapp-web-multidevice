@@ -310,8 +310,7 @@ func addJIDField(ctx context.Context, client *whatsmeow.Client, payload map[stri
 // both keys are omitted when nothing is mentioned. "mentions_everyone" is true
 // when the message mentions the whole group, and omitted otherwise.
 //
-// "group_mentions" lists the community groups a message @mentions. Like
-// @everyone, each notifies a whole group without naming its members.
+// "group_mentions" lists the community groups a message @mentions.
 func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {
 	var mentions, lids []string
 	seen := make(map[string]bool)
@@ -343,8 +342,13 @@ func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *even
 	}
 	var groups []string
 	for _, group := range utils.ExtractContextInfo(utils.UnwrapMessage(evt.Message)).GetGroupMentions() {
-		if jid := group.GetGroupJID(); jid != "" && !slices.Contains(groups, jid) {
-			groups = append(groups, jid)
+		raw := group.GetGroupJID()
+		jid, err := types.ParseJID(raw)
+		if err != nil || jid.Server != types.GroupServer || jid.User == "" || jid.ToNonAD().String() != raw {
+			continue
+		}
+		if !slices.Contains(groups, raw) {
+			groups = append(groups, raw)
 		}
 	}
 	if len(groups) > 0 {
