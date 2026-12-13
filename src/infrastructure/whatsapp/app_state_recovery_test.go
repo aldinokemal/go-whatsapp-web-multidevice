@@ -5,86 +5,97 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-func TestAppStateHashRecoveryIsBoundedAndDeviceScoped(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	completed := make(chan appstate.WAPatchName, 2)
-	fetch := func(ctx context.Context, name appstate.WAPatchName) error {
-		if ctx.Err() != nil {
-			t.Error("recovery inherited the event cancellation")
+func TestAppStateHashRecoveryIsBoundedAndSessionScoped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		recoveries := 0
+		fetch := func(ctx context.Context, name appstate.WAPatchName) error {
+			recoveries++
+			require.NoError(t, ctx.Err(), "recovery inherited the event cancellation")
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.Equal(t, appStateRecoveryTimeout, time.Until(deadline))
+			require.Equal(t, appstate.WAPatchRegularLow, name)
+			time.Sleep(time.Second)
+			return nil
 		}
-		if _, ok := ctx.Deadline(); !ok {
-			t.Error("recovery has no deadline")
-		}
-		completed <- name
-		return nil
-	}
-	evt := &events.AppStateSyncError{Name: appstate.WAPatchRegularLow, Error: fmt.Errorf("patch: %w", appstate.ErrMismatchingLTHash)}
-	if !scheduleAppStateRecovery(ctx, "test-primary", evt, fetch) {
-		t.Fatal("recovery not scheduled")
-	}
-	if scheduleAppStateRecovery(ctx, "test-primary", evt, fetch) {
-		t.Fatal("duplicate recovery scheduled")
-	}
-	if !scheduleAppStateRecovery(ctx, "test-standby", evt, fetch) {
-		t.Fatal("another device was blocked")
-	}
-	for i := 0; i < 2; i++ {
-		select {
-		case name := <-completed:
-			if name != appstate.WAPatchRegularLow {
-				t.Fatal(name)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("recovery blocked the event handler")
-		}
-	}
+		start := time.Now()
+		evt := &events.AppStateSyncError{Name: appstate.WAPatchRegularLow, Error: fmt.Errorf("patch: %w", appstate.ErrMismatchingLTHash)}
+		client := &whatsmeow.Client{}
+		require.True(t, scheduleAppStateRecovery(ctx, "slot", client, evt, fetch))
+		require.Zero(t, time.Since(start), "recovery must not run on the event handler")
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.False(t, scheduleAppStateRecovery(ctx, "slot", client, evt, fetch), "the cooldown still runs")
+		// The same slot after a new pairing.
+		require.True(t, scheduleAppStateRecovery(ctx, "slot", &whatsmeow.Client{}, evt, fetch))
+
+		time.Sleep(appStateRecoveryCooldown)
+		synctest.Wait()
+		require.True(t, scheduleAppStateRecovery(ctx, "slot", client, evt, fetch))
+		time.Sleep(appStateRecoveryCooldown + 2*time.Second)
+		synctest.Wait()
+		require.Equal(t, 3, recoveries)
+		appStateRecoverySlots.Range(func(key, _ any) bool {
+			t.Errorf("reservation left behind: %v", key)
+			return true
+		})
+	})
 }
 
 func TestAppStateRecoveryDoesNotLoopFullSyncOrOtherErrors(t *testing.T) {
 	fetch := func(context.Context, appstate.WAPatchName) error { t.Error("unexpected recovery"); return nil }
 	for _, evt := range []*events.AppStateSyncError{nil, {Name: appstate.WAPatchRegularLow, FullSync: true, Error: appstate.ErrMismatchingLTHash}, {Name: appstate.WAPatchRegularLow, Error: errors.New("network unavailable")}} {
-		if scheduleAppStateRecovery(context.Background(), "test-skipped", evt, fetch) {
-			t.Fatal("unbounded recovery")
-		}
+		require.False(t, scheduleAppStateRecovery(t.Context(), "slot", nil, evt, fetch))
 	}
-	if err := resyncAppState(context.Background(), nil, appstate.WAPatchRegularLow); err == nil {
-		t.Fatal("disconnected recovery accepted")
-	}
+	require.Error(t, resyncAppState(t.Context(), nil, appstate.WAPatchRegularLow))
 }
 
-func TestBrokenSnapshotRequestsOwnPrimaryAndWaitsForStoredRecovery(t *testing.T) {
-	requested, checked := 0, 0
-	err := recoverAppState(context.Background(), func() error { return fmt.Errorf("snapshot: %w", appstate.ErrMismatchingLTHash) },
-		func() error { requested++; return nil }, func() (uint64, error) {
-			checked++
-			if checked == 1 {
-				return 0, nil
-			}
-			return 88, nil
-		})
-	if err != nil || requested != 1 || checked != 2 {
-		t.Fatalf("recovery not confirmed: err=%v requests=%d checks=%d", err, requested, checked)
-	}
+func TestBrokenSnapshotWaitsForThePrimarysCollection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := appStateKey{&whatsmeow.Client{}, appstate.WAPatchRegularLow}
+		requested := 0
+		done := make(chan error, 1)
+		go func() {
+			done <- recoverAppState(t.Context(), key,
+				func() error { return fmt.Errorf("snapshot: %w", appstate.ErrMismatchingLTHash) },
+				func() error { requested++; return nil })
+		}()
+		synctest.Wait()
+		require.Equal(t, 1, requested)
+
+		// Neither another collection nor another session completes it.
+		notifyAppStateSynced(key.client, appstate.WAPatchRegularHigh)
+		notifyAppStateSynced(&whatsmeow.Client{}, key.name)
+		synctest.Wait()
+		require.Empty(t, done)
+
+		notifyAppStateSynced(key.client, key.name)
+		require.NoError(t, <-done)
+		_, waiting := appStateSyncWaiters.Load(key)
+		require.False(t, waiting)
+	})
 }
 
 func TestPrimaryRecoveryIsNotSentForOtherFailuresAndCannotClaimPendingSuccess(t *testing.T) {
+	key := appStateKey{&whatsmeow.Client{}, appstate.WAPatchRegularLow}
 	unexpected := errors.New("network error")
-	if err := recoverAppState(context.Background(), func() error { return unexpected },
-		func() error { t.Fatal("unrelated failure requested primary"); return nil },
-		func() (uint64, error) { t.Fatal("unrelated failure checked state"); return 0, nil }); !errors.Is(err, unexpected) {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
+	err := recoverAppState(t.Context(), key, func() error { return unexpected },
+		func() error { t.Error("unrelated failure requested primary"); return nil })
+	require.ErrorIs(t, err, unexpected)
+
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := recoverAppState(ctx, func() error { return appstate.ErrMismatchingLTHash }, func() error { return nil }, func() (uint64, error) { return 0, nil })
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("pending recovery claimed success: %v", err)
-	}
+	err = recoverAppState(ctx, key, func() error { return appstate.ErrMismatchingLTHash }, func() error { return nil })
+	require.ErrorIs(t, err, context.Canceled)
 }

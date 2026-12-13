@@ -13,30 +13,42 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-var appStateRecoverySlots sync.Map
+const (
+	appStateRecoveryTimeout  = 90 * time.Second
+	appStateRecoveryCooldown = 5 * time.Minute
+)
+
+// A re-paired slot gets a new client, so its collections are not held back by
+// the reservations of the previous session.
+type appStateKey struct {
+	client *whatsmeow.Client
+	name   appstate.WAPatchName
+}
+
+var (
+	appStateRecoverySlots sync.Map // appStateKey: reserved until the cooldown ends
+	appStateSyncWaiters   sync.Map // appStateKey: chan struct{}, one per reservation
+)
 
 // resyncAppState uses whatsmeow's full-snapshot recovery. Authentication and
 // Signal sessions remain intact; full-sync message-side effects stay disabled
 // by whatsmeow's normal EmitAppStateEventsOnFullSync setting.
+//
+// whatsmeow waits for a running fetch without looking at ctx. The time that
+// takes counts against ctx, so a late turn ends at once instead of syncing.
 func resyncAppState(ctx context.Context, client *whatsmeow.Client, name appstate.WAPatchName) error {
 	if client == nil || !client.IsConnected() || !client.IsLoggedIn() {
 		return whatsmeow.ErrNotConnected
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	return recoverAppState(ctx,
+	return recoverAppState(ctx, appStateKey{client, name},
 		func() error { return client.FetchAppState(ctx, name, true, false) },
 		func() error {
 			_, err := client.SendPeerMessage(ctx, whatsmeow.BuildAppStateRecoveryRequest(name))
 			return err
-		},
-		func() (uint64, error) {
-			version, _, err := client.Store.AppState.GetAppStateVersion(ctx, string(name))
-			return version, err
 		})
 }
 
-func recoverAppState(ctx context.Context, fetch func() error, requestPrimary func() error, version func() (uint64, error)) error {
+func recoverAppState(ctx context.Context, key appStateKey, fetch func() error, requestPrimary func() error) error {
 	err := fetch()
 	if !errors.Is(err, appstate.ErrMismatchingLTHash) {
 		return err
@@ -44,50 +56,51 @@ func recoverAppState(ctx context.Context, fetch func() error, requestPrimary fun
 	// A server snapshot may itself be broken. Ask this account's primary
 	// device for the collection through whatsmeow's existing peer protocol.
 	// Never send the fatal exception notification, which logs out companions.
-	baseline, err := version()
-	if err != nil {
-		return err
-	}
+	synced := make(chan struct{}, 1)
+	appStateSyncWaiters.Store(key, synced)
+	defer appStateSyncWaiters.Delete(key)
 	if err := requestPrimary(); err != nil {
 		return fmt.Errorf("request app-state collection from primary: %w", err)
 	}
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		current, err := version()
-		if err != nil {
-			return err
-		}
-		if current > baseline {
-			return nil
-		}
+	select {
+	case <-synced:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for primary app-state recovery: %w", ctx.Err())
+	}
+}
+
+// notifyAppStateSynced tells a waiting recovery that its collection is stored
+// and applied. The stored version alone does not say so: whatsmeow writes it
+// before the rest of the snapshot.
+func notifyAppStateSynced(client *whatsmeow.Client, name appstate.WAPatchName) {
+	if waiter, ok := appStateSyncWaiters.Load(appStateKey{client, name}); ok {
 		select {
-		case <-ctx.Done():
-			return fmt.Errorf("waiting for primary app-state recovery: %w", ctx.Err())
-		case <-ticker.C:
+		case waiter.(chan struct{}) <- struct{}{}:
+		default:
 		}
 	}
 }
 
-func scheduleAppStateRecovery(ctx context.Context, deviceID string, evt *events.AppStateSyncError, fetch func(context.Context, appstate.WAPatchName) error) bool {
+func scheduleAppStateRecovery(ctx context.Context, deviceID string, client *whatsmeow.Client, evt *events.AppStateSyncError, fetch func(context.Context, appstate.WAPatchName) error) bool {
 	if evt == nil || evt.FullSync || !errors.Is(evt.Error, appstate.ErrMismatchingLTHash) {
 		return false
 	}
-	key := deviceID + ":" + string(evt.Name)
+	key := appStateKey{client, evt.Name}
 	if _, loaded := appStateRecoverySlots.LoadOrStore(key, struct{}{}); loaded {
 		return false
 	}
 	// This event is emitted while whatsmeow holds its app-state lock. Return
 	// before attempting the full fetch, and bound repeated failures per device.
 	go func() {
-		defer time.AfterFunc(5*time.Minute, func() { appStateRecoverySlots.Delete(key) })
-		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+		defer time.AfterFunc(appStateRecoveryCooldown, func() { appStateRecoverySlots.Delete(key) })
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), appStateRecoveryTimeout)
 		defer cancel()
 		if err := fetch(recovery, evt.Name); err != nil {
-			logrus.Errorf("[APPSTATE][%s] Full sync of %s failed: %v", deviceID, evt.Name, err)
+			logrus.Errorf("[APPSTATE] Full sync of %s for device %q failed: %v", evt.Name, deviceID, err)
 			return
 		}
-		logrus.Infof("[APPSTATE][%s] Full sync of %s completed", deviceID, evt.Name)
+		logrus.Infof("[APPSTATE] Full sync of %s for device %q completed", evt.Name, deviceID)
 	}()
 	return true
 }
