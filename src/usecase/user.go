@@ -240,6 +240,7 @@ func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.
 
 	search := strings.ToLower(strings.TrimSpace(request.Search))
 	summaries := make([]domainUser.GroupSummary, 0, len(groups))
+	members := make(map[string][]types.GroupParticipant, len(groups))
 	for _, group := range groups {
 		if group == nil {
 			continue
@@ -252,13 +253,10 @@ func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.
 		if count <= 0 {
 			count = len(group.Participants)
 		}
-		summary := domainUser.GroupSummary{
+		summaries = append(summaries, domainUser.GroupSummary{
 			JID: jid, Name: group.Name, ParticipantCount: count, CreatedAt: group.GroupCreated,
-		}
-		if request.Participants {
-			summary.Participants = joinedGroupParticipants(ctx, group.Participants)
-		}
-		summaries = append(summaries, summary)
+		})
+		members[jid] = group.Participants
 	}
 	sort.Slice(summaries, func(i, j int) bool {
 		a, b := strings.ToLower(summaries[i].Name), strings.ToLower(summaries[j].Name)
@@ -267,7 +265,13 @@ func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.
 		}
 		return a < b
 	})
-	return pagination.Slice(summaries, request.Limit, request.Offset), nil
+	page := pagination.Slice(summaries, request.Limit, request.Offset)
+	if request.Participants {
+		for i := range page.Data {
+			page.Data[i].Participants = joinedGroupParticipants(ctx, members[page.Data[i].JID])
+		}
+	}
+	return page, nil
 }
 
 // joinedGroupParticipants lists members from what WhatsApp already sent and the
