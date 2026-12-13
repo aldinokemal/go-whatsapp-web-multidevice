@@ -146,7 +146,13 @@ When ready, fetch `GET /call/recording?call_id=CALL_ID` with the media token.
 The response is a stereo 16 kHz PCM16 WAV. The left channel contains the local
 microphone or clip and the right channel contains the remote participant.
 
-Playback requires FFmpeg on the server. Upload WAV or MP3 data up to 120 seconds
+Playback requires FFmpeg on the server. GOWA uses `/usr/bin/ffmpeg` on Linux
+and the standard Homebrew bin directory on macOS. For Windows or custom
+installations, set `GOWA_CALL_FFMPEG_PATH` in the server environment to the
+absolute executable path. On Unix, only the owner may have write access to
+the resolved executable and its containing directory.
+
+Upload WAV or MP3 data up to 120 seconds
 and 8 MiB, subject to the server's smaller audio upload limit. File paths and
 remote URLs are unsupported. Stop an existing clip before starting another.
 

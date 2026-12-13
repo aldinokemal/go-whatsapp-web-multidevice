@@ -13,6 +13,8 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 )
 
+const callFFmpegPathEnv = "GOWA_CALL_FFMPEG_PATH"
+
 func (service serviceCall) ControlMedia(ctx context.Context, token string, req call.MediaRequest) (call.CallStatus, error) {
 	if err := validations.ValidateCallMedia(ctx, req); err != nil {
 		return call.CallStatus{}, err
@@ -66,14 +68,15 @@ func decodeCallUpload(ctx context.Context, upload *multipart.FileHeader) ([]byte
 	default:
 		return nil, pkgError.ValidationError("expected a WAV or MP3 audio file")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-xerror",
-		"-protocol_whitelist", "pipe", "-f", format, "-i", "pipe:0", "-map", "0:a:0",
-		"-ac", "1", "-ar", "16000", "-t", "121", "-f", "s16le", "pipe:1")
-	if cmd.Err != nil {
+	ffmpeg, err := mediaToolPath(defaultFFmpeg, callFFmpegPathEnv)
+	if err != nil {
 		return nil, pkgError.InternalServerError("call playback requires FFmpeg")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-v", "error", "-xerror",
+		"-protocol_whitelist", "pipe", "-f", format, "-i", "pipe:0", "-map", "0:a:0",
+		"-ac", "1", "-ar", "16000", "-t", "121", "-f", "s16le", "pipe:1")
 	cmd.Stdin = io.MultiReader(bytes.NewReader(header[:]), file)
 	pcm, err := cmd.Output()
 	if ctx.Err() != nil {
