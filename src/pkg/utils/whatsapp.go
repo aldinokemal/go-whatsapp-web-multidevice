@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/socket"
 	"go.mau.fi/whatsmeow/types"
@@ -1456,13 +1457,24 @@ func transientLookupFailure(err error) bool {
 	if iq, ok := errors.AsType[*whatsmeow.IQError](err); ok {
 		return iq.Code == http.StatusTooManyRequests || iq.Code >= http.StatusInternalServerError
 	}
-	if _, ok := errors.AsType[*whatsmeow.DisconnectedError](err); ok {
-		return true
+	if disconnected, ok := errors.AsType[*whatsmeow.DisconnectedError](err); ok {
+		return !sessionEnded(disconnected.Node)
 	}
 	return errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, whatsmeow.ErrIQTimedOut) ||
 		errors.Is(err, whatsmeow.ErrNotConnected) ||
 		errors.Is(err, socket.ErrSocketClosed)
+}
+
+// sessionEnded reports a disconnect that whatsmeow does not reconnect after:
+// WhatsApp rejected the session, or another client took it over.
+func sessionEnded(node *waBinary.Node) bool {
+	if node == nil || node.Tag != "stream:error" {
+		return false
+	}
+	conflict := node.GetChildByTag("conflict")
+	reason := conflict.AttrGetter().OptionalString("type")
+	return node.AttrGetter().OptionalString("code") == "401" || reason == "replaced" || reason == "device_removed"
 }
 
 // ValidateJidWithLogin validates JID with login check
