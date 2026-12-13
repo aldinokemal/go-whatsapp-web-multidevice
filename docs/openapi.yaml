@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.0.0"
+  version: "10.1.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -193,6 +193,10 @@ paths:
                       base_path:
                         type: string
                         example: ''
+                      statics_require_auth:
+                        type: boolean
+                        default: false
+                        description: When true, GET and HEAD requests for QR images and files under /statics require the same Basic Auth credentials as the API. Older servers omit this field.
                       max_file_size:
                         type: integer
                         format: int64
@@ -3115,7 +3119,7 @@ paths:
                         example: statics/media/6289685028129/2026-06-09/audio.ogg
                       file_url:
                         type: string
-                        description: Public URL for downloading the saved media when it is stored under the served statics directory
+                        description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
                         example: http://localhost:3000/statics/media/6289685028129/2026-06-09/audio.ogg
                       file_size:
                         type: integer
@@ -4872,7 +4876,7 @@ paths:
       description: |
         Fetches one newsletter message directly from WhatsApp by server ID,
         downloads its media to the server's statics directory, and returns the
-        saved file metadata and public URL. Supported media types are images,
+        saved file metadata and download URL. Supported media types are images,
         videos, video notes, audio, documents, and stickers.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
@@ -6179,7 +6183,8 @@ components:
               example: 'my-device-id'
             qr_link:
               type: string
-              example: 'http://localhost:3000/statics/images/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
+              description: QR image URL. Send Basic Auth when /app/info reports statics_require_auth as true.
+              example: 'http://localhost:3000/statics/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
             qr_duration:
               type: integer
               example: 30
@@ -6723,7 +6728,7 @@ components:
               example: statics/media/120363024512399999/2026-08-28/image.jpg
             file_url:
               type: string
-              description: Public URL for the saved media file
+              description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
               example: http://localhost:3000/statics/media/120363024512399999/2026-08-28/image.jpg
             file_size:
               type: integer

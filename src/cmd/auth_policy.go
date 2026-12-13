@@ -59,6 +59,9 @@ func enforceAuthenticationPolicy() {
 	if basicAuthComplete(config.AppBasicAuthCredential) {
 		return
 	}
+	if config.AppStaticsRequireAuth {
+		logrus.Fatal("APP_STATICS_REQUIRE_AUTH requires APP_BASIC_AUTH with a non-empty username and password for every account")
+	}
 	if config.AppAllowUnauthenticated {
 		logrus.Warn("APP_ALLOW_UNAUTHENTICATED is enabled: device administration, send, logout, webhook changes, and MCP routes are exposed without application authentication. Use this only behind a reverse proxy that authenticates clients.")
 		return

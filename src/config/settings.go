@@ -15,6 +15,7 @@ var (
 	DeviceName             = AppOs + " " + AppVersion
 	AppPlatform            = waCompanionReg.DeviceProps_PlatformType(1)
 	AppBasicAuthCredential []string
+	AppStaticsRequireAuth  = false
 	// AppAllowUnauthenticated exposes device admin, send, logout, and MCP
 	// routes without Basic Auth. It is required when credentials are empty and
 	// AppHost is not a loopback address (the default 0.0.0.0). Loopback binds

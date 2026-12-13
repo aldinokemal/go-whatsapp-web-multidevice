@@ -112,11 +112,9 @@ func newUntrustedHTTPClient(timeout time.Duration) *http.Client {
 
 func doUntrusted(client *http.Client, req *http.Request) (*http.Response, error) {
 	if err := validateUntrustedURL(req.Context(), req.URL.String()); err != nil {
-		// gowa's own file URLs (from /message/:id/download or webhook media
-		// paths) point at a loopback or private address in default deployments.
-		// Serve those from disk; /statics is already public, so nothing new is
-		// exposed.
-		if errors.Is(err, errNonPublicAddress) {
+		// Local media URLs often use a private host. Only public files can
+		// be read directly, since that skips the HTTP auth check.
+		if !config.AppStaticsRequireAuth && errors.Is(err, errNonPublicAddress) {
 			if resp, ok := localStaticResponse(req); ok {
 				return resp, nil
 			}

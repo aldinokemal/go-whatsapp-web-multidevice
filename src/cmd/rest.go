@@ -165,6 +165,13 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	// fetch media under /statics and authenticate with the headers below.
 	app.Use(newCORSMiddleware())
 
+	accounts, err := parseBasicAuthAccounts(config.AppBasicAuthCredential)
+	if err != nil {
+		return nil, err
+	}
+	if config.AppStaticsRequireAuth {
+		app.Use(storedStaticPrefix(), newBasicAuthMiddleware(accounts))
+	}
 	registerStoredStatic(app)
 
 	app.Use(middleware.Recovery())
@@ -212,10 +219,6 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	// OAuth discovery/login/token routes and the OAuth-protected MCP route must
 	// be registered before the global Basic Auth middleware. When OAuth is off,
 	// existing grants are reconciled and MCP is mounted in its historical location below.
-	accounts, err := parseBasicAuthAccounts(config.AppBasicAuthCredential)
-	if err != nil {
-		return nil, err
-	}
 	oauthServer, err := registerMcpOAuth(app, dm, svc.Deps, accounts)
 	if err != nil {
 		return nil, fmt.Errorf("initialize MCP OAuth: %w", err)

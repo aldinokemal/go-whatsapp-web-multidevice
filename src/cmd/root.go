@@ -247,6 +247,14 @@ func initEnvConfig() {
 	envString("host", "app_host", &config.AppHost)
 	envBool("debug", "app_debug", &config.AppDebug)
 	envList("basic-auth", "app_basic_auth", &config.AppBasicAuthCredential)
+	if raw := viper.GetString("app_statics_require_auth"); raw != "" && !flags.Changed("statics-require-auth") {
+		// A typo must not silently leave files public.
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			logrus.Fatal("APP_STATICS_REQUIRE_AUTH must be true or false")
+		}
+		config.AppStaticsRequireAuth = enabled
+	}
 	envString("base-path", "app_base_path", &config.AppBasePath)
 	envList("trusted-proxies", "app_trusted_proxies", &config.AppTrustedProxies)
 	envList("cors-allowed-origins", "app_cors_allowed_origins", &config.AppCORSAllowedOrigins)
@@ -378,6 +386,10 @@ func initFlags() {
 		"basic-auth", "b",
 		config.AppBasicAuthCredential,
 		"basic auth credential | -b=yourUsername:yourPassword",
+	)
+	rootCmd.PersistentFlags().BoolVar(
+		&config.AppStaticsRequireAuth, "statics-require-auth", config.AppStaticsRequireAuth,
+		"require the API's Basic Auth credentials for QR codes and files under /statics",
 	)
 	rootCmd.PersistentFlags().StringVarP(
 		&config.AppBasePath,

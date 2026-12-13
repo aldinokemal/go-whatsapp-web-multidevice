@@ -1443,6 +1443,10 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 
 ## Media Messages
 
+Media paths stay the same when `APP_STATICS_REQUIRE_AUTH=true`. Use the API's
+Basic Auth credentials when fetching a file from GOWA over HTTPS. By default,
+anyone with the file URL can download it.
+
 ### Image Message
 
 When `WHATSAPP_AUTO_DOWNLOAD_MEDIA` is enabled, media is downloaded and `image` contains the file path.
