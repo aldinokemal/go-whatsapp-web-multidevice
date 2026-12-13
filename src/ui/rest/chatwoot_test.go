@@ -229,7 +229,7 @@ func TestComposeOutgoingText(t *testing.T) {
 				Sender:  chatwoot.Contact{Name: tt.sender},
 			}
 
-			got := composeOutgoingText(payload, nil)
+			got := composeOutgoingText(payload, tt.signMsg, tt.delimiter)
 			if got != tt.want {
 				t.Errorf("composeOutgoingText() = %q, want %q", got, tt.want)
 			}

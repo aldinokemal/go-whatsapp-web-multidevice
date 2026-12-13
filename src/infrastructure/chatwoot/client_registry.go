@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
@@ -25,26 +24,8 @@ type ResolvedConfig struct {
 	ConfigID int64
 	DeviceID string
 	Client   *Client
-	// SignMsg and SignDelimiter are the device's own signature settings, nil
-	// when it inherits the global ones. Read them through Signature.
-	SignMsg       *bool
-	SignDelimiter *string
 	// IgnoreJids is the device's own ignore list. Read it through IgnoredJIDs.
 	IgnoreJids []string
-}
-
-// Signature reports whether agent replies from this device are prefixed with
-// the agent's name, and the raw delimiter that follows it. Settings the device
-// does not set come from CHATWOOT_SIGN_MSG and CHATWOOT_SIGN_DELIMITER.
-func (rc *ResolvedConfig) Signature() (enabled bool, delimiter string) {
-	enabled, delimiter = config.ChatwootSignMsg, config.ChatwootSignDelimiter
-	if rc != nil && rc.SignMsg != nil {
-		enabled = *rc.SignMsg
-	}
-	if rc != nil && rc.SignDelimiter != nil {
-		delimiter = *rc.SignDelimiter
-	}
-	return enabled, delimiter
 }
 
 // LinkMatchesRoute checks both directions of a Chatwoot message link. An
@@ -182,12 +163,10 @@ func resolveStoredConfig(cfg *domainChatStorage.ChatwootDeviceConfig) *ResolvedC
 		return nil
 	}
 	return &ResolvedConfig{
-		ConfigID:      cfg.ID,
-		DeviceID:      cfg.DeviceID,
-		Client:        client,
-		SignMsg:       cfg.SignMsg,
-		SignDelimiter: cfg.SignDelimiter,
-		IgnoreJids:    cfg.IgnoreJids,
+		ConfigID:   cfg.ID,
+		DeviceID:   cfg.DeviceID,
+		Client:     client,
+		IgnoreJids: cfg.IgnoreJids,
 	}
 }
 
