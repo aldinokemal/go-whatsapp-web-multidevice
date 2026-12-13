@@ -22,8 +22,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26.x"
-          check-latest: true
+          go-version-file: src/go.mod
           cache-dependency-path: src/go.sum
 
       - name: Install cross-compilation toolchains
@@ -170,8 +169,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: "1.26.x"
-          check-latest: true
+          go-version-file: src/go.mod
           cache-dependency-path: src/go.sum
 
       - name: Install GoReleaser

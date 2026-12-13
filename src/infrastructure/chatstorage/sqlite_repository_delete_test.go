@@ -20,27 +20,18 @@ func TestCreateMessageRevokeDeletesTargetForActiveDevice(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	deviceID := "device-a@s.whatsapp.net"
 	otherDeviceID := "device-b@s.whatsapp.net"
-	chatJID := "628123456789@s.whatsapp.net"
+	chatJID := "628999999999@s.whatsapp.net"
 	timestamp := time.Date(2026, time.August, 22, 9, 0, 0, 0, time.UTC)
 
 	seedChatMessage(t, repo, deviceID, chatJID, "message-1", "remove me", timestamp)
 	seedChatMessage(t, repo, otherDeviceID, chatJID, "message-1", "keep me", timestamp)
-	// The revoke sender is the author. seedChatMessage stores a different sender.
-	require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
-		ID:        "message-1",
-		ChatJID:   chatJID,
-		DeviceID:  deviceID,
-		Sender:    "628123456789@s.whatsapp.net",
-		Content:   "remove me",
-		Timestamp: timestamp,
-	}))
 
 	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, repo))
 	revoke := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{
-				Chat:   types.NewJID("628123456789", types.DefaultUserServer),
-				Sender: types.NewJID("628123456789", types.DefaultUserServer),
+				Chat:   types.NewJID("628999999999", types.DefaultUserServer),
+				Sender: types.NewJID("628999999999", types.DefaultUserServer),
 			},
 			ID:        "revoke-event-1",
 			Timestamp: timestamp.Add(time.Minute),
@@ -156,15 +147,16 @@ func TestDeleteMessageRollsBackDependentDeletesWhenMessageDeleteFails(t *testing
 func TestCreateMessageRevokeIgnoresNonAuthor(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	deviceID := authzDevice(t)
-	chatJID := "628123456789@s.whatsapp.net"
+	chat := types.NewJID("120363000000001", types.GroupServer)
+	chatJID := chat.String()
 	timestamp := time.Date(2026, time.August, 22, 9, 0, 0, 0, time.UTC)
-	seedChatMessage(t, repo, deviceID, chatJID, "message-foreign", "keep me", timestamp)
+	seedChatMessage(t, repo, deviceID, chatJID, "message-foreign", "original", timestamp)
 
 	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, repo))
 	revoke := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{
-				Chat:   types.NewJID("628123456789", types.DefaultUserServer),
+				Chat:   chat,
 				Sender: types.NewJID("628000000001", types.DefaultUserServer),
 			},
 			ID:        "revoke-event-foreign",
@@ -178,11 +170,39 @@ func TestCreateMessageRevokeIgnoresNonAuthor(t *testing.T) {
 			},
 		}},
 	}
+	// Only the original author can refresh the stored message on redelivery.
+	redelivery := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chat, Sender: types.NewJID("628999999999", types.DefaultUserServer)},
+			ID:            "message-foreign", Timestamp: timestamp,
+		},
+		Message: &waE2E.Message{Conversation: proto.String("keep me")},
+	}
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, redelivery))
+	redelivery.Info.Sender = revoke.Info.Sender
+	redelivery.Message.Conversation = proto.String("replacement")
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, redelivery))
+	edit := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chat, Sender: revoke.Info.Sender},
+			ID:            "edit-event-foreign", Timestamp: timestamp.Add(time.Minute),
+		},
+		Message: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+			Key:           &waCommon.MessageKey{ID: proto.String("message-foreign"), RemoteJID: proto.String(chatJID)},
+			EditedMessage: &waE2E.Message{Conversation: proto.String("edited by attacker")},
+		}},
+	}
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, edit))
+	editAuthorized, ok := whatsapp.MessageEventAuthorized(deviceID, "edit-event-foreign")
+	require.True(t, ok)
+	require.False(t, editAuthorized)
 	require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, revoke))
 
 	kept, err := repo.GetMessageByIDAndDevice(deviceID, "message-foreign")
 	require.NoError(t, err)
 	require.NotNil(t, kept)
+	require.Equal(t, "628999999999@s.whatsapp.net", kept.Sender)
 	require.Equal(t, "keep me", kept.Content)
 
 	authorized, ok := whatsapp.MessageRevokeAuthorized(deviceID, chatJID, "message-foreign")

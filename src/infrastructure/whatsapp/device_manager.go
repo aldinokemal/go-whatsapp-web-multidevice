@@ -210,6 +210,9 @@ func (m *DeviceManager) resolveDeviceForPurge(deviceID string) (*DeviceInstance,
 func (m *DeviceManager) RemoveDevice(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if inst := m.devices[id]; inst != nil {
+		inst.VoiceCalls(inst.GetClient()).close()
+	}
 	delete(m.devices, id)
 	newsletterLiveUpdates.stopDevice(id)
 }
@@ -366,6 +369,7 @@ func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID strin
 	}
 
 	if cli := inst.GetClient(); cli != nil {
+		inst.VoiceCalls(cli).close()
 		// Attempt the unlink whenever the client is paired (Store.ID set), not only when
 		// IsLoggedIn: that is true only while connected, and skipping the attempt for a
 		// momentarily-offline client would leave the phone showing the linked device
@@ -699,8 +703,7 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 			existing = m.transient
 		}
 		if existing != nil {
-			m.attachClientLocked(instance, existing.GetClient())
-			existing.ResetClient()
+			m.moveClientLocked(instance, existing)
 		} else {
 			m.attachClientLocked(instance, nil)
 		}
@@ -731,8 +734,7 @@ func (m *DeviceManager) EnsureDefault(instance *DeviceInstance) {
 	if jid := instance.JID(); jid != "" {
 		for _, current := range m.devices {
 			if slotIdentityMatches(current, jid, instance.ADJID()) {
-				m.attachClientLocked(current, instance.GetClient())
-				instance.ResetClient()
+				m.moveClientLocked(current, instance)
 				return
 			}
 		}
@@ -768,7 +770,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	if existing := inst.GetClient(); existing != nil {
 		// This includes the startup client adopted from a companion JID.
 		if !existing.IsConnected() {
-			if err := m.applyClientProxy(existing, deviceID); err != nil {
+			if err := m.applyClientProxy(existing, deviceID, inst.VoiceCalls(existing)); err != nil {
 				existing.Disconnect()
 				return nil, err
 			}
@@ -798,13 +800,13 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 
 	baseLogger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
 	client := whatsmeow.NewClient(storeDevice, newFilteredLogger(baseLogger))
-	if err := m.applyClientProxy(client, deviceID); err != nil {
+	calls := m.registerHandlers(client)
+	if err := m.applyClientProxy(client, deviceID, calls); err != nil {
 		return nil, err
 	}
 	client.EnableAutoReconnect = true
 	client.AutoTrustIdentity = true
 
-	client.AddEventHandler(m.eventHandler(client))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if inst.logoutPending {
@@ -815,6 +817,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		return nil, pkgError.ErrDeviceNotFound
 	}
 	if inst.GetClient() == nil {
+		inst.setClient(client, calls)
 		m.attachClientLocked(inst, client)
 	}
 	return inst, nil

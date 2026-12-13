@@ -247,6 +247,14 @@ func initEnvConfig() {
 	envString("host", "app_host", &config.AppHost)
 	envBool("debug", "app_debug", &config.AppDebug)
 	envList("basic-auth", "app_basic_auth", &config.AppBasicAuthCredential)
+	if raw := viper.GetString("app_statics_require_auth"); raw != "" && !flags.Changed("statics-require-auth") {
+		// A typo must not silently leave files public.
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			logrus.Fatal("APP_STATICS_REQUIRE_AUTH must be true or false")
+		}
+		config.AppStaticsRequireAuth = enabled
+	}
 	envString("base-path", "app_base_path", &config.AppBasePath)
 	envList("trusted-proxies", "app_trusted_proxies", &config.AppTrustedProxies)
 	envList("cors-allowed-origins", "app_cors_allowed_origins", &config.AppCORSAllowedOrigins)
@@ -275,6 +283,8 @@ func initEnvConfig() {
 	envBool("webhook-device-merge-global", "whatsapp_webhook_device_merge_global", &config.WhatsappWebhookDeviceMergeGlobal)
 	envBool("account-validation", "whatsapp_account_validation", &config.WhatsappAccountValidation)
 	envBool("auto-reject-call", "whatsapp_auto_reject_call", &config.WhatsappAutoRejectCall)
+	envBool("voip-enabled", "whatsapp_voip_enabled", &config.WhatsappVoIPEnabled)
+	envString("voip-plugin-path", "whatsapp_voip_plugin_path", &config.WhatsappVoIPPluginPath)
 	envString("presence-on-connect", "whatsapp_presence_on_connect", &config.WhatsappPresenceOnConnect)
 	envString("whatsapp-proxy", "whatsapp_proxy", &config.WhatsappProxy)
 	envBool("presence-pulse-enabled", "whatsapp_presence_pulse_enabled", &config.WhatsappPresencePulseEnabled)
@@ -378,6 +388,10 @@ func initFlags() {
 		"basic-auth", "b",
 		config.AppBasicAuthCredential,
 		"basic auth credential | -b=yourUsername:yourPassword",
+	)
+	rootCmd.PersistentFlags().BoolVar(
+		&config.AppStaticsRequireAuth, "statics-require-auth", config.AppStaticsRequireAuth,
+		"require the API's Basic Auth credentials for QR codes and files under /statics",
 	)
 	rootCmd.PersistentFlags().StringVarP(
 		&config.AppBasePath,
@@ -565,6 +579,8 @@ func initFlags() {
 		config.WhatsappAutoRejectCall,
 		`auto reject incoming calls --auto-reject-call <true/false> | example: --auto-reject-call=true`,
 	)
+	rootCmd.PersistentFlags().BoolVar(&config.WhatsappVoIPEnabled, "voip-enabled", config.WhatsappVoIPEnabled, "enable direct voice calls via the signed VoIP plugin")
+	rootCmd.PersistentFlags().StringVar(&config.WhatsappVoIPPluginPath, "voip-plugin-path", config.WhatsappVoIPPluginPath, "use a signed local VoIP executable instead of downloading")
 	rootCmd.PersistentFlags().StringVarP(
 		&config.WhatsappPresenceOnConnect,
 		"presence-on-connect", "",

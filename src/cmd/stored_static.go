@@ -35,6 +35,9 @@ func storedStaticPrefix() string {
 }
 
 func serveStoredStatic(c fiber.Ctx) error {
+	if config.AppStaticsRequireAuth {
+		c.Set(fiber.HeaderCacheControl, "private, no-store")
+	}
 	if c.Method() != fiber.MethodGet && c.Method() != fiber.MethodHead {
 		return c.SendStatus(fiber.StatusMethodNotAllowed)
 	}

@@ -76,6 +76,8 @@ func (r *SQLiteRepository) StoreSentMessage(ctx context.Context, message *domain
 
 // An edit can arrive before the async sent-message write. Check for edits
 // inside the upsert so a delayed send can fill in metadata without reverting it.
+// Check ownership atomically on redelivery. Linked devices can use different
+// sender JIDs for the same account.
 const upsertMessageSQL = `
 	INSERT INTO messages (id, chat_jid, device_id, sender, content, timestamp, is_from_me,
 	media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
@@ -97,6 +99,8 @@ const upsertMessageSQL = `
 		referral_metadata = excluded.referral_metadata,
 		context_metadata = COALESCE(NULLIF(excluded.context_metadata, ''), messages.context_metadata, ''),
 		updated_at = excluded.updated_at
+	WHERE messages.is_from_me = excluded.is_from_me
+	  AND (messages.is_from_me OR (messages.sender <> '' AND messages.sender = excluded.sender))
 `
 
 func messageArgs(m *domainChatStorage.Message, now time.Time, preserveEdits bool) []any {

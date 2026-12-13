@@ -1,0 +1,185 @@
+# Experimental 1:1 voice calls
+
+Enable `WHATSAPP_VOIP_ENABLED=true` or pass `--voip-enabled=true`
+when starting the REST server. Restart to change this setting. It is off by
+default. When disabled, GOWA skips plugin downloads and execution.
+The existing [call webhooks](webhook-payload.md#call-events),
+`POST /call/reject` and `GET /call/logs` work with either setting.
+
+Use consenting test accounts and protect the REST API with authentication.
+GOWA reuses each paired device and supports one live voice call per device.
+It needs direct UDP access to the WhatsApp media relay. Devices using a proxy
+keep regular messaging and native call signaling, with voice controls disabled.
+Video and group offers stay on the native path. Auto-reject takes precedence
+over manual answering.
+
+## Install the voice plugin
+
+GOWA v10.2.0 runs the free, binary-only plugin as a child process.
+The official Docker images for Linux amd64, arm64 and ARMv7 contain the
+signed worker, manifest, signature and notices in `/opt/gowa-voip`.
+No plugin download is needed when the container starts. Persist
+`/app/storages` for the WhatsApp session. A source build, modified build
+or fork can use the same binary as long as it implements the
+[public contract](voice-plugin.md). There is no account registration,
+activation service, license key or required telemetry.
+
+On native installations the loader checks the verified local cache first.
+On a cache miss it requests
+the pinned v0.1.0 files from
+[gowa-voip-releases](https://github.com/aldinokemal/gowa-voip-releases/releases).
+A download failure leaves the other GOWA services available.
+
+For offline installations set `WHATSAPP_VOIP_PLUGIN_PATH` or
+`--voip-plugin-path` to the native executable. Keep the matching `.json`
+manifest and `.sig` signature next to the file. For example, a Linux x86-64
+installation has these files together in a directory the GOWA process can read.
+
+```text
+gowa-voip-linux-amd64
+gowa-voip-linux-amd64.json
+gowa-voip-linux-amd64.sig
+```
+
+The override never falls back to an online download or skips verification.
+Use the container's Linux architecture for Docker, even on a Mac. The cache
+volume must allow execution. Restrict write access to the GOWA user.
+Restart the server after switching to a newer compatible signed bundle, or
+restore an older verified bundle to roll back. No running call is migrated.
+
+Check `GET /app/info`. The `voip` object reports configuration, availability,
+state and the verified version. `checking` and `downloading` are transient.
+For `unavailable`, check the path, permissions and release availability.
+For `incompatible`, match the OS, CPU and protocol. For `failed`, replace
+the entire bundle from a trusted source and restart. A failed worker ends
+its own call. GOWA probes once after five seconds and never redials.
+
+## Call from the dashboard
+
+Use gowa-ui v1.16.0 or later on localhost or HTTPS.
+The dashboard shows a phone icon when `/app/info` reports `voice_calls: true`.
+Select a logged-in device. Open the dialer from the header, a direct chat, or
+**Channels & Calls → Calls**. Enter the country code and number and select
+**Call**. For an incoming call use **Answer** or **Decline** in the call bar.
+
+Allow microphone access when prompted. GOWA asks for permission before
+dialing or answering. You can mute, unmute, navigate between pages, and end
+the call. Closing the tab, reloading, switching devices, or disconnecting the
+audio socket ends a browser call. Use headphones to reduce echo.
+
+When `/app/info` advertises `call_media`, choose **Play audio** to play a WAV or
+MP3 to the other participant. **Stop playback** or the end of the file restores
+the microphone with its previous mute setting. Mute applies to the microphone.
+Stop the clip separately to silence playback.
+
+Choose **Record** only after everyone agrees. The dashboard asks for confirmation.
+Use **Stop recording** or end the call to finalize the WAV. Download it before
+refreshing the page, switching devices or making another call. **Delete recording**
+removes the server copy. The browser keeps the media token in memory for this
+call only.
+
+### Browser audio protocol
+
+1. Send `browser_audio: true` with `/call/start` or `/call/answer`. The response
+   contains a one-use `audio_token` for that call. Keep it in memory only.
+   The selected device's notification socket emits `CALL_INCOMING` to prompt
+   a status refresh. Status includes `peer_jid` and never includes the token.
+2. Within 15 seconds connect to `/call/audio?device_id=...&call_id=...` using
+   WSS or loopback WS. Use the exact slot, the configured base path and the
+   same browser authentication as `/ws`. Keep credentials out of access logs.
+3. Send the token as the first text frame within 5 seconds of upgrade.
+   Wait for the text response `ready`. A second connection cannot reuse the token.
+4. Stream binary signed 16-bit little-endian mono PCM at 16 kHz. Send exactly
+   960 samples per message every 60 ms, including silence while muted. Play
+   received PCM in order. GOWA discards microphone frames before acceptance
+   and drops old frames if a queue fills. A missing or disconnected browser,
+   an invalid frame or 30 seconds without microphone frames ends the call.
+
+## Test a call
+
+Use the same `X-Device-Id` and credentials throughout. Send JSON bodies with
+`Content-Type: application/json`.
+
+| Action | Request | JSON body |
+| --- | --- | --- |
+| Place a call | `POST /call/start` | `{"target":"+15550100101","test_tone":true}` |
+| Inspect the selected device | `GET /call/status` | None |
+| Answer an incoming call | `POST /call/answer` | `{"call_id":"CALL_ID","test_tone":true}` |
+| Decline a ringing call | `POST /call/reject` | `{"call_id":"CALL_ID","caller_jid":"15550100101@s.whatsapp.net"}` |
+| Cancel an outgoing call or end an answered call | `POST /call/hangup` | `{"call_id":"CALL_ID"}` |
+
+For an outgoing call, take `results.call_id` from the start response. For an
+incoming call, match `payload.call_id` from `call.offer` to the ringing call in
+`/call/status`. Use the webhook's `payload.from` as `caller_jid` when declining.
+GOWA never auto-answers. Automatic retries of `/call/start` can place another
+call after the previous call ends. Check the device status first.
+
+Without browser audio the server sends silence by default. Setting `test_tone` to true plays two
+short beeps after acceptance. Ask the peer to confirm both beeps and speak
+for several seconds. Use `test_tone` alone. GOWA counts decoded frames in
+memory and leaves recording off by default.
+
+## Automate playback and recording
+
+1. Set `media_control` to true on `POST /call/start` or `POST /call/answer`.
+   A standalone client can send `{"target":"+15550100101","media_control":true}`.
+   Include `browser_audio: true` only when also using the browser socket.
+2. Keep `results.call_id` and `results.media_token` from that response.
+   Send the token as `X-Call-Token` with the same device and authentication
+   on every media command and recording download. Keep it out of URLs and
+   logs. The status response never includes either token.
+3. Use the following actions with `POST /call/media`. Include `call_id` in
+   every request. Use JSON or multipart form data for commands without files.
+
+| Action | Additional input | Behavior |
+| --- | --- | --- |
+| `play` | Multipart file named `audio` | Queue a single clip. Playback waits for acceptance and replaces the microphone while playing. |
+| `stop_playback` | None | Clear the clip and resume microphone input or silence. |
+| `start_recording` | `"consent":true` | Record both channels after acceptance. Confirm consent with all participants first. |
+| `stop_recording` | None | Finalize the WAV without ending the call. |
+| `discard_recording` | None | Remove the finished WAV. This also works after hangup. |
+
+For example, send `{"action":"start_recording","call_id":"CALL_ID","consent":true}`
+after the call reaches `connecting` or `active`. Poll `GET /call/status` for
+`playing`, `recording` and `recording_ready`. Omitted flags are false.
+When ready, fetch `GET /call/recording?call_id=CALL_ID` with the media token.
+The response is a stereo 16 kHz PCM16 WAV. The left channel contains the local
+microphone or clip and the right channel contains the remote participant.
+
+Playback requires FFmpeg on the server. GOWA uses `/usr/bin/ffmpeg` on Linux
+and the standard Homebrew bin directory on macOS. For Windows or custom
+installations, set `GOWA_CALL_FFMPEG_PATH` in the server environment to the
+absolute executable path. On Unix, only the owner may have write access to
+the resolved executable and its containing directory.
+
+Upload WAV or MP3 data up to 120 seconds
+and 8 MiB, subject to the server's smaller audio upload limit. File paths and
+remote URLs are unsupported. Stop an existing clip before starting another.
+
+Recording ends after five minutes of audio, on manual stop, or at hangup.
+Each device keeps one completed WAV in memory for up to ten minutes. A new
+completed recording replaces it. Discard the current recording before starting
+another on the same call. Device disconnect, logout or server restart clears
+the recording. No recording is written to `/statics` or stored in chat history.
+
+## Interpret the result
+
+| `results.state` | Meaning |
+| --- | --- |
+| `idle` | The client has no current or recently ended call. |
+| `calling` | The device is placing an outbound call or waiting for acceptance. |
+| `ringing` | An incoming voice call is available to answer or reject. |
+| `connecting` | The peer accepted or GOWA sent an answer. Audio is still pending. |
+| `active` | Decoded audio frames have reached GOWA. |
+| `ended` | The last call ended. Its counters remain until the next call or disconnect. |
+
+`received_frames` counts decoded frames delivered after acceptance.
+`audio_detected` becomes true when a sample exceeds 1% of full scale in
+either direction. Noise can trigger it. Only the peer can confirm playback.
+Calls that have not reached `active` within one minute of registration expire.
+An unanswered incoming call expires locally so other devices can keep ringing.
+
+The plugin routes are absent when disabled. A missing call on the selected
+device returns HTTP 404. A busy slot, an invalid transition, an unavailable
+client or a proxied connection returns HTTP 409. The existing call log still
+lists incoming offers only.

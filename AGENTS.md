@@ -48,6 +48,16 @@ enabled; both transports share the same device manager and usecases.
 - Dashboard: the separate gowa-ui repository, released as one HTML file that the
   server downloads and serves at `/`. Its contract is `/app/info`, `X-Device-Id`, and
   WebSocket query authentication.
+- Optional direct voice uses the [signed plugin contract](docs/voice-plugin.md).
+  Keep the public build independent of all private sources and signing secrets.
+  Only the existing paired client owns the WhatsApp connection and Signal store.
+  Never add a local fork to the Go module graph or Docker context.
+  The Docker builder verifies the Linux worker for the target architecture.
+  Use a release-files-only `voip-assets` build context for an offline rehearsal.
+  Test with an empty storage mount, no network and no runtime plugin mount.
+  Keep Garble confined to the private voice worker. Build the server, SDKs
+  and Docker bundler with standard Go. The signed manifest and IPC handshake
+  identify a worker independently of embedded Go build metadata.
 - Route families: `/app` holds server routes only (`/app/info`, `/app/metrics`);
   device lifecycle lives under `/devices/:device_id/...`; everything else is device
   scoped through `X-Device-Id`. API responses use snake_case fields, never raw

@@ -360,6 +360,8 @@ the background after WhatsApp acknowledges the send. Incoming events use a separ
   when nothing is mentioned.
 - `mentions_everyone` is `true` when the message mentions the whole group (`ContextInfo.nonJIDMentions`). Omitted
   otherwise, also when `body` only contains the same text typed by hand.
+- `group_mentions` lists the community groups the message @mentions (`ContextInfo.groupMentions`), in order, without
+  duplicates. Omitted when there are none. Like the other mention fields, it applies to `message` events only.
 - Mentions in a media caption are rewritten from `@<lid>` to `@<phone>` in `body`, as they already are in text.
 
 ### Reaction Message
@@ -1442,6 +1444,10 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 | `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
 
 ## Media Messages
+
+Media paths stay the same when `APP_STATICS_REQUIRE_AUTH=true`. Use the API's
+Basic Auth credentials when fetching a file from GOWA over HTTPS. By default,
+anyone with the file URL can download it.
 
 ### Image Message
 

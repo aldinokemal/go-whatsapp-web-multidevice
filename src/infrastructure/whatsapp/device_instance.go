@@ -19,6 +19,7 @@ type DeviceInstance struct {
 	mu              sync.RWMutex
 	id              string
 	client          *whatsmeow.Client
+	calls           *VoiceCalls // belongs to this exact client, including across startup adoption
 	chatStorageRepo domainChatStorage.IChatStorageRepository
 	state           domainDevice.DeviceState
 	displayName     string
@@ -146,8 +147,16 @@ func (d *DeviceInstance) CreatedAt() time.Time {
 
 // SetClient attaches a WhatsApp client to this instance and updates metadata.
 func (d *DeviceInstance) SetClient(client *whatsmeow.Client) {
+	d.setClient(client, nil)
+}
+
+func (d *DeviceInstance) setClient(client *whatsmeow.Client, calls *VoiceCalls) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.client != client {
+		d.calls.close()
+		d.calls = calls
+	}
 	d.client = client
 	if client == nil {
 		// Keep the routing JID for a cleanup retry without advertising the old account.
@@ -164,6 +173,8 @@ func (d *DeviceInstance) SetClient(client *whatsmeow.Client) {
 func (d *DeviceInstance) ResetClient() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.calls.close()
+	d.calls = nil
 	d.client = nil
 	d.registryOnly = false
 	d.jid = ""

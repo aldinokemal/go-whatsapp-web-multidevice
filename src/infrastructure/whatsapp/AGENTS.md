@@ -10,6 +10,16 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - Shutdown: cancel the boot and retry workers, drain HTTP, then call
   `DeviceManager.DisconnectAll` before closing chat storage. Keep client lookup
   scoped to the context. whatsmeow owns reconnects after startup.
+- Voice calls are opt-in. Install the small ACK and stale-offer observer in
+  `voice_adapter.go` before Connect and ahead of the normal event handler.
+  Keep the original handlers and check the pinned nodeHandlers layout. Never
+  install it on a running client. Only the host may use Signal internals, the
+  identity store, privacy tokens and outgoing addressing. Keep the plugin
+  independent of whatsmeow. Use the exact client, call and generation when
+  admitting media. Revoke pending work on disconnect or replacement. Leave
+  auto-reject, group, video and proxy-routed calls on the native path.
+  Keep browser tokens and the bounded WAV cache local to their owner.
+  See [the IPC contract](../../../docs/voice-plugin.md).
 - Events: register event types in `event_handler.go` and carry
   `ContextWithDevice(ctx, instance)` downstream. Keep event-side storage access
   behind `chatstorage_wrapper.go`. It embeds the base repository and binds each

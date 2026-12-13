@@ -59,9 +59,8 @@ func InitWaCLI(ctx context.Context, storeContainer, keysStoreContainer *sqlstore
 
 	deviceRepo := newDeviceChatStorage(instanceID, chatStorageRepo)
 	instance := NewDeviceInstance(instanceID, client, deviceRepo)
-
+	instance.calls = dm.registerHandlers(client)
 	dm.EnsureDefault(instance)
-	client.AddEventHandler(dm.eventHandler(client))
 
 	return dm
 }
