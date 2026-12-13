@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/socket"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -1419,7 +1420,7 @@ func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID
 	// the spelling the account registered (Brazil's ninth digit, Mexico's 521 vs 52).
 	results, err := lookup.IsOnWhatsApp(ctx, []string{"+" + jid.User})
 	if err != nil {
-		return jid, false, pkgError.RecipientLookupError{Phone: jid.User, Err: err}
+		return jid, false, recipientLookupFailure(jid.User, err)
 	}
 	for _, result := range results {
 		if !result.IsIn {
@@ -1437,9 +1438,31 @@ func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID
 	// Sending looks the JID up directly, so ask the same way before rejecting it.
 	info, err := lookup.GetUserInfo(ctx, []types.JID{jid})
 	if err != nil {
-		return jid, false, pkgError.RecipientLookupError{Phone: jid.User, Err: err}
+		return jid, false, recipientLookupFailure(jid.User, err)
 	}
 	return jid, !info[jid].LID.IsEmpty(), nil
+}
+
+// recipientLookupFailure marks a failed lookup as retryable only when asking
+// again can succeed. A refusal from WhatsApp and a canceled caller stay as they are.
+func recipientLookupFailure(phone string, err error) error {
+	if transientLookupFailure(err) {
+		return pkgError.RecipientLookupError{Phone: phone, Err: err}
+	}
+	return fmt.Errorf("failed to check %s on WhatsApp: %w", phone, err)
+}
+
+func transientLookupFailure(err error) bool {
+	if iq, ok := errors.AsType[*whatsmeow.IQError](err); ok {
+		return iq.Code == http.StatusTooManyRequests || iq.Code >= http.StatusInternalServerError
+	}
+	if _, ok := errors.AsType[*whatsmeow.DisconnectedError](err); ok {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, whatsmeow.ErrIQTimedOut) ||
+		errors.Is(err, whatsmeow.ErrNotConnected) ||
+		errors.Is(err, socket.ErrSocketClosed)
 }
 
 // ValidateJidWithLogin validates JID with login check

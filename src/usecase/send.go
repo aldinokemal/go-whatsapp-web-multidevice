@@ -1632,7 +1632,7 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 		return response, pkgError.ErrWaCLI
 	}
 
-	userJid, err := utils.ValidateJidWithLogin(client, request.Phone)
+	userJid, err := utils.ValidateJidWithLoginContext(ctx, client, request.Phone)
 	if err != nil {
 		return response, err
 	}

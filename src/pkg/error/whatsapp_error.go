@@ -23,8 +23,9 @@ func (e InvalidJID) StatusCode() int {
 }
 
 // RecipientLookupError means WhatsApp could not be asked whether a recipient
-// exists. Nothing was sent and the number was not rejected: the request can be
-// retried as is, unlike one that fails with InvalidJID.
+// exists for a reason that passes, such as a timeout. Nothing was sent and the
+// number was not rejected: the request can be retried as is, unlike one that
+// fails with InvalidJID. A lookup WhatsApp refuses keeps its own error.
 type RecipientLookupError struct {
 	Phone string
 	Err   error

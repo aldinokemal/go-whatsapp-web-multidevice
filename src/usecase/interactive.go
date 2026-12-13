@@ -78,7 +78,7 @@ func (service *serviceSend) SendInteractive(ctx context.Context, req domainSend.
 	if client == nil {
 		return response, pkgError.ErrWaCLI
 	}
-	to, err := utils.ValidateJidWithLogin(client, req.Phone)
+	to, err := utils.ValidateJidWithLoginContext(ctx, client, req.Phone)
 	if err != nil {
 		return response, err
 	}
