@@ -15,6 +15,8 @@ type IAppUsecase interface {
 	PasskeyConfirm(ctx context.Context, deviceID string) (err error)
 	Logout(ctx context.Context, deviceID string) (err error)
 	Reconnect(ctx context.Context, deviceID string) (err error)
+	// ConnectIfOffline connects a paired device and leaves an open connection alone.
+	ConnectIfOffline(ctx context.Context, deviceID string) (err error)
 	Status(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
 	FetchDevices(ctx context.Context) (response []DevicesResponse, err error)
 }

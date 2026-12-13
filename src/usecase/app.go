@@ -333,6 +333,32 @@ func (service *serviceApp) Reconnect(ctx context.Context, deviceID string) (err 
 	return err
 }
 
+// ConnectIfOffline is Reconnect without dropping the current socket. whatsmeow
+// checks for an open one under its own lock, so a connection that came up while
+// this call waited for the login lock is kept.
+func (service *serviceApp) ConnectIfOffline(ctx context.Context, deviceID string) error {
+	unlock, err := service.lockLogin(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	instance, client, err := service.ensureClient(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	if client.Store == nil || client.Store.ID == nil {
+		return pkgError.ErrNotLoggedIn
+	}
+
+	err = client.Connect()
+	instance.UpdateStateFromClient()
+	if errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+		return nil
+	}
+	return err
+}
+
 func (service *serviceApp) Status(_ context.Context, deviceID string) (bool, bool, error) {
 	if service.deviceManager == nil {
 		return false, false, fmt.Errorf("device manager not initialized")

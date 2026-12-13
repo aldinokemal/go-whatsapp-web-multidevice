@@ -3,12 +3,12 @@ package helpers
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,15 +44,20 @@ func TestBootOnlyReconnectsPairedSessionsUntilShutdown(t *testing.T) {
 
 type retryService struct {
 	domainApp.IAppUsecase
-	mu         sync.Mutex
 	devices    []string
-	failures   map[string]int // reconnect attempts that fail before one succeeds
-	connected  map[string]bool
-	reconnects map[string]int
+	failures   map[string]int // attempts that fail before one succeeds
+	err        error
+	online     map[string]bool
+	reconnects map[string]int // forced, dropping the current socket
+	attempts   []time.Duration
+	start      time.Time
 }
 
-func newRetryService(devices ...string) *retryService {
-	return &retryService{devices: devices, failures: map[string]int{}, connected: map[string]bool{}, reconnects: map[string]int{}}
+func newRetryService(failures map[string]int) *retryService {
+	return &retryService{
+		devices: []string{"first", "second"}, failures: failures, err: errors.New("lookup web.whatsapp.com: server misbehaving"),
+		online: map[string]bool{}, reconnects: map[string]int{}, start: time.Now(),
+	}
 }
 
 func (s *retryService) FetchDevices(context.Context) ([]domainApp.DevicesResponse, error) {
@@ -63,70 +68,81 @@ func (s *retryService) FetchDevices(context.Context) ([]domainApp.DevicesRespons
 	return out, nil
 }
 
-func (s *retryService) Reconnect(_ context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reconnects[id]++
+func (s *retryService) connect(id string) error {
 	if s.failures[id] > 0 {
 		s.failures[id]--
-		s.connected[id] = false
-		return errors.New("lookup web.whatsapp.com: server misbehaving")
+		return s.err
 	}
-	s.connected[id] = true
+	s.online[id] = true
 	return nil
 }
 
-func (s *retryService) Status(_ context.Context, id string) (bool, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.connected[id], s.connected[id], nil
+func (s *retryService) Reconnect(_ context.Context, id string) error {
+	s.reconnects[id]++
+	return s.connect(id)
+}
+
+func (s *retryService) ConnectIfOffline(_ context.Context, id string) error {
+	s.attempts = append(s.attempts, time.Since(s.start))
+	return s.connect(id)
 }
 
 func TestBootRetriesDevicesThatFailed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		service := newRetryService("first", "second")
-		service.failures["first"] = 3
+		service := newRetryService(map[string]int{"first": 3})
 		SetAutoConnectAfterBooting(t.Context(), service)
-		require.Equal(t, map[string]bool{"first": true, "second": true}, service.connected)
-		require.Equal(t, map[string]int{"first": 4, "second": 1}, service.reconnects)
+		require.Equal(t, map[string]bool{"first": true, "second": true}, service.online)
+		// Only the first attempt may drop a socket.
+		require.Equal(t, map[string]int{"first": 1, "second": 1}, service.reconnects)
+		require.Len(t, service.attempts, 3)
 	})
 }
 
-func TestBootRetryLeavesDevicesThatCameUpOnTheirOwn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		service := newRetryService("first")
-		service.failures["first"] = 1
-		go func() {
-			time.Sleep(5 * time.Second)
-			service.mu.Lock()
-			defer service.mu.Unlock()
-			service.connected["first"] = true
-		}()
-		SetAutoConnectAfterBooting(t.Context(), service)
-		require.Equal(t, 1, service.reconnects["first"])
-	})
+func TestBootRetryDropsDevicesThatCannotConnect(t *testing.T) {
+	for _, err := range []error{pkgError.ErrNotLoggedIn, pkgError.ErrDeviceNotFound} {
+		synctest.Test(t, func(t *testing.T) {
+			service := newRetryService(map[string]int{"first": 1000})
+			service.err = err
+			SetAutoConnectAfterBooting(t.Context(), service)
+			require.Len(t, service.attempts, 1)
+		})
+	}
 }
 
 func TestBootRetryStops(t *testing.T) {
 	t.Run("after the retry period", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			service := newRetryService("first")
-			service.failures["first"] = 1000
-			start := time.Now()
+			service := newRetryService(map[string]int{"first": 1000, "second": 1000})
 			SetAutoConnectAfterBooting(t.Context(), service)
-			require.False(t, service.connected["first"])
-			require.GreaterOrEqual(t, time.Since(start), autoConnectRetryFor)
-			require.Less(t, time.Since(start), autoConnectRetryFor+6*time.Minute)
+			deadline := 2*time.Second + autoConnectRetryFor
+			require.Equal(t, deadline, time.Since(service.start))
+			require.Less(t, service.attempts[len(service.attempts)-1], deadline)
+		})
+	})
+	t.Run("between devices", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			service := &slowRetryService{newRetryService(map[string]int{"first": 1000, "second": 1000})}
+			SetAutoConnectAfterBooting(t.Context(), service)
+			require.Len(t, service.attempts, 1)
 		})
 	})
 	t.Run("at shutdown", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			service := newRetryService("first")
-			service.failures["first"] = 1000
+			service := newRetryService(map[string]int{"first": 1000})
 			SetAutoConnectAfterBooting(ctx, service)
-			require.Equal(t, 2, service.reconnects["first"])
+			require.Equal(t, 15*time.Second, time.Since(service.start))
+			require.Len(t, service.attempts, 1)
 		})
 	})
+}
+
+// slowRetryService spends the whole retry period on one device.
+type slowRetryService struct{ *retryService }
+
+func (s *slowRetryService) ConnectIfOffline(ctx context.Context, id string) error {
+	err := s.retryService.ConnectIfOffline(ctx, id)
+	<-ctx.Done()
+	return err
 }

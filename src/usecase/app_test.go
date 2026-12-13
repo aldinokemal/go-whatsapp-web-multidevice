@@ -14,6 +14,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 )
 
 func TestLockLogin_SerializesPerDevice(t *testing.T) {
@@ -123,4 +124,21 @@ func TestLoginQRIsASnapshotOfTheFirstCode(t *testing.T) {
 	require.Equal(t, qr, <-first)
 	_, ok := <-first
 	require.False(t, ok)
+}
+
+func TestConnectIfOfflineReportsDevicesItCannotConnect(t *testing.T) {
+	manager := whatsapp.NewDeviceManager(nil, nil, nil)
+	instance := whatsapp.NewDeviceInstance("unpaired", whatsmeow.NewClient(&store.Device{}, nil), nil)
+	manager.AddDevice(instance)
+	app := NewAppService(manager, nil)
+	require.ErrorIs(t, app.ConnectIfOffline(t.Context(), "missing"), pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, app.ConnectIfOffline(t.Context(), "unpaired"), pkgError.ErrNotLoggedIn)
+
+	// It waits for a login or reconnect in progress, no longer than its context.
+	unlock, err := instance.LockLogin(t.Context())
+	require.NoError(t, err)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, app.ConnectIfOffline(ctx, "unpaired"), context.DeadlineExceeded)
 }

@@ -2,9 +2,11 @@ package helpers
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/sirupsen/logrus"
 )
 
@@ -48,39 +50,39 @@ var (
 )
 
 func retryAutoConnect(ctx context.Context, service domainApp.IAppUsecase, pending []string) {
-	deadline := time.Now().Add(autoConnectRetryFor)
+	retryCtx, cancel := context.WithTimeout(ctx, autoConnectRetryFor)
+	defer cancel()
 	for attempt := 0; len(pending) > 0; attempt++ {
-		if !time.Now().Before(deadline) {
-			logrus.Warnf("auto-connect gave up after %s for devices %v", autoConnectRetryFor, pending)
-			return
-		}
 		select {
-		case <-ctx.Done():
-			return
+		case <-retryCtx.Done():
 		case <-time.After(autoConnectRetryDelays[min(attempt, len(autoConnectRetryDelays)-1)]):
 		}
 		var still []string
 		for _, id := range pending {
-			if ctx.Err() != nil {
-				return
+			if retryCtx.Err() != nil {
+				still = append(still, id)
+				continue
 			}
-			// Reconnect drops the current socket first; never touch a device
-			// that came up on its own or was reconnected by an operator.
-			connected, _, err := service.Status(ctx, id)
-			if err != nil {
+			// A device that came up on its own or was reconnected by an operator
+			// keeps its connection. From there whatsmeow owns its reconnects.
+			err := service.ConnectIfOffline(retryCtx, id)
+			switch {
+			case err == nil:
+				logrus.Infof("auto-connected device %s after retry", id)
+			case errors.Is(err, pkgError.ErrNotLoggedIn), errors.Is(err, pkgError.ErrDeviceNotFound):
 				logrus.Warnf("auto-connect stopped for device %s: %v", id, err)
-				continue
-			}
-			if connected {
-				continue
-			}
-			if err := service.Reconnect(ctx, id); err != nil {
+			default:
 				logrus.Warnf("auto-connect retry failed for device %s: %v", id, err)
 				still = append(still, id)
-			} else {
-				logrus.Infof("auto-connected device %s after retry", id)
 			}
 		}
 		pending = still
+		if ctx.Err() != nil {
+			return
+		}
+		if retryCtx.Err() != nil && len(pending) > 0 {
+			logrus.Warnf("auto-connect gave up after %s for devices %v", autoConnectRetryFor, pending)
+			return
+		}
 	}
 }
