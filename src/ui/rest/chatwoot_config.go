@@ -164,6 +164,8 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive"})
 	}
 
+	h.configWrites.Lock()
+	defer h.configWrites.Unlock()
 	existing, err := h.ChatStorageRepo.GetChatwootDeviceConfig(deviceID)
 	if err != nil {
 		return chatwootStorageError(c, "failed to load existing config", err)
@@ -266,6 +268,8 @@ func (h *ChatwootHandler) DeleteChatwootConfig(c fiber.Ctx) error {
 	if deviceID == "" {
 		return utils.ResponseError(c, "device_id is required")
 	}
+	h.configWrites.Lock()
+	defer h.configWrites.Unlock()
 	if err := h.ChatStorageRepo.DeleteChatwootDeviceConfig(deviceID); err != nil {
 		return chatwootStorageError(c, "failed to delete config and message links", err)
 	}
