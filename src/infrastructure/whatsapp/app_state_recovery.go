@@ -26,8 +26,8 @@ type appStateKey struct {
 }
 
 var (
-	appStateRecoverySlots sync.Map // appStateKey: reserved until the cooldown ends
-	appStateSyncWaiters   sync.Map // appStateKey: chan struct{}, one per reservation
+	appStateRecoverySlots   sync.Map // appStateKey: reserved until the cooldown ends
+	appStateRecoveryWaiters sync.Map // appStateKey: chan struct{}, one per reservation
 )
 
 // resyncAppState uses whatsmeow's full-snapshot recovery. Authentication and
@@ -57,8 +57,8 @@ func recoverAppState(ctx context.Context, key appStateKey, fetch func() error, r
 	// device for the collection through whatsmeow's existing peer protocol.
 	// Never send the fatal exception notification, which logs out companions.
 	synced := make(chan struct{}, 1)
-	appStateSyncWaiters.Store(key, synced)
-	defer appStateSyncWaiters.Delete(key)
+	appStateRecoveryWaiters.Store(key, synced)
+	defer appStateRecoveryWaiters.Delete(key)
 	if err := requestPrimary(); err != nil {
 		return fmt.Errorf("request app-state collection from primary: %w", err)
 	}
@@ -70,11 +70,15 @@ func recoverAppState(ctx context.Context, key appStateKey, fetch func() error, r
 	}
 }
 
-// notifyAppStateSynced tells a waiting recovery that its collection is stored
-// and applied. The stored version alone does not say so: whatsmeow writes it
-// before the rest of the snapshot.
-func notifyAppStateSynced(client *whatsmeow.Client, name appstate.WAPatchName) {
-	if waiter, ok := appStateSyncWaiters.Load(appStateKey{client, name}); ok {
+// notifyAppStateRecovered tells a waiting recovery that the primary's collection
+// is stored and applied. The stored version alone does not say so: whatsmeow
+// writes it before the rest of the snapshot. An ordinary full sync does not
+// count, since its event can come from before the snapshot was found broken.
+func notifyAppStateRecovered(client *whatsmeow.Client, evt *events.AppStateSyncComplete) {
+	if !evt.Recovery {
+		return
+	}
+	if waiter, ok := appStateRecoveryWaiters.Load(appStateKey{client, evt.Name}); ok {
 		select {
 		case waiter.(chan struct{}) <- struct{}{}:
 		default:

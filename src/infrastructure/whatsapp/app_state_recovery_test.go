@@ -74,15 +74,16 @@ func TestBrokenSnapshotWaitsForThePrimarysCollection(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, 1, requested)
 
-		// Neither another collection nor another session completes it.
-		notifyAppStateSynced(key.client, appstate.WAPatchRegularHigh)
-		notifyAppStateSynced(&whatsmeow.Client{}, key.name)
+		// Neither another collection, another session nor an ordinary full sync completes it.
+		notifyAppStateRecovered(key.client, &events.AppStateSyncComplete{Name: appstate.WAPatchRegularHigh, Recovery: true})
+		notifyAppStateRecovered(&whatsmeow.Client{}, &events.AppStateSyncComplete{Name: key.name, Recovery: true})
+		notifyAppStateRecovered(key.client, &events.AppStateSyncComplete{Name: key.name})
 		synctest.Wait()
 		require.Empty(t, done)
 
-		notifyAppStateSynced(key.client, key.name)
+		notifyAppStateRecovered(key.client, &events.AppStateSyncComplete{Name: key.name, Recovery: true})
 		require.NoError(t, <-done)
-		_, waiting := appStateSyncWaiters.Load(key)
+		_, waiting := appStateRecoveryWaiters.Load(key)
 		require.False(t, waiting)
 	})
 }

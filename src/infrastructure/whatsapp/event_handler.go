@@ -36,7 +36,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 			return resyncAppState(recovery, client, name)
 		})
 	case *events.AppStateSyncComplete:
-		notifyAppStateSynced(client, evt.Name)
+		notifyAppStateRecovered(client, evt)
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
 		instance.ClearPasskeyState()
