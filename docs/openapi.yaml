@@ -271,6 +271,9 @@ paths:
         Returns registered slots and their connection state, including slots
         that have never been paired. This management route requires no device selector.
         Slots are ordered by creation time, oldest first, then by device ID.
+        The default list omits `sender_ref` for compatibility with older clients.
+        Request `GET /devices?include_sender_ref=true` to include it for paired slots,
+        or use `GET /devices/{device_id}` to check one sender.
       parameters:
         - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
@@ -2558,7 +2561,7 @@ paths:
         validates every row, including rows outside the preview. Preview checks
         the number format without contacting WhatsApp or storing the upload.
         Before confirming consent, compare the full preview's `sender_ref` with
-        the selected device's value from `GET /devices` or `GET /devices/{device_id}`.
+        the selected device's value from `GET /devices?include_sender_ref=true` or `GET /devices/{device_id}`.
         If either is missing or they differ, refresh the device and preview again.
         GOWA checks that it can decode images or extract a video frame.
       parameters:
@@ -5990,7 +5993,9 @@ components:
       in: header
       required: false
       description: |
-        Omit this header or send it once. Empty or repeated headers return 400 INVALID_IDEMPOTENCY_KEY.
+        Omit this header or send it once. For compatibility, one empty value
+        counts as omitted and identical nonempty values count as one key.
+        Conflicting values or repeated empty headers return 400 INVALID_IDEMPOTENCY_KEY.
         Makes an immediate send safe to repeat. GOWA derives the WhatsApp message id from the key (1-255 printable
         ASCII characters) and the sending account, so a repeat with the same key returns the first send's `message_id`
         without sending again. The id is not the key itself. Reusing a key for a send to a different recipient within the 24-hour
@@ -6000,7 +6005,6 @@ components:
         Changing the recipient returns 409 IDEMPOTENCY_KEY_REUSED. Use a fresh key for each new schedule.
       schema:
         type: string
-        minLength: 1
         maxLength: 255
       example: order-1042-confirmation
     PageLimit:
@@ -6045,8 +6049,10 @@ components:
         Device identifier for multi-device support. Required when multiple devices are registered.
         If only one device is registered, it will be used as the default.
         The header takes precedence over the `device_id` query parameter.
-        Percent-encode the ID in the header. Both `+` and `%2B` mean plus.
-        Use `%20` for a space. In the query string, encode a plus as `%2B`.
+        Use `%20` for a space and `%2B` for a plus in both the header and query.
+        A raw `+` in the header means a space on existing REST routes and
+        a literal plus on `/send/blasts` and its subroutes. Query strings
+        always interpret a raw `+` as a space.
       schema:
         type: string
         example: 'my-device-id'

@@ -21,7 +21,10 @@ usecases. REST and MCP share the `rest` process and device manager.
   with the selected device's registry reference before consent, then echoes
   it on create. Keep `blast_sends` and OpenAPI in sync. Percent-decode the
   device header while preserving literal plus signs and whitespace. Reject
-  empty or repeated Idempotency-Key headers.
+  empty or repeated Idempotency-Key headers on Blast. On earlier REST routes
+  a raw plus still represents a space. Use `%20` and `%2B` across both.
+  Preserve the default list response for strict v10.2 clients. Include sender
+  references only on `GET /devices?include_sender_ref=true` and device detail.
 - Use the runtime `voip` status in `/app/info` for voice availability. Older
   clients still use the `voice_calls` and `call_media` booleans. Native reject
   and logs remain independent of the worker.

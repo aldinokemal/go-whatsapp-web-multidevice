@@ -12,6 +12,12 @@ import (
 
 const DeviceIDHeader = "X-Device-Id"
 
+// Only the new Blast routes use the stricter header contract.
+func isBlastRequest(c fiber.Ctx) bool {
+	path := canonicalRequestPath(c.Path(), config.AppBasePath)
+	return path == "/send/blasts" || strings.HasPrefix(path, "/send/blasts/")
+}
+
 // DeviceMiddleware fetches a device instance by header (preferred) or query param
 // and injects it into the context. It falls back to the default/only device for single-device mode.
 func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
@@ -31,10 +37,14 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 			})
 		}
 
-		// Like /devices/:device_id, the header preserves literal '+' characters.
-		// Fiber already applies query decoding to the device_id fallback.
+		// Existing clients form-encode spaces as '+'. Blast treats '+' literally
+		// like /devices/:device_id. Decode once, never try a different slot.
 		deviceID := c.Get(DeviceIDHeader)
-		if decoded, err := url.PathUnescape(deviceID); err == nil {
+		decode := url.QueryUnescape
+		if isBlastRequest(c) {
+			decode = url.PathUnescape
+		}
+		if decoded, err := decode(deviceID); err == nil {
 			deviceID = decoded
 		}
 		if deviceID == "" {

@@ -200,7 +200,15 @@ func TestBlastRoutes(t *testing.T) {
 	ref := p["sender_ref"].(string)
 	require.NotEmpty(t, ref)
 	require.NotContains(t, ref, jid.String())
-	devices := request("GET", "/devices", "", nil, 200)["data"].([]any)
+	// The published v10.2 Go SDK rejects unknown properties on list entries.
+	for _, path := range []string{"/devices", "/devices?limit=25", "/devices?include_sender_ref=false"} {
+		legacy := request("GET", path, "", nil, 200)["data"].([]any)
+		require.Len(t, legacy, 2)
+		for _, entry := range legacy {
+			require.NotContains(t, entry, "sender_ref", path)
+		}
+	}
+	devices := request("GET", "/devices?include_sender_ref=true&limit=25", "", nil, 200)["data"].([]any)
 	require.Len(t, devices, 2)
 	for _, entry := range devices {
 		device := entry.(map[string]any)
@@ -292,7 +300,7 @@ func TestBlastRoutes(t *testing.T) {
 		request("GET", base+"?device_id="+tc.encoded, "", nil, 404)
 	}
 
-	// A literal plus is a space only in the query, never in a slot header or path.
+	// Blast treats a literal plus as a space only in the query.
 	dm.AddDevice(whatsapp.NewDeviceInstance("+desk", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, repo))
 	dm.AddDevice(whatsapp.NewDeviceInstance(" desk", &whatsmeow.Client{Store: &store.Device{ID: &second}}, repo))
 	require.Equal(t, "+desk", request("GET", "/devices/+desk", "", nil, 200)["id"])

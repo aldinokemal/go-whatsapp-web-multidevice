@@ -184,6 +184,12 @@ When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Cli
 - A device proxy (`PUT /devices/{device_id}/proxy`) overrides `WHATSAPP_PROXY`. After a downgrade to v9, the device uses `WHATSAPP_PROXY` again.
 - The `Idempotency-Key` header prevents duplicate sends on REST retries. For scheduled sends, reusing the same key on the same slot returns the original schedule. Wait until the server runs v10 before relying on this header because v9 ignores it.
 
+### Blast compatibility
+
+- Keep using `GET /devices` for the existing list shape. To verify a Blast sender, request `GET /devices?include_sender_ref=true` or `GET /devices/{device_id}`. The dashboard opts in on every page.
+- Encode spaces as `%20` and plus signs as `%2B` in REST device headers. A raw `+` means a space on earlier routes and a plus on Blast routes. Encoded leading and trailing spaces are part of the slot ID. Check padded aliases before sending.
+- Send one nonempty `Idempotency-Key` per intended operation. A single empty key on earlier REST routes or MCP counts as omitted. Identical valid repeats are accepted there. Blast rejects empty and repeated keys. Conflicting keys return HTTP 400.
+
 ## Reading results
 
 REST and MCP share the same DTO and use case for each operation. Given the same device, permissions, filters and data, both should return identical rows, fields, order and page metadata. REST places offset pages in `results` and MCP places them in `structuredContent`. A page with one group looks like this.
@@ -247,7 +253,8 @@ Update DTOs, use cases, applicable adapters, OpenAPI and MCP schemas together in
 - Review explicit flags because they now override environment variables. Include units in durations, such as `1h` or `300s`. Intervals without units prevent startup.
 - Rotate credentials previously logged through `WHATSAPP_WEBHOOK_HEADERS`. Check archived logs and old `storages/history-*.json` files. The server no longer creates these dumps and leaves existing files in place.
 - If you imported history directly into Chatwoot PostgreSQL, back up the databases and verify account, inbox and contact mappings. Repeat the import for the affected period so existing conversation links use `display_id`. The import reads up to 500 messages per chat. Check older links beyond that limit separately.
-- Check `whatsapp rest --help` for `--chat-storage-uri`. On builds with this flag, a PostgreSQL `DB_URI` also becomes the default for chat storage and MCP OAuth. GOWA does not copy old SQLite data. If `storages/chatstorage.db` exists, set `CHAT_STORAGE_URI=file:storages/chatstorage.db` to keep your registry, chats, schedules and Blast jobs. Use `MCP_OAUTH_DB_URI=file:storages/oauth.db` to keep local OAuth grants. [Review the backup and switch procedure](neon.md#existing-installations) before moving to PostgreSQL.
+- Keep existing SQLite volumes. With PostgreSQL sessions, GOWA keeps `storages/chatstorage.db` and `storages/oauth.db` independently when present. Each missing store defaults to PostgreSQL. An explicit `CHAT_STORAGE_URI` or `MCP_OAUTH_DB_URI` overrides that choice. Changing a URI does not copy data. [Review the backup procedure](neon.md#existing-installations).
+- For v10.3 voice playback, Windows and custom installations need an absolute `GOWA_CALL_FFMPEG_PATH` in the server environment. Playback no longer searches `PATH`.
 - If you use `DB_KEYS_URI`, test sessions paired while the server was already running. The fix for new pairings does not migrate existing keys automatically.
 - Select the pairing slot in `/ws?device_id=...` before requesting a code. `/app/info` advertises support for a phone number in the request body through `login_code_body`.
 - To forward media with expired references, enable `force_reupload` before sending. The forward handler does not retry with a new ID when WhatsApp has yet to acknowledge the send. Starring a message or deleting it for yourself requires a stored copy in the selected chat and account.

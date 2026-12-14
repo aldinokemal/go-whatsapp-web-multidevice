@@ -265,6 +265,7 @@ func TestMcpOAuthSendGuardsAndIdempotencyKey(t *testing.T) {
 		{"https://other.example", "blocked", fiber.StatusForbidden},
 		{"", strings.Repeat("a", 256), fiber.StatusBadRequest},
 		{"", "order-42", fiber.StatusOK},
+		{"", "", fiber.StatusOK},
 	} {
 		const rpc = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whatsapp_send","arguments":{"type":"document","phone":"628","device_id":"office","file_url":"https://example.org/report.pdf"}}}`
 		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(rpc))

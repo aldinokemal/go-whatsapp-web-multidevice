@@ -3,6 +3,7 @@ package rest
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -46,6 +47,15 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 func (handler *Device) ListDevices(c fiber.Ctx) error {
 	devices, err := handler.Service.ListDevices(c.Context(), pageRequest(c))
 	utils.PanicIfNeeded(err)
+
+	// The v10.2 Go SDK rejects unknown fields in paged results. Only expose
+	// sender references to callers that explicitly request them for Blast.
+	if c.Query("include_sender_ref") != "true" {
+		devices.Data = slices.Clone(devices.Data)
+		for i := range devices.Data {
+			devices.Data[i].SenderRef = ""
+		}
+	}
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,

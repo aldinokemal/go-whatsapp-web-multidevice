@@ -12,7 +12,8 @@ published, use the [REST examples](https://docs.gowaoss.dev/examples/scheduled-s
 or generate a client from the [candidate specification](../openapi.yaml).
 
 Use the same device for preview and creation. Compare the preview's
-`sender_ref` with the selected device, then include that value and a unique
+`sender_ref` with `GET /devices/{device_id}`. The default device list omits
+this field for compatibility with older clients. Include that value and a unique
 `Idempotency-Key` when creating the campaign. Reuse the key only for an
 unchanged retry. Keep database URIs on the server. Changing chat storage to
 [PostgreSQL](../neon.md) requires no SDK configuration.
