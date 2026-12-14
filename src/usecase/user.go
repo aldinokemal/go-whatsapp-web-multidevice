@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
-	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
@@ -267,28 +266,12 @@ func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.
 	})
 	page := pagination.Slice(summaries, request.Limit, request.Offset)
 	if request.Participants {
+		client := whatsapp.ClientFromContext(ctx)
 		for i := range page.Data {
-			page.Data[i].Participants = joinedGroupParticipants(ctx, members[page.Data[i].JID])
+			page.Data[i].Participants = groupParticipantRows(ctx, client, members[page.Data[i].JID])
 		}
 	}
 	return page, nil
-}
-
-// joinedGroupParticipants lists members from what WhatsApp already sent and the
-// local PN/LID store, without any request.
-func joinedGroupParticipants(ctx context.Context, participants []types.GroupParticipant) []domainGroup.GroupParticipant {
-	client := whatsapp.ClientFromContext(ctx)
-	rows := make([]domainGroup.GroupParticipant, 0, len(participants))
-	for _, participant := range participants {
-		rows = append(rows, domainGroup.GroupParticipant{
-			JID:          participant.JID.String(),
-			PhoneNumber:  groupParticipantPhoneUser(ctx, client, participant),
-			LID:          participant.LID.String(),
-			IsAdmin:      participant.IsAdmin,
-			IsSuperAdmin: participant.IsSuperAdmin,
-		})
-	}
-	return rows
 }
 
 type subscribedNewsletterClient interface {

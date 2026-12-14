@@ -58,12 +58,10 @@ type MyPrivacySettingResponse struct {
 }
 
 type MyListGroupsRequest struct {
-	Search string `json:"search" query:"search"`
-	Limit  int    `json:"limit" query:"limit"`
-	Offset int    `json:"offset" query:"offset"`
-	// Participants adds each group's members, which the one upstream query
-	// already returns, so a caller that needs all rosters makes no request per group.
-	Participants bool `json:"participants" query:"participants"`
+	Search       string `json:"search" query:"search"`
+	Limit        int    `json:"limit" query:"limit"`
+	Offset       int    `json:"offset" query:"offset"`
+	Participants bool   `json:"participants" query:"participants"`
 }
 
 type GroupSummary struct {

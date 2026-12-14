@@ -5706,15 +5706,9 @@ components:
           format: date-time
         participants:
           type: array
-          description: Only with `participants=true`.
+          description: Only with `participants=true`. Omits `display_name`.
           items:
-            type: object
-            properties:
-              jid: {type: string, example: "99887766@lid"}
-              phone_number: {type: string, example: "628123456789"}
-              lid: {type: string, example: "99887766@lid"}
-              is_admin: {type: boolean}
-              is_super_admin: {type: boolean}
+            $ref: '#/components/schemas/GroupParticipantItem'
 
     UserGroupResponse:
       type: object

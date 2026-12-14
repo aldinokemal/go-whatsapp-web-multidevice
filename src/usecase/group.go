@@ -200,7 +200,7 @@ func (service serviceGroup) GetGroupParticipants(ctx context.Context, request do
 	response.GroupID = group.JID.String()
 	response.Name = group.Name
 	response.Pagination = page.Pagination
-	response.Data = groupParticipantRows(ctx, client, page.Data)
+	response.Data = groupParticipantRowsWithNames(ctx, client, page.Data)
 	return response, nil
 }
 
@@ -215,23 +215,30 @@ func (service serviceGroup) ExportGroupParticipants(ctx context.Context, groupID
 	}
 	return domainGroup.GroupParticipantsExport{
 		GroupID:      group.JID.String(),
-		Participants: groupParticipantRows(ctx, client, group.Participants),
+		Participants: groupParticipantRowsWithNames(ctx, client, group.Participants),
 	}, nil
 }
 
 func groupParticipantRows(ctx context.Context, client *whatsmeow.Client, participants []types.GroupParticipant) []domainGroup.GroupParticipant {
 	result := make([]domainGroup.GroupParticipant, 0, len(participants))
-	userInfo := userInfoMapForJIDs(ctx, client, jidsForGetUserInfoGroup(ctx, client, participants))
 	for _, participant := range participants {
-		lookupJID := groupParticipantPhoneJID(ctx, client, participant)
 		result = append(result, domainGroup.GroupParticipant{
 			JID:          participant.JID.String(),
 			PhoneNumber:  groupParticipantPhoneUser(ctx, client, participant),
 			LID:          participant.LID.String(),
-			DisplayName:  resolveParticipantDisplayName(ctx, client, participant.DisplayName, lookupJID, participant.JID, userInfo),
 			IsAdmin:      participant.IsAdmin,
 			IsSuperAdmin: participant.IsSuperAdmin,
 		})
+	}
+	return result
+}
+
+func groupParticipantRowsWithNames(ctx context.Context, client *whatsmeow.Client, participants []types.GroupParticipant) []domainGroup.GroupParticipant {
+	result := groupParticipantRows(ctx, client, participants)
+	userInfo := userInfoMapForJIDs(ctx, client, jidsForGetUserInfoGroup(ctx, client, participants))
+	for i, participant := range participants {
+		lookupJID := groupParticipantPhoneJID(ctx, client, participant)
+		result[i].DisplayName = resolveParticipantDisplayName(ctx, client, participant.DisplayName, lookupJID, participant.JID, userInfo)
 	}
 	return result
 }
