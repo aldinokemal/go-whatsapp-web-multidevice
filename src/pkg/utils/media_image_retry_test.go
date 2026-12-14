@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"io"
 	"net/http"
 	"os"
 	"testing"
@@ -78,6 +79,32 @@ func TestDownloadDocumentWithImageKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The pinned whatsmeow removes the MAC before reporting the mismatch. Exercise
+// the same fallback with the original wire bytes still present on disk.
+func TestDocumentImageRetryExcludesTrailingMAC(t *testing.T) {
+	key := bytes.Repeat([]byte{1}, 32)
+	data := []byte("a photo with a trailing authentication tag")
+	wire := encryptTestMedia(t, data, key, whatsmeow.MediaImage)
+	enc, plain := sha256.Sum256(wire), sha256.Sum256(data)
+	doc := &waE2E.DocumentMessage{
+		DirectPath: proto.String("/fixture"), MediaKey: key,
+		FileEncSHA256: enc[:], FileSHA256: plain[:],
+	}
+	file, err := os.CreateTemp(t.TempDir(), "download")
+	require.NoError(t, err)
+	defer file.Close()
+	download := func(_ context.Context, _ whatsmeow.DownloadableMessage, dst whatsmeow.File) error {
+		_, err := io.Copy(dst, io.TeeReader(bytes.NewReader(wire), io.Discard))
+		require.NoError(t, err)
+		return whatsmeow.ErrInvalidMediaHMAC
+	}
+	writer := downloadFile{File: file, maxWireBytes: 1024}
+	require.NoError(t, downloadWithImageRetry(t.Context(), doc, writer, download))
+	got, err := os.ReadFile(file.Name())
+	require.NoError(t, err)
+	require.Equal(t, data, got)
 }
 
 func TestDocumentImageRetryPreconditions(t *testing.T) {
