@@ -11,9 +11,10 @@ import (
 
 // bind handles the two placeholder forms used by the repository's static SQL.
 // Values always travel separately. A bare ? follows the highest numbered ?N.
-func (r *SQLRepository) bind(query string) string {
+func (r *SQLRepository) bind(template sqlTemplate) statement {
+	query := string(template)
 	if !r.postgres || !strings.Contains(query, "?") {
-		return query
+		return statement{query}
 	}
 	var out strings.Builder
 	out.Grow(len(query))
@@ -22,7 +23,7 @@ func (r *SQLRepository) bind(query string) string {
 		prefix, tail, found := strings.Cut(query, "?")
 		out.WriteString(prefix)
 		if !found {
-			return out.String()
+			return statement{out.String()}
 		}
 		out.WriteByte('$')
 		i := 0
@@ -53,7 +54,7 @@ func (r *SQLRepository) readSnapshot(ctx context.Context) (*sql.Tx, error) {
 // The CGO SQLite driver turns old modernc time.Time.String values into
 // year one before Scan. Read those columns as text in the projection only,
 // keeping the indexed columns unchanged for filtering and sorting.
-func (r *SQLRepository) timeProjection(column string) string {
+func (r *SQLRepository) timeProjection(column sqlTemplate) sqlTemplate {
 	if r.postgres {
 		return column
 	}
@@ -103,14 +104,14 @@ func (s timestampScanner) Scan(value any) error {
 }
 
 // Keep SQLite's case-insensitive LIKE semantics and literal backslashes.
-func (r *SQLRepository) containsText(column string) string {
+func (r *SQLRepository) containsText(column sqlTemplate) sqlTemplate {
 	if r.postgres {
 		return column + " ILIKE '%' || ? || '%' ESCAPE ''"
 	}
 	return column + " LIKE '%' || ? || '%'"
 }
 
-func (r *SQLRepository) jsonArrayValues() string {
+func (r *SQLRepository) jsonArrayValues() sqlTemplate {
 	if r.postgres {
 		return "SELECT value FROM json_array_elements_text(?::json)"
 	}

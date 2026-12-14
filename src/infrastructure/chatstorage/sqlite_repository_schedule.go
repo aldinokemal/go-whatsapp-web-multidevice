@@ -19,15 +19,15 @@ const scheduledSendColumns = `id, device_id, message_type, payload_json, assets_
 
 // Cast only the projection. SQLite must still be able to seek the due-job
 // index, and older purego timestamps must reach scanTime as their original text.
-func (r *SQLRepository) scheduledSendProjection() string {
+func (r *SQLRepository) scheduledSendProjection() sqlTemplate {
 	if r.postgres {
 		return scheduledSendColumns
 	}
 	columns := scheduledSendColumns
-	for _, name := range []string{"scheduled_at", "next_run_at", "end_at", "lease_until", "last_run_at", "created_at", "updated_at"} {
-		columns = strings.Replace(columns, name, r.timeProjection(name), 1)
+	for _, name := range []sqlTemplate{"scheduled_at", "next_run_at", "end_at", "lease_until", "last_run_at", "created_at", "updated_at"} {
+		columns = strings.Replace(columns, string(name), string(r.timeProjection(name)), 1)
 	}
-	return columns
+	return sqlTemplate(columns)
 }
 
 // A SQLite due-time bound ending in +00:00 includes both that spelling
@@ -60,7 +60,7 @@ func (r *SQLRepository) CreateScheduledSend(job *domainChatStorage.ScheduledSend
 	}
 	const query = `INSERT INTO scheduled_sends (` + scheduledSendColumns + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	_, err := r.db.Exec(r.bind(query), job.ID, job.DeviceID, job.MessageType, job.PayloadJSON, job.AssetsJSON, job.Phone, job.Summary,
+	_, err := r.bind(query).exec(r.db, job.ID, job.DeviceID, job.MessageType, job.PayloadJSON, job.AssetsJSON, job.Phone, job.Summary,
 		r.scheduleTime(job.ScheduledAt), r.scheduleTime(job.NextRunAt), job.Timezone, job.Recurrence, job.WeekdaysJSON, job.DayOfMonth,
 		r.optionalScheduleTime(job.EndAt), job.OccurrenceLimit, job.OccurrenceCount, job.Attempts, job.Status, job.LeaseToken,
 		r.optionalScheduleTime(job.LeaseUntil), r.optionalScheduleTime(job.LastRunAt), job.LastMessageID, job.LastError,
@@ -70,8 +70,8 @@ func (r *SQLRepository) CreateScheduledSend(job *domainChatStorage.ScheduledSend
 }
 
 // Keep the count and page predicates identical.
-func (r *SQLRepository) scheduledSendFilter(filter domainChatStorage.ScheduledSendFilter) (string, []any) {
-	from := " FROM scheduled_sends WHERE device_id = ?"
+func (r *SQLRepository) scheduledSendFilter(filter domainChatStorage.ScheduledSendFilter) (sqlTemplate, []any) {
+	var from sqlTemplate = " FROM scheduled_sends WHERE device_id = ?"
 	args := []any{filter.DeviceID}
 	if status := strings.TrimSpace(filter.Status); status != "" {
 		from += " AND status = ?"
@@ -104,7 +104,7 @@ func (r *SQLRepository) ListScheduledSends(filter domainChatStorage.ScheduledSen
 		query += " LIMIT ? OFFSET ?"
 		args = append(args, min(filter.Limit, 1000), max(filter.Offset, 0))
 	}
-	rows, err := r.db.Query(r.bind(query), args...)
+	rows, err := r.bind(query).query(r.db, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -126,13 +126,13 @@ func (r *SQLRepository) CountScheduledSends(filter domainChatStorage.ScheduledSe
 	}
 	from, args := r.scheduledSendFilter(filter)
 	var total int
-	err := r.db.QueryRow(r.bind("SELECT COUNT(*)"+from), args...).Scan(&total)
+	err := r.bind("SELECT COUNT(*)"+from).row(r.db, args...).Scan(&total)
 	return total, err
 }
 
 func (r *SQLRepository) GetScheduledSend(deviceID, id string) (*domainChatStorage.ScheduledSend, error) {
 	query := "SELECT " + r.scheduledSendProjection() + " FROM scheduled_sends WHERE device_id = ? AND id = ?"
-	return scheduledSendOrNil(r.db.QueryRow(r.bind(query), deviceID, id))
+	return scheduledSendOrNil(r.bind(query).row(r.db, deviceID, id))
 }
 
 // ClaimNextScheduledSend picks and leases one due job in a single statement, so
@@ -146,17 +146,17 @@ func (r *SQLRepository) ClaimExpiredScheduledSend(now, leaseUntil time.Time, lea
 	return r.claimScheduledSend(now, leaseUntil, leaseToken, "status = 'running' AND lease_until <= ? ORDER BY lease_until, id")
 }
 
-func (r *SQLRepository) claimScheduledSend(now, leaseUntil time.Time, leaseToken, due string) (*domainChatStorage.ScheduledSend, error) {
+func (r *SQLRepository) claimScheduledSend(now, leaseUntil time.Time, leaseToken string, due sqlTemplate) (*domainChatStorage.ScheduledSend, error) {
 	// PostgreSQL can have concurrent writers. Lock the candidate in the
 	// subquery so another worker cannot select it and overwrite our lease.
-	lock := ""
+	var lock sqlTemplate
 	if r.postgres {
 		lock = " FOR UPDATE SKIP LOCKED"
 	}
 	query := `UPDATE scheduled_sends SET status = 'running', lease_token = ?, lease_until = ?, updated_at = ?
 		WHERE id = (SELECT id FROM scheduled_sends WHERE ` + due + " LIMIT 1" + lock + ") RETURNING " + r.scheduledSendProjection()
 	stamp := r.scheduleTime(now)
-	return scheduledSendOrNil(r.db.QueryRow(r.bind(query), leaseToken, r.scheduleTime(leaseUntil), stamp, stamp))
+	return scheduledSendOrNil(r.bind(query).row(r.db, leaseToken, r.scheduleTime(leaseUntil), stamp, stamp))
 }
 
 func scheduledSendOrNil(row *sql.Row) (*domainChatStorage.ScheduledSend, error) {
@@ -192,7 +192,7 @@ func (r *SQLRepository) SetScheduledSendPendingAttempt(id, leaseToken, messageID
 		WHERE id = ?4 AND status = 'running' AND lease_token = ?5 AND lease_until > ?3
 		AND (pending_message_id = '' OR (pending_message_id = ?1 AND
 			(pending_poll_secret = ?2 OR (pending_poll_secret IS NULL AND ?2 IS NULL))))`
-	result, err := r.db.Exec(r.bind(query), messageID, pollSecret, r.scheduleTime(now), id, leaseToken)
+	result, err := r.bind(query).exec(r.db, messageID, pollSecret, r.scheduleTime(now), id, leaseToken)
 	if err != nil {
 		return false, err
 	}
@@ -203,7 +203,7 @@ func (r *SQLRepository) SetScheduledSendPendingAttempt(id, leaseToken, messageID
 func (r *SQLRepository) ClearScheduledSendPendingMessageID(deviceID, id string) error {
 	const query = `UPDATE scheduled_sends SET pending_message_id = '', pending_poll_secret = NULL,
 		legacy_attempt_unknown = FALSE, updated_at = ? WHERE device_id = ? AND id = ? AND status = 'paused'`
-	_, err := r.db.Exec(r.bind(query), r.scheduleTime(time.Now().UTC()), deviceID, id)
+	_, err := r.bind(query).exec(r.db, r.scheduleTime(time.Now().UTC()), deviceID, id)
 	return err
 }
 
@@ -217,7 +217,7 @@ func (r *SQLRepository) RetryScheduledSend(id, leaseToken, lastError string, att
 		pending_poll_secret = CASE WHEN ?1 > 0 THEN pending_poll_secret ELSE NULL END,
 		legacy_attempt_unknown = CASE WHEN ?1 > 0 THEN legacy_attempt_unknown ELSE FALSE END
 		WHERE id = ?5 AND status = 'running' AND lease_token = ?6`
-	_, err := r.db.Exec(r.bind(query), attempts, lastError, r.scheduleTime(nextRunAt), r.scheduleTime(time.Now().UTC()), id, leaseToken)
+	_, err := r.bind(query).exec(r.db, attempts, lastError, r.scheduleTime(nextRunAt), r.scheduleTime(time.Now().UTC()), id, leaseToken)
 	return err
 }
 
@@ -226,7 +226,7 @@ func (r *SQLRepository) CompleteScheduledSend(id, leaseToken, status, lastMessag
 		pending_message_id = '', pending_poll_secret = NULL, legacy_attempt_unknown = FALSE, last_run_at = ?4,
 		next_run_at = COALESCE(?5, next_run_at), last_error = '', lease_token = '', lease_until = NULL, updated_at = ?4
 		WHERE id = ?6 AND status = 'running' AND lease_token = ?7`
-	_, err := r.db.Exec(r.bind(query), status, occurrenceCount, lastMessageID, r.scheduleTime(time.Now().UTC()), r.optionalScheduleTime(nextRunAt), id, leaseToken)
+	_, err := r.bind(query).exec(r.db, status, occurrenceCount, lastMessageID, r.scheduleTime(time.Now().UTC()), r.optionalScheduleTime(nextRunAt), id, leaseToken)
 	return err
 }
 
@@ -234,7 +234,7 @@ func (r *SQLRepository) FailScheduledSend(id, leaseToken, lastError string) erro
 	const query = `UPDATE scheduled_sends SET status = 'failed', pending_message_id = '', pending_poll_secret = NULL,
 		legacy_attempt_unknown = FALSE, last_error = ?, lease_token = '', lease_until = NULL, updated_at = ?
 		WHERE id = ? AND status = 'running' AND lease_token = ?`
-	_, err := r.db.Exec(r.bind(query), lastError, r.scheduleTime(time.Now().UTC()), id, leaseToken)
+	_, err := r.bind(query).exec(r.db, lastError, r.scheduleTime(time.Now().UTC()), id, leaseToken)
 	return err
 }
 
@@ -248,7 +248,7 @@ func (r *SQLRepository) SetScheduledSendStatus(deviceID, id string, from []strin
 	}
 	query := `UPDATE scheduled_sends SET status = ?, next_run_at = COALESCE(?, next_run_at), lease_token = '',
 		lease_until = NULL, updated_at = ? WHERE device_id = ? AND id = ? AND status IN (` + r.jsonArrayValues() + ")"
-	result, err := r.db.Exec(r.bind(query), status, r.optionalScheduleTime(nextRunAt), r.scheduleTime(time.Now().UTC()), deviceID, id, string(sources))
+	result, err := r.bind(query).exec(r.db, status, r.optionalScheduleTime(nextRunAt), r.scheduleTime(time.Now().UTC()), deviceID, id, string(sources))
 	if err != nil {
 		return false, err
 	}

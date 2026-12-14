@@ -18,7 +18,8 @@ func (r *SQLRepository) GetCallRecords(filter *domainChatStorage.CallRecordFilte
 	const callScope = " AND media_type = 'call'"
 	const countDeviceCalls = "SELECT COUNT(*) FROM messages WHERE device_id = ?" + callScope
 	selectDeviceCalls := "SELECT " + r.messageProjection() + " FROM messages WHERE device_id = ?" + callScope
-	countQuery, query := countDeviceCalls, selectDeviceCalls
+	var countQuery sqlTemplate = countDeviceCalls
+	query := selectDeviceCalls
 	args := []any{filter.DeviceID}
 	if len(filter.ChatJIDs) > 0 {
 		// Bind the alias list as one parameter, keeping the indexed chat_jid predicate.
@@ -39,7 +40,7 @@ func (r *SQLRepository) GetCallRecords(filter *domainChatStorage.CallRecordFilte
 	}
 	defer tx.Rollback()
 	var total int64
-	if err := tx.QueryRow(r.bind(countQuery), args...).Scan(&total); err != nil {
+	if err := r.bind(countQuery).row(tx, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -50,7 +51,7 @@ func (r *SQLRepository) GetCallRecords(filter *domainChatStorage.CallRecordFilte
 		args = append(args, filter.Limit, max(filter.Offset, 0))
 	}
 
-	rows, err := tx.Query(r.bind(query), args...)
+	rows, err := r.bind(query).query(tx, args...)
 	if err != nil {
 		return nil, 0, err
 	}

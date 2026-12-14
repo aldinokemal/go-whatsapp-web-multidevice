@@ -25,7 +25,7 @@ func (r *SQLRepository) StoreChat(chat *domainChatStorage.Chat) error {
 	// text. Normalize existing driver-native SQLite values for comparison only.
 	stamp := formatMessageTime(chat.LastMessageTime)
 	var activity any = chat.LastMessageTime
-	stored := `(
+	var stored sqlTemplate = `(
 		WITH stamp(seconds, tail) AS (
 			SELECT substr(chats.last_message_time, 1, 19), substr(chats.last_message_time, 20)
 		), parts AS (
@@ -50,7 +50,7 @@ func (r *SQLRepository) StoreChat(chat *domainChatStorage.Chat) error {
 			updated_at = excluded.updated_at,
 			archived = excluded.archived
 	`
-	_, err := r.db.Exec(r.bind(upsertChat), chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
+	_, err := r.bind(upsertChat).exec(r.db, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
 		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp)
 	return err
 }
@@ -74,8 +74,8 @@ func (r *SQLRepository) setGroupSubject(deviceID, groupJID, subject string, only
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result, err := r.db.ExecContext(ctx, r.bind(`UPDATE chats SET name = ?, updated_at = ?
-		WHERE device_id = ? AND jid = ? AND (NOT ? OR name IN ('', 'Group ' || ?, jid, ?))`), subject, time.Now(), deviceID, groupJID, onlyPlaceholder, groupID, groupID)
+	result, err := r.bind(`UPDATE chats SET name = ?, updated_at = ?
+		WHERE device_id = ? AND jid = ? AND (NOT ? OR name IN ('', 'Group ' || ?, jid, ?))`).execContext(ctx, r.db, subject, time.Now(), deviceID, groupJID, onlyPlaceholder, groupID, groupID)
 	if err != nil {
 		return false, err
 	}
@@ -83,7 +83,7 @@ func (r *SQLRepository) setGroupSubject(deviceID, groupJID, subject string, only
 	return rows > 0, err
 }
 
-func (r *SQLRepository) chatProjection() string {
+func (r *SQLRepository) chatProjection() sqlTemplate {
 	return "SELECT c.device_id, c.jid, c.name, " + r.timeProjection("c.last_message_time") +
 		", c.ephemeral_expiration, " + r.timeProjection("c.created_at") + ", " + r.timeProjection("c.updated_at") +
 		", c.archived FROM chats c"
@@ -93,7 +93,7 @@ func (r *SQLRepository) chatProjection() string {
 func (r *SQLRepository) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
 	query := r.chatProjection() + " WHERE c.jid = ? AND c.device_id = ?"
 
-	chat, err := r.scanChat(r.db.QueryRow(r.bind(query), jid, deviceID))
+	chat, err := r.scanChat(r.bind(query).row(r.db, jid, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -103,11 +103,11 @@ func (r *SQLRepository) GetChatByDevice(deviceID, jid string) (*domainChatStorag
 
 // GetPrivateChatNames returns just the labels a device's contact store can override.
 func (r *SQLRepository) GetPrivateChatNames(deviceID string) (map[string]string, error) {
-	suffixes := `jid GLOB '*@s.whatsapp.net' OR jid GLOB '*@lid'`
+	var suffixes sqlTemplate = `jid GLOB '*@s.whatsapp.net' OR jid GLOB '*@lid'`
 	if r.postgres {
 		suffixes = `jid LIKE '%@s.whatsapp.net' OR jid LIKE '%@lid'`
 	}
-	rows, err := r.db.Query(r.bind(`SELECT jid,name FROM chats WHERE device_id = ? AND (`+suffixes+`)`), deviceID)
+	rows, err := r.bind(`SELECT jid,name FROM chats WHERE device_id = ? AND (`+suffixes+`)`).query(r.db, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -124,16 +124,16 @@ func (r *SQLRepository) GetPrivateChatNames(deviceID string) (map[string]string,
 }
 
 // filteredChatsQuery keeps the page and its total on the same name and device filters.
-func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (string, []any) {
-	var prefix, join string
-	var conditions []string
+func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (sqlTemplate, []any) {
+	var prefix, join sqlTemplate
+	var conditions []sqlTemplate
 	var args []any
 	if filter.SearchName != "" {
-		name := "c.name"
+		var name sqlTemplate = "c.name"
 		if len(filter.ContactNames) > 0 && filter.DeviceID != "" {
 			// Materialize once so SQLite can index the address book by JID for the join.
 			names, _ := json.Marshal(filter.ContactNames) // map[string]string always encodes
-			entries := "json_each(?)"
+			var entries sqlTemplate = "json_each(?)"
 			if r.postgres {
 				entries = "json_each_text(?::json)"
 			}
@@ -157,7 +157,7 @@ func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter,
 	}
 
 	if filter.UnnamedGroups {
-		group := `c.jid GLOB '*@g.us'`
+		var group sqlTemplate = `c.jid GLOB '*@g.us'`
 		if r.postgres {
 			group = `c.jid LIKE '%@g.us'`
 		}
@@ -170,13 +170,13 @@ func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter,
 		args = append(args, *filter.IsArchived)
 	}
 
-	projection := "SELECT COUNT(*) FROM chats c"
+	var projection sqlTemplate = "SELECT COUNT(*) FROM chats c"
 	if !count {
 		projection = r.chatProjection()
 	}
-	parts := []string{prefix, projection, join}
+	parts := []sqlTemplate{prefix, projection, join}
 	if len(conditions) > 0 {
-		parts = append(parts, " WHERE ", strings.Join(conditions, " AND "))
+		parts = append(parts, " WHERE ", joinSQL(conditions, " AND "))
 	}
 	if !count {
 		parts = append(parts, " ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC")
@@ -186,13 +186,13 @@ func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter,
 			args = append(args, filter.Limit, max(0, filter.Offset))
 		}
 	}
-	return strings.Join(parts, ""), args
+	return joinSQL(parts, ""), args
 }
 
 // GetChats retrieves chats with filtering.
 func (r *SQLRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
 	query, args := r.filteredChatsQuery(filter, false)
-	rows, err := r.db.Query(r.bind(query), args...)
+	rows, err := r.bind(query).query(r.db, args...)
 	if err != nil {
 		return nil, err
 	}

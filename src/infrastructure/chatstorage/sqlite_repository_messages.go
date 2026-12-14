@@ -22,7 +22,7 @@ func (r *SQLRepository) GetMessageByIDAndDevice(deviceID, id string) (*domainCha
 		LIMIT 1
 	`
 
-	message, err := r.scanMessage(r.db.QueryRow(r.bind(query), id, deviceID))
+	message, err := r.scanMessage(r.bind(query).row(r.db, id, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -35,13 +35,13 @@ func (r *SQLRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, fmt.Errorf("device_id is required for edit history")
 	}
-	rows, err := r.db.Query(r.bind(`
+	rows, err := r.bind(`
 		SELECT original_message_id, edit_event_id, chat_jid, device_id, editor,
 			previous_content, new_content, `+r.timeProjection("edited_at")+", "+r.timeProjection("created_at")+`
 		FROM message_edits
 		WHERE original_message_id = ? AND device_id = ?
 		ORDER BY edited_at ASC, created_at ASC
-	`), originalMessageID, deviceID)
+	`).query(r.db, originalMessageID, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +78,10 @@ const messageValues = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 // A delayed acknowledgement may fill in metadata but must preserve edits.
 // In PostgreSQL a conflict can wait for an edit committed after the query's
 // snapshot. Read the marker on the conflicting row rather than stale history.
-func (r *SQLRepository) messageUpsertSQL(rows int, preserveEdits bool) string {
-	content := "excluded.content"
+func (r *SQLRepository) messageUpsertSQL(rows int, preserveEdits bool) statement {
+	var content sqlTemplate = "excluded.content"
 	if preserveEdits {
-		edited := `EXISTS (
+		var edited sqlTemplate = `EXISTS (
 			SELECT 1 FROM message_edits
 			WHERE original_message_id = messages.id
 			  AND chat_jid = messages.chat_jid
@@ -94,7 +94,7 @@ func (r *SQLRepository) messageUpsertSQL(rows int, preserveEdits bool) string {
 	}
 	// Check ownership atomically on redelivery. Linked devices can use
 	// different sender JIDs for the same account.
-	return r.bind(messageInsert + strings.Repeat(messageValues+",", rows-1) + messageValues + `
+	return r.bind(messageInsert + sqlTemplate(strings.Repeat(messageValues+",", rows-1)) + messageValues + `
 	ON CONFLICT(id, chat_jid, device_id) DO UPDATE SET
 		sender = excluded.sender,
 		content = ` + content + `,
@@ -124,7 +124,7 @@ func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatSt
 	if message.Content == "" && message.MediaType == "" {
 		return nil
 	}
-	_, err := r.db.ExecContext(ctx, r.messageUpsertSQL(1, preserveEdits), messageArgs(message, time.Now())...)
+	_, err := r.messageUpsertSQL(1, preserveEdits).execContext(ctx, r.db, messageArgs(message, time.Now())...)
 	return err
 }
 
@@ -135,10 +135,10 @@ func (r *SQLRepository) UpdateMessageMedia(deviceID, chatJID, messageID string, 
 	if deviceID == "" || chatJID == "" || messageID == "" {
 		return errors.New("device ID, chat JID and message ID are required")
 	}
-	result, err := r.db.Exec(r.bind(`
+	result, err := r.bind(`
 		UPDATE messages SET url = ?, direct_path = ?, file_sha256 = ?, file_enc_sha256 = ?, file_length = ?, updated_at = ?
 		WHERE id = ? AND chat_jid = ? AND device_id = ?
-	`), media.URL, media.DirectPath, media.FileSHA256, media.FileEncSHA256, media.FileLength, time.Now(),
+	`).exec(r.db, media.URL, media.DirectPath, media.FileSHA256, media.FileEncSHA256, media.FileLength, time.Now(),
 		messageID, chatJID, deviceID)
 	if err != nil {
 		return err
@@ -167,7 +167,7 @@ func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message
 		return tx.Commit()
 	}
 
-	stmt, err := tx.Prepare(r.messageUpsertSQL(1, false))
+	stmt, err := r.messageUpsertSQL(1, false).prepare(tx)
 	if err != nil {
 		return fmt.Errorf("failed to prepare message upsert: %w", err)
 	}
@@ -211,7 +211,7 @@ func (r *SQLRepository) storePostgresMessageBatch(tx *sql.Tx, messages []*domain
 		for _, message := range messages[:n] {
 			args = append(args, messageArgs(message, now)...)
 		}
-		if _, err := tx.Exec(r.messageUpsertSQL(n, false), args...); err != nil {
+		if _, err := r.messageUpsertSQL(n, false).exec(tx, args...); err != nil {
 			return fmt.Errorf("failed to store message batch: %w", err)
 		}
 		messages = messages[n:]
@@ -228,10 +228,10 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 		return fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
 	}
 	if reaction.Emoji == "" {
-		_, err := r.db.Exec(r.bind(`
+		_, err := r.bind(`
 			DELETE FROM message_reactions
 			WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ?
-		`), reaction.MessageID, reaction.ChatJID, reaction.ReactorJID, reaction.DeviceID)
+		`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.ReactorJID, reaction.DeviceID)
 		return err
 	}
 
@@ -241,7 +241,7 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 	}
 	reaction.UpdatedAt = now
 
-	_, err := r.db.Exec(r.bind(`
+	_, err := r.bind(`
 		INSERT INTO message_reactions (
 			message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
 			reaction_timestamp, created_at, updated_at
@@ -249,25 +249,25 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 		ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
 			chat_jid = excluded.chat_jid, emoji = excluded.emoji, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
-	`), reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
+	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
 		reaction.Emoji, reaction.IsFromMe, reaction.Timestamp, reaction.CreatedAt, reaction.UpdatedAt)
 	return err
 }
 
-func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (string, []any, error) {
+func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (sqlTemplate, []any, error) {
 	if filter == nil || filter.DeviceID == "" {
 		return "", nil, fmt.Errorf("device_id is required for message queries (data isolation)")
 	}
-	projection := "COUNT(*)"
+	var projection sqlTemplate = "COUNT(*)"
 	if !count {
 		projection = r.messageProjection()
 	}
-	parts := []string{"SELECT ", projection, " FROM messages WHERE device_id = ? AND chat_jid = ?"}
+	parts := []sqlTemplate{"SELECT ", projection, " FROM messages WHERE device_id = ? AND chat_jid = ?"}
 	args := []any{filter.DeviceID, filter.ChatJID}
 	if filter.Search != "" {
 		if strings.TrimSpace(filter.Search) == "" {
 			parts = append(parts, " AND FALSE")
-			return strings.Join(parts, ""), args, nil
+			return joinSQL(parts, ""), args, nil
 		}
 		parts = append(parts, " AND ", r.containsText("content"))
 		args = append(args, filter.Search)
@@ -301,7 +301,7 @@ func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageF
 			args = append(args, filter.Limit, max(0, filter.Offset))
 		}
 	}
-	return strings.Join(parts, ""), args, nil
+	return joinSQL(parts, ""), args, nil
 }
 
 func (r *SQLRepository) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
@@ -318,7 +318,7 @@ func (r *SQLRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.db.Query(r.bind(query), args...)
+	rows, err := r.bind(query).query(r.db, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +375,7 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
 
-		rows, err := r.db.Query(r.bind(query), deviceID, chatJID, string(ids))
+		rows, err := r.bind(query).query(r.db, deviceID, chatJID, string(ids))
 		if err != nil {
 			return err
 		}
@@ -417,16 +417,16 @@ func (r *SQLRepository) DeleteMessageByDevice(deviceID, id, chatJID string) erro
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(r.bind("DELETE FROM message_reactions WHERE message_id = ? AND chat_jid = ? AND device_id = ?"), id, chatJID, deviceID); err != nil {
+	if _, err := r.bind("DELETE FROM message_reactions WHERE message_id = ? AND chat_jid = ? AND device_id = ?").exec(tx, id, chatJID, deviceID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(r.bind("DELETE FROM message_edits WHERE original_message_id = ? AND chat_jid = ? AND device_id = ?"), id, chatJID, deviceID); err != nil {
+	if _, err := r.bind("DELETE FROM message_edits WHERE original_message_id = ? AND chat_jid = ? AND device_id = ?").exec(tx, id, chatJID, deviceID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(r.bind("DELETE FROM poll_definitions WHERE poll_message_id = ? AND chat_jid = ? AND device_id = ?"), id, chatJID, deviceID); err != nil {
+	if _, err := r.bind("DELETE FROM poll_definitions WHERE poll_message_id = ? AND chat_jid = ? AND device_id = ?").exec(tx, id, chatJID, deviceID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(r.bind("DELETE FROM messages WHERE id = ? AND chat_jid = ? AND device_id = ?"), id, chatJID, deviceID); err != nil {
+	if _, err := r.bind("DELETE FROM messages WHERE id = ? AND chat_jid = ? AND device_id = ?").exec(tx, id, chatJID, deviceID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -437,7 +437,7 @@ const messageColumns = `id, chat_jid, device_id, sender, content, timestamp, is_
 	media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
 	file_enc_sha256, file_length, referral_metadata, context_metadata`
 
-func (r *SQLRepository) messageProjection() string {
+func (r *SQLRepository) messageProjection() sqlTemplate {
 	return messageColumns + ", " + r.timeProjection("created_at") + ", " + r.timeProjection("updated_at")
 }
 

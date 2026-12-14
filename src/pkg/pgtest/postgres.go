@@ -9,8 +9,16 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
+
+// DDL identifiers cannot use value placeholders. Generate the name here
+// and quote it once for both statements, independently of the connection URL.
+func newTestSchema() (name, create, drop string) {
+	name = "gowa_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	identifier := pq.QuoteIdentifier(name)
+	return name, "CREATE SCHEMA " + identifier, "DROP SCHEMA " + identifier + " CASCADE"
+}
 
 // Open requires a direct connection to a dedicated test database. Each test
 // gets a private search_path, including connections opened with the returned URI.
@@ -24,7 +32,7 @@ func Open(t *testing.T) (*sql.DB, string) {
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" {
 		t.Fatal("invalid GOWA_TEST_POSTGRES_URI")
 	}
-	schema := "gowa_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	schema, createSchema, dropSchema := newTestSchema()
 	q := u.Query()
 	q.Del("search_path")
 	q.Set("options", strings.TrimSpace(q.Get("options")+" -csearch_path="+schema))
@@ -34,11 +42,11 @@ func Open(t *testing.T) (*sql.DB, string) {
 		t.Fatal("open test database")
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err = db.ExecContext(t.Context(), "CREATE SCHEMA "+schema); err != nil {
+	if _, err = db.ExecContext(t.Context(), createSchema); err != nil {
 		t.Fatalf("create test schema: %v", err)
 	}
 	t.Cleanup(func() {
-		if _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+		if _, err := db.Exec(dropSchema); err != nil {
 			t.Errorf("clean up test schema: %v", err)
 		}
 	})

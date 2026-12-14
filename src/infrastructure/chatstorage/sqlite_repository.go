@@ -32,8 +32,8 @@ func NewStorageRepositoryWithMedia(db *sql.DB, removeBlastAsset func(id, assetJS
 }
 
 // getCount is a private helper for count queries
-func (r *SQLRepository) getCount(query string, args ...any) (int64, error) {
+func (r *SQLRepository) getCount(query sqlTemplate, args ...any) (int64, error) {
 	var count int64
-	err := r.db.QueryRow(r.bind(query), args...).Scan(&count)
+	err := r.bind(query).row(r.db, args...).Scan(&count)
 	return count, err
 }

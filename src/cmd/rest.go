@@ -174,7 +174,8 @@ func (svc services) shutdown(ctx context.Context, stopHTTP func(context.Context)
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
-	return errors.Join(err, svc.flushShutdownPauses(context.Background()))
+	// Give late pauses their own bounded flush even if the HTTP drain timed out.
+	return errors.Join(err, svc.flushShutdownPauses(context.WithoutCancel(ctx)))
 }
 
 // A SQLite busy handler can outlive its context. Bound the wait as well as

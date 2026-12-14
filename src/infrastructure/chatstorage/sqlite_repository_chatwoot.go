@@ -29,7 +29,7 @@ func (r *SQLRepository) UpsertChatwootMessageLink(link *domainChatStorage.Chatwo
 	}
 	link.UpdatedAt = now
 
-	_, err := r.db.Exec(r.bind(`
+	_, err := r.bind(`
 		INSERT INTO chatwoot_message_links (
 			device_id, wa_message_id, wa_chat_jid, chatwoot_message_id,
 			chatwoot_conversation_id, chatwoot_inbox_id, chatwoot_contact_inbox_source_id,
@@ -45,7 +45,7 @@ func (r *SQLRepository) UpsertChatwootMessageLink(link *domainChatStorage.Chatwo
 			is_read = excluded.is_read, updated_at = excluded.updated_at,
 			chatwoot_config_id = excluded.chatwoot_config_id,
 			chatwoot_account_id = excluded.chatwoot_account_id
-	`), link.DeviceID, link.WhatsAppMessageID, link.WhatsAppChatJID,
+	`).exec(r.db, link.DeviceID, link.WhatsAppMessageID, link.WhatsAppChatJID,
 		link.ChatwootMessageID, link.ChatwootConversationID, link.ChatwootInboxID,
 		link.ChatwootContactInboxSourceID, link.SourceID, link.Direction,
 		link.IsRead, link.CreatedAt, link.UpdatedAt, link.ChatwootConfigID, link.ChatwootAccountID)
@@ -53,7 +53,7 @@ func (r *SQLRepository) UpsertChatwootMessageLink(link *domainChatStorage.Chatwo
 }
 
 func (r *SQLRepository) GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID string) (*domainChatStorage.ChatwootMessageLink, error) {
-	query := `
+	const query = `
 		SELECT device_id, wa_message_id, wa_chat_jid, chatwoot_message_id,
 			chatwoot_conversation_id, chatwoot_inbox_id,
 			chatwoot_contact_inbox_source_id, source_id, direction,
@@ -63,7 +63,7 @@ func (r *SQLRepository) GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID
 		LIMIT 1
 	`
 
-	link, err := r.scanChatwootMessageLink(r.db.QueryRow(r.bind(query), deviceID, waMessageID))
+	link, err := r.scanChatwootMessageLink(r.bind(query).row(r.db, deviceID, waMessageID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -73,18 +73,18 @@ func (r *SQLRepository) GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID
 func (r *SQLRepository) ListChatwootMessageLinksByChatwootID(deviceID string, chatwootMessageID int) ([]*domainChatStorage.ChatwootMessageLink, error) {
 	// Keep SQLite's insertion order on ties. PostgreSQL's physical tuple
 	// addresses can change on update, so use the stable per-device key.
-	tieBreaker := "rowid"
+	var tieBreaker sqlTemplate = "rowid"
 	if r.postgres {
 		tieBreaker = "wa_message_id"
 	}
-	rows, err := r.db.Query(r.bind(`
+	rows, err := r.bind(`
 		SELECT device_id, wa_message_id, wa_chat_jid, chatwoot_message_id,
 			chatwoot_conversation_id, chatwoot_inbox_id,
 			chatwoot_contact_inbox_source_id, source_id, direction,
 			is_read, created_at, updated_at, chatwoot_config_id, chatwoot_account_id
 		FROM chatwoot_message_links
 		WHERE device_id = ? AND chatwoot_message_id = ?
-		ORDER BY created_at, `+tieBreaker), deviceID, chatwootMessageID)
+		ORDER BY created_at, `+tieBreaker).query(r.db, deviceID, chatwootMessageID)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (r *SQLRepository) GetChatwootMessageLinkForReply(filter domainChatStorage.
 	if filter.AllowLegacyAccountZero && filter.ChatwootConfigID == 0 {
 		legacyZero = 1
 	}
-	query := `
+	const query = `
 		SELECT device_id, wa_message_id, wa_chat_jid, chatwoot_message_id,
 			chatwoot_conversation_id, chatwoot_inbox_id,
 			chatwoot_contact_inbox_source_id, source_id, direction,
@@ -126,7 +126,7 @@ func (r *SQLRepository) GetChatwootMessageLinkForReply(filter domainChatStorage.
 		LIMIT 1
 	`
 
-	link, err := r.scanChatwootMessageLink(r.db.QueryRow(r.bind(query),
+	link, err := r.scanChatwootMessageLink(r.bind(query).row(r.db,
 		filter.DeviceID, filter.ChatwootMessageID, filter.ChatwootConversationID,
 		filter.ChatwootInboxID, filter.ChatwootConfigID, filter.ChatwootAccountID, legacyZero))
 	if err == sql.ErrNoRows {
@@ -197,7 +197,7 @@ func (r *SQLRepository) latestChatwootMessageLinkTx(tx *sql.Tx, conversationID, 
 		ORDER BY updated_at DESC, created_at DESC, wa_message_id DESC, device_id
 		LIMIT 1
 	`
-	link, err := r.scanChatwootMessageLink(tx.QueryRow(r.bind(query), conversationID, accountID, legacyZero, configID, requireConfig))
+	link, err := r.scanChatwootMessageLink(r.bind(query).row(tx, conversationID, accountID, legacyZero, configID, requireConfig))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -206,11 +206,11 @@ func (r *SQLRepository) latestChatwootMessageLinkTx(tx *sql.Tx, conversationID, 
 
 func (r *SQLRepository) countDistinctChatwootConfigs(tx *sql.Tx, conversationID, accountID, legacyZero int) (int, error) {
 	var configs int
-	err := tx.QueryRow(r.bind(`
+	err := r.bind(`
 		SELECT COUNT(DISTINCT chatwoot_config_id) FROM chatwoot_message_links
 		WHERE chatwoot_conversation_id = ? AND (chatwoot_account_id = ? OR (? = 1 AND chatwoot_account_id = 0))
 			AND chatwoot_config_id != 0
-	`), conversationID, accountID, legacyZero).Scan(&configs)
+	`).row(tx, conversationID, accountID, legacyZero).Scan(&configs)
 	return configs, err
 }
 
@@ -221,7 +221,7 @@ func (r *SQLRepository) BackfillChatwootMessageLinkAccount(accountID int) (int64
 	if accountID == 0 {
 		return 0, nil
 	}
-	res, err := r.db.Exec(r.bind(`UPDATE chatwoot_message_links SET chatwoot_account_id = ? WHERE chatwoot_account_id = 0`), accountID)
+	res, err := r.bind(`UPDATE chatwoot_message_links SET chatwoot_account_id = ? WHERE chatwoot_account_id = 0`).exec(r.db, accountID)
 	if err != nil {
 		return 0, err
 	}
@@ -229,7 +229,7 @@ func (r *SQLRepository) BackfillChatwootMessageLinkAccount(accountID int) (int64
 }
 
 func (r *SQLRepository) GetLatestUnreadChatwootMessageLinkByChat(deviceID, waChatJID string) (*domainChatStorage.ChatwootMessageLink, error) {
-	query := `
+	const query = `
 		SELECT device_id, wa_message_id, wa_chat_jid, chatwoot_message_id,
 			chatwoot_conversation_id, chatwoot_inbox_id,
 			chatwoot_contact_inbox_source_id, source_id, direction,
@@ -240,7 +240,7 @@ func (r *SQLRepository) GetLatestUnreadChatwootMessageLinkByChat(deviceID, waCha
 		LIMIT 1
 	`
 
-	link, err := r.scanChatwootMessageLink(r.db.QueryRow(r.bind(query), deviceID, waChatJID))
+	link, err := r.scanChatwootMessageLink(r.bind(query).row(r.db, deviceID, waChatJID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -251,7 +251,7 @@ func (r *SQLRepository) GetLatestUnreadChatwootMessageLinkByChat(deviceID, waCha
 func (r *SQLRepository) GetLatestOutgoingChatwootMessageLinkByChat(deviceID, waChatJID string, configID int64, accountID, inboxID int) (*domainChatStorage.ChatwootMessageLink, error) {
 	// WAID: identifies messages mirrored or imported from WhatsApp, not
 	// Chatwoot-originated sends. The outbound webhook rejects those echoes.
-	query := `
+	const query = `
 		SELECT device_id, wa_message_id, wa_chat_jid, chatwoot_message_id,
 			chatwoot_conversation_id, chatwoot_inbox_id,
 			chatwoot_contact_inbox_source_id, source_id, direction,
@@ -264,7 +264,7 @@ func (r *SQLRepository) GetLatestOutgoingChatwootMessageLinkByChat(deviceID, waC
 		ORDER BY created_at DESC, wa_message_id DESC
 		LIMIT 1
 	`
-	link, err := r.scanChatwootMessageLink(r.db.QueryRow(r.bind(query), deviceID, waChatJID, configID, accountID, inboxID))
+	link, err := r.scanChatwootMessageLink(r.bind(query).row(r.db, deviceID, waChatJID, configID, accountID, inboxID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -288,6 +288,6 @@ func (r *SQLRepository) scanChatwootMessageLink(scanner interface{ Scan(...any) 
 // repointing historical conversations when a config's routing identity changes.
 func (r *SQLRepository) CountChatwootMessageLinksByConfig(configID int64) (int, error) {
 	var count int
-	err := r.db.QueryRow(r.bind("SELECT COUNT(*) FROM chatwoot_message_links WHERE chatwoot_config_id = ?"), configID).Scan(&count)
+	err := r.bind("SELECT COUNT(*) FROM chatwoot_message_links WHERE chatwoot_config_id = ?").row(r.db, configID).Scan(&count)
 	return count, err
 }

@@ -149,8 +149,9 @@ func offlineBeforeSend(err error) bool {
 }
 
 func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsapp.DeviceInstance, b db.Blast, row db.BlastRecipient) {
-	// A queued message never inherits an HTTP Idempotency-Key or mirror policy.
-	ctx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.Background(), sender), 2*time.Minute)
+	// Stop new dispatches on shutdown, but let an in-flight send receive its ACK.
+	worker := whatsapp.ContextForQueuedSend(context.WithoutCancel(parent), sender)
+	ctx, cancel := context.WithTimeout(worker, 2*time.Minute)
 	defer cancel()
 	attempt := &blastAttempt{repo: s.repo, id: b.ID}
 	ctx = context.WithValue(whatsapp.ContextWithSendMessageID(ctx, row.MessageID), blastAttemptKey{}, attempt)

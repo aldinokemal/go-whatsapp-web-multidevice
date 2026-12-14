@@ -51,9 +51,10 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - Poll occurrences persist `pending_poll_secret` atomically with the id; clear both
   when moving to a new occurrence. `legacy_attempt_unknown` marks pre-protocol
   running/retried rows for conservative skip/fail recovery, including paused retries.
-- Parameterize values in SQL. Pass assembled statements with `?` or `?N`
-  placeholders to `r.bind` once, including transaction and prepared statements.
-  Use only fixed fragments. The converter treats every question mark as a
+- Build `sqlTemplate` values from fixed SQL fragments only. Pass the template
+  with `?` or `?N` placeholders to `r.bind` once, then pass the database or
+  transaction and values separately, as in `r.bind(query).row(tx, id)`.
+  Never convert request data to `sqlTemplate`. The converter treats every question mark as a
   placeholder. Use `scanTime` for PostgreSQL C-collated UTC timestamps that
   must preserve nanoseconds. For SQLite times written by both drivers, use
   `timeProjection` with `scanTime` to retain legacy offsets and fractions.

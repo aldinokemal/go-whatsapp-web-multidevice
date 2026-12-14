@@ -22,7 +22,7 @@ func (r *SQLRepository) EnqueueChatwootForwardEvent(event *domainChatStorage.Cha
 	}
 	event.UpdatedAt = now
 
-	_, err := r.db.Exec(r.bind(`
+	_, err := r.bind(`
 		INSERT INTO chatwoot_forward_queue (
 			device_id, event_name, wa_message_id, payload_json,
 			attempts, last_error, next_attempt_at, created_at, updated_at
@@ -33,7 +33,7 @@ func (r *SQLRepository) EnqueueChatwootForwardEvent(event *domainChatStorage.Cha
 			last_error = excluded.last_error,
 			next_attempt_at = excluded.next_attempt_at,
 			updated_at = excluded.updated_at
-	`), event.DeviceID, event.EventName, event.WhatsAppMessageID, event.PayloadJSON,
+	`).exec(r.db, event.DeviceID, event.EventName, event.WhatsAppMessageID, event.PayloadJSON,
 		event.Attempts, event.LastError, event.NextAttemptAt, event.CreatedAt, event.UpdatedAt)
 	return err
 }
@@ -43,14 +43,14 @@ func (r *SQLRepository) ListDueChatwootForwardEvents(now time.Time, limit int) (
 		limit = 20
 	}
 
-	rows, err := r.db.Query(r.bind(`
+	rows, err := r.bind(`
 		SELECT id, device_id, event_name, wa_message_id, payload_json,
 			attempts, last_error, next_attempt_at, created_at, updated_at
 		FROM chatwoot_forward_queue
 		WHERE next_attempt_at <= ?
 		ORDER BY next_attempt_at ASC, id ASC
 		LIMIT ?
-	`), now, limit)
+	`).query(r.db, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -75,14 +75,14 @@ func (r *SQLRepository) MarkChatwootForwardEventFailed(id int64, lastError strin
 	if id == 0 {
 		return fmt.Errorf("chatwoot forward event id is required")
 	}
-	_, err := r.db.Exec(r.bind(`
+	_, err := r.bind(`
 		UPDATE chatwoot_forward_queue
 		SET attempts = attempts + 1,
 			last_error = ?,
 			next_attempt_at = ?,
 			updated_at = ?
 		WHERE id = ?
-	`), lastError, nextAttemptAt, time.Now(), id)
+	`).exec(r.db, lastError, nextAttemptAt, time.Now(), id)
 	return err
 }
 
@@ -90,6 +90,6 @@ func (r *SQLRepository) MarkChatwootForwardEventDone(id int64) error {
 	if id == 0 {
 		return fmt.Errorf("chatwoot forward event id is required")
 	}
-	_, err := r.db.Exec(r.bind(`DELETE FROM chatwoot_forward_queue WHERE id = ?`), id)
+	_, err := r.bind(`DELETE FROM chatwoot_forward_queue WHERE id = ?`).exec(r.db, id)
 	return err
 }

@@ -26,7 +26,7 @@ func (r *SQLRepository) DueBlasts(now time.Time) ([]domain.Blast, error) {
 	}
 	stamp := formatMessageTime(now)
 	// The worker reloads the full job under its slot gate before claiming.
-	rows, err := r.db.Query(r.bind("SELECT id,device_id,account FROM blasts b WHERE "+eligibleBlast+" ORDER BY scheduled_at,created_at,id"), stamp, stamp)
+	rows, err := r.bind("SELECT id,device_id,account FROM blasts b WHERE "+eligibleBlast+" ORDER BY scheduled_at,created_at,id").query(r.db, stamp, stamp)
 	if err != nil {
 		return nil, err
 	}
@@ -57,8 +57,8 @@ func (r *SQLRepository) ClaimBlastRecipient(deviceID, id, messageID string, now 
 		// Sibling slots update different rows. Serialize their claims by account
 		// before taking a fresh snapshot of active sends and cooldowns.
 		var locked bool
-		err := tx.QueryRow(r.bind(`SELECT pg_try_advisory_xact_lock(hashtextextended('gowa:blast:' || current_schema() || ':' || account, 0))
-			FROM blasts WHERE device_id=? AND id=?`), deviceID, id).Scan(&locked)
+		err := r.bind(`SELECT pg_try_advisory_xact_lock(hashtextextended('gowa:blast:' || current_schema() || ':' || account, 0))
+			FROM blasts WHERE device_id=? AND id=?`).row(tx, deviceID, id).Scan(&locked)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && !locked) {
 			return nil, nil
 		}
@@ -68,8 +68,8 @@ func (r *SQLRepository) ClaimBlastRecipient(deviceID, id, messageID string, now 
 	}
 	stamp := formatMessageTime(now)
 	var account string
-	err = tx.QueryRow(r.bind(`UPDATE blasts AS b SET status='running',pending=pending-1,sending=1,updated_at=?
-		WHERE device_id=? AND id=? AND `+eligibleBlast+` RETURNING account`), stamp, deviceID, id, stamp, stamp).Scan(&account)
+	err = r.bind(`UPDATE blasts AS b SET status='running',pending=pending-1,sending=1,updated_at=?
+		WHERE device_id=? AND id=? AND `+eligibleBlast+` RETURNING account`).row(tx, stamp, deviceID, id, stamp, stamp).Scan(&account)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -79,9 +79,9 @@ func (r *SQLRepository) ClaimBlastRecipient(deviceID, id, messageID string, now 
 	if r.blastPausePending(account) {
 		return nil, nil
 	}
-	row, err := scanBlastRecipient(tx.QueryRow(r.bind(`UPDATE blast_recipients SET status='sending',message_id=?
+	row, err := scanBlastRecipient(r.bind(`UPDATE blast_recipients SET status='sending',message_id=?
 		WHERE blast_id=? AND row_num=(SELECT min(row_num) FROM blast_recipients WHERE blast_id=? AND status='pending')
-		RETURNING `+blastRecipientColumns), messageID, id, id))
+		RETURNING `+blastRecipientColumns).row(tx, messageID, id, id))
 	if err != nil {
 		return nil, err
 	}
@@ -100,12 +100,12 @@ func (r *SQLRepository) ReleaseBlastRecipient(deviceID, id, messageID string, no
 	}
 	defer tx.Rollback()
 	var cancelled bool
-	err = tx.QueryRow(r.bind(`UPDATE blasts SET sending=0,
+	err = r.bind(`UPDATE blasts SET sending=0,
 		status=CASE WHEN status='running' AND sent+failed+unknown=0 THEN 'queued' ELSE status END,
 		pending=pending+CASE WHEN status='cancelled' THEN 0 ELSE 1 END,
 		cancelled=cancelled+CASE WHEN status='cancelled' THEN 1 ELSE 0 END,
 		updated_at=? WHERE device_id=? AND id=? AND sending=1
-		RETURNING status='cancelled'`), formatMessageTime(now), deviceID, id).Scan(&cancelled)
+		RETURNING status='cancelled'`).row(tx, formatMessageTime(now), deviceID, id).Scan(&cancelled)
 	if err != nil {
 		return err
 	}
@@ -114,8 +114,8 @@ func (r *SQLRepository) ReleaseBlastRecipient(deviceID, id, messageID string, no
 		status = "cancelled"
 	}
 	var row int
-	err = tx.QueryRow(r.bind(`UPDATE blast_recipients SET status=?,message_id='',resolved_jid=NULL
-		WHERE blast_id=? AND status='sending' AND message_id=? RETURNING row_num`),
+	err = r.bind(`UPDATE blast_recipients SET status=?,message_id='',resolved_jid=NULL
+		WHERE blast_id=? AND status='sending' AND message_id=? RETURNING row_num`).row(tx,
 		status, id, messageID).Scan(&row)
 	if err != nil {
 		return err
@@ -136,9 +136,9 @@ func (r *SQLRepository) FinishBlastRecipient(deviceID, id, messageID, status, re
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(r.bind(`UPDATE blast_recipients SET status=?1,last_error=?2,sent_at=CASE WHEN ?1='sent' THEN ?3 END
+	result, err := r.bind(`UPDATE blast_recipients SET status=?1,last_error=?2,sent_at=CASE WHEN ?1='sent' THEN ?3 END
 		WHERE blast_id=(SELECT id FROM blasts WHERE device_id=?4 AND id=?5)
-		AND status='sending' AND message_id=?6`), status, reason, formatMessageTime(now), deviceID, id, messageID)
+		AND status='sending' AND message_id=?6`).exec(tx, status, reason, formatMessageTime(now), deviceID, id, messageID)
 	if err != nil {
 		return err
 	}
@@ -158,30 +158,30 @@ func (r *SQLRepository) FinishBlastRecipient(deviceID, id, messageID, status, re
 func (r *SQLRepository) finishBlastAttempt(tx *sql.Tx, id, status, reason string, now time.Time, restricted bool) error {
 	var interval int
 	var account string
-	if err := tx.QueryRow(r.bind("SELECT interval_seconds,account FROM blasts WHERE id=? AND sending=1"), id).Scan(&interval, &account); err != nil {
+	if err := r.bind("SELECT interval_seconds,account FROM blasts WHERE id=? AND sending=1").row(tx, id).Scan(&interval, &account); err != nil {
 		return err
 	}
 	// A Blast restriction and the failed row commit together. Until then,
 	// sending=1 already prevents another slot from claiming this account.
 	if restricted {
-		if _, err := tx.Exec(r.bind(pauseAccountBlasts), reason, formatMessageTime(now), account); err != nil {
+		if _, err := r.bind(pauseAccountBlasts).exec(tx, reason, formatMessageTime(now), account); err != nil {
 			return err
 		}
 	}
 	// Database date functions would round fractional seconds. Store the exact
 	// deadline even on the final row so subsequent blasts respect the interval.
 	next := now.Add(time.Duration(interval) * time.Second)
-	if _, err := tx.Exec(r.bind(`INSERT INTO blast_cooldowns(account,next_at) VALUES(?,?)
-		ON CONFLICT(account) DO UPDATE SET next_at=excluded.next_at`), account, formatMessageTime(next)); err != nil {
+	if _, err := r.bind(`INSERT INTO blast_cooldowns(account,next_at) VALUES(?,?)
+		ON CONFLICT(account) DO UPDATE SET next_at=excluded.next_at`).exec(tx, account, formatMessageTime(next)); err != nil {
 		return err
 	}
-	_, err := tx.Exec(r.bind(`UPDATE blasts SET sending=0,
+	_, err := r.bind(`UPDATE blasts SET sending=0,
 		sent=sent+CASE WHEN ?1='sent' THEN 1 ELSE 0 END,
 		failed=failed+CASE WHEN ?1='failed' THEN 1 ELSE 0 END,
 		unknown=unknown+CASE WHEN ?1='unknown' THEN 1 ELSE 0 END,
 		status=CASE WHEN pending=0 AND status<>'cancelled' THEN 'completed' ELSE status END,
 		last_error=CASE WHEN ?2<>'' AND (status<>'paused' OR last_error='') THEN ?2 ELSE last_error END,
-		updated_at=?3 WHERE id=?4`), status, reason, formatMessageTime(now), id)
+		updated_at=?3 WHERE id=?4`).exec(tx, status, reason, formatMessageTime(now), id)
 	return err
 }
 
@@ -192,11 +192,11 @@ func (r *SQLRepository) RecoverBlasts(now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(r.bind("DELETE FROM blast_cooldowns WHERE next_at<=?"), formatMessageTime(now)); err != nil {
+	if _, err := r.bind("DELETE FROM blast_cooldowns WHERE next_at<=?").exec(tx, formatMessageTime(now)); err != nil {
 		return err
 	}
-	ids, err := scanSendIDs(tx.Query(r.bind(`UPDATE blast_recipients SET status='unknown',last_error=?
-		WHERE blast_id IN (SELECT id FROM blasts WHERE sending=1) AND status='sending' RETURNING blast_id`), reason))
+	ids, err := scanSendIDs(r.bind(`UPDATE blast_recipients SET status='unknown',last_error=?
+		WHERE blast_id IN (SELECT id FROM blasts WHERE sending=1) AND status='sending' RETURNING blast_id`).query(tx, reason))
 	if err != nil {
 		return err
 	}

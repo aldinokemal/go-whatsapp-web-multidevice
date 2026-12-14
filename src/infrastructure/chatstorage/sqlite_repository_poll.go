@@ -43,11 +43,11 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 	if r.postgres {
 		// PostgreSQL stores canonical UTC text, so compare under the row lock
 		// in the upsert itself. A replay cannot undo a concurrent option append.
-		_, err := r.db.Exec(r.bind(insertPoll+`DO UPDATE SET
+		_, err := r.bind(insertPoll+`DO UPDATE SET
 			question = excluded.question, options_json = excluded.options_json,
 			selectable_option_count = excluded.selectable_option_count,
 			version = excluded.version, updated_at = excluded.updated_at
-			WHERE excluded.updated_at > poll_definitions.updated_at`), args...)
+			WHERE excluded.updated_at > poll_definitions.updated_at`).exec(r.db, args...)
 		return err
 	}
 
@@ -59,7 +59,7 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 
 	// Take the writer lock before reading. Upgrading a stale WAL snapshot
 	// after another writer commits would otherwise fail with SQLITE_BUSY_SNAPSHOT.
-	res, err := tx.Exec(insertPoll+"DO NOTHING", args...)
+	res, err := r.bind(insertPoll+"DO NOTHING").exec(tx, args...)
 	if err != nil {
 		return err
 	}
@@ -92,7 +92,7 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 	return tx.Commit()
 }
 
-func (r *SQLRepository) pollProjection() string {
+func (r *SQLRepository) pollProjection() sqlTemplate {
 	return `SELECT device_id, chat_jid, poll_message_id, question, options_json,
 		selectable_option_count, version, ` + r.timeProjection("created_at") + ", " + r.timeProjection("updated_at") + " FROM poll_definitions"
 }
@@ -101,9 +101,9 @@ func (r *SQLRepository) pollProjection() string {
 func (r *SQLRepository) GetPollDefinition(deviceID, chatJID, pollMessageID string) (*domainChatStorage.PollDefinition, error) {
 	var definition domainChatStorage.PollDefinition
 	var optionsJSON string
-	err := r.db.QueryRow(r.bind(r.pollProjection()+`
+	err := r.bind(r.pollProjection()+`
 		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
-	`), deviceID, chatJID, pollMessageID).Scan(
+	`).row(r.db, deviceID, chatJID, pollMessageID).Scan(
 		&definition.DeviceID, &definition.ChatJID, &definition.PollMessageID, &definition.Question, &optionsJSON,
 		&definition.SelectableOptionCount, &definition.Version, scanTime(&definition.CreatedAt), scanTime(&definition.UpdatedAt),
 	)
@@ -123,11 +123,11 @@ func (r *SQLRepository) GetPollDefinition(deviceID, chatJID, pollMessageID strin
 // between PN and LID identities and no mapping is available. It refuses an
 // ambiguous message ID rather than selecting a definition from the wrong chat.
 func (r *SQLRepository) GetPollDefinitionByIDAndDevice(deviceID, pollMessageID string) (*domainChatStorage.PollDefinition, error) {
-	rows, err := r.db.Query(r.bind(r.pollProjection()+`
+	rows, err := r.bind(r.pollProjection()+`
 		WHERE device_id = ? AND poll_message_id = ?
 		ORDER BY chat_jid
 		LIMIT 2
-	`), deviceID, pollMessageID)
+	`).query(r.db, deviceID, pollMessageID)
 	if err != nil {
 		return nil, err
 	}
@@ -168,15 +168,15 @@ func (r *SQLRepository) AppendPollOption(deviceID, chatJID, pollMessageID string
 
 	// Read under the write lock so parallel appends never share a stale snapshot.
 	const scope = " WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?"
-	lock := "UPDATE poll_definitions SET options_json = options_json" + scope + " RETURNING options_json"
-	update := "UPDATE poll_definitions SET options_json = ?, updated_at = ?" + scope
+	var lock sqlTemplate = "UPDATE poll_definitions SET options_json = options_json" + scope + " RETURNING options_json"
+	var update sqlTemplate = "UPDATE poll_definitions SET options_json = ?, updated_at = ?" + scope
 	if r.postgres {
 		lock = "SELECT options_json FROM poll_definitions" + scope + " FOR UPDATE"
 		// An earlier local clock must not make a replay newer than this append.
 		update = "UPDATE poll_definitions SET options_json = ?, updated_at = GREATEST(updated_at, ?)" + scope
 	}
 	var optionsJSON string
-	err = tx.QueryRow(r.bind(lock), deviceID, chatJID, pollMessageID).Scan(&optionsJSON)
+	err = r.bind(lock).row(tx, deviceID, chatJID, pollMessageID).Scan(&optionsJSON)
 	if err == sql.ErrNoRows {
 		return fmt.Errorf("poll definition %s not found", pollMessageID)
 	}
@@ -197,7 +197,7 @@ func (r *SQLRepository) AppendPollOption(deviceID, chatJID, pollMessageID string
 	if err != nil {
 		return fmt.Errorf("failed to marshal poll options: %w", err)
 	}
-	if _, err := tx.Exec(r.bind(update), string(encoded), formatMessageTime(time.Now()), deviceID, chatJID, pollMessageID); err != nil {
+	if _, err := r.bind(update).exec(tx, string(encoded), formatMessageTime(time.Now()), deviceID, chatJID, pollMessageID); err != nil {
 		return err
 	}
 	return tx.Commit()

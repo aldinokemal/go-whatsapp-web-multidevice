@@ -19,7 +19,7 @@ func (r *SQLRepository) GetMessageByIDChatAndDevice(deviceID, chatJID, id string
 		LIMIT 1
 	`
 
-	message, err := r.scanMessage(r.db.QueryRow(r.bind(query), id, chatJID, deviceID))
+	message, err := r.scanMessage(r.bind(query).row(r.db, id, chatJID, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -43,7 +43,7 @@ func (r *SQLRepository) GetOldestMessageByDevice(deviceID, chatJID string) (*dom
 		LIMIT 1
 	`
 
-	message, err := r.scanMessage(r.db.QueryRow(r.bind(query), chatJID, deviceID))
+	message, err := r.scanMessage(r.bind(query).row(r.db, chatJID, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -60,7 +60,7 @@ func (r *SQLRepository) GetNewestMessageAnchor(ctx context.Context, deviceID str
 	}
 	// Take one indexed candidate per spelling before comparing timestamps.
 	// Sorting all messages across the aliases would scan the entire chat.
-	query := `
+	var query sqlTemplate = `
     SELECT id, sender, is_from_me, timestamp
     FROM messages
     WHERE rowid IN (
@@ -84,7 +84,7 @@ func (r *SQLRepository) GetNewestMessageAnchor(ctx context.Context, deviceID str
 			ORDER BY m.timestamp DESC, m.id DESC, m.chat_jid DESC LIMIT 1`
 	}
 	var m domainChatStorage.Message
-	err = r.db.QueryRowContext(ctx, r.bind(query), deviceID, string(aliases)).Scan(&m.ID, &m.Sender, &m.IsFromMe, scanTime(&m.Timestamp))
+	err = r.bind(query).rowContext(ctx, r.db, deviceID, string(aliases)).Scan(&m.ID, &m.Sender, &m.IsFromMe, scanTime(&m.Timestamp))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

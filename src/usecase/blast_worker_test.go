@@ -22,6 +22,35 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
+func TestBlastDispatchRetainsWorkerMetadataDuringShutdown(t *testing.T) {
+	type traceKey struct{}
+	s, ctx, req := blastFixture(t, nil, 1)
+	s.online = func(*whatsmeow.Client) bool { return true }
+	ctx = whatsapp.ContextWithIdempotencyKey(ctx, "create-only")
+	_, err := s.Create(ctx, req)
+	require.NoError(t, err)
+	worker, stop := context.WithCancel(context.WithValue(ctx, traceKey{}, "worker"))
+	defer stop()
+	var trace any
+	var key string
+	var sendErr error
+	var bounded bool
+	s.base = blastFake{send: func(attempt context.Context, _ send.MessageRequest) error {
+		stop()
+		trace = attempt.Value(traceKey{})
+		key = whatsapp.IdempotencyKeyFromContext(attempt)
+		sendErr = attempt.Err()
+		_, bounded = attempt.Deadline()
+		return sendErr
+	}}
+	s.runDue(worker)
+	s.writes.Wait()
+	require.Equal(t, "worker", trace)
+	require.Empty(t, key)
+	require.NoError(t, sendErr)
+	require.True(t, bounded)
+}
+
 func TestBlastSendBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string

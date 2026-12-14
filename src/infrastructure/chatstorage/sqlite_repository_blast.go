@@ -29,20 +29,20 @@ func (r *SQLRepository) CreateBlast(b *domain.Blast, rows []domain.BlastRecipien
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(r.bind(`INSERT INTO blasts (id,device_id,account,name,message_type,asset_json,request_hash,
+	_, err = r.bind(`INSERT INTO blasts (id,device_id,account,name,message_type,asset_json,request_hash,
 		interval_seconds,scheduled_at,created_at,updated_at,pending)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`), b.ID, b.DeviceID, b.Account, b.Name, b.MessageType, b.AssetJSON, b.RequestHash,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).exec(tx, b.ID, b.DeviceID, b.Account, b.Name, b.MessageType, b.AssetJSON, b.RequestHash,
 		b.IntervalSeconds, formatMessageTime(scheduled), formatMessageTime(created), formatMessageTime(created), len(rows))
 	if err != nil {
 		return err
 	}
 	// Stream the CSV rows through lib/pq in the same transaction. A separate
 	// network round trip per recipient would make large imports impractical.
-	query := `INSERT INTO blast_recipients (blast_id,row_num,phone,message) VALUES (?,?,?,?)`
+	var query sqlTemplate = `INSERT INTO blast_recipients (blast_id,row_num,phone,message) VALUES (?,?,?,?)`
 	if r.postgres {
 		query = `COPY blast_recipients (blast_id,row_num,phone,message) FROM STDIN`
 	}
-	insert, err := tx.Prepare(r.bind(query))
+	insert, err := r.bind(query).prepare(tx)
 	if err != nil {
 		return err
 	}
@@ -89,7 +89,7 @@ func scanBlastRecipient(s blastScanner) (domain.BlastRecipient, error) {
 }
 
 func (r *SQLRepository) GetBlast(deviceID, id string) (*domain.Blast, error) {
-	b, err := scanBlast(r.db.QueryRow(r.bind("SELECT "+blastColumns+" FROM blasts WHERE device_id=? AND id=?"), deviceID, id))
+	b, err := scanBlast(r.bind("SELECT "+blastColumns+" FROM blasts WHERE device_id=? AND id=?").row(r.db, deviceID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -100,17 +100,17 @@ func (r *SQLRepository) GetBlast(deviceID, id string) (*domain.Blast, error) {
 }
 
 // Read the count and page from one snapshot while the worker changes statuses.
-func blastPage[T any](r *SQLRepository, columns, from, order string, args []any, limit, offset int, scan func(blastScanner) (T, error)) ([]T, int, error) {
+func blastPage[T any](r *SQLRepository, columns, from, order sqlTemplate, args []any, limit, offset int, scan func(blastScanner) (T, error)) ([]T, int, error) {
 	tx, err := r.readSnapshot(context.Background())
 	if err != nil {
 		return nil, 0, err
 	}
 	defer tx.Rollback()
 	var total int
-	if err := tx.QueryRow(r.bind("SELECT COUNT(*) "+from), args...).Scan(&total); err != nil {
+	if err := r.bind("SELECT COUNT(*) "+from).row(tx, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.Query(r.bind("SELECT "+columns+" "+from+" ORDER BY "+order+" LIMIT ? OFFSET ?"), append(args, limit, offset)...)
+	rows, err := r.bind("SELECT "+columns+" "+from+" ORDER BY "+order+" LIMIT ? OFFSET ?").query(tx, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -132,7 +132,7 @@ func (r *SQLRepository) ListBlasts(deviceID, status string, limit, offset int) (
 }
 
 func (r *SQLRepository) ListBlastRecipients(deviceID, id, status string, limit, offset int) ([]domain.BlastRecipient, int, error) {
-	from := `FROM blast_recipients WHERE blast_id=(SELECT id FROM blasts WHERE device_id=? AND id=?)`
+	var from sqlTemplate = `FROM blast_recipients WHERE blast_id=(SELECT id FROM blasts WHERE device_id=? AND id=?)`
 	args := []any{deviceID, id}
 	if status != "" {
 		from += " AND status=?"
@@ -142,7 +142,7 @@ func (r *SQLRepository) ListBlastRecipients(deviceID, id, status string, limit, 
 }
 
 func (r *SQLRepository) ChangeBlastStatus(deviceID, id, action string) (bool, error) {
-	var change string
+	var change sqlTemplate
 	switch action {
 	case "pause":
 		change = `status='paused' WHERE device_id=? AND id=? AND status IN ('queued','running')`
@@ -159,7 +159,7 @@ func (r *SQLRepository) ChangeBlastStatus(deviceID, id, action string) (bool, er
 		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(r.bind("UPDATE blasts SET updated_at=?,"+change), formatMessageTime(time.Now()), deviceID, id)
+	result, err := r.bind("UPDATE blasts SET updated_at=?,"+change).exec(tx, formatMessageTime(time.Now()), deviceID, id)
 	if err != nil {
 		return false, err
 	}
@@ -167,7 +167,7 @@ func (r *SQLRepository) ChangeBlastStatus(deviceID, id, action string) (bool, er
 		return false, err
 	}
 	if action == "cancel" {
-		if _, err := tx.Exec(r.bind("UPDATE blast_recipients SET status='cancelled' WHERE blast_id=? AND status='pending'"), id); err != nil {
+		if _, err := r.bind("UPDATE blast_recipients SET status='cancelled' WHERE blast_id=? AND status='pending'").exec(tx, id); err != nil {
 			return false, err
 		}
 	}
@@ -224,7 +224,7 @@ func (r *SQLRepository) writeBlastPause(ctx context.Context, account string) err
 	p.writing, p.reason = true, ""
 	r.blastPauseMu.Unlock()
 
-	_, err := r.db.ExecContext(ctx, r.bind(pauseAccountBlasts), reason, formatMessageTime(time.Now()), account)
+	_, err := r.bind(pauseAccountBlasts).execContext(ctx, r.db, reason, formatMessageTime(time.Now()), account)
 
 	// A resume and another restriction may both have happened after commit
 	// but before ExecContext returned. Never drop that second request.

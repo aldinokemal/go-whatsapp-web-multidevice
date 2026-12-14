@@ -2,7 +2,9 @@ package chatstorage
 
 import (
 	"testing"
+	"time"
 
+	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/pgtest"
 	"github.com/stretchr/testify/require"
 )
@@ -46,6 +48,38 @@ func TestPostgresSchema(t *testing.T) {
 
 func TestStoragePlaceholders(t *testing.T) {
 	const q = "SELECT ?2, ?1, ?2, ?, ?10, ?"
-	require.Equal(t, q, (&SQLRepository{}).bind(q))
-	require.Equal(t, "SELECT $2, $1, $2, $3, $10, $11", (&SQLRepository{postgres: true}).bind(q))
+	require.Equal(t, q, (&SQLRepository{}).bind(q).text)
+	require.Equal(t, "SELECT $2, $1, $2, $3, $10, $11", (&SQLRepository{postgres: true}).bind(q).text)
+}
+
+func TestStorageTemplateKeepsValuesSeparate(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var r *SQLRepository
+			if backend == "postgres" {
+				r = newPostgresTestRepository(t)
+			} else {
+				r = newTestSQLiteRepository(t)
+			}
+			const text = "What's next? ?2 or $1"
+			filter := &domain.MessageFilter{DeviceID: "slot'?", ChatJID: "chat", Search: text, Limit: 1}
+			for _, device := range []string{filter.DeviceID, "other"} {
+				require.NoError(t, r.StoreMessagesBatch([]*domain.Message{{
+					DeviceID: device, ChatJID: filter.ChatJID, ID: "id", Content: text, Timestamp: time.Now(),
+				}}))
+			}
+			query, args, err := r.filteredMessagesQuery(filter, false)
+			require.NoError(t, err)
+			require.NotContains(t, r.bind(query).text, text)
+			require.Contains(t, args, text)
+			total, err := r.GetFilteredMessageCount(filter)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), total)
+			rows, err := r.GetMessages(filter)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, filter.DeviceID, rows[0].DeviceID)
+			require.Equal(t, text, rows[0].Content)
+		})
+	}
 }

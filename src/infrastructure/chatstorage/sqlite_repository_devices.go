@@ -35,7 +35,7 @@ func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) e
 	if err := r.deleteChatwootDeviceConfig(tx, deviceID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(r.bind("DELETE FROM scheduled_sends WHERE device_id = ?"), deviceID); err != nil {
+	if _, err := r.bind("DELETE FROM scheduled_sends WHERE device_id = ?").exec(tx, deviceID); err != nil {
 		return fmt.Errorf("delete scheduled sends: %w", err)
 	}
 	// PostgreSQL cascades from the parent. Some callers open SQLite
@@ -47,7 +47,7 @@ func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) e
 	}
 	// A new job can reuse the same slot and idempotency key. Keep the exact
 	// upload generation deleted by this transaction until commit succeeds.
-	rows, err := tx.Query(r.bind("DELETE FROM blasts WHERE device_id = ? RETURNING id, asset_json"), deviceID)
+	rows, err := r.bind("DELETE FROM blasts WHERE device_id = ? RETURNING id, asset_json").query(tx, deviceID)
 	if err != nil {
 		return fmt.Errorf("delete blasts: %w", err)
 	}
@@ -68,9 +68,9 @@ func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) e
 	for _, key := range partitions {
 		// A legacy slot skipped during startup can still share the account.
 		var shared bool
-		if err := tx.QueryRow(r.bind(`SELECT EXISTS (
+		if err := r.bind(`SELECT EXISTS (
 			SELECT 1 FROM devices WHERE device_id <> ? AND (device_id = ? OR TRIM(jid) = ?)
-		)`), deviceID, key, key).Scan(&shared); err != nil {
+		)`).row(tx, deviceID, key, key).Scan(&shared); err != nil {
 			return fmt.Errorf("check shared chat partition: %w", err)
 		}
 		if shared {
@@ -78,7 +78,7 @@ func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) e
 		}
 		// Cooldowns are account deadlines. Even the last slot can be re-paired
 		// before expiry. RecoverBlasts prunes expired deadlines at startup.
-		for _, query := range []string{
+		for _, query := range []sqlTemplate{
 			"DELETE FROM message_reactions WHERE device_id = ?",
 			"DELETE FROM message_edits WHERE device_id = ?",
 			"DELETE FROM chatwoot_message_links WHERE device_id = ?",
@@ -87,12 +87,12 @@ func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) e
 			"DELETE FROM messages WHERE device_id = ?",
 			"DELETE FROM chats WHERE device_id = ?",
 		} {
-			if _, err := tx.Exec(r.bind(query), key); err != nil {
+			if _, err := r.bind(query).exec(tx, key); err != nil {
 				return fmt.Errorf("purge device data (%s): %w", query, err)
 			}
 		}
 	}
-	if _, err := tx.Exec(r.bind("DELETE FROM devices WHERE device_id = ?"), deviceID); err != nil {
+	if _, err := r.bind("DELETE FROM devices WHERE device_id = ?").exec(tx, deviceID); err != nil {
 		return fmt.Errorf("delete device record: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -119,13 +119,13 @@ func (r *SQLRepository) SaveDeviceRecord(record *domainChatStorage.DeviceRecord)
 	}
 	record.UpdatedAt = now
 
-	_, err := r.db.Exec(r.bind(`
+	_, err := r.bind(`
 		INSERT INTO devices (device_id, display_name, jid, ad_jid, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			display_name = excluded.display_name, jid = excluded.jid,
 			ad_jid = excluded.ad_jid, updated_at = excluded.updated_at
-	`), record.DeviceID, record.DisplayName, record.JID, record.ADJID, formatMessageTime(record.CreatedAt), formatMessageTime(record.UpdatedAt))
+	`).exec(r.db, record.DeviceID, record.DisplayName, record.JID, record.ADJID, formatMessageTime(record.CreatedAt), formatMessageTime(record.UpdatedAt))
 	return err
 }
 
@@ -133,8 +133,8 @@ func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceReco
 	if record == nil || record.DeviceID == "" || record.CreatedAt.IsZero() {
 		return false, fmt.Errorf("device id and creation time are required")
 	}
-	result, err := r.db.Exec(r.bind(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?
-		WHERE device_id=? AND created_at=?`), record.DisplayName, record.JID, record.ADJID,
+	result, err := r.bind(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?
+		WHERE device_id=? AND created_at=?`).exec(r.db, record.DisplayName, record.JID, record.ADJID,
 		formatMessageTime(time.Now()), record.DeviceID, formatMessageTime(record.CreatedAt))
 	if err != nil {
 		return false, err
@@ -145,11 +145,11 @@ func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceReco
 
 // ListDeviceRecords returns all registered devices.
 func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
-	rows, err := r.db.Query(`
+	rows, err := r.bind(`
 		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), created_at, ` + r.timeProjection("updated_at") + `
 		FROM devices
 		ORDER BY created_at ASC, device_id
-	`)
+	`).query(r.db)
 	if err != nil {
 		return nil, err
 	}
@@ -180,12 +180,12 @@ func (r *SQLRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.Dev
 		return nil, fmt.Errorf("jid is required")
 	}
 
-	rows, err := r.db.Query(r.bind(`
+	rows, err := r.bind(`
 		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, ''), created_at, `+r.timeProjection("updated_at")+`
 		FROM devices
 		WHERE jid = ? OR ad_jid = ?
 		LIMIT 2
-	`), jid, jid)
+	`).query(r.db, jid, jid)
 	if err != nil {
 		return nil, err
 	}
@@ -244,11 +244,11 @@ func (r *SQLRepository) CreateDeviceRecord(ctx context.Context, id string, creat
 		return err
 	}
 	stamp := formatMessageTime(createdAt)
-	result, err := r.db.ExecContext(ctx, r.bind(`
+	result, err := r.bind(`
 		INSERT INTO devices (device_id, display_name, jid, created_at, updated_at, proxy_url,
 			webhook_url, webhook_secret, webhook_events, webhook_insecure_skip_verify, webhook_headers)
 		VALUES (?, '', '', ?, ?, ?, NULLIF(?, ''), ?, ?, ?, COALESCE(?, ''))
-		ON CONFLICT(device_id) DO NOTHING`),
+		ON CONFLICT(device_id) DO NOTHING`).execContext(ctx, r.db,
 		id, stamp, stamp, proxyURL, webhook.WebhookURL, webhook.WebhookSecret,
 		webhook.WebhookEvents, webhook.WebhookInsecureSkipVerify, headers)
 	if err != nil {
@@ -296,7 +296,7 @@ func (r *SQLRepository) PatchDeviceWebhookConfig(ctx context.Context, deviceID s
 			updated_at = ?6
 		WHERE device_id = ?7 RETURNING webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''),
 			COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, '')`
-	return scanWebhookConfig(r.db.QueryRowContext(ctx, r.bind(query),
+	return scanWebhookConfig(r.bind(query).rowContext(ctx, r.db,
 		patch.WebhookURL, patch.WebhookSecret, headers, patch.WebhookEvents, patch.WebhookInsecureSkipVerify, time.Now(), deviceID))
 }
 
@@ -307,7 +307,7 @@ func (r *SQLRepository) GetDeviceWebhookConfig(ctx context.Context, deviceID str
 	const query = `SELECT webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''),
 			COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, '')
 		FROM devices WHERE device_id = ?`
-	config, err := scanWebhookConfig(r.db.QueryRowContext(ctx, r.bind(query), deviceID))
+	config, err := scanWebhookConfig(r.bind(query).rowContext(ctx, r.db, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -345,7 +345,7 @@ func (r *SQLRepository) SetDeviceProxyURL(deviceID, proxyURL string) error {
 	if strings.TrimSpace(deviceID) == "" {
 		return fmt.Errorf("device id is required")
 	}
-	result, err := r.db.Exec(r.bind(`UPDATE devices SET proxy_url = ?, updated_at = ? WHERE device_id = ?`), proxyURL, time.Now(), deviceID)
+	result, err := r.bind(`UPDATE devices SET proxy_url = ?, updated_at = ? WHERE device_id = ?`).exec(r.db, proxyURL, time.Now(), deviceID)
 	if err != nil {
 		return err
 	}
@@ -366,7 +366,7 @@ func (r *SQLRepository) GetDeviceProxyURL(deviceID string) (string, error) {
 		return "", fmt.Errorf("device id is required")
 	}
 	var proxyURL string
-	err := r.db.QueryRow(r.bind(`SELECT COALESCE(proxy_url, '') FROM devices WHERE device_id = ? LIMIT 1`), deviceID).Scan(&proxyURL)
+	err := r.bind(`SELECT COALESCE(proxy_url, '') FROM devices WHERE device_id = ? LIMIT 1`).row(r.db, deviceID).Scan(&proxyURL)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}

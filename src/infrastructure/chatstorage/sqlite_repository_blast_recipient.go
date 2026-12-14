@@ -9,11 +9,11 @@ func (r *SQLRepository) ReserveBlastRecipient(deviceID, id, messageID, resolvedJ
 		return false, errors.New("resolved blast recipient required")
 	}
 	var reserved bool
-	err := r.db.QueryRow(r.bind(`UPDATE blast_recipients SET resolved_jid=CASE WHEN NOT EXISTS (
+	err := r.bind(`UPDATE blast_recipients SET resolved_jid=CASE WHEN NOT EXISTS (
 		SELECT 1 FROM blast_recipients WHERE blast_id=?2 AND resolved_jid=?1 AND message_id<>?3
 	) THEN ?1 END
 	WHERE blast_id=(SELECT id FROM blasts WHERE id=?2 AND device_id=?4)
 		AND status='sending' AND message_id=?3 AND (resolved_jid IS NULL OR resolved_jid=?1)
-	RETURNING resolved_jid IS NOT NULL`), resolvedJID, id, messageID, deviceID).Scan(&reserved)
+	RETURNING resolved_jid IS NOT NULL`).row(r.db, resolvedJID, id, messageID, deviceID).Scan(&reserved)
 	return reserved, err
 }

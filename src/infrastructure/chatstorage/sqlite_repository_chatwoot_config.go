@@ -38,7 +38,7 @@ func (r *SQLRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatwoot
 	}
 	cfg.UpdatedAt = now
 
-	return r.db.QueryRow(r.bind(`
+	return r.bind(`
 		INSERT INTO chatwoot_device_configs (
 			device_id, device_jid, chatwoot_url, account_id, inbox_id,
 			api_token, enabled, webhook_secret, created_at, updated_at
@@ -49,7 +49,7 @@ func (r *SQLRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatwoot
 			api_token = excluded.api_token, enabled = excluded.enabled,
 			webhook_secret = excluded.webhook_secret, updated_at = excluded.updated_at
 		RETURNING id
-	`), cfg.DeviceID, cfg.DeviceJID, cfg.ChatwootURL, cfg.AccountID, cfg.InboxID,
+	`).row(r.db, cfg.DeviceID, cfg.DeviceJID, cfg.ChatwootURL, cfg.AccountID, cfg.InboxID,
 		cfg.APIToken, cfg.Enabled, cfg.WebhookSecret, cfg.CreatedAt, cfg.UpdatedAt).Scan(&cfg.ID)
 }
 
@@ -61,11 +61,11 @@ func (r *SQLRepository) UpdateChatwootDeviceConfigJID(deviceID, deviceJID string
 	if strings.TrimSpace(deviceID) == "" || deviceJID == "" {
 		return false, nil
 	}
-	result, err := r.db.Exec(r.bind(`
+	result, err := r.bind(`
 		UPDATE chatwoot_device_configs
 		SET device_jid = ?, updated_at = ?
 		WHERE device_id = ? AND device_jid <> ?
-	`), deviceJID, time.Now(), deviceID, deviceJID)
+	`).exec(r.db, deviceJID, time.Now(), deviceID, deviceJID)
 	if err != nil {
 		return false, err
 	}
@@ -77,8 +77,7 @@ func (r *SQLRepository) UpdateChatwootDeviceConfigJID(deviceID, deviceJID string
 }
 
 func (r *SQLRepository) GetChatwootDeviceConfig(deviceID string) (*domainChatStorage.ChatwootDeviceConfig, error) {
-	cfg, err := r.scanChatwootDeviceConfig(r.db.QueryRow(
-		r.bind("SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE device_id = ? LIMIT 1"), deviceID))
+	cfg, err := r.scanChatwootDeviceConfig(r.bind("SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE device_id = ? LIMIT 1").row(r.db, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -97,9 +96,9 @@ func (r *SQLRepository) GetChatwootDeviceConfigByIdentifier(identifier string) (
 		return nil, nil
 	}
 
-	rows, err := r.db.Query(r.bind("SELECT "+chatwootDeviceConfigColumns+`
+	rows, err := r.bind("SELECT "+chatwootDeviceConfigColumns+`
 		FROM chatwoot_device_configs
-		WHERE device_id = ? OR (device_jid <> '' AND device_jid = ?) LIMIT 2`), identifier, identifier)
+		WHERE device_id = ? OR (device_jid <> '' AND device_jid = ?) LIMIT 2`).query(r.db, identifier, identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -122,8 +121,7 @@ func (r *SQLRepository) GetChatwootDeviceConfigByIdentifier(identifier string) (
 // different Chatwoot URLs sharing the same account+inbox) so the caller
 // fails-fast instead of routing an agent reply to the wrong WhatsApp account.
 func (r *SQLRepository) GetChatwootDeviceConfigByInbox(accountID, inboxID int) (*domainChatStorage.ChatwootDeviceConfig, error) {
-	rows, err := r.db.Query(
-		r.bind("SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE account_id = ? AND inbox_id = ? LIMIT 2"),
+	rows, err := r.bind("SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE account_id = ? AND inbox_id = ? LIMIT 2").query(r.db,
 		accountID, inboxID)
 	if err != nil {
 		return nil, err
@@ -171,7 +169,7 @@ func (r *SQLRepository) ListChatwootDeviceConfigsPage(ctx context.Context, reque
 	if limit == 0 {
 		limit = page.Pagination.Total
 	}
-	rows, err := tx.QueryContext(ctx, r.bind(listChatwootConfigsSQL+" LIMIT ? OFFSET ?"), limit, request.Offset)
+	rows, err := r.bind(listChatwootConfigsSQL+" LIMIT ? OFFSET ?").queryContext(ctx, tx, limit, request.Offset)
 	if err != nil {
 		return page, err
 	}
@@ -214,14 +212,14 @@ func (r *SQLRepository) deleteChatwootDeviceConfig(tx *sql.Tx, deviceID string) 
 	// Capture the exact owner generation in the delete. A concurrent rebind
 	// of this alias must never cause another configuration's links to be lost.
 	var id int64
-	err := tx.QueryRow(r.bind("DELETE FROM chatwoot_device_configs WHERE device_id = ? RETURNING id"), deviceID).Scan(&id)
+	err := r.bind("DELETE FROM chatwoot_device_configs WHERE device_id = ? RETURNING id").row(tx, deviceID).Scan(&id)
 	if err == sql.ErrNoRows {
 		return nil
 	}
 	if err != nil || id == 0 {
 		return err
 	}
-	_, err = tx.Exec(r.bind("DELETE FROM chatwoot_message_links WHERE chatwoot_config_id = ?"), id)
+	_, err = r.bind("DELETE FROM chatwoot_message_links WHERE chatwoot_config_id = ?").exec(tx, id)
 	return err
 }
 
