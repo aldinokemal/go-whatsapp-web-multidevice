@@ -50,9 +50,18 @@ func (r *SQLRepository) readSnapshot(ctx context.Context) (*sql.Tx, error) {
 	return r.db.BeginTx(ctx, options)
 }
 
-// PostgreSQL rounds TIMESTAMPTZ to microseconds. For ordering, deadlines and
-// identity comparisons that need nanoseconds, keep the exact UTC representation
-// of formatMessageTime in a C-collated text column. SQLite returns time.Time.
+// The CGO SQLite driver turns old modernc time.Time.String values into
+// year one before Scan. Read those columns as text in the projection only,
+// keeping the indexed columns unchanged for filtering and sorting.
+func (r *SQLRepository) timeProjection(column string) string {
+	if r.postgres {
+		return column
+	}
+	return "CAST(" + column + " AS TEXT)"
+}
+
+// PostgreSQL uses C-collated UTC text where it needs nanosecond precision
+// and native TIMESTAMPTZ elsewhere. SQLite may also return driver-native times.
 type timestampScanner struct{ dest any }
 
 func scanTime(dest any) sql.Scanner { return timestampScanner{dest} }
@@ -63,9 +72,15 @@ func (s timestampScanner) Scan(value any) error {
 		stamp = v
 	case string:
 		var err error
-		stamp, err = time.Parse(storageTimeLayout, v)
+		stamp, err = time.ParseInLocation(storageTimeLayout, v, time.UTC)
 		if err != nil {
-			return fmt.Errorf("invalid storage timestamp: %w", err)
+			stamp, err = legacyTimestamp(v, nil)
+			if err != nil {
+				return fmt.Errorf("invalid storage timestamp: %w", err)
+			}
+			if _, offset := stamp.Zone(); offset == 0 {
+				stamp = stamp.UTC()
+			}
 		}
 	case nil:
 		if dest, ok := s.dest.(**time.Time); ok {

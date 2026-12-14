@@ -7,7 +7,7 @@ OAuth is **disabled by default**. When it is enabled:
 - `/mcp` accepts either `Authorization: Bearer <token>` or the existing Basic Auth credentials.
 - Both authentication methods use the REST browser origin checks and pass validated `Idempotency-Key` headers to send operations.
 - The browser authorization page authenticates against the same `APP_BASIC_AUTH` accounts used by the REST API; there is no second user database.
-- GOWA stores OAuth clients, consent tickets, authorization codes, and token hashes in PostgreSQL when `DB_URI` uses PostgreSQL. SQLite deployments use `storages/oauth.db` by default.
+- GOWA keeps an existing `storages/oauth.db` on upgrade. A new OAuth store defaults to the PostgreSQL `DB_URI` or to `storages/oauth.db` in SQLite mode.
 - Existing REST/UI authentication is unchanged.
 
 ## Configuration
@@ -27,7 +27,7 @@ MCP_OAUTH_RESOURCE_URL=https://gowa.example.com/mcp
 
 Leave `MCP_OAUTH_DB_URI` empty to use the default. Set it to a separate PostgreSQL URI or a SQLite file URI to override the selection. PostgreSQL uses the same TLS defaults as `DB_URI`. OAuth creates its `oauth_*` tables when first enabled.
 
-Changing stores does not copy existing registrations or grants. To keep using an existing OAuth file when switching to PostgreSQL, set `MCP_OAUTH_DB_URI=file:storages/oauth.db`. Otherwise clients must register and authorize again. Before reusing an old store, reconcile it with the current account list as described under [Security model](#security-model).
+Changing stores does not copy existing registrations or grants. Existing default OAuth files stay in use automatically. Point `MCP_OAUTH_DB_URI` at a different store only if you intend to switch. An empty store requires clients to register and authorize again. Before reusing an old store, reconcile it with the current account list as described under [Security model](#security-model).
 
 The equivalent CLI flags are:
 

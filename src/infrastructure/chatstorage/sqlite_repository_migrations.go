@@ -30,6 +30,30 @@ func (r *SQLRepository) InitializeSchema() error {
 		}
 	}
 
+	// A rollback to a pre-Blast binary can add slots using driver-native
+	// timestamps without changing schema_info. Repair only those rows before
+	// loading the registry so UpdateDeviceSession can match the exact generation.
+	if version >= 64 {
+		var legacy bool
+		if err := r.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM devices
+			WHERE created_at NOT GLOB '????-??-?? ??:??:??*+00:00')`).Scan(&legacy); err != nil || !legacy {
+			return err
+		}
+		tx, err := r.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		// Reserve the SQLite writer without changing rows. Concurrent initializers
+		// must not both read a legacy value and try to upgrade stale WAL snapshots.
+		if _, err := tx.Exec("UPDATE devices SET created_at = created_at WHERE 0"); err != nil {
+			return err
+		}
+		if err := normalizeTimestamps(tx, updateDeviceCreationTime); err != nil {
+			return fmt.Errorf("normalize device creation times: %w", err)
+		}
+		return tx.Commit()
+	}
 	return nil
 }
 

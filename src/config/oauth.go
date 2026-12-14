@@ -7,6 +7,6 @@ var (
 	McpOAuthEnabled     = false
 	McpOAuthIssuerURL   = ""
 	McpOAuthResourceURL = ""
-	// A blank override follows a PostgreSQL DB_URI or uses storages/oauth.db.
+	// Blank preserves an existing storages/oauth.db and otherwise follows DB_URI for PostgreSQL.
 	McpOAuthDBURI = ""
 )

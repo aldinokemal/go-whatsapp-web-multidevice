@@ -83,13 +83,15 @@ func (r *SQLRepository) setGroupSubject(deviceID, groupJID, subject string, only
 	return rows > 0, err
 }
 
+func (r *SQLRepository) chatProjection() string {
+	return "SELECT c.device_id, c.jid, c.name, " + r.timeProjection("c.last_message_time") +
+		", c.ephemeral_expiration, " + r.timeProjection("c.created_at") + ", " + r.timeProjection("c.updated_at") +
+		", c.archived FROM chats c"
+}
+
 // GetChatByDevice retrieves a chat by JID for a specific device
 func (r *SQLRepository) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
-	query := `
-		SELECT device_id, jid, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived
-		FROM chats
-		WHERE jid = ? AND device_id = ?
-	`
+	query := r.chatProjection() + " WHERE c.jid = ? AND c.device_id = ?"
 
 	chat, err := r.scanChat(r.db.QueryRow(r.bind(query), jid, deviceID))
 	if err == sql.ErrNoRows {
@@ -170,7 +172,7 @@ func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter,
 
 	projection := "SELECT COUNT(*) FROM chats c"
 	if !count {
-		projection = "SELECT c.device_id, c.jid, c.name, c.last_message_time, c.ephemeral_expiration, c.created_at, c.updated_at, c.archived FROM chats c"
+		projection = r.chatProjection()
 	}
 	parts := []string{prefix, projection, join}
 	if len(conditions) > 0 {
@@ -213,7 +215,7 @@ func (r *SQLRepository) scanChat(scanner interface{ Scan(...any) error }) (*doma
 	chat := &domainChatStorage.Chat{}
 	err := scanner.Scan(
 		&chat.DeviceID, &chat.JID, &chat.Name, scanTime(&chat.LastMessageTime), &chat.EphemeralExpiration,
-		&chat.CreatedAt, &chat.UpdatedAt, &chat.Archived,
+		scanTime(&chat.CreatedAt), scanTime(&chat.UpdatedAt), &chat.Archived,
 	)
 	return chat, err
 }

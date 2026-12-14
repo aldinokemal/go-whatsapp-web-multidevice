@@ -45,10 +45,15 @@ func isBlastUUID(name string) bool {
 	return err == nil && id.Version() == 4 && id.Variant() == uuid.RFC4122 && id.String() == name
 }
 
+// IsBlastJobID recognizes generated job directories for startup checks and cleanup.
+func IsBlastJobID(name string) bool {
+	return isBlastUUID(name) || keyedBlastID.MatchString(name)
+}
+
 // Startup may collect every orphan generation. Purge and completion can only
 // remove the asset recorded for that job, since its ID may already be reused.
 func removeBlastUploads(root, id, assetPath string) {
-	if !isBlastUUID(id) && !keyedBlastID.MatchString(id) {
+	if !IsBlastJobID(id) {
 		return
 	}
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {

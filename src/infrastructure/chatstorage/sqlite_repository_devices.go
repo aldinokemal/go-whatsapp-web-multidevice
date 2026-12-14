@@ -146,7 +146,7 @@ func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceReco
 // ListDeviceRecords returns all registered devices.
 func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
 	rows, err := r.db.Query(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), created_at, updated_at
+		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), created_at, ` + r.timeProjection("updated_at") + `
 		FROM devices
 		ORDER BY created_at ASC, device_id
 	`)
@@ -158,7 +158,7 @@ func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, 
 	var records []*domainChatStorage.DeviceRecord
 	for rows.Next() {
 		var rec domainChatStorage.DeviceRecord
-		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, scanTime(&rec.CreatedAt), &rec.UpdatedAt); err != nil {
+		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, scanTime(&rec.CreatedAt), scanTime(&rec.UpdatedAt)); err != nil {
 			return nil, err
 		}
 		if rec.CreatedAt.IsZero() {
@@ -181,7 +181,7 @@ func (r *SQLRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.Dev
 	}
 
 	rows, err := r.db.Query(r.bind(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, ''), created_at, updated_at
+		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, ''), created_at, `+r.timeProjection("updated_at")+`
 		FROM devices
 		WHERE jid = ? OR ad_jid = ?
 		LIMIT 2
@@ -206,7 +206,7 @@ func (r *SQLRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.Dev
 			&rec.WebhookInsecureSkipVerify,
 			&headers,
 			scanTime(&rec.CreatedAt),
-			&rec.UpdatedAt,
+			scanTime(&rec.UpdatedAt),
 		); err != nil {
 			return nil, err
 		}

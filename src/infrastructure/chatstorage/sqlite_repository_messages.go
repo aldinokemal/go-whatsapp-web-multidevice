@@ -17,11 +17,7 @@ import (
 // GetMessageByIDAndDevice retrieves a message by its ID scoped to a specific device,
 // so a message ID belonging to another device cannot be read from device-isolated flows.
 func (r *SQLRepository) GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error) {
-	query := `
-		SELECT id, chat_jid, device_id, sender, content, timestamp, is_from_me,
-			media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
-			file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at
-		FROM messages
+	query := "SELECT " + r.messageProjection() + ` FROM messages
 		WHERE id = ? AND device_id = ?
 		LIMIT 1
 	`
@@ -41,7 +37,7 @@ func (r *SQLRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*
 	}
 	rows, err := r.db.Query(r.bind(`
 		SELECT original_message_id, edit_event_id, chat_jid, device_id, editor,
-			previous_content, new_content, edited_at, created_at
+			previous_content, new_content, `+r.timeProjection("edited_at")+", "+r.timeProjection("created_at")+`
 		FROM message_edits
 		WHERE original_message_id = ? AND device_id = ?
 		ORDER BY edited_at ASC, created_at ASC
@@ -56,7 +52,7 @@ func (r *SQLRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*
 		var edit domainChatStorage.MessageEdit
 		if err := rows.Scan(
 			&edit.OriginalMessageID, &edit.EditEventID, &edit.ChatJID, &edit.DeviceID, &edit.Editor,
-			&edit.PreviousContent, &edit.NewContent, &edit.EditedAt, &edit.CreatedAt,
+			&edit.PreviousContent, &edit.NewContent, scanTime(&edit.EditedAt), scanTime(&edit.CreatedAt),
 		); err != nil {
 			return nil, err
 		}
@@ -76,7 +72,7 @@ func (r *SQLRepository) StoreSentMessage(ctx context.Context, message *domainCha
 	return r.upsertMessage(ctx, message, true)
 }
 
-const messageInsert = "INSERT INTO messages (" + messageListColumns + ") VALUES "
+const messageInsert = "INSERT INTO messages (" + messageColumns + ", created_at, updated_at) VALUES "
 const messageValues = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
 // A delayed acknowledgement may fill in metadata but must preserve edits.
@@ -262,9 +258,9 @@ func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageF
 	if filter == nil || filter.DeviceID == "" {
 		return "", nil, fmt.Errorf("device_id is required for message queries (data isolation)")
 	}
-	projection := messageListColumns
-	if count {
-		projection = "COUNT(*)"
+	projection := "COUNT(*)"
+	if !count {
+		projection = r.messageProjection()
 	}
 	parts := []string{"SELECT ", projection, " FROM messages WHERE device_id = ? AND chat_jid = ?"}
 	args := []any{filter.DeviceID, filter.ChatJID}
@@ -374,10 +370,7 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 		if err != nil {
 			return err
 		}
-		query := `
-			SELECT message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
-				reaction_timestamp, created_at, updated_at
-			FROM message_reactions
+		query := r.selectReactions() + `
 			WHERE device_id = ? AND chat_jid = ? AND message_id IN (` + r.jsonArrayValues() + `)
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
@@ -391,7 +384,7 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			var reaction domainChatStorage.Reaction
 			if err := rows.Scan(
 				&reaction.MessageID, &reaction.ChatJID, &reaction.DeviceID, &reaction.ReactorJID,
-				&reaction.Emoji, &reaction.IsFromMe, &reaction.Timestamp, &reaction.CreatedAt, &reaction.UpdatedAt,
+				&reaction.Emoji, &reaction.IsFromMe, scanTime(&reaction.Timestamp), scanTime(&reaction.CreatedAt), scanTime(&reaction.UpdatedAt),
 			); err != nil {
 				rows.Close()
 				return err
@@ -440,11 +433,13 @@ func (r *SQLRepository) DeleteMessageByDevice(deviceID, id, chatJID string) erro
 }
 
 // Device-scoped list queries share scanMessage's column order.
-const messageListColumns = `id, chat_jid, device_id, sender, content, timestamp, is_from_me,
+const messageColumns = `id, chat_jid, device_id, sender, content, timestamp, is_from_me,
 	media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
-	file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at`
+	file_enc_sha256, file_length, referral_metadata, context_metadata`
 
-const selectDeviceMessages = "SELECT " + messageListColumns + " FROM messages WHERE device_id = ?"
+func (r *SQLRepository) messageProjection() string {
+	return messageColumns + ", " + r.timeProjection("created_at") + ", " + r.timeProjection("updated_at")
+}
 
 // scanMessage is a private helper for scanning message rows
 func (r *SQLRepository) scanMessage(scanner interface{ Scan(...any) error }) (*domainChatStorage.Message, error) {
@@ -454,7 +449,7 @@ func (r *SQLRepository) scanMessage(scanner interface{ Scan(...any) error }) (*d
 		&message.ID, &message.ChatJID, &message.DeviceID, &message.Sender, &message.Content,
 		scanTime(&message.Timestamp), &message.IsFromMe, &message.MediaType, &message.CallMetadata, &message.Filename,
 		&message.URL, &message.DirectPath, &message.MediaKey, &message.FileSHA256, &message.FileEncSHA256,
-		&message.FileLength, &message.ReferralMetadata, &contextMetadata, &message.CreatedAt, &message.UpdatedAt,
+		&message.FileLength, &message.ReferralMetadata, &contextMetadata, scanTime(&message.CreatedAt), scanTime(&message.UpdatedAt),
 	)
 	message.ContextMetadata = contextMetadata.String
 	return message, err

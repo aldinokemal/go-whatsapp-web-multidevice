@@ -23,8 +23,9 @@ project root into `/app/storages` and `/app/statics`.
 | `storages/ui/` | Cached web dashboard. |
 | `storages/history-*.json` | Plaintext history dumps from older versions. The commands below leave them intact. |
 
-With a PostgreSQL `DB_URI`, the tables above share that database unless you set
-`DB_KEYS_URI`, `CHAT_STORAGE_URI` or `MCP_OAUTH_DB_URI` separately. Media and queued
+On a fresh volume, a PostgreSQL `DB_URI` covers every table by default.
+Upgrades retain each existing default SQLite chat or OAuth store. Explicit
+`DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI` settings take precedence. Media and queued
 attachments stay on disk. Preserve both volumes and all configured databases.
 [Check the existing stores](neon.md#existing-installations) before switching databases.
 Startup cleanup can remove uploads that have no matching job in the selected store.

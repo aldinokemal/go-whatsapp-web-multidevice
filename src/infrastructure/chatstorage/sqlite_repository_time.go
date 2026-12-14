@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -115,6 +116,13 @@ func normalizeTimestamps(tx *sql.Tx, migration string) error {
 func legacyTimestamp(raw string, decoded any) (time.Time, error) {
 	if t, ok := decoded.(time.Time); ok && !t.IsZero() {
 		return t, nil
+	}
+	// A text projection also bypasses SQLite's seconds/milliseconds decoding.
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if n > 1e12 || n < -1e12 {
+			return time.UnixMilli(n).UTC(), nil
+		}
+		return time.Unix(n, 0).UTC(), nil
 	}
 	// modernc historically wrote time.Time.String(), including a zone name
 	// and possibly a monotonic suffix. mattn cannot decode those databases.

@@ -38,7 +38,7 @@ func init() {
 		&config.McpOAuthDBURI,
 		"mcp-oauth-db-uri",
 		config.McpOAuthDBURI,
-		"OAuth storage URI (defaults to PostgreSQL DB_URI or file:storages/oauth.db)",
+		"OAuth storage URI (keeps an existing storages/oauth.db, otherwise defaults to PostgreSQL DB_URI or file:storages/oauth.db)",
 	)
 }
 
@@ -69,14 +69,11 @@ func loadMcpOAuthEnvConfig() {
 	}
 }
 
-func mcpOAuthStorageURI() string {
+func mcpOAuthStorageURI() (string, error) {
 	if uri := strings.TrimSpace(config.McpOAuthDBURI); uri != "" {
-		return uri
+		return uri, nil
 	}
-	if whatsapp.IsPostgresURI(config.DBURI) {
-		return config.DBURI
-	}
-	return "" // OAuth's dedicated SQLite default, separate from the session file.
+	return defaultStoreURI(mcpoauth.DefaultStorageURI)
 }
 
 // registerMcpOAuth must run before the application's global Basic Auth
@@ -84,7 +81,10 @@ func mcpOAuthStorageURI() string {
 // and token endpoints remain reachable by OAuth clients.
 func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Deps, accounts basicAuthAccounts) (*mcpoauth.Server, error) {
 	usernames := slices.Collect(maps.Keys(accounts))
-	uri := mcpOAuthStorageURI()
+	uri, err := mcpOAuthStorageURI()
+	if err != nil {
+		return nil, err
+	}
 	if !config.McpEnabled || !config.McpOAuthEnabled {
 		return nil, mcpoauth.RevokeStoredGrants(uri, usernames)
 	}
@@ -97,7 +97,6 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Dep
 		}
 	}
 
-	var err error
 	resourceURL := strings.TrimSpace(config.McpOAuthResourceURL)
 	if resourceURL == "" {
 		resourceURL, err = mcpoauth.DefaultResourceURL(config.McpOAuthIssuerURL, config.AppBasePath)

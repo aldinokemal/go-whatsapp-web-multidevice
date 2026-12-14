@@ -98,19 +98,21 @@ func (r *SQLRepository) storeMessageEditExec(execer interface {
 	return err
 }
 
+func (r *SQLRepository) selectReactions() string {
+	return `SELECT message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me, ` +
+		r.timeProjection("reaction_timestamp") + ", " + r.timeProjection("created_at") + ", " + r.timeProjection("updated_at") + " FROM message_reactions"
+}
+
 func (r *SQLRepository) GetReaction(ctx context.Context, target *domainChatStorage.Reaction) (*domainChatStorage.Reaction, error) {
 	if target == nil {
 		return nil, nil
 	}
 	var stored domainChatStorage.Reaction
-	err := r.db.QueryRowContext(ctx, r.bind(`
-		SELECT message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
-			reaction_timestamp, created_at, updated_at
-		FROM message_reactions
+	err := r.db.QueryRowContext(ctx, r.bind(r.selectReactions()+`
 		WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ?
 	`), target.MessageID, target.ChatJID, target.ReactorJID, target.DeviceID).Scan(
 		&stored.MessageID, &stored.ChatJID, &stored.DeviceID, &stored.ReactorJID,
-		&stored.Emoji, &stored.IsFromMe, &stored.Timestamp, &stored.CreatedAt, &stored.UpdatedAt,
+		&stored.Emoji, &stored.IsFromMe, scanTime(&stored.Timestamp), scanTime(&stored.CreatedAt), scanTime(&stored.UpdatedAt),
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil

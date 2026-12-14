@@ -103,7 +103,7 @@ var (
 	// to the WhatsApp WebSocket dialer.
 	WhatsappProxy = ""
 
-	// Blank selects DBURI for PostgreSQL and the dedicated chat file for SQLite.
+	// Blank keeps the existing chat file or follows a PostgreSQL DBURI on fresh installs.
 	ChatStorageURI               string
 	ChatStorageEnableForeignKeys = true
 	ChatStorageEnableWAL         = true

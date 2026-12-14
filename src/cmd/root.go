@@ -465,7 +465,7 @@ func initFlags() {
 		&config.DBURI,
 		"db-uri", "",
 		config.DBURI,
-		"WhatsApp session URI. A PostgreSQL URI also stores application data and MCP OAuth by default.",
+		"WhatsApp session URI. A PostgreSQL URI also stores new application and OAuth data unless their SQLite databases already exist.",
 	)
 	rootCmd.PersistentFlags().StringVarP(
 		&config.DBKeysURI,
@@ -476,7 +476,7 @@ func initFlags() {
 
 	rootCmd.PersistentFlags().StringVar(
 		&config.ChatStorageURI, "chat-storage-uri", config.ChatStorageURI,
-		"Override the application database for chat, devices, schedules and Blast (defaults to PostgreSQL DB_URI or file:storages/chatstorage.db)",
+		"Override storage for chats, devices, schedules and Blast (keeps existing storages/chatstorage.db, otherwise uses PostgreSQL DB_URI or file:storages/chatstorage.db)",
 	)
 
 	// WhatsApp flags
@@ -777,15 +777,23 @@ func chatStorageURI() (string, error) {
 		}
 		return override, nil
 	}
+	return defaultStoreURI(defaultChatStorageURI)
+}
+
+// Before PostgreSQL application storage, DB_URI only selected the session
+// store. Keep each existing SQLite file independently on an in-place upgrade.
+// A failed lookup must never be treated as permission to start with empty data.
+func defaultStoreURI(sqliteURI string) (string, error) {
 	if !whatsapp.IsPostgresURI(config.DBURI) {
-		return defaultChatStorageURI, nil
+		return sqliteURI, nil
 	}
-	// Legacy PostgreSQL deployments have a local registry and queues. Starting
-	// with an empty remote queue would also garbage-collect their attachments.
-	if existing, err := whatsapp.ExistingSQLiteFileURI(defaultChatStorageURI); err != nil {
-		return "", fmt.Errorf("check previous chat storage: %w", err)
-	} else if existing != "" {
-		return "", fmt.Errorf("existing storages/chatstorage.db detected. Set CHAT_STORAGE_URI=%s to keep its data and queues, or back up the entire storage volume and start with a fresh volume for PostgreSQL", defaultChatStorageURI)
+	existing, err := whatsapp.ExistingSQLiteFileURI(sqliteURI)
+	if err != nil {
+		return "", fmt.Errorf("check previous storage %s: %w", sqliteURI, err)
+	}
+	if existing != "" {
+		logrus.Infof("Keeping existing %s alongside PostgreSQL sessions", sqliteURI)
+		return sqliteURI, nil
 	}
 	return config.DBURI, nil
 }
@@ -803,7 +811,7 @@ func checkQueuedUploads(db *sql.DB, postgres bool) error {
 			return fmt.Errorf("inspect %s: %w", path, err)
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			if !entry.IsDir() || (dir == "blasts" && !usecase.IsBlastJobID(entry.Name())) {
 				continue
 			}
 			var exists bool

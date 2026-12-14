@@ -55,7 +55,10 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   placeholders to `r.bind` once, including transaction and prepared statements.
   Use only fixed fragments. The converter treats every question mark as a
   placeholder. Use `scanTime` for PostgreSQL C-collated UTC timestamps that
-  must preserve nanoseconds. Keep `messages.has_edits` atomic with edit history.
+  must preserve nanoseconds. For SQLite times written by both drivers, use
+  `timeProjection` with `scanTime` to retain legacy offsets and fractions.
+  Keep indexed predicates and orderings on the original columns.
+  Keep `messages.has_edits` atomic with edit history.
 - `message_edits` retains append-only history while the current message updates.
 
 ## Schema and cleanup

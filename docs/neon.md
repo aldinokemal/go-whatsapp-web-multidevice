@@ -17,11 +17,11 @@ files that have no matching job in the selected database. GOWA stops before
 initializing a missing queue table if it finds existing upload directories for
 that queue. It cannot detect a mismatch between two initialized databases.
 
-- **Keep PostgreSQL sessions and local history.** When `DB_URI` points to PostgreSQL
-  and `storages/chatstorage.db` exists, GOWA requires an explicit `CHAT_STORAGE_URI`.
-  Set `CHAT_STORAGE_URI=file:storages/chatstorage.db` to keep the device registry,
-  chat history, schedules and Blast jobs. Set `MCP_OAUTH_DB_URI=file:storages/oauth.db`
-  to keep local OAuth registrations and grants.
+- **Upgrade in place.** Keep the existing volumes and settings. With a
+  PostgreSQL `DB_URI`, GOWA keeps `storages/chatstorage.db` for the registry,
+  chat history and queues if present. It checks `storages/oauth.db` independently
+  and keeps it for OAuth if present. Each missing store defaults to PostgreSQL.
+  Explicit `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI` settings take precedence.
 - **Start fresh on Neon.** Use an empty database and new volumes. Keep the old
   deployment stopped and retain its backup. Pair WhatsApp again and reauthorize
   OAuth clients if needed. The old history and pending jobs remain in the old store.
@@ -84,8 +84,8 @@ Adapt the connection string from Neon before setting `DB_URI`:
   must be percent-encoded. The single quotes in the example also prevent Compose
   from expanding dollar signs in the value.
 
-Leave `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI` blank to use Neon
-for every table. Explicit flags override the environment. Check for `--db-uri`,
+On a fresh volume, leave `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI`
+blank to use Neon for every table. Explicit flags override the environment. Check for `--db-uri`,
 `--db-keys-uri`, `--chat-storage-uri` and `--mcp-oauth-db-uri` in the startup command.
 
 Keep both volumes mounted. GOWA stores scheduled and Blast attachments under
@@ -169,8 +169,9 @@ Keep the same Neon database and named volumes on subsequent starts. Do not use
 
 - If GOWA reports an unknown database type, check the `postgresql://` or
   `postgres://` prefix.
-- If GOWA reports an existing `storages/chatstorage.db`, follow the
-  [existing installation steps](#existing-installations) before restarting.
+- If GOWA logs that it kept an existing SQLite file, that store continues
+  to use the local file. Review [existing installations](#existing-installations)
+  before changing the selected store.
 - If GOWA still creates SQLite files, check `DB_URI`, `env_file`, individual store
   overrides and command-line flags. After an environment change, run the Compose `up` command again to
   recreate the container. A restart alone does not reload container environment.

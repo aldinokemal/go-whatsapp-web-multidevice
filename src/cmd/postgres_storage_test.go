@@ -27,17 +27,33 @@ func TestStorageBackendSelection(t *testing.T) {
 	configureStorage(t, "file:storages/whatsapp.db")
 	db, err := initChatStorage()
 	require.NoError(t, err)
+	r := chatstorage.NewStorageRepository(db)
+	require.NoError(t, r.InitializeSchema())
+	require.NoError(t, r.CreateDeviceRecord(t.Context(), "legacy", time.Now(), nil, ""))
+	require.NoError(t, r.CreateScheduledSend(&domain.ScheduledSend{ID: "pending", DeviceID: "legacy", MessageType: "text", ScheduledAt: time.Now(), NextRunAt: time.Now()}))
 	require.NoError(t, db.Close())
 	require.FileExists(t, "storages/chatstorage.db")
+
+	// This was the normal layout for PostgreSQL sessions through v10.2.
 	config.DBURI = "postgresql://user:hidden@localhost/gowa"
-	// Protect existing registrations, queued sends, and files from orphan cleanup.
-	_, err = initChatStorage()
-	require.ErrorContains(t, err, "CHAT_STORAGE_URI")
-	require.NotContains(t, err.Error(), "hidden")
-	config.ChatStorageURI = "file:storages/chatstorage.db"
-	db, err = initChatStorage()
+	for _, override := range []string{"", defaultChatStorageURI} {
+		config.ChatStorageURI = override
+		db, err = initChatStorage()
+		require.NoError(t, err)
+		repo := chatstorage.NewStorageRepository(db)
+		jobs, err := repo.ListScheduledSendIDs()
+		require.NoError(t, err)
+		require.Equal(t, []string{"pending"}, jobs)
+		devices, err := repo.ListDeviceRecords()
+		require.NoError(t, err)
+		require.Len(t, devices, 1)
+		require.Equal(t, "legacy", devices[0].DeviceID)
+		require.NoError(t, db.Close())
+	}
+	config.ChatStorageURI = "postgres://localhost/override"
+	selected, err := chatStorageURI()
 	require.NoError(t, err)
-	require.NoError(t, db.Close())
+	require.Equal(t, config.ChatStorageURI, selected)
 	config.ChatStorageURI = "bad://user:hidden@localhost/gowa"
 	_, err = initChatStorage()
 	require.Error(t, err)
@@ -99,7 +115,7 @@ func TestFreshStoreProtectsQueuedUploads(t *testing.T) {
 			}
 			configureStorage(t, uri)
 			for _, dir := range []string{"scheduled", "blasts"} {
-				path := filepath.Join("storages", dir, "job")
+				path := filepath.Join("storages", dir, "22222222-3333-4444-8555-666666666666")
 				require.NoError(t, os.MkdirAll(path, 0700))
 				file := filepath.Join(path, "attachment")
 				require.NoError(t, os.WriteFile(file, []byte("queued"), 0600))
@@ -110,4 +126,17 @@ func TestFreshStoreProtectsQueuedUploads(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLegacyStoreIgnoresUnmanagedBlastDirectories(t *testing.T) {
+	configureStorage(t, "file:storages/whatsapp.db")
+	path := filepath.Join("storages", "blasts", "annual-invoices")
+	require.NoError(t, os.MkdirAll(path, 0700))
+	file := filepath.Join(path, "file.csv")
+	require.NoError(t, os.WriteFile(file, []byte("unrelated"), 0600))
+	db, err := initChatStorage()
+	require.NoError(t, err)
+	defer db.Close()
+	require.NoError(t, chatstorage.NewStorageRepository(db).InitializeSchema())
+	require.FileExists(t, file)
 }

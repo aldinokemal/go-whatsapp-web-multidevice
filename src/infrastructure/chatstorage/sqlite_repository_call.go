@@ -17,7 +17,7 @@ func (r *SQLRepository) GetCallRecords(filter *domainChatStorage.CallRecordFilte
 
 	const callScope = " AND media_type = 'call'"
 	const countDeviceCalls = "SELECT COUNT(*) FROM messages WHERE device_id = ?" + callScope
-	const selectDeviceCalls = selectDeviceMessages + callScope
+	selectDeviceCalls := "SELECT " + r.messageProjection() + " FROM messages WHERE device_id = ?" + callScope
 	countQuery, query := countDeviceCalls, selectDeviceCalls
 	args := []any{filter.DeviceID}
 	if len(filter.ChatJIDs) > 0 {

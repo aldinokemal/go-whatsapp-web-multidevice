@@ -72,9 +72,9 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 	// Compare decoded timestamps to preserve offsets and nanoseconds from both drivers.
 	var existingUpdatedAt time.Time
 	err = tx.QueryRow(`
-		SELECT updated_at FROM poll_definitions
+		SELECT CAST(updated_at AS TEXT) FROM poll_definitions
 		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
-	`, definition.DeviceID, definition.ChatJID, definition.PollMessageID).Scan(&existingUpdatedAt)
+	`, definition.DeviceID, definition.ChatJID, definition.PollMessageID).Scan(scanTime(&existingUpdatedAt))
 	if err != nil {
 		return err
 	}
@@ -92,18 +92,20 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 	return tx.Commit()
 }
 
+func (r *SQLRepository) pollProjection() string {
+	return `SELECT device_id, chat_jid, poll_message_id, question, options_json,
+		selectable_option_count, version, ` + r.timeProjection("created_at") + ", " + r.timeProjection("updated_at") + " FROM poll_definitions"
+}
+
 // GetPollDefinition retrieves one poll definition using its full device/chat identity.
 func (r *SQLRepository) GetPollDefinition(deviceID, chatJID, pollMessageID string) (*domainChatStorage.PollDefinition, error) {
 	var definition domainChatStorage.PollDefinition
 	var optionsJSON string
-	err := r.db.QueryRow(r.bind(`
-		SELECT device_id, chat_jid, poll_message_id, question, options_json,
-			selectable_option_count, version, created_at, updated_at
-		FROM poll_definitions
+	err := r.db.QueryRow(r.bind(r.pollProjection()+`
 		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
 	`), deviceID, chatJID, pollMessageID).Scan(
 		&definition.DeviceID, &definition.ChatJID, &definition.PollMessageID, &definition.Question, &optionsJSON,
-		&definition.SelectableOptionCount, &definition.Version, &definition.CreatedAt, scanTime(&definition.UpdatedAt),
+		&definition.SelectableOptionCount, &definition.Version, scanTime(&definition.CreatedAt), scanTime(&definition.UpdatedAt),
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -121,10 +123,7 @@ func (r *SQLRepository) GetPollDefinition(deviceID, chatJID, pollMessageID strin
 // between PN and LID identities and no mapping is available. It refuses an
 // ambiguous message ID rather than selecting a definition from the wrong chat.
 func (r *SQLRepository) GetPollDefinitionByIDAndDevice(deviceID, pollMessageID string) (*domainChatStorage.PollDefinition, error) {
-	rows, err := r.db.Query(r.bind(`
-		SELECT device_id, chat_jid, poll_message_id, question, options_json,
-			selectable_option_count, version, created_at, updated_at
-		FROM poll_definitions
+	rows, err := r.db.Query(r.bind(r.pollProjection()+`
 		WHERE device_id = ? AND poll_message_id = ?
 		ORDER BY chat_jid
 		LIMIT 2
@@ -143,7 +142,7 @@ func (r *SQLRepository) GetPollDefinitionByIDAndDevice(deviceID, pollMessageID s
 		var optionsJSON string
 		if err := rows.Scan(
 			&definition.DeviceID, &definition.ChatJID, &definition.PollMessageID, &definition.Question, &optionsJSON,
-			&definition.SelectableOptionCount, &definition.Version, &definition.CreatedAt, scanTime(&definition.UpdatedAt),
+			&definition.SelectableOptionCount, &definition.Version, scanTime(&definition.CreatedAt), scanTime(&definition.UpdatedAt),
 		); err != nil {
 			return nil, err
 		}

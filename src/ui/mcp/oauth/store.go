@@ -95,7 +95,7 @@ func storageURIOrDefault(uri string) string {
 	if uri = strings.TrimSpace(uri); uri != "" {
 		return uri
 	}
-	return defaultStorageURI
+	return DefaultStorageURI
 }
 
 // RevokeStoredGrants reconciles a dormant OAuth store without creating a database or schema.
