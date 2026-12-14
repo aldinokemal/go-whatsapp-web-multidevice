@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -189,16 +190,13 @@ func decryptAuthenticatedMedia(encrypted, mediaKey []byte, mediaType whatsmeow.M
 	if len(encrypted) <= mediaHMACLength {
 		return nil, whatsmeow.ErrTooShortFile
 	}
-	// mediaType is whatsmeow's HKDF info label, e.g. "WhatsApp Image Keys".
-	expanded := hkdfutil.SHA256(mediaKey, nil, []byte(mediaType), 112)
-	iv, cipherKey, macKey := expanded[:16], expanded[16:48], expanded[48:80]
-
 	ciphertext, mac := encrypted[:len(encrypted)-mediaHMACLength], encrypted[len(encrypted)-mediaHMACLength:]
-	h := hmac.New(sha256.New, macKey)
-	h.Write(iv)
-	h.Write(ciphertext)
-	if !hmac.Equal(h.Sum(nil)[:mediaHMACLength], mac) {
+	iv, cipherKey, err := authenticatedMediaKeys(bytes.NewReader(ciphertext), mac, mediaKey, mediaType)
+	if errors.Is(err, whatsmeow.ErrInvalidMediaHMAC) {
 		return nil, ErrInvalidReuploadedMediaHMAC
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	data, err := cbcutil.Decrypt(cipherKey, iv, ciphertext)
@@ -206,4 +204,20 @@ func decryptAuthenticatedMedia(encrypted, mediaKey []byte, mediaType whatsmeow.M
 		return nil, fmt.Errorf("failed to decrypt re-uploaded media: %w", err)
 	}
 	return data, nil
+}
+
+// authenticatedMediaKeys verifies the ciphertext before in-place decryption.
+func authenticatedMediaKeys(ciphertext io.Reader, mac, mediaKey []byte, mediaType whatsmeow.MediaType) (iv, cipherKey []byte, err error) {
+	// mediaType is whatsmeow's HKDF info label, e.g. "WhatsApp Image Keys".
+	expanded := hkdfutil.SHA256(mediaKey, nil, []byte(mediaType), 112)
+	iv, cipherKey, macKey := expanded[:16], expanded[16:48], expanded[48:80]
+	h := hmac.New(sha256.New, macKey)
+	h.Write(iv)
+	if _, err = io.Copy(h, ciphertext); err != nil {
+		return nil, nil, err
+	}
+	if !hmac.Equal(h.Sum(nil)[:mediaHMACLength], mac) {
+		return nil, nil, whatsmeow.ErrInvalidMediaHMAC
+	}
+	return iv, cipherKey, nil
 }

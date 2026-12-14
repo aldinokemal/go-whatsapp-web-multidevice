@@ -25,6 +25,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"go.mau.fi/whatsmeow/util/cbcutil"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -1085,6 +1086,79 @@ func mediaStorageName(displayName, extension string) string {
 	return name + extension
 }
 
+// A sender may reuse a photo upload when sending the same bytes as a document.
+// Only retry an encrypted image or untyped document with complete integrity data.
+func canRetryDocumentWithImageKey(doc *waE2E.DocumentMessage) bool {
+	kind, _, _ := strings.Cut(doc.GetMimetype(), ";")
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind != "" && kind != "application/octet-stream" && !strings.HasPrefix(kind, "image/") {
+		return false
+	}
+	path := doc.GetDirectPath()
+	enc, plain := doc.GetFileEncSHA256(), doc.GetFileSHA256()
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") &&
+		len(doc.GetMediaKey()) == 32 && len(enc) == sha256.Size &&
+		len(plain) == sha256.Size && !bytes.Equal(enc, plain)
+}
+
+// whatsmeow verifies the encrypted hash before checking the MAC. A failed
+// MAC leaves the ciphertext untouched in the temp file.
+func downloadWithImageRetry(ctx context.Context, msg whatsmeow.DownloadableMessage, writer downloadFile,
+	download func(context.Context, whatsmeow.DownloadableMessage, whatsmeow.File) error) error {
+	doc, ok := msg.(*waE2E.DocumentMessage)
+	if !ok || !canRetryDocumentWithImageKey(doc) {
+		return download(ctx, msg, writer)
+	}
+	var trailer mediaTrailer
+	writer.trailer = &trailer
+	err := download(ctx, msg, writer)
+	if !errors.Is(err, whatsmeow.ErrInvalidMediaHMAC) {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if trailer.ciphertextSize == 0 {
+		return err
+	}
+
+	file := writer.File
+	// Use the original wire length minus the tag. whatsmeow may already have
+	// removed the tag, so subtracting it from the current file size is unsafe.
+	ciphertext := io.NewSectionReader(file, 0, trailer.ciphertextSize)
+	iv, key, err := authenticatedMediaKeys(ciphertext, trailer.mac[:], doc.GetMediaKey(), whatsmeow.MediaImage)
+	if err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	// DecryptFile processes the entire file, including any bytes after the reader.
+	if err = file.Truncate(trailer.ciphertextSize); err != nil {
+		return err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err = cbcutil.DecryptFile(key, iv, file); err != nil {
+		return fmt.Errorf("failed to decrypt image document: %w", err)
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	plain := sha256.New()
+	if _, err = io.Copy(plain, file); err != nil {
+		return err
+	}
+	if !hmac.Equal(plain.Sum(nil), doc.GetFileSHA256()) {
+		return whatsmeow.ErrInvalidMediaSHA256
+	}
+	return ctx.Err()
+}
+
 // DownloadMediaToFile streams and verifies WhatsApp media using the same
 // limits for history imports and user downloads. The caller owns the file,
 // including closing and removing partial data on failure.
@@ -1104,7 +1178,7 @@ func DownloadMediaToFile(ctx context.Context, client *whatsmeow.Client, mediaFil
 	encrypted := encHash != nil && !bytes.Equal(encHash, mediaFile.GetFileSHA256())
 	writer := downloadFile{File: file, maxWireBytes: downloadWireLimit(ctx, encrypted)}
 	inlineType := inlineMediaType(ctx)
-	err := client.DownloadToFile(ctx, mediaFile, writer)
+	err := downloadWithImageRetry(ctx, mediaFile, writer, client.DownloadToFile)
 	if errors.Is(err, errFileTooLarge) {
 		// Cancellation stops whatsmeow retries. Report the size error to callers.
 		err = errFileTooLarge
@@ -1184,6 +1258,11 @@ func downloadWireLimit(ctx context.Context, encrypted bool) int64 {
 	return min(limit, math.MaxInt64-1)
 }
 
+type mediaTrailer struct {
+	ciphertextSize int64
+	mac            [mediaHMACLength]byte
+}
+
 // downloadFile is the file GOWA hands to DownloadToFile. Not being an
 // *os.File, it skips whatsmeow's fallocate, which fails on filesystems that do
 // not support it. whatsmeow copies each download attempt into the file with
@@ -1192,9 +1271,13 @@ func downloadWireLimit(ctx context.Context, encrypted bool) int64 {
 type downloadFile struct {
 	*os.File
 	maxWireBytes int64
+	trailer      *mediaTrailer // Only for documents eligible for local retry.
 }
 
 func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
+	if f.trailer != nil {
+		*f.trailer = mediaTrailer{}
+	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return 0, err
 	}
@@ -1205,6 +1288,12 @@ func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
 	if n > f.maxWireBytes {
 		// Whatsmeow stops trying other hosts when this download is canceled.
 		return n, errors.Join(errFileTooLarge, context.Canceled)
+	}
+	if f.trailer != nil && err == nil && n > mediaHMACLength {
+		size := n - mediaHMACLength
+		if _, err = f.ReadAt(f.trailer.mac[:], size); err == nil {
+			f.trailer.ciphertextSize = size
+		}
 	}
 	return n, err
 }
