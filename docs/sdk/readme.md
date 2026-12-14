@@ -1,7 +1,7 @@
 # Official GOWA SDKs
 
-New SDK packages follow `info.version` in the OpenAPI document shipped with
-your GOWA release. Check that version and select its matching SDK package.
+Use the OpenAPI `info.version` shipped with your GOWA release to select a
+compatible SDK. The table below includes the Go patch for OpenAPI 10.3.0.
 
 ## CSV Blast and storage
 
@@ -9,11 +9,16 @@ OpenAPI 10.3.0 adds eight Blast operations to the send API.
 Check `GET /app/info` for `results.blast_sends` and use a client generated from
 that contract. The 10.2.0 packages predate Blast.
 
-| SDK | Install the 10.3.0 client |
+| SDK | Install for OpenAPI 10.3.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.3.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.3.1` |
 | Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.3.0` |
 | PHP | `composer require aldinokemal/gowa-sdk-php:10.3.0` |
+
+Use [Go SDK v10.3.1](https://github.com/aldinokemal/gowa-sdk-go/tree/v10.3.1)
+for Blast images and videos. The original Go v10.3.0 client sends those files
+as `application/octet-stream`, which GOWA rejects. This fix only requires a
+Go client update. The server and OpenAPI version remain at 10.3.0.
 
 See the [REST examples](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
 and [OpenAPI specification](../openapi.yaml) for the CSV and media fields.
@@ -48,6 +53,9 @@ that exact `docs/openapi.yaml` when the OpenAPI version increases. Each workflow
 skips versions already covered by its SDK. Go publishes a module tag, Node
 publishes to npm, and PHP publishes a tag for Composer. Configure automatic
 Packagist updates in the PHP repository.
+
+Go SDK v10.3.1 already covers OpenAPI 10.3.0. When changing the API,
+choose an unused OpenAPI version above 10.3.1 to avoid a Go tag collision.
 
 During the transition, pin new packages explicitly if their OpenAPI version
 sorts below the legacy SDK version `9.11.0`. Node puts those releases on
