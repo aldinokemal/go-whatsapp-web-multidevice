@@ -1085,6 +1085,52 @@ func mediaStorageName(displayName, extension string) string {
 	return name + extension
 }
 
+type mediaFileDownloader interface {
+	DownloadToFile(ctx context.Context, msg whatsmeow.DownloadableMessage, file whatsmeow.File) error
+	DownloadMediaWithPathToFile(ctx context.Context, path string, encHash, plainHash, key []byte,
+		mediaType whatsmeow.MediaType, mmsType string, allowNoHash bool, file whatsmeow.File) error
+}
+
+// A sender may reuse a photo upload when sending the same bytes as a document.
+// Only retry an encrypted image or untyped document with complete integrity data.
+func canRetryDocumentWithImageKey(doc *waE2E.DocumentMessage) bool {
+	kind, _, _ := strings.Cut(doc.GetMimetype(), ";")
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind != "" && kind != "application/octet-stream" && !strings.HasPrefix(kind, "image/") {
+		return false
+	}
+	path := doc.GetDirectPath()
+	enc, plain := doc.GetFileEncSHA256(), doc.GetFileSHA256()
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") &&
+		len(doc.GetMediaKey()) == 32 && len(enc) == sha256.Size &&
+		len(plain) == sha256.Size && !bytes.Equal(enc, plain)
+}
+
+func downloadWithImageRetry(ctx context.Context, client mediaFileDownloader, msg whatsmeow.DownloadableMessage, writer downloadFile) error {
+	err := client.DownloadToFile(ctx, msg, writer)
+	doc, ok := msg.(*waE2E.DocumentMessage)
+	if !ok || !errors.Is(err, whatsmeow.ErrInvalidMediaHMAC) || !canRetryDocumentWithImageKey(doc) {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+
+	// Keep the document request and both hashes. Only the HKDF label changes.
+	// ReadFrom resets the file and shares one extra download across retry hosts.
+	remaining := writer.maxWireBytes
+	writer.remainingWireBytes = &remaining
+	err = client.DownloadMediaWithPathToFile(ctx, doc.GetDirectPath(), doc.GetFileEncSHA256(), doc.GetFileSHA256(),
+		doc.GetMediaKey(), whatsmeow.MediaImage, reuploadedMediaMMSType[whatsmeow.MediaDocument], false, writer)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, errMediaRetryLimit) {
+		return errMediaRetryLimit
+	}
+	return err
+}
+
 // DownloadMediaToFile streams and verifies WhatsApp media using the same
 // limits for history imports and user downloads. The caller owns the file,
 // including closing and removing partial data on failure.
@@ -1104,7 +1150,7 @@ func DownloadMediaToFile(ctx context.Context, client *whatsmeow.Client, mediaFil
 	encrypted := encHash != nil && !bytes.Equal(encHash, mediaFile.GetFileSHA256())
 	writer := downloadFile{File: file, maxWireBytes: downloadWireLimit(ctx, encrypted)}
 	inlineType := inlineMediaType(ctx)
-	err := client.DownloadToFile(ctx, mediaFile, writer)
+	err := downloadWithImageRetry(ctx, client, mediaFile, writer)
 	if errors.Is(err, errFileTooLarge) {
 		// Cancellation stops whatsmeow retries. Report the size error to callers.
 		err = errFileTooLarge
@@ -1184,6 +1230,8 @@ func downloadWireLimit(ctx context.Context, encrypted bool) int64 {
 	return min(limit, math.MaxInt64-1)
 }
 
+var errMediaRetryLimit = errors.New("media retry exceeded the total download limit")
+
 // downloadFile is the file GOWA hands to DownloadToFile. Not being an
 // *os.File, it skips whatsmeow's fallocate, which fails on filesystems that do
 // not support it. whatsmeow copies each download attempt into the file with
@@ -1191,7 +1239,8 @@ func downloadWireLimit(ctx context.Context, encrypted bool) int64 {
 // back to the next host; ReadFrom starts every attempt on an empty file.
 type downloadFile struct {
 	*os.File
-	maxWireBytes int64
+	maxWireBytes       int64
+	remainingWireBytes *int64
 }
 
 func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
@@ -1201,9 +1250,22 @@ func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
 	if err := f.Truncate(0); err != nil {
 		return 0, err
 	}
-	n, err := f.File.ReadFrom(io.LimitReader(r, f.maxWireBytes+1))
-	if n > f.maxWireBytes {
+	limit := f.maxWireBytes
+	if f.remainingWireBytes != nil {
+		limit = min(limit, *f.remainingWireBytes)
+		if limit == 0 {
+			return 0, errors.Join(errMediaRetryLimit, context.Canceled)
+		}
+	}
+	n, err := f.File.ReadFrom(io.LimitReader(r, limit+1))
+	if f.remainingWireBytes != nil {
+		*f.remainingWireBytes = max(0, limit-n)
+	}
+	if n > limit {
 		// Whatsmeow stops trying other hosts when this download is canceled.
+		if limit < f.maxWireBytes {
+			return n, errors.Join(errMediaRetryLimit, context.Canceled)
+		}
 		return n, errors.Join(errFileTooLarge, context.Canceled)
 	}
 	return n, err
