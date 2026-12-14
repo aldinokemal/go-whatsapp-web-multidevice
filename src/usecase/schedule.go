@@ -155,8 +155,17 @@ func (s *ScheduleService) Create(ctx context.Context, messageType, phone, summar
 		Status:          scheduleStatusActive,
 	}
 	if err := s.repo.CreateScheduledSend(job); err != nil {
-		if key != "" {
-			if prior, _ := s.repo.GetScheduledSend(deviceID, jobID); prior != nil {
+		if key != "" || upload != nil {
+			// The insert may have committed before the connection failed.
+			// Keep this upload if the stored job owns it or cannot be checked.
+			prior, readErr := s.repo.GetScheduledSend(deviceID, jobID)
+			switch {
+			case readErr != nil:
+				cleanupOnError = false
+			case prior != nil && upload != nil && prior.AssetsJSON == job.AssetsJSON:
+				cleanupOnError = false
+				return scheduleReceipt(prior), nil
+			case prior != nil && key != "":
 				return replayScheduledSend(prior, phone)
 			}
 		}

@@ -74,6 +74,42 @@ func TestNamedSlotWithAtSignSurvivesRestart(t *testing.T) {
 	require.Equal(t, jid, restored.GetClient().Store.GetJID())
 }
 
+func TestPairedSlotSurvivesRestartBeforeConnected(t *testing.T) {
+	eventTestBroadcast(t)
+	ctx := t.Context()
+	container, repo := newTestSQLStore(t), eventTestStore(t)
+	manager := NewDeviceManager(container, nil, repo)
+	const alias = "sales"
+	slot, err := manager.CreateDevice(ctx, domainDevice.AddRequest{DeviceID: alias})
+	require.NoError(t, err)
+	jid := types.NewADJID("12025550150", types.WhatsAppDomain, 3)
+	device := newTestStoreDevice(container, jid, "")
+	device.ID = nil
+	client := whatsmeow.NewClient(device, nil)
+	slot.SetClient(client)
+
+	// whatsmeow saves the session before confirming the pairing. Its first
+	// Connected event can arrive on a later connection, after a restart.
+	device.ID = &jid
+	require.NoError(t, device.Save(ctx))
+	require.Nil(t, slot.PairedSender())
+	manager.eventHandler(client)(&events.PairSuccess{ID: jid})
+	require.Equal(t, "LOGIN_SUCCESS", recvBroadcast(t).Code)
+
+	first, err := container.GetFirstDevice(ctx)
+	require.NoError(t, err)
+	reloaded := NewDeviceManager(container, nil, repo)
+	reloaded.EnsureDefault(NewDeviceInstance(first.ID.String(), whatsmeow.NewClient(first, nil), repo))
+	require.NoError(t, reloaded.LoadExistingDevices(ctx))
+	require.Len(t, reloaded.ListDevices(), 1)
+	restored, ok := reloaded.GetDevice(alias)
+	require.True(t, ok)
+	require.True(t, restored.CreatedAt().Equal(slot.CreatedAt()))
+	require.NotNil(t, restored.PairedSender())
+	require.Equal(t, jid.String(), restored.ADJID())
+	require.Equal(t, jid.ToNonAD().String(), restored.JID())
+}
+
 func TestListDevices_SortsByCreatedAtAscending(t *testing.T) {
 	manager := &DeviceManager{
 		devices: make(map[string]*DeviceInstance),

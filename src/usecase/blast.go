@@ -216,11 +216,12 @@ func (s *BlastService) Create(ctx context.Context, r send.BlastRequest) (send.Bl
 	for i, row := range samples {
 		rows[i] = db.BlastRecipient{Row: row.Row, Phone: row.Phone, Message: row.Message}
 	}
+	cleanupOnError := true
 	if r.Media != nil {
 		// A losing insert must never remove the winning request's upload.
 		dir := filepath.Join(s.root, id, fiberUtils.UUIDv4())
 		defer func() {
-			if err != nil {
+			if cleanupOnError {
 				_ = os.RemoveAll(dir)
 			}
 		}()
@@ -257,9 +258,20 @@ func (s *BlastService) Create(ctx context.Context, r send.BlastRequest) (send.Bl
 		return zero, err
 	}
 	err = s.repo.CreateBlast(&b, rows)
+	if err != nil && r.Media != nil {
+		// A lost COMMIT response can leave a live job. The persisted path
+		// includes this upload's UUID. On a read failure, defer cleanup to startup.
+		stored, readErr := s.repo.GetBlast(slot, id)
+		if readErr != nil {
+			cleanupOnError = false
+		} else if stored != nil && stored.AssetJSON == b.AssetJSON {
+			b, err = *stored, nil
+		}
+	}
 	if err != nil {
 		return zero, err
 	}
+	cleanupOnError = false
 	return blastView(&b), nil
 }
 

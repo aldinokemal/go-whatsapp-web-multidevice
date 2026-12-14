@@ -34,6 +34,9 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.AppStateSyncComplete:
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
+		// whatsmeow has saved the session, but Connected may follow a restart.
+		// Bind the companion to its named slot before announcing login.
+		persistDeviceSession(instance, client)
 		instance.ClearPasskeyState()
 		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, pairedPayload(evt))
 		broadcastDeviceEvent("LOGIN_SUCCESS", "Device paired successfully", instance.ID(), nil)
@@ -277,6 +280,34 @@ func handleLoggedOut(ctx context.Context, instance, emitter *DeviceInstance, evt
 	broadcastDeviceEvent("DEVICE_LOGGED_OUT", "Device logged out (slot kept)", deviceID, map[string]any{"reason": evt.Reason.String()})
 }
 
+// persistDeviceSession updates only the existing slot generation, including
+// named aliases containing '@'. A failed pairing write is retried on connect.
+func persistDeviceSession(instance *DeviceInstance, client *whatsmeow.Client) *DeviceInstance {
+	sender := instance.PairedSender()
+	if sender == nil || sender.GetClient() != client || sender.ID() == "" {
+		return nil
+	}
+	repo := sender.GetChatStorage()
+	if repo == nil {
+		return nil
+	}
+	updated, err := repo.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
+		DeviceID:    sender.ID(),
+		DisplayName: sender.DisplayName(),
+		JID:         sender.JID(),
+		ADJID:       sender.ADJID(),
+		CreatedAt:   instance.CreatedAt(),
+	})
+	if err != nil {
+		logrus.Warnf("Failed to persist device record for %s: %v", sender.ID(), err)
+		return nil
+	}
+	if !updated {
+		return nil
+	}
+	return sender
+}
+
 // handleConnectionEvents runs when a device connects or its push name changes.
 // It refreshes the device's stored identity, starts the one-time Chatwoot
 // history auto-sync and sends the configured presence.
@@ -286,37 +317,15 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 	}
 	if instance != nil {
 		instance.UpdateStateFromClient()
-
-		// Only update the existing generation. This also permits named aliases
-		// containing '@' without recreating retired startup slots.
-		if repo := instance.GetChatStorage(); repo != nil && instance.ID() != "" {
-			if sender := instance.PairedSender(); sender != nil && sender.GetClient() == client {
-				jid := sender.JID()
-				updated, err := repo.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
-					DeviceID:    instance.ID(),
-					DisplayName: sender.DisplayName(),
-					JID:         jid,
-					ADJID:       sender.ADJID(),
-					CreatedAt:   instance.CreatedAt(),
-				})
-				if err != nil {
-					logrus.Warnf("Failed to persist device record for %s: %v", instance.ID(), err)
-				}
-
-				// Keep the Chatwoot device config's JID current. The forward path
-				// resolves configs by JID, so a config created before the device
-				// paired (empty device_jid) — or one gone stale after a re-pair —
-				// would otherwise silently never match and every message would be
-				// skipped.
-				if updated && config.ChatwootEnabled {
-					changed, err := repo.UpdateChatwootDeviceConfigJID(instance.ID(), jid)
-					if err != nil {
-						log.Warnf("Failed to update Chatwoot config JID for %s: %v", instance.ID(), err)
-					} else if changed {
-						if reg := chatwoot.GetClientRegistry(); reg != nil {
-							reg.Invalidate(instance.ID())
-						}
-					}
+		// Keep configs created before pairing or a re-pair in sync with the
+		// account used to resolve incoming messages.
+		if sender := persistDeviceSession(instance, client); sender != nil && config.ChatwootEnabled {
+			changed, err := sender.GetChatStorage().UpdateChatwootDeviceConfigJID(sender.ID(), sender.JID())
+			if err != nil {
+				logrus.Warnf("Failed to update Chatwoot config JID for %s: %v", instance.ID(), err)
+			} else if changed {
+				if reg := chatwoot.GetClientRegistry(); reg != nil {
+					reg.Invalidate(instance.ID())
 				}
 			}
 		}
