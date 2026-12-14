@@ -1,6 +1,9 @@
 package chatstorage
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // Blast belongs to one registry slot. Account binds it to the original sender
 // and shares the send interval across slots paired to that account.
@@ -44,12 +47,20 @@ type BlastRepository interface {
 	ListBlasts(deviceID, status string, limit, offset int) ([]Blast, int, error)
 	ListBlastRecipients(deviceID, id, status string, limit, offset int) ([]BlastRecipient, int, error)
 	ChangeBlastStatus(deviceID, id, action string) (bool, error)
-	// DueBlasts returns candidates. Claim rechecks eligibility under a write lock.
+	// DueBlasts returns candidate IDs, slots and accounts. Claim rechecks eligibility under a write lock.
 	DueBlasts(now time.Time) ([]Blast, error)
 	ClaimBlastRecipient(deviceID, id, messageID string, now time.Time) (*BlastRecipient, error)
+	// Release only a claim known to have stopped before dispatch.
+	ReleaseBlastRecipient(deviceID, id, messageID string, now time.Time) error
+	// ReserveBlastRecipient returns false if another row in this Blast already targets the resolved recipient.
+	ReserveBlastRecipient(deviceID, id, messageID, resolvedJID string) (bool, error)
+	// The internal "restricted" outcome fails the row and pauses all jobs for its account atomically.
 	FinishBlastRecipient(deviceID, id, messageID, status, reason string, now time.Time) error
 	// RecoverBlasts runs once before workers start. Never replay an orphaned send.
 	RecoverBlasts(now time.Time) error
+	// QueueBlastPause blocks claims immediately without waiting for a SQLite writer.
+	QueueBlastPause(account, reason string)
+	FlushBlastPauses(ctx context.Context) error
 	PauseBlastsByAccount(account, reason string) error
 	LiveBlastIDs() ([]string, error)
 }

@@ -19,6 +19,7 @@ project root into `/app/storages` and `/app/statics`.
 | `storages/chatstorage.db` | Chat/message history and other application records. Deleting media files does not prune this database. |
 | `storages/oauth.db` | MCP OAuth data by default. |
 | `storages/scheduled/` | Attachments retained for scheduled sends. Let the scheduler manage these files. |
+| `storages/blasts/` | Reserved for shared Blast attachments. Keep exports, backups and other files outside this directory. |
 | `storages/ui/` | Cached web dashboard. |
 | `storages/history-*.json` | Plaintext history dumps from older versions. The commands below leave them intact. |
 
@@ -26,9 +27,16 @@ GOWA v10 stores ordinary incoming images once in `statics/media/` and processes
 history sync directly into the database. Review any old dumps separately because
 they can contain private conversations. Upgrading leaves existing files in place.
 Never delete the whole `storages/` directory to reclaim media space. Keep database files,
-their SQLite `-wal`/`-shm` sidecars, and scheduled-send attachments. If you use custom
+their SQLite `-wal`/`-shm` sidecars, and all Scheduled and Blast attachments. If you use custom
 database paths or store your own files in these directories, exclude them before
 running cleanup.
+
+Blast keeps one shared attachment at `storages/blasts/<job-id>/<upload-uuid>/attachment`.
+At startup, GOWA removes orphan uploads only under generated job IDs (UUIDv4 or
+64 lowercase hex digits) and UUIDv4 upload directories. It also recognizes the
+older `file-`, `image-` and `video-` filename prefixes. Startup skips symlinks and
+upload directories containing more than one entry. Restore the chat database and
+its matching uploads together before starting GOWA.
 
 ## Preview and remove old media
 
@@ -55,7 +63,7 @@ find ./storages -maxdepth 1 -type f -mtime +30 \
 ```
 
 The second command only matches top-level filenames with the generated
-timestamp/UUID shape; it does not descend into `storages/scheduled/` or `storages/ui/`.
+timestamp/UUID shape. It skips `storages/scheduled/`, `storages/blasts/` and `storages/ui/`.
 Neither command filters by extension, so extensionless downloads are included.
 Neither follows symbolic links. Review every selected path before deletion.
 

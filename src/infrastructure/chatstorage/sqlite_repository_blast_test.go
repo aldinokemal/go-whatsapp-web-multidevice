@@ -38,6 +38,80 @@ func claimTestBlast(t *testing.T, r *SQLiteRepository, slot, id, msg string, now
 	require.Equal(t, msg, row.MessageID)
 }
 
+func TestReleaseUnsentBlastClaim(t *testing.T) {
+	for _, action := range []string{"", "pause", "cancel"} {
+		t.Run("during-"+action, func(t *testing.T) {
+			r := newTestSQLiteRepository(t)
+			now := time.Now().UTC()
+			createTestBlast(t, r, "a", "sender", "job", now, 2)
+			claimTestBlast(t, r, "a", "job", "m1", now, 2)
+			reserved, err := r.ReserveBlastRecipient("a", "job", "m1", "contact")
+			require.NoError(t, err)
+			require.True(t, reserved)
+			if action != "" {
+				ok, err := r.ChangeBlastStatus("a", "job", action)
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			require.Error(t, r.ReleaseBlastRecipient("other", "job", "m1", now))
+			require.Error(t, r.ReleaseBlastRecipient("a", "job", "stale", now))
+			require.NoError(t, r.ReleaseBlastRecipient("a", "job", "m1", now))
+			require.Error(t, r.ReleaseBlastRecipient("a", "job", "m1", now))
+			job, err := r.GetBlast("a", "job")
+			require.NoError(t, err)
+			require.Equal(t, 2, job.Total)
+			require.Zero(t, job.Sending)
+			rows, total, err := r.ListBlastRecipients("a", "job", "", 10, 0)
+			require.NoError(t, err)
+			require.Equal(t, 2, total)
+			require.Empty(t, rows[0].MessageID)
+			if action == "cancel" {
+				require.Equal(t, "cancelled", job.Status)
+				require.Equal(t, 2, job.Cancelled)
+				require.Equal(t, "cancelled", rows[0].Status)
+				return
+			}
+			require.Equal(t, 2, job.Pending)
+			require.Equal(t, "pending", rows[0].Status)
+			if action == "pause" {
+				require.Equal(t, "paused", job.Status)
+				claimTestBlast(t, r, "a", "job", "blocked", now, 0)
+				_, err = r.ChangeBlastStatus("a", "job", "resume")
+				require.NoError(t, err)
+			} else {
+				require.Equal(t, "queued", job.Status)
+			}
+			claimTestBlast(t, r, "a", "job", "m2", now, 2)
+			reserved, err = r.ReserveBlastRecipient("a", "job", "m2", "contact")
+			require.NoError(t, err)
+			require.True(t, reserved)
+		})
+	}
+}
+
+func TestBlastReleaseYieldsSlotOnlyBeforeFirstOutcome(t *testing.T) {
+	r := newTestSQLiteRepository(t)
+	now := time.Now().UTC()
+	createTestBlast(t, r, "a", "acct", "first", now, 1)
+	claimTestBlast(t, r, "a", "first", "m1", now, 2)
+	// A job scheduled earlier commits after the first claim.
+	createTestBlast(t, r, "a", "acct", "late", now.Add(-time.Second), 2)
+	require.NoError(t, r.ReleaseBlastRecipient("a", "first", "m1", now))
+	claimTestBlast(t, r, "a", "late", "m2", now, 2)
+	jobs, total, err := r.ListBlasts("a", "running", 10, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Equal(t, "late", jobs[0].ID)
+
+	require.NoError(t, r.FinishBlastRecipient("a", "late", "m2", "unknown", "timeout", now))
+	now = now.Add(2 * time.Second)
+	claimTestBlast(t, r, "a", "late", "m3", now, 3)
+	require.NoError(t, r.ReleaseBlastRecipient("a", "late", "m3", now))
+	job, err := r.GetBlast("a", "late")
+	require.NoError(t, err)
+	require.Equal(t, "running", job.Status)
+}
+
 func TestBlastPartialCancel(t *testing.T) {
 	r := newTestSQLiteRepository(t)
 	now := time.Now()
@@ -292,14 +366,20 @@ func TestBlastConcurrentClaimsAndCancel(t *testing.T) {
 }
 
 func TestBlastPurgeBeforeSiblingEnqueue(t *testing.T) {
-	r := newTestSQLiteRepository(t)
-	now := time.Now().UTC()
-	require.NoError(t, r.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: "b", JID: "acct"}))
-	createTestBlast(t, r, "a", "acct", "one", now, 1)
-	claimTestBlast(t, r, "a", "one", "msg", now, 2)
-	require.NoError(t, r.FinishBlastRecipient("a", "one", "msg", "sent", "", now))
-	require.NoError(t, r.PurgeDeviceData("a", "acct"))
-	createTestBlast(t, r, "b", "acct", "two", now.Add(time.Second), 1)
-	claimTestBlast(t, r, "b", "two", "early", now.Add(time.Second), 0)
-	claimTestBlast(t, r, "b", "two", "ready", now.Add(2*time.Second), 2)
+	for _, registered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sibling_registered=%t", registered), func(t *testing.T) {
+			r := newTestSQLiteRepository(t)
+			now := time.Now().UTC()
+			if registered {
+				require.NoError(t, r.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: "b", JID: "acct"}))
+			}
+			createTestBlast(t, r, "a", "acct", "one", now, 1)
+			claimTestBlast(t, r, "a", "one", "msg", now, 2)
+			require.NoError(t, r.FinishBlastRecipient("a", "one", "msg", "sent", "", now))
+			require.NoError(t, r.PurgeDeviceData("a", "acct"))
+			createTestBlast(t, r, "b", "acct", "two", now.Add(time.Second), 1)
+			claimTestBlast(t, r, "b", "two", "early", now.Add(2*time.Second-time.Nanosecond), 0)
+			claimTestBlast(t, r, "b", "two", "ready", now.Add(2*time.Second), 2)
+		})
+	}
 }

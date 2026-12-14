@@ -803,7 +803,7 @@ func initApp(ctx context.Context) services {
 	if err != nil {
 		logrus.Fatalf("failed to initialize chat storage: %v", err)
 	}
-	repo := chatstorage.NewStorageRepository(db)
+	repo := chatstorage.NewStorageRepositoryWithMedia(db, usecase.BlastAssetCleanup(config.PathStorages))
 	if err := repo.InitializeSchema(); err != nil {
 		logrus.WithError(err).Fatal("Failed to initialize chat storage schema")
 	}

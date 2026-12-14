@@ -13,7 +13,15 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - On a temporary ban or active reach-out restriction, pause queued and running
   blasts by the emitting account’s non-AD JID, including sibling slots.
   Do not automatically resume when the restriction lifts. `TryLockLogin` lets
-  the worker skip a busy slot and prevents purge during a claimed attempt.
+  the worker skip a busy slot at claim. Use `PairedSender` to capture the
+  confirmed identity before dispatch. `BeginSend` keeps the original slot
+  alive through history and webhook work. Use the captured contact store
+  for deferred lookups. Purge and explicit logout drain that slot before
+  detaching it. Before deleting an account partition, also wait for admitted
+  writers from remotely logged-out companions. Queue restriction events for
+  confirmed accounts only and keep SQLite writes off the event handler.
+- Restore the registered creation time on startup and persist newly adopted
+  slots. Blast retries and dashboard state use this time across restarts.
 - Voice calls are opt-in. Install the small ACK and stale-offer observer in
   `voice_adapter.go` before Connect and ahead of the normal event handler.
   Keep the original handlers and check the pinned nodeHandlers layout. Never

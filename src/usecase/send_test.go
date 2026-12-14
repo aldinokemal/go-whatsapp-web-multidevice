@@ -54,11 +54,13 @@ func writeOrientedJPEG(t *testing.T, path string, orientation byte) {
 	require.NoError(t, os.WriteFile(path, fixture, 0600))
 }
 
-func TestOpenImageForSendAppliesEXIFOrientationForHD(t *testing.T) {
+func TestPrepareImageUploadAppliesEXIFOrientationForHD(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orientation-6.jpg")
 	writeOrientedJPEG(t, path, 6)
 
-	got, err := openImageForSend(path, true)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	_, got, err := prepareImageUpload(data, false, true)
 	require.NoError(t, err)
 	assert.Equal(t, 3, got.Bounds().Dx())
 	assert.Equal(t, 2, got.Bounds().Dy())
@@ -80,13 +82,19 @@ func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
 	require.Empty(t, files)
 }
 
-func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
+func testAVI(t *testing.T) []byte {
+	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg is required to generate and prepare the video")
 	}
 	// A one-second clip has no frame at the one-second mark.
 	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", "rawvideo", "-f", "avi", "pipe:1").Output()
 	require.NoError(t, err)
+	return original
+}
+
+func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
+	original := testAVI(t)
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
 	t.Setenv("TMP", directory)
@@ -205,14 +213,11 @@ func TestImageMessageForUpload(t *testing.T) {
 	require.Nil(t, original.GetJPEGThumbnail())
 }
 
-func TestSaveProcessedImageUsesJPEGForHDPNG(t *testing.T) {
-	directory := t.TempDir()
-	gotPath, err := saveProcessedImage(image.NewRGBA(image.Rect(0, 0, 32, 16)), directory, "report.png", true)
-	assert.NoError(t, err)
-	assert.Equal(t, filepath.Join(directory, "hd-report.jpg"), gotPath)
-
-	data, err := os.ReadFile(gotPath)
-	assert.NoError(t, err)
+func TestPrepareImageUploadUsesJPEGForHDPNG(t *testing.T) {
+	var src bytes.Buffer
+	require.NoError(t, png.Encode(&src, image.NewRGBA(image.Rect(0, 0, 32, 16))))
+	data, _, err := prepareImageUpload(src.Bytes(), false, true)
+	require.NoError(t, err)
 	assert.Equal(t, "image/jpeg", http.DetectContentType(data))
 }
 

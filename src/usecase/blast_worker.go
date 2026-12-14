@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"time"
 
 	db "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -14,6 +12,7 @@ import (
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/socket"
 )
 
 // Start runs once during startup, before the HTTP server accepts new uploads.
@@ -22,7 +21,7 @@ func (s *BlastService) Start(ctx context.Context) (<-chan struct{}, error) {
 	if err := s.repo.RecoverBlasts(s.now()); err != nil {
 		return nil, err
 	}
-	garbageCollectSendAssets(s.root, s.repo.LiveBlastIDs)
+	garbageCollectSendAssets(s.root, s.repo.LiveBlastIDs, removeOrphanBlastAssets)
 	s.wake = make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
@@ -66,70 +65,122 @@ func (s *BlastService) runDue(ctx context.Context) {
 		if !ok || slot == nil {
 			continue
 		}
-		if client := slot.GetClient(); client == nil || !s.online(client) {
+		if _, busy := s.active.LoadOrStore(slot, struct{}{}); busy {
 			continue
 		}
-		unlock, ok := slot.TryLockLogin()
-		if !ok {
-			continue
-		}
-		// PurgeDevice shares this lock. Keep it until the outcome and account
-		// cooldown are durable, even when cancellation arrives during dispatch.
 		s.writes.Go(func() {
-			defer unlock()
-			s.claimAndDeliver(ctx, slot, b)
+			defer s.active.Delete(slot)
+			sender := slot.PairedSender()
+			// Check before locking. A dial can stall even an IsConnected call.
+			if sender == nil || !s.online(sender.GetClient()) {
+				return
+			}
+			unlock, ok := slot.TryLockLogin()
+			if !ok {
+				return
+			}
+			release, admitted := sender.BeginSend()
+			if !admitted {
+				unlock()
+				return
+			}
+			defer release()
+			job, row := s.claim(ctx, slot, sender, b.ID)
+			// Purge and logout drain admitted sends. Enqueue must not wait
+			// for the network or for retries of an outcome write.
+			unlock()
+			if row != nil {
+				s.deliverBlast(ctx, slot, sender, *job, *row)
+			}
 		})
 	}
 }
 
-func (s *BlastService) claimAndDeliver(ctx context.Context, slot *whatsapp.DeviceInstance, b db.Blast) {
-	if current, _ := s.manager.GetDevice(b.DeviceID); current != slot || ctx.Err() != nil {
-		return
+func (s *BlastService) claim(ctx context.Context, slot, sender *whatsapp.DeviceInstance, id string) (*db.Blast, *db.BlastRecipient) {
+	if current, _ := s.manager.GetDevice(slot.ID()); current != slot || ctx.Err() != nil {
+		return nil, nil
 	}
-	client := slot.GetClient()
-	if client == nil || !s.online(client) {
-		return
+	// An alias and idempotency key can be reused after purge. Read the
+	// attachment and account under the slot gate, never from the due scan.
+	b, err := s.repo.GetBlast(slot.ID(), id)
+	if err != nil {
+		logrus.WithError(err).Warn("failed to read blast before claim")
+		return nil, nil
 	}
-	if whatsapp.OwnSenderJID(client) != b.Account {
+	if b == nil || ctx.Err() != nil {
+		return nil, nil
+	}
+	if sender.JID() != b.Account {
 		if _, err := s.repo.ChangeBlastStatus(b.DeviceID, b.ID, "pause"); err != nil {
 			logrus.WithError(err).Warn("failed to pause blast after account change")
 		}
-		return
+		return nil, nil
 	}
-	sender := whatsapp.NewDeviceInstance(b.DeviceID, client, slot.GetChatStorage())
-	row, err := s.repo.ClaimBlastRecipient(b.DeviceID, b.ID, client.GenerateMessageID(), s.now())
+	row, err := s.repo.ClaimBlastRecipient(b.DeviceID, b.ID, sender.GenerateMessageID(), s.now())
 	if err != nil {
 		logrus.WithError(err).Warn("failed to claim blast recipient")
-		return
+		return nil, nil
 	}
-	if row != nil {
-		s.deliverBlast(ctx, sender, b, *row)
-	}
+	return b, row
 }
 
 const blastReachoutReason = "WhatsApp restricted this account (463). Check the account before resuming."
 
-var errBlastAttachment = errors.New("Blast attachment is missing or unreadable.")
+var (
+	errBlastAttachment  = errors.New("Blast attachment is missing or unreadable.")
+	errBlastDuplicate   = errors.New("Skipped duplicate WhatsApp recipient.")
+	errBlastReservation = errors.New("could not reserve the blast recipient")
+)
 
-func (s *BlastService) deliverBlast(parent context.Context, sender *whatsapp.DeviceInstance, b db.Blast, row db.BlastRecipient) {
-	ctx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(parent), sender), 2*time.Minute)
+// The base sender sees the resolved destination and the exact boundary
+// between local preparation and SendMessage. Each claim owns its own attempt.
+type blastAttemptKey struct{}
+type blastAttempt struct {
+	repo       db.BlastRepository
+	id         string
+	dispatched bool
+}
+
+func offlineBeforeSend(err error) bool {
+	var disconnected *whatsmeow.DisconnectedError
+	return errors.Is(err, pkgError.ErrNotConnected) || errors.Is(err, pkgError.ErrNotLoggedIn) ||
+		errors.Is(err, whatsmeow.ErrNotLoggedIn) || errors.Is(err, whatsmeow.ErrNotConnected) ||
+		errors.Is(err, socket.ErrSocketClosed) || errors.As(err, &disconnected)
+}
+
+func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsapp.DeviceInstance, b db.Blast, row db.BlastRecipient) {
+	// A queued message never inherits an HTTP Idempotency-Key or mirror policy.
+	ctx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.Background(), sender), 2*time.Minute)
 	defer cancel()
-	err := s.dispatchBlast(whatsapp.ContextWithSendMessageID(ctx, row.MessageID), b, row)
+	attempt := &blastAttempt{repo: s.repo, id: b.ID}
+	ctx = context.WithValue(whatsapp.ContextWithSendMessageID(ctx, row.MessageID), blastAttemptKey{}, attempt)
+	var err error
+	if parent.Err() != nil || slot.GetClient() != sender.GetClient() || !s.online(sender.GetClient()) {
+		err = pkgError.ErrNotConnected
+	} else {
+		err = s.dispatchBlast(ctx, b, row)
+	}
 	// Both the blast and recipient expose this reason. Upstream errors can
 	// include local paths, signed upload URLs and media tool output.
 	status, reason := "sent", ""
-	var disconnected *whatsmeow.DisconnectedError
 	var invalidJID pkgError.InvalidJID
 	switch {
 	case err == nil:
-	case errors.Is(err, whatsmeow.ErrMessageTimedOut), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.As(err, &disconnected), errors.Is(err, whatsmeow.ErrNotConnected):
-		status, reason = "unknown", "WhatsApp acknowledgment uncertain. Not retried."
 	case errors.Is(err, pkgError.ErrWaReachoutTimelock):
-		status, reason = "failed", blastReachoutReason
+		status, reason = "restricted", blastReachoutReason
+	case errors.Is(err, errBlastDuplicate):
+		status, reason = "failed", errBlastDuplicate.Error()
+	case err == whatsmeow.ErrNotLoggedIn:
+		// SendMessage checks its own ID before preparing or writing a frame.
+		status = "pending"
+	case !attempt.dispatched && (offlineBeforeSend(err) || errors.Is(err, errBlastReservation)):
+		status = "pending"
 	case errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp), errors.As(err, &invalidJID):
 		status, reason = "failed", "Recipient number is invalid or not registered on WhatsApp."
 	case errors.Is(err, whatsmeow.ErrServerReturnedError):
 		status, reason = "failed", "WhatsApp rejected the message."
+	case attempt.dispatched || errors.Is(err, whatsmeow.ErrMessageTimedOut):
+		status, reason = "unknown", "WhatsApp acknowledgment uncertain. Not retried."
 	case errors.Is(err, errBlastAttachment):
 		status, reason = "failed", errBlastAttachment.Error()
 	case b.MessageType != "text":
@@ -140,12 +191,13 @@ func (s *BlastService) deliverBlast(parent context.Context, sender *whatsapp.Dev
 	// A temporary SQLite failure should only retry recording the outcome.
 	// Keep the account occupied until its restriction and outcome are durable.
 	finished := s.now()
-	for {
+	stop := parent.Done()
+	var grace <-chan time.Time
+	for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
 		var writeErr error
-		if errors.Is(err, pkgError.ErrWaReachoutTimelock) {
-			writeErr = s.repo.PauseBlastsByAccount(b.Account, reason)
-		}
-		if writeErr == nil {
+		if status == "pending" {
+			writeErr = s.repo.ReleaseBlastRecipient(b.DeviceID, b.ID, row.MessageID, finished)
+		} else {
 			writeErr = s.repo.FinishBlastRecipient(b.DeviceID, b.ID, row.MessageID, status, reason, finished)
 		}
 		if writeErr == nil {
@@ -156,36 +208,45 @@ func (s *BlastService) deliverBlast(parent context.Context, sender *whatsapp.Dev
 			return
 		}
 		select {
-		case <-parent.Done():
+		case <-stop:
+			// Retry the known result immediately, then briefly during shutdown.
+			// Never dispatch again, even if the first write failed after an ACK.
+			stop = nil
+			grace = time.After(2 * time.Second)
+			delay = 50 * time.Millisecond
+		case <-grace:
+			if status == "restricted" {
+				s.repo.QueueBlastPause(b.Account, reason)
+			}
 			return
-		case <-time.After(time.Second):
+		case <-time.After(delay):
 		}
 	}
 	// Wake at the actual deadline, so the polling period is not added to
 	// every interval. No sleeping goroutine or open transaction holds the slot.
-	if s.wake != nil && parent.Err() == nil {
+	if status != "pending" && s.wake != nil && parent.Err() == nil {
 		deadline := finished.Add(time.Duration(b.IntervalSeconds) * time.Second)
 		time.AfterFunc(deadline.Sub(s.now()), s.notify)
 	}
 	if b.AssetJSON != "" {
 		job, err := s.repo.GetBlast(b.DeviceID, b.ID)
 		if err == nil && (job == nil || job.Status == "completed" || job.Status == "cancelled") {
-			s.removeAssets(b.ID)
+			s.removeAsset(b.ID, b.AssetJSON)
 		}
 	}
 }
 
-func (s *BlastService) removeAssets(id string) {
-	if err := os.RemoveAll(filepath.Join(s.root, id)); err != nil {
-		logrus.WithError(err).Warn("blast media cleanup failed")
-	}
-}
-
 func (s *BlastService) dispatchBlast(ctx context.Context, b db.Blast, row db.BlastRecipient) (err error) {
-	// MustLogin can panic when the connection drops mid-send.
+	// Only a known login rejection before SendMessage permits requeue.
 	defer func() {
-		if recover() != nil {
-			err = whatsmeow.ErrNotConnected
+		if failure := recover(); failure != nil {
+			switch failure {
+			case pkgError.ErrNotConnected, pkgError.ErrNotLoggedIn, pkgError.ErrWaCLI:
+				err = pkgError.ErrNotConnected
+			default:
+				logrus.WithField("blast_id", b.ID).Error("unexpected panic during blast dispatch")
+				err = errors.New("unexpected blast dispatch failure")
+			}
 		}
 	}()
 	base := send.BaseRequest{Phone: row.Phone}

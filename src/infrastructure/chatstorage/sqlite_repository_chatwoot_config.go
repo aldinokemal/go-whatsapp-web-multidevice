@@ -57,9 +57,8 @@ func (r *SQLiteRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatw
 // device's config row. No-op (false, nil) when the device has no config or the
 // stored JID is already current.
 func (r *SQLiteRepository) UpdateChatwootDeviceConfigJID(deviceID, deviceJID string) (bool, error) {
-	deviceID = strings.TrimSpace(deviceID)
 	deviceJID = strings.TrimSpace(deviceJID)
-	if deviceID == "" || deviceJID == "" {
+	if strings.TrimSpace(deviceID) == "" || deviceJID == "" {
 		return false, nil
 	}
 	result, err := r.db.Exec(`
@@ -98,8 +97,7 @@ func (r *SQLiteRepository) GetChatwootDeviceConfig(deviceID string) (*domainChat
 // collision is surfaced as an explicit error so the operator renames the
 // device rather than silently sending through the wrong Chatwoot account.
 func (r *SQLiteRepository) GetChatwootDeviceConfigByIdentifier(identifier string) (*domainChatStorage.ChatwootDeviceConfig, error) {
-	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
+	if strings.TrimSpace(identifier) == "" {
 		return nil, nil
 	}
 

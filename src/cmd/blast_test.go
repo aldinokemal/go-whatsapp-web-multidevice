@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	db "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
@@ -20,6 +22,38 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
+
+func TestDrainPersistsLateBlastPauseBeforeRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chat.db")
+	open := func() *sql.DB {
+		conn, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(path, true, true))
+		require.NoError(t, err)
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	conn := open()
+	repo := chatstorage.NewStorageRepository(conn)
+	require.NoError(t, repo.InitializeSchema())
+	b := db.Blast{ID: "queued", DeviceID: "sales", Account: "account", MessageType: "text", IntervalSeconds: 2}
+	require.NoError(t, repo.CreateBlast(&b, []db.BlastRecipient{{Row: 2, Phone: "12025550123"}}))
+	workers := make(chan struct{})
+	close(workers)
+	svc := services{repo: repo, sendWorkersDone: workers, waitSends: func() {
+		// A 463 arrived after the last tick and its first persistence failed.
+		_, err := conn.Exec("CREATE TRIGGER unavailable BEFORE UPDATE ON blasts BEGIN SELECT RAISE(ABORT, 'busy'); END")
+		require.NoError(t, err)
+		require.Error(t, repo.PauseBlastsByAccount(b.Account, "restricted"))
+		_, err = conn.Exec("DROP TRIGGER unavailable")
+		require.NoError(t, err)
+	}}
+	require.NoError(t, svc.drainSends(t.Context()))
+	require.NoError(t, conn.Close())
+	restarted := chatstorage.NewStorageRepository(open())
+	require.NoError(t, restarted.RecoverBlasts(time.Now()))
+	got, err := restarted.GetBlast(b.DeviceID, b.ID)
+	require.NoError(t, err)
+	require.Equal(t, "paused", got.Status)
+}
 
 func TestBlastRoutes(t *testing.T) {
 	ui, auth := config.AppUIEnabled, config.AppBasicAuthCredential
@@ -39,11 +73,11 @@ func TestBlastRoutes(t *testing.T) {
 	jid := types.NewJID("12025550101", types.DefaultUserServer)
 	dm.AddDevice(whatsapp.NewDeviceInstance("sales", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, repo))
 	dm.AddDevice(whatsapp.NewDeviceInstance("other", nil, repo))
-	app, err := buildApp(t.Context(), services{dm: dm, Blast: usecase.NewBlastService(repo, nil, dm, t.TempDir())})
+	app, err := buildApp(t.Context(), services{dm: dm, Device: usecase.NewDeviceService(dm, nil, nil), Blast: usecase.NewBlastService(repo, nil, dm, t.TempDir())})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, app.Shutdown()) })
 	const base = "/send/blasts"
-	request := func(method, path, slot string, fields map[string]string, want int) map[string]any {
+	requestWithKeys := func(method, path, slot string, fields map[string]string, want int, keys ...string) map[string]any {
 		t.Helper()
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)
@@ -67,7 +101,9 @@ func TestBlastRoutes(t *testing.T) {
 			req.SetBasicAuth("operator", "fixture")
 		}
 		req.Header.Set("X-Device-Id", slot)
-		req.Header.Set("Idempotency-Key", "demo")
+		for _, key := range keys {
+			req.Header.Add("Idempotency-Key", key)
+		}
 		res, err := app.Test(req)
 		require.NoError(t, err)
 		defer res.Body.Close()
@@ -79,6 +115,10 @@ func TestBlastRoutes(t *testing.T) {
 		require.NoError(t, json.NewDecoder(res.Body).Decode(&result))
 		return result.Results
 	}
+	request := func(method, path, slot string, fields map[string]string, want int) map[string]any {
+		t.Helper()
+		return requestWithKeys(method, path, slot, fields, want, "demo")
+	}
 	require.Equal(t, true, request("GET", "/app/info", "sales", nil, 200)["blast_sends"])
 	request("GET", base, "unauth", nil, 401)
 	request("GET", base, "", nil, 400)
@@ -86,14 +126,48 @@ func TestBlastRoutes(t *testing.T) {
 	fields := map[string]string{}
 	headers := request("POST", base+"/preview", "sales", fields, 200)
 	require.Empty(t, headers["previews"])
+	require.NotContains(t, headers, "sender_ref")
 	require.Equal(t, []any{"phone", "name"}, headers["variables"])
 	fields["name"] = "Test"
 	fields["message_type"] = "text"
 	fields["template"] = "Hi {{name}}"
+	fields["scheduled_at"] = "9999-12-31T23:59:59-05:00"
+	fields["timezone"] = "America/New_York"
+	request("POST", base+"/preview", "sales", fields, 400)
+	request("POST", base, "sales", fields, 400)
+	require.Empty(t, request("GET", base, "sales", nil, 200)["data"])
+	delete(fields, "scheduled_at")
+	delete(fields, "timezone")
 	p := request("POST", base+"/preview", "sales", fields, 200)
 	require.EqualValues(t, 1000, p["total"])
 	require.Len(t, p["previews"], 3)
 	require.Equal(t, "Hi Person 2", p["previews"].([]any)[2].(map[string]any)["message"])
+	ref := p["sender_ref"].(string)
+	require.NotEmpty(t, ref)
+	require.NotContains(t, ref, jid.String())
+	devices := request("GET", "/devices", "", nil, 200)["data"].([]any)
+	require.Len(t, devices, 2)
+	for _, entry := range devices {
+		device := entry.(map[string]any)
+		if device["id"] == "sales" {
+			require.Equal(t, ref, device["sender_ref"])
+		} else {
+			require.NotContains(t, device, "sender_ref")
+		}
+	}
+	require.Equal(t, ref, request("GET", "/devices/sales", "", nil, 200)["sender_ref"])
+	slot, _ := dm.GetDevice("sales")
+	replacement := types.NewJID("12025550109", types.DefaultUserServer)
+	slot.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &replacement}})
+	changed := request("POST", base+"/preview", "sales", fields, 200)["sender_ref"]
+	require.NotEqual(t, ref, changed)
+	current := request("GET", "/devices/sales", "", nil, 200)
+	require.Equal(t, replacement.User, current["phone_number"])
+	require.Equal(t, changed, current["sender_ref"])
+	fields["sender_ref"] = ref
+	request("POST", base, "sales", fields, 409)
+	slot.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &jid}})
+	request("POST", base+"/preview", "sales", fields, 400)
 	require.Empty(t, request("GET", base, "sales", nil, 200)["data"])
 	for _, interval := range []string{"", "0", "2.5", "1", "61"} {
 		fields["interval_seconds"] = interval
@@ -104,6 +178,10 @@ func TestBlastRoutes(t *testing.T) {
 	b := request("POST", base, "sales", fields, 200)
 	require.EqualValues(t, 1000, b["pending"])
 	require.EqualValues(t, 60, b["interval_seconds"])
+	require.Equal(t, b["id"], request("POST", base, "sales", fields, 200)["id"])
+	fields["sender_ref"] = "different"
+	request("POST", base, "sales", fields, 409)
+	delete(fields, "sender_ref")
 	require.Equal(t, b["id"], request("POST", base, "sales", fields, 200)["id"])
 	fields["template"] = "other"
 	request("POST", base, "sales", fields, 409)
@@ -120,4 +198,69 @@ func TestBlastRoutes(t *testing.T) {
 	}
 	request("POST", item+"/resume", "sales", nil, 400)
 	require.EqualValues(t, 1000, request("GET", item, "sales", nil, 200)["cancelled"])
+
+	// Reusing the alias, account and key must not revive old URLs or previews.
+	slot.SetClient(nil)
+	require.NotContains(t, request("GET", "/devices/sales", "", nil, 200), "sender_ref")
+	request("DELETE", "/devices/sales", "", nil, 200)
+	dm.AddDevice(whatsapp.NewDeviceInstance("sales", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, repo))
+	fields["sender_ref"] = ref
+	request("POST", base, "sales", fields, 409)
+	delete(fields, "sender_ref")
+	fresh := request("POST", base, "sales", fields, 200)
+	require.NotEqual(t, b["id"], fresh["id"])
+	request("GET", item, "sales", nil, 404)
+	request("GET", item+"/recipients", "sales", nil, 404)
+	request("POST", item+"/cancel", "sales", nil, 404)
+	item = base + "/" + fresh["id"].(string)
+	require.Equal(t, "queued", request("GET", item, "sales", nil, 200)["status"])
+
+	// The selected slot must match its management path, even beside a trimmed alias.
+	dm.RemoveDevice("other")
+	request("GET", item, "", nil, 200)
+	request("GET", item, jid.String(), nil, 200)
+	second := types.NewJID("12025550102", types.DefaultUserServer)
+	for _, tc := range []struct{ id, encoded string }{
+		{" sales", "%20sales"}, {"sales ", "sales%20"}, {"销售+1", "%E9%94%80%E5%94%AE%2B1"},
+	} {
+		dm.AddDevice(whatsapp.NewDeviceInstance(tc.id, &whatsmeow.Client{Store: &store.Device{ID: &second}}, repo))
+		require.Equal(t, tc.id, request("GET", "/devices/"+tc.encoded, "", nil, 200)["id"])
+		created := request("POST", base+"?device_id=sales", tc.encoded, fields, 200)
+		id := created["id"].(string)
+		job, err := repo.GetBlast(tc.id, id)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		require.Equal(t, second.String(), job.Account)
+		request("GET", base+"/"+id+"?device_id="+tc.encoded, "", nil, 200)
+		dm.RemoveDevice(tc.id)
+		request("GET", base, tc.encoded, nil, 404)
+		request("GET", base+"?device_id="+tc.encoded, "", nil, 404)
+	}
+
+	// A literal plus is a space only in the query, never in a slot header or path.
+	dm.AddDevice(whatsapp.NewDeviceInstance("+desk", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, repo))
+	dm.AddDevice(whatsapp.NewDeviceInstance(" desk", &whatsmeow.Client{Store: &store.Device{ID: &second}}, repo))
+	require.Equal(t, "+desk", request("GET", "/devices/+desk", "", nil, 200)["id"])
+	plus := request("POST", base+"/preview", "+desk", fields, 200)["sender_ref"].(string)
+	require.NotEmpty(t, plus)
+	require.Equal(t, plus, request("POST", base+"/preview", "%2Bdesk", fields, 200)["sender_ref"])
+	require.NotEqual(t, plus, request("POST", base+"/preview", "%20desk", fields, 200)["sender_ref"])
+	fields["sender_ref"] = plus
+	created := request("POST", base+"?device_id=%20desk", "+desk", fields, 200)
+	id := created["id"].(string)
+	job, err := repo.GetBlast("+desk", id)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, jid.String(), job.Account)
+	request("GET", base+"/"+id+"?device_id=%2Bdesk", "", nil, 200)
+	request("POST", base+"/"+id+"/cancel?device_id=+desk", "", nil, 404)
+	request("POST", base+"/"+id+"/cancel?device_id=%20desk", "+desk", nil, 200)
+
+	delete(fields, "sender_ref")
+	requestWithKeys("POST", base, "%20desk", fields, 400, "")
+	requestWithKeys("POST", base, "%20desk", fields, 400, "one", "two")
+	require.Empty(t, request("GET", base, "%20desk", nil, 200)["data"])
+	firstID := requestWithKeys("POST", base, "%20desk", fields, 200)["id"].(string)
+	require.NotEqual(t, firstID, requestWithKeys("POST", base, "%20desk", fields, 200)["id"])
+	request("GET", base+"/"+firstID+"?device_id=+desk", "", nil, 200)
 }

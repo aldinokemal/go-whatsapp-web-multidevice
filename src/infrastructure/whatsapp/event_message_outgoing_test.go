@@ -10,8 +10,35 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestForwardSentMessageDuringRemoteLogout(t *testing.T) {
+	quietLog(t)
+	got := captureDeviceWebhooks(t)
+	original := config.WhatsappWebhookIncludeOutgoing
+	config.WhatsappWebhookIncludeOutgoing = true
+	t.Cleanup(func() { config.WhatsappWebhookIncludeOutgoing = original })
+
+	jid := types.NewADJID("12025550101", 0, 7)
+	device := newTestStoreDevice(newTestSQLStore(t), jid, "sales")
+	require.NoError(t, device.Save(t.Context()))
+	client := whatsmeow.NewClient(device, nil)
+	slot := NewDeviceInstance("sales", client, nil)
+	ctx := ContextWithDevice(t.Context(), slot.PairedSender())
+	msg := &waE2E.Message{Conversation: proto.String("acknowledged")}
+	resp := whatsmeow.SendResponse{ID: "sent", Timestamp: time.Now()}
+	done := make(chan error, 1)
+	go func() { done <- device.Delete(t.Context()) }()
+	require.NoError(t, ForwardSentMessage(ctx, client, mentionPhone, msg, resp))
+	require.NoError(t, <-done)
+	delivered := recvWebhook(t, got)
+	assert.Equal(t, jid.ToNonAD().String(), delivered.body["device_jid"])
+	payload := delivered.body["payload"].(map[string]any)
+	assert.Equal(t, jid.ToNonAD().String(), payload["from"])
+	assert.Equal(t, "sales", payload["sender_display_name"])
+}
 
 func TestForwardSentMessage(t *testing.T) {
 	quietLog(t)

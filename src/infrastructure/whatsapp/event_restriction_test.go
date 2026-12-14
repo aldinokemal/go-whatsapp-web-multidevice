@@ -15,9 +15,8 @@ type restrictionSwapRepo struct {
 	onPause func(string)
 }
 
-func (r restrictionSwapRepo) PauseBlastsByAccount(account, _ string) error {
+func (r restrictionSwapRepo) QueueBlastPause(account, _ string) {
 	r.onPause(account)
-	return nil
 }
 
 func TestRestrictionEventRetainsAdmittedAccountDuringPause(t *testing.T) {
@@ -36,4 +35,20 @@ func TestRestrictionEventRetainsAdmittedAccountDuringPause(t *testing.T) {
 		require.Equal(t, replacement.ToNonAD().String(), slot.JID())
 		require.Equal(t, original.ToNonAD().String(), recvWebhook(t, got).body["device_jid"])
 	}
+}
+
+func TestUnpairedRestrictionIgnoresRegistryHint(t *testing.T) {
+	eventTestBroadcast(t)
+	got := captureDeviceWebhooks(t)
+	jid := types.NewADJID("12025550100", 0, 2)
+	repo := restrictionSwapRepo{onPause: func(string) {
+		t.Fatal("an unpaired client cannot restrict its previous account")
+	}}
+	slot := NewDeviceInstance("sales", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, repo)
+	unpaired := &whatsmeow.Client{Store: &store.Device{}}
+	slot.SetClient(unpaired)
+	require.NotEmpty(t, slot.JID(), "the slot still carries its routing hint")
+	require.Nil(t, slot.PairedSender())
+	handleClientEvent(t.Context(), slot, unpaired, &events.TemporaryBan{})
+	require.Equal(t, "sales", recvWebhook(t, got).body["device_id"])
 }

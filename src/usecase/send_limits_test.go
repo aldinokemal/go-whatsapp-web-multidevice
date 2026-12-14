@@ -45,21 +45,23 @@ func withSendItemsDir(t *testing.T) {
 	t.Cleanup(func() { config.PathSendItems = orig })
 }
 
-func TestOpenImageForSendRejectsOversizedDimensions(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "huge.png")
-	require.NoError(t, os.WriteFile(path, pngWithIHDR(20000, 20000), 0600))
-	img, err := openImageForSend(path, false)
+func TestPrepareImageUploadBoundsDecode(t *testing.T) {
+	data := pngWithIHDR(20000, 20000)
+	_, img, err := prepareImageUpload(data, true, false)
 	require.ErrorIs(t, err, utils.ErrImageTooLarge)
 	require.Nil(t, img)
+	got, img, err := prepareImageUpload(data, false, false)
+	require.NoError(t, err)
+	require.Nil(t, img)
+	require.Equal(t, data, got)
 }
 
-func TestOpenImageForSendStillDecodesSmallImage(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "small.png")
+func TestPrepareImageUploadKeepsOriginal(t *testing.T) {
 	var encoded bytes.Buffer
 	require.NoError(t, png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 4, 5))))
-	require.NoError(t, os.WriteFile(path, encoded.Bytes(), 0600))
-	img, err := openImageForSend(path, false)
+	got, img, err := prepareImageUpload(encoded.Bytes(), false, false)
 	require.NoError(t, err)
+	require.Equal(t, encoded.Bytes(), got)
 	require.Equal(t, 4, img.Bounds().Dx())
 	require.Equal(t, 5, img.Bounds().Dy())
 }

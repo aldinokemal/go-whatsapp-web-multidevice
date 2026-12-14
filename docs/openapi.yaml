@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.2.0"
+  version: "10.3.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -2536,6 +2536,17 @@ paths:
   /send/blasts/preview:
     post:
       operationId: previewBlast
+      x-codeSamples:
+        - lang: bash
+          label: cURL
+          source: |
+            curl -u "$APP_BASIC_AUTH" http://localhost:3000/send/blasts/preview \
+              -H "X-Device-Id: my-device" \
+              -F "recipients_csv=@recipients.csv;type=text/csv" \
+              -F "name=Appointments" \
+              -F "message_type=text" \
+              -F "template=Hi {{name}}, see you at {{time}}." \
+              -F "interval_seconds=5"
       tags:
         - send
       summary: Preview a Blast
@@ -2544,8 +2555,12 @@ paths:
         request before creating it. Send only `recipients_csv` for the initial
         check. This mode uses the default interval and returns an empty `previews`
         array. A full preview renders the first three valid rows at most and
-        validates every row, including rows outside the preview. Neither mode
-        persists anything.
+        validates every row, including rows outside the preview. Preview checks
+        the number format without contacting WhatsApp or storing the upload.
+        Before confirming consent, compare the full preview's `sender_ref` with
+        the selected device's value from `GET /devices` or `GET /devices/{device_id}`.
+        If either is missing or they differ, refresh the device and preview again.
+        GOWA checks that it can decode images or extract a video frame.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -2569,14 +2584,34 @@ paths:
               schema:
                 $ref: '#/components/schemas/BlastPreviewResponse'
         '400':
-          description: Invalid multipart fields, CSV header or structure, or template syntax
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BlastValidationError'
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastDeviceNotFound'
+        '413':
+          $ref: '#/components/responses/BlastTooLarge'
+        '500':
+          $ref: '#/components/responses/BlastProcessingError'
+        '504':
+          $ref: '#/components/responses/BlastTimeout'
   /send/blasts:
     post:
       operationId: createBlast
+      x-codeSamples:
+        - lang: bash
+          label: cURL
+          source: |
+            curl -u "$APP_BASIC_AUTH" http://localhost:3000/send/blasts \
+              -H "X-Device-Id: my-device" \
+              -H "Idempotency-Key: api-blast-appointments-01" \
+              -F "recipients_csv=@recipients.csv;type=text/csv" \
+              -F "name=Appointments" \
+              -F "message_type=text" \
+              -F "template=Hi {{name}}, see you at {{time}}." \
+              -F "interval_seconds=5"
       tags:
         - send
       summary: Create a Blast
@@ -2585,7 +2620,9 @@ paths:
         to receive the message. The server revalidates the entire request and
         rejects it if any row is invalid or if there are no valid recipients.
         Sends start when due and the original account is online. The original
-        CSV file is discarded after processing.
+        CSV file is discarded after processing. Pass the `sender_ref` returned
+        by a full preview to require the same sending account. Without it,
+        direct REST creation uses the account paired at submission time.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/BlastIdempotencyKey'
@@ -2594,10 +2631,7 @@ paths:
         content:
           multipart/form-data:
             schema:
-              allOf:
-                - $ref: '#/components/schemas/BlastUpload'
-                - type: object
-                  required: [name, message_type]
+              $ref: '#/components/schemas/BlastCreateUpload'
             encoding:
               recipients_csv:
                 contentType: text/csv
@@ -2613,19 +2647,34 @@ paths:
               schema:
                 $ref: '#/components/schemas/BlastSummaryResponse'
         '400':
-          description: Invalid form, CSV, template or attachment, or at least one invalid recipient row
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          description: |
+            DEVICE_NOT_FOUND for an unknown slot. NOT_FOUND if the slot changes
+            during submission without a `sender_ref` precondition.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BlastValidationError'
+                $ref: '#/components/schemas/ErrorNotFound'
         '409':
           description: |
-            DEVICE_NOT_READY if the slot is unpaired. IDEMPOTENCY_KEY_REUSED if
-            the key in this slot belongs to another account or different content.
+            DEVICE_NOT_READY if the slot is unpaired or the supplied `sender_ref`
+            no longer matches. IDEMPOTENCY_KEY_REUSED if a stored Blast in this
+            slot uses the key for another account or different content.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/BlastConflictError'
+        '413':
+          $ref: '#/components/responses/BlastTooLarge'
+        '500':
+          $ref: '#/components/responses/BlastProcessingError'
+        '504':
+          $ref: '#/components/responses/BlastTimeout'
     get:
       operationId: listBlasts
       tags:
@@ -2649,11 +2698,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/BlastListResponse'
         '400':
-          description: Invalid status, limit, or offset
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BlastValidationError'
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '404':
+          $ref: '#/components/responses/BlastDeviceNotFound'
   /send/blasts/{id}:
     get:
       operationId: getBlast
@@ -2670,6 +2719,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BlastSummaryResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
         '404':
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/recipients:
@@ -2696,11 +2749,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/BlastRecipientListResponse'
         '400':
-          description: Invalid status, limit, or offset
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BlastValidationError'
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
         '404':
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/pause:
@@ -2720,7 +2771,11 @@ paths:
         '200':
           $ref: '#/components/responses/BlastUpdated'
         '400':
-          $ref: '#/components/responses/BlastInvalidState'
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
         '404':
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/resume:
@@ -2737,7 +2792,11 @@ paths:
         '200':
           $ref: '#/components/responses/BlastUpdated'
         '400':
-          $ref: '#/components/responses/BlastInvalidState'
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
         '404':
           $ref: '#/components/responses/BlastNotFound'
         '409':
@@ -2754,8 +2813,9 @@ paths:
       summary: Cancel a Blast
       description: |
         Cancels a queued, running, or paused Blast and marks pending rows
-        cancelled immediately. A send already in flight can finish. Poll the
-        summary while its `sending` count is above zero.
+        cancelled immediately. A row already marked `sending` can still finish,
+        even if its attachment is still uploading. Poll the summary until
+        `sending` reaches zero.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/BlastIdPath'
@@ -2763,7 +2823,11 @@ paths:
         '200':
           $ref: '#/components/responses/BlastUpdated'
         '400':
-          $ref: '#/components/responses/BlastInvalidState'
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
         '404':
           $ref: '#/components/responses/BlastNotFound'
   /message/{message_id}/revoke:
@@ -5855,14 +5919,42 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/BlastSummaryResponse'
-    BlastInvalidState:
-      description: Action is unavailable in the Blast's current state
+    BlastBadRequest:
+      description: |
+        DEVICE_ID_REQUIRED when GOWA cannot select a single slot. INVALID_IDEMPOTENCY_KEY
+        for an invalid header. VALIDATION_ERROR for invalid input or an unavailable action.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/BlastValidationError'
+    BlastUnauthorized:
+      description: Basic Auth credentials are missing or invalid.
+      content:
+        text/plain:
+          schema: { type: string, example: Unauthorized }
+    BlastForbidden:
+      description: The browser origin is not allowed (CROSS_SITE_REQUEST_BLOCKED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorForbidden'
+          example:
+            code: CROSS_SITE_REQUEST_BLOCKED
+            message: browser request origin is not allowed
+    BlastDeviceNotFound:
+      description: The requested device slot does not exist (DEVICE_NOT_FOUND).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorNotFound'
+          example:
+            code: DEVICE_NOT_FOUND
+            message: device not found
+            results: { device_id: my-device }
     BlastNotFound:
-      description: Blast not found for the selected device slot (NOT_FOUND)
+      description: |
+        DEVICE_NOT_FOUND for an unknown device slot. NOT_FOUND when the selected
+        slot has no Blast with this ID.
       content:
         application/json:
           schema:
@@ -5870,6 +5962,22 @@ components:
           example:
             code: NOT_FOUND
             message: blast not found
+    BlastTooLarge:
+      description: The entire multipart body exceeds `max_video_size` in bytes.
+      content:
+        text/plain:
+          schema: { type: string }
+    BlastProcessingError:
+      description: Storage or media processing failure, including missing FFmpeg.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorInternalServer'
+          example:
+            code: INTERNAL_SERVER_ERROR
+            message: ffmpeg not installed
+    BlastTimeout:
+      description: The request deadline expired (GATEWAY_TIMEOUT). Retry an identical submission with the same key.
     VoiceCallStatus:
       description: Voice call status for the selected device
       content:
@@ -5882,6 +5990,7 @@ components:
       in: header
       required: false
       description: |
+        Omit this header or send it once. Empty or repeated headers return 400 INVALID_IDEMPOTENCY_KEY.
         Makes an immediate send safe to repeat. GOWA derives the WhatsApp message id from the key (1-255 printable
         ASCII characters) and the sending account, so a repeat with the same key returns the first send's `message_id`
         without sending again. The id is not the key itself. Reusing a key for a send to a different recipient within the 24-hour
@@ -5891,6 +6000,7 @@ components:
         Changing the recipient returns 409 IDEMPOTENCY_KEY_REUSED. Use a fresh key for each new schedule.
       schema:
         type: string
+        minLength: 1
         maxLength: 255
       example: order-1042-confirmation
     PageLimit:
@@ -5934,7 +6044,9 @@ components:
       description: |
         Device identifier for multi-device support. Required when multiple devices are registered.
         If only one device is registered, it will be used as the default.
-        Can also be provided as `device_id` query parameter.
+        The header takes precedence over the `device_id` query parameter.
+        Percent-encode the ID in the header. Both `+` and `%2B` mean plus.
+        Use `%20` for a space. In the query string, encode a plus as `%2B`.
       schema:
         type: string
         example: 'my-device-id'
@@ -5949,16 +6061,19 @@ components:
       name: Idempotency-Key
       in: header
       description: |
-        Use 1 to 255 printable ASCII characters. Retrying the same request with
-        the same key, paired WhatsApp account, and device slot returns the
-        existing Blast. An unpaired slot returns 409 DEVICE_NOT_READY. Reusing
-        the key in that slot with different content or a different paired
-        account returns 409 IDEMPOTENCY_KEY_REUSED.
+        Omit this header or send it once with 1 to 255 printable ASCII characters.
+        Empty or repeated headers return 400 INVALID_IDEMPOTENCY_KEY.
+        Retrying the same request with the same key, account and slot returns the
+        stored Blast even after a restart, cancellation or the scheduled time.
+        Deleting the slot clears this record and invalidates old Blast IDs and
+        sender references even if you reuse the alias. An unpaired slot returns 409 DEVICE_NOT_READY.
+        Reusing the key in that slot with different content or a different
+        paired account returns 409 IDEMPOTENCY_KEY_REUSED.
       schema:
         type: string
         minLength: 1
         maxLength: 255
-      example: sample-blast-2027-01
+      example: sdk-blast-appointments-01
     BlastPageLimit:
       name: limit
       in: query
@@ -6433,12 +6548,40 @@ components:
               format: date-time
               example: '2026-10-01T02:00:00Z'
               description: Scheduled sends only. When the worker sends next.
+    BlastCreateUpload:
+      type: object
+      description: |
+        Uses the same CSV, template, media and size rules as BlastUpload.
+        The name and message type are always required when queuing.
+        Set the correct image or video part Content-Type. `application/octet-stream`
+        returns HTTP 400 for these parts. Videos require FFmpeg on the server.
+      required: [recipients_csv, name, message_type]
+      properties:
+        recipients_csv: {type: string, format: binary}
+        sender_ref:
+          type: string
+          minLength: 1
+          description: Optional sender check. Copy `results.sender_ref` from the full preview unchanged.
+        name: {type: string}
+        message_type: {type: string, enum: [text, image, video, file]}
+        template: {type: string}
+        interval_seconds: {type: integer, minimum: 2, maximum: 60, default: 2}
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Future RFC 3339 start time through year 9999 UTC. Omit to queue for sending now.
+        timezone: {type: string}
+        image: {type: string, format: binary}
+        video: {type: string, format: binary}
+        file: {type: string, format: binary}
     BlastUpload:
       type: object
       description: |
         The entire multipart body, including the CSV, shared attachment, form
         fields, and multipart framing, must fit within the `max_video_size` in
         bytes reported by `GET /app/info`.
+        Set the correct image or video part Content-Type. `application/octet-stream`
+        returns HTTP 400 for these parts. Videos require FFmpeg on the server.
       required: [recipients_csv]
       properties:
         recipients_csv:
@@ -6447,8 +6590,11 @@ components:
           description: |
             Comma-delimited UTF-8 CSV, up to 10 MiB. A UTF-8 BOM and quoted
             multiline fields are accepted. A `phone` header is required.
-            Use international private phone numbers with up to 15 digits and an
-            optional leading plus. Duplicates after normalization are invalid.
+            Use international private numbers with 4 to 15 digits, a nonzero
+            first digit and an optional leading plus. Duplicate digit strings
+            are invalid. With account validation enabled, if WhatsApp resolves
+            two inputs to the same phone number at send time, the later row
+            fails without another send to that number.
             Limits are 100,000 recipient rows, 256 columns, and 256 KiB per record.
         name:
           type: string
@@ -6471,16 +6617,15 @@ components:
           type: integer
           minimum: 2
           maximum: 60
-          default: 2
           description: |
-            Minimum seconds before the next attempt, measured from the end of
+            Minimum seconds before the next attempt (default 2), measured from the end of
             the previous attempt, including failures. That attempt's interval
             applies even if the next Blast uses a different interval. The
             sending account shares this timing across Blasts and sibling slots.
         scheduled_at:
           type: string
           format: date-time
-          description: Future RFC 3339 start time. Omit to queue for sending now.
+          description: Future RFC 3339 start time through year 9999 UTC. Omit to queue for sending now.
           example: '2027-01-15T09:00:00+07:00'
         timezone:
           type: string
@@ -6502,6 +6647,9 @@ components:
       type: object
       required: [total, valid, invalid, estimated_duration_seconds, variables, previews, errors]
       properties:
+        sender_ref:
+          type: string
+          description: Opaque reference to the sending account in this slot. Only a full preview on a paired slot returns it. It grants no access.
         total:
           type: integer
           minimum: 0
@@ -6568,10 +6716,12 @@ components:
     BlastStatus:
       type: string
       enum: [queued, running, paused, completed, cancelled]
+      x-enum-varnames: [BLAST_QUEUED, BLAST_RUNNING, BLAST_PAUSED, BLAST_COMPLETED, BLAST_CANCELLED]
       description: A completed Blast can include failed or unknown recipient outcomes.
     BlastRecipientStatus:
       type: string
       enum: [pending, sending, sent, failed, unknown, cancelled]
+      x-enum-varnames: [RECIPIENT_PENDING, RECIPIENT_SENDING, RECIPIENT_SENT, RECIPIENT_FAILED, RECIPIENT_UNKNOWN, RECIPIENT_CANCELLED]
       description: |
         `sent` means the WhatsApp server acknowledged the send. `unknown` means
         the outcome could not be confirmed. Unknown rows are never resent
@@ -6648,7 +6798,7 @@ components:
         sent_at:
           type: string
           format: date-time
-          description: Time of the WhatsApp server acknowledgement, when available.
+          description: UTC time on the GOWA server when the send finished with a WhatsApp acknowledgement. Only present for `sent` rows. Delivery and read receipts are separate.
     BlastPagination:
       type: object
       required: [total, limit, offset]
@@ -6741,6 +6891,7 @@ components:
     ScheduleOptions:
       type: object
       description: |
+        After conversion to UTC, the year of `scheduled_at` and `end_at` must not exceed 9999.
         Optional fields that schedule the message instead of sending it now. Set
         `scheduled_at` to schedule; without it the message is sent immediately.
         A background worker sends it at the scheduled time, retrying while the
@@ -7095,9 +7246,16 @@ components:
         jid:
           type: string
           example: '628123456789@s.whatsapp.net'
+        sender_ref:
+          type: string
+          description: |
+            Opaque reference to the confirmed sending account in this slot.
+            Matches the full Blast preview and survives restarts. Omitted when
+            the sender is unconfirmed. Deleting the slot invalidates the reference.
         created_at:
           type: string
           format: date-time
+          description: Slot creation time, preserved across server restarts.
           example: '2024-01-01T00:00:00Z'
 
     PasskeyStatusResponse:

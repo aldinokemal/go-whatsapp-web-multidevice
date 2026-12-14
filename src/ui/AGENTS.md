@@ -16,8 +16,12 @@ usecases. REST and MCP share the `rest` process and device manager.
   bodies or pairing credentials. `FETCH_DEVICES` replies only to the requester.
 - Blast is REST-only under `/send/blasts`, behind device middleware. Accept one
   `recipients_csv` file and at most one matching media upload. CSV-only preview
-  discovers columns. Full preview and create use the same fields. Keep the
-  dashboard capability `blast_sends` and OpenAPI in sync.
+  discovers columns. A paired full preview returns an opaque `sender_ref`.
+  Only create accepts this optional precondition. The dashboard compares it
+  with the selected device's registry reference before consent, then echoes
+  it on create. Keep `blast_sends` and OpenAPI in sync. Percent-decode the
+  device header while preserving literal plus signs and whitespace. Reject
+  empty or repeated Idempotency-Key headers.
 - Use the runtime `voip` status in `/app/info` for voice availability. Older
   clients still use the `voice_calls` and `call_media` booleans. Native reject
   and logs remain independent of the worker.

@@ -261,6 +261,20 @@ func TestParseBlastCSVRejectsNonPrivatePhones(t *testing.T) {
 	assert.Equal(t, "155501000001234", preview.Previews[0].Phone)
 }
 
+func TestParseBlastCSVRejectsCountryCodesAlone(t *testing.T) {
+	file := blastCSVUpload(t, "phone\n1\n +62 \n+852\n+6831234\n")
+	for _, headersOnly := range []bool{true, false} {
+		preview, rows, err := ParseBlastCSV(file, "{{phone}}", 2, headersOnly, !headersOnly)
+		require.NoError(t, err)
+		require.Equal(t, 3, preview.Invalid)
+		require.Equal(t, 1, preview.Valid)
+		if !headersOnly {
+			require.Len(t, rows, 1)
+			require.Equal(t, "6831234", rows[0].Phone)
+		}
+	}
+}
+
 func TestParseBlastCSVBoundsTemplateExpansion(t *testing.T) {
 	template := strings.Repeat("{{name}}", 2000)
 	file := blastCSVUpload(t, "phone,name\n15550100000,"+strings.Repeat("a", 40)+"\n15550100001,ok\n")

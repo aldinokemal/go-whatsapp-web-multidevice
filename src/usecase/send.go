@@ -71,8 +71,35 @@ func prepareImageForSend(src image.Image, compress, hd bool) (image.Image, bool)
 	return src, false
 }
 
-func openImageForSend(imagePath string, hd bool) (image.Image, error) {
-	return utils.DecodeImageFileWithinBudget(imagePath, imaging.AutoOrientation(hd))
+// Encode using the decoded format. Upload names can be long, extensionless
+// or use a valid alias such as .jfif, and need never become local paths.
+func prepareImageUpload(data []byte, compress, hd bool) ([]byte, image.Image, error) {
+	src, format, err := utils.DecodeImageWithinBudget(bytes.NewReader(data), imaging.AutoOrientation(hd))
+	if err != nil {
+		// Original mode may send an oversized image without a thumbnail.
+		if !compress && !hd && format != "webp" && errors.Is(err, utils.ErrImageTooLarge) {
+			return data, nil, nil
+		}
+		return nil, nil, err
+	}
+	prepared, processed := prepareImageForSend(src, compress, hd)
+	if !processed && format != "webp" {
+		return data, src, nil
+	}
+	// WebP URLs are converted to PNG. HD always uses JPEG quality 92.
+	output := imaging.PNG
+	if hd || format == "jpeg" {
+		output = imaging.JPEG
+	}
+	var opts []imaging.EncodeOption
+	if hd {
+		opts = append(opts, imaging.JPEGQuality(92))
+	}
+	var encoded bytes.Buffer
+	if err := imaging.Encode(&encoded, prepared, output, opts...); err != nil {
+		return nil, nil, err
+	}
+	return encoded.Bytes(), src, nil
 }
 
 // videoThumbnailFFmpegArgs extracts one frame already fitted inside the
@@ -80,11 +107,21 @@ func openImageForSend(imagePath string, hd bool) (image.Image, error) {
 // enlarge a short edge to fill the box.
 func videoThumbnailFFmpegArgs(inputPath, outputPath string) []string {
 	return []string{
+		"-protocol_whitelist", "file",
+		"-format_whitelist", "mov,matroska,avi",
 		"-i", inputPath,
 		"-vframes", "1",
 		"-vf", "scale=100:512:force_original_aspect_ratio=decrease",
 		outputPath,
 	}
+}
+
+func extractVideoThumbnail(ctx context.Context, source string) (image.Image, error) {
+	frame := filepath.Join(filepath.Dir(source), "frame.png")
+	if err := runExternal(ctx, "ffmpeg", videoThumbnailFFmpegArgs(source, frame)...); err != nil {
+		return nil, err
+	}
+	return openVideoThumbnail(frame)
 }
 
 // openVideoThumbnail decodes a frame only after its header fits the shared
@@ -101,18 +138,6 @@ func openVideoThumbnail(path string) (image.Image, error) {
 // pixel budget.
 func openStickerImage(path string) (image.Image, error) {
 	return utils.DecodeImageFileWithinBudget(path)
-}
-
-func saveProcessedImage(src image.Image, directory, imageName string, hd bool) (string, error) {
-	prefix := "new-"
-	var saveOptions []imaging.EncodeOption
-	if hd {
-		prefix = "hd-"
-		imageName = strings.TrimSuffix(imageName, filepath.Ext(imageName)) + ".jpg"
-		saveOptions = append(saveOptions, imaging.JPEGQuality(92))
-	}
-	processedImagePath := filepath.Join(directory, prefix+imageName)
-	return processedImagePath, imaging.Save(src, processedImagePath, saveOptions...)
 }
 
 func buildHDVideoFFmpegArgs(inputPath, outputPath string) []string {
@@ -285,10 +310,15 @@ func sendRequestExtras(ctx context.Context, extra ...whatsmeow.SendRequestExtra)
 // Snapshot the sender before network I/O. The slot can be re-paired while
 // SendMessage is running or before the background writer acquires SQLite.
 func sentMessageDevice(ctx context.Context, client *whatsmeow.Client) *whatsapp.DeviceInstance {
-	if slot, ok := whatsapp.DeviceFromContext(ctx); ok && slot != nil {
-		return whatsapp.NewDeviceInstance(slot.ID(), client, slot.GetChatStorage())
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	if slot == nil {
+		slot = whatsapp.NewDeviceInstance("", client, nil)
 	}
-	return whatsapp.NewDeviceInstance("", client, nil)
+	sender := slot.PairedSender()
+	if sender == nil || sender.GetClient() != client {
+		return nil
+	}
+	return sender
 }
 
 // wrapSendMessage sends the message and stores it asynchronously on success.
@@ -301,6 +331,32 @@ func (service *serviceSend) wrapSendMessage(ctx context.Context, client *whatsme
 
 func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	sender := sentMessageDevice(ctx, client)
+	releaseSender, ok := sender.BeginSend()
+	if !ok {
+		return whatsmeow.SendResponse{}, pkgError.ErrNotLoggedIn
+	}
+	// Transfer both reservations to the writer only after a successful send.
+	// A panic recovered by REST or the worker must also release them.
+	release := releaseSender
+	writing := false
+	defer func() {
+		if !writing {
+			release()
+		}
+	}()
+	attempt, _ := ctx.Value(blastAttemptKey{}).(*blastAttempt)
+	if attempt != nil {
+		// Phone validation can map two CSV spellings to one registered number.
+		reserved, err := attempt.repo.ReserveBlastRecipient(sender.ID(), attempt.id,
+			whatsapp.SendMessageIDFromContext(ctx), recipient.ToNonAD().String())
+		if err != nil {
+			logrus.WithError(err).WithField("blast_id", attempt.id).Warn("failed to reserve blast recipient")
+			return whatsmeow.SendResponse{}, errBlastReservation
+		}
+		if !reserved {
+			return whatsmeow.SendResponse{}, errBlastDuplicate
+		}
+	}
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
 	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, client, recipient, msg.GetStickerMessage().GetIsAnimated())
 	if err != nil {
@@ -309,9 +365,13 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	if replayed {
 		return prior, nil
 	}
+	defer func() {
+		if finish != nil {
+			finish(nil)
+		}
+	}()
 	if msg.GetPollCreationMessage() != nil && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
 		if err := pinPollSecret(ctx, client, recipient, msg); err != nil {
-			finish(nil)
 			return whatsmeow.SendResponse{}, err
 		}
 	}
@@ -320,26 +380,34 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	if service.webhookSlots != nil {
 		select {
 		case service.webhookSlots <- struct{}{}:
+			release = func() {
+				<-service.webhookSlots
+				releaseSender()
+			}
 		case <-ctx.Done():
-			finish(nil)
 			return whatsmeow.SendResponse{}, ctx.Err()
 		}
 	}
+	if attempt != nil {
+		attempt.dispatched = true
+	}
 	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
 	if err != nil {
-		if service.webhookSlots != nil {
-			<-service.webhookSlots
-		}
-		finish(nil)
 		err = normalizeSendError(err)
 		// A 463 can arrive without a restriction event. Pause the account
 		// captured before SendMessage, even if the slot has since re-paired.
-		if errors.Is(err, pkgError.ErrWaReachoutTimelock) {
-			whatsapp.PauseRestrictedBlasts(sender, blastReachoutReason)
+		// A Blast persists the pause in the same transaction as its outcome.
+		if attempt == nil && errors.Is(err, pkgError.ErrWaReachoutTimelock) {
+			if repo := sender.GetChatStorage(); repo != nil {
+				if pauseErr := repo.PauseBlastsByAccount(sender.JID(), blastReachoutReason); pauseErr != nil {
+					logrus.WithError(pauseErr).Warn("blast account pause pending")
+				}
+			}
 		}
 		return whatsmeow.SendResponse{}, err
 	}
 	finish(&ts)
+	finish = nil
 	metrics.Inc(metrics.MessagesSent, "device_id", sender.ID())
 
 	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
@@ -347,9 +415,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
 	// also report a chat update error after saving the message for quotes.
 	service.pending.Go(func() {
-		if service.webhookSlots != nil {
-			defer func() { <-service.webhookSlots }()
-		}
+		defer release()
 		store := func() error {
 			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
 			defer cancel()
@@ -374,6 +440,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			logrus.Warnf("Failed to forward sent message %s to webhook: %v", ts.ID, err)
 		}
 	})
+	writing = true
 
 	return ts, nil
 }
@@ -560,96 +627,18 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 		return mediaReceipt(prior.resp, "Message sent to", request.Phone, dataWaRecipient.String()), nil
 	}
 
-	var (
-		imagePath    string
-		imageName    string
-		deletedItems []string
-		oriImagePath string
-	)
-
-	// Prefix every temp file with a UUID, as the video path already does.
-	// Without it two concurrent sends of the same filename share one path on
-	// disk and the deferred cleanup below deletes the other request's files.
-	generateUUID := fiberUtils.UUIDv4()
-
+	var data []byte
 	if request.ImageURL != nil && *request.ImageURL != "" {
-		// Download image from URL
-		imageData, fileName, err := utils.DownloadImageFromURL(ctx, *request.ImageURL)
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to download image from URL %v", err))
-		}
-
-		// Check if the downloaded image is WebP and convert to PNG if needed
-		mimeType := http.DetectContentType(imageData)
-		if mimeType == "image/webp" {
-			// Convert WebP to PNG
-			webpImage, _, err := utils.DecodeImageWithinBudget(bytes.NewReader(imageData))
-			if err != nil {
-				return response, pkgError.InternalServerError(fmt.Sprintf("failed to decode WebP image %v", err))
-			}
-
-			// Change file extension to PNG
-			if strings.HasSuffix(strings.ToLower(fileName), ".webp") {
-				fileName = fileName[:len(fileName)-5] + ".png"
-			} else {
-				fileName = fileName + ".png"
-			}
-
-			// Convert to PNG format
-			var pngBuffer bytes.Buffer
-			err = imaging.Encode(&pngBuffer, webpImage, imaging.PNG)
-			if err != nil {
-				return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert WebP to PNG %v", err))
-			}
-			imageData = pngBuffer.Bytes()
-		}
-
-		imageName = generateUUID + fileName
-		oriImagePath = fmt.Sprintf("%s/%s", config.PathSendItems, imageName)
-		err = os.WriteFile(oriImagePath, imageData, 0644)
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to save downloaded image %v", err))
-		}
-	} else if request.Image != nil {
-		// Save image to server
-		imageName = generateUUID + request.Image.Filename
-		oriImagePath = fmt.Sprintf("%s/%s", config.PathSendItems, imageName)
-		err = fasthttp.SaveMultipartFile(request.Image, oriImagePath)
-		if err != nil {
-			return response, err
-		}
-	}
-	deletedItems = append(deletedItems, oriImagePath)
-	// Remove the temp files on every return, including the early errors below.
-	defer func() {
-		errDelete := utils.RemoveFile(0, deletedItems...)
-		if errDelete != nil {
-			fmt.Println("error when deleting picture: ", errDelete)
-		}
-	}()
-
-	// Original mode may send a large image without decoding a thumbnail.
-	srcImage, err := openImageForSend(oriImagePath, request.HD)
-	if err != nil && (request.Compress || request.HD || !errors.Is(err, utils.ErrImageTooLarge)) {
-		return response, pkgError.InternalServerError(fmt.Sprintf("Failed to open image file '%s' for thumbnail generation: %v. Possible causes: file not found, unsupported format, or permission denied.", oriImagePath, err))
-	}
-
-	preparedImage, processed := prepareImageForSend(srcImage, request.Compress, request.HD)
-	if processed {
-		processedImagePath, saveErr := saveProcessedImage(preparedImage, config.PathSendItems, imageName, request.HD)
-		if saveErr != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to save processed image %v", saveErr))
-		}
-		deletedItems = append(deletedItems, processedImagePath)
-		imagePath = processedImagePath
+		data, _, err = utils.DownloadImageFromURL(ctx, *request.ImageURL)
 	} else {
-		imagePath = oriImagePath
+		data, err = utils.ReadMultipartFile(request.Image)
 	}
-
-	// Send to WA server
-	dataWaImage, err := os.ReadFile(imagePath)
 	if err != nil {
-		return response, err
+		return response, pkgError.InternalServerError("could not read the image")
+	}
+	dataWaImage, srcImage, err := prepareImageUpload(data, request.Compress, request.HD)
+	if err != nil {
+		return response, pkgError.InternalServerError(fmt.Sprintf("failed to prepare image: %v", err))
 	}
 	imageMsg, err := imageMessageForUpload(dataWaImage, srcImage)
 	if err != nil {
@@ -1069,16 +1058,14 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 			logrus.Warnf("Failed to clean up video working directory %s: %v", directory, err)
 		}
 	}()
-	var oriVideoPath string
+	oriVideoPath := filepath.Join(directory, "source")
 	// Determine source of video (URL or uploaded file)
 	if request.VideoURL != nil && *request.VideoURL != "" {
-		oriVideoPath = filepath.Join(directory, "source")
 		if err := utils.DownloadVideoToFile(ctx, *request.VideoURL, oriVideoPath); err != nil {
 			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to download video from URL %v", err))
 		}
 	} else if request.Video != nil {
 		// Save uploaded video to server
-		oriVideoPath = filepath.Join(directory, "source"+filepath.Ext(request.Video.Filename))
 		err = fasthttp.SaveMultipartFile(request.Video, oriVideoPath)
 		if err != nil {
 			return nil, pkgError.InternalServerError(fmt.Sprintf("failed to store video in server %v", err))
@@ -1097,18 +1084,12 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
-	// Generate thumbnail using ffmpeg. The scale filter fits the frame inside
-	// the thumbnail box without stretching a tiny edge into a tall raster.
-	thumbnailVideoPath := filepath.Join(directory, "frame.png")
-	if err := runExternal(ctx, "ffmpeg", videoThumbnailFFmpegArgs(oriVideoPath, thumbnailVideoPath)...); err != nil {
-		return nil, pkgError.InternalServerError(fmt.Sprintf("failed to create thumbnail %v", err))
-	}
-
-	// Reject an extracted frame that still exceeds the shared pixel budget
-	// before imaging fully decodes it, then keep the preview inside 100x512.
-	srcImage, err := openVideoThumbnail(thumbnailVideoPath)
+	srcImage, err := extractVideoThumbnail(ctx, oriVideoPath)
 	if err != nil {
-		return nil, pkgError.InternalServerError(fmt.Sprintf("Failed to open generated video thumbnail image '%s': %v. Possible causes: file not found, unsupported format, or permission denied.", thumbnailVideoPath, err))
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, pkgError.InternalServerError("failed to create video thumbnail")
 	}
 	var thumbnail bytes.Buffer
 	if err = imaging.Encode(&thumbnail, srcImage, imaging.PNG); err != nil {
@@ -1167,7 +1148,7 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	}
 	uploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaVideo, video.data, dataWaRecipient)
 	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("Failed to upload file: %v", err))
+		return response, err
 	}
 
 	msg := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
@@ -1332,7 +1313,7 @@ func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, reci
 				msg.ExtendedTextMessage.ThumbnailWidth = metadata.Width
 			}
 		} else {
-			logrus.Warnf("Failed to upload thumbnail: %v, continue without uploaded thumbnail", err)
+			logrus.Warn("Failed to upload thumbnail, continuing without it")
 		}
 	}
 
@@ -1474,8 +1455,7 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 	// upload to WhatsApp servers
 	audioUploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaAudio, audioBytes, dataWaRecipient)
 	if err != nil {
-		err = pkgError.WaUploadMediaError(fmt.Sprintf("Failed to upload audio: %v", err))
-		return response, err
+		return response, pkgError.WaUploadMediaError("Failed to upload audio")
 	}
 
 	msg := &waE2E.Message{
@@ -1552,6 +1532,16 @@ func (service *serviceSend) SendPoll(ctx context.Context, request domainSend.Pol
 	}
 
 	content := "📊 " + request.Question
+
+	// The poll definition is written after the shared sender returns. Keep
+	// the same slot and account reserved until this final write completes.
+	sender := sentMessageDevice(ctx, client)
+	release, ok := sender.BeginSend()
+	if !ok {
+		return response, pkgError.ErrNotLoggedIn
+	}
+	defer release()
+	ctx = whatsapp.ContextWithDevice(ctx, sender)
 
 	msg := buildPollCreation(ctx, client, request)
 
@@ -1788,7 +1778,7 @@ func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.
 	// Upload sticker to WhatsApp servers
 	stickerUploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaImage, stickerBytes, dataWaRecipient)
 	if err != nil {
-		return response, pkgError.WaUploadMediaError(fmt.Sprintf("failed to upload sticker: %v", err))
+		return response, pkgError.WaUploadMediaError("failed to upload sticker")
 	}
 
 	// Create sticker message
@@ -1937,13 +1927,23 @@ func saveStickerInput(ctx context.Context, request domainSend.StickerRequest, pa
 	return nil
 }
 
-// uploadMedia uploads media for a send to recipient, using the newsletter
-// upload for newsletter recipients.
-func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, media []byte, recipient types.JID) (uploaded whatsmeow.UploadResponse, err error) {
-	if service.uploadMediaFn != nil {
-		return service.uploadMediaFn(ctx, client, mediaType, media, recipient)
+// whatsmeow HTTP errors can contain signed upload URLs. Keep the cause for
+// errors.Is/As without exposing it to logs, clients or scheduled send history.
+type mediaUploadError struct{ cause error }
+
+func (e *mediaUploadError) Error() string { return "failed to upload media to WhatsApp" }
+func (e *mediaUploadError) Unwrap() error { return e.cause }
+
+func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, media []byte, recipient types.JID) (whatsmeow.UploadResponse, error) {
+	upload := service.uploadMediaFn
+	if upload == nil {
+		upload = uploadMediaForRecipient
 	}
-	return uploadMediaForRecipient(ctx, client, mediaType, media, recipient)
+	uploaded, err := upload(ctx, client, mediaType, media, recipient)
+	if err != nil {
+		return whatsmeow.UploadResponse{}, &mediaUploadError{cause: err}
+	}
+	return uploaded, nil
 }
 
 func uploadMediaForRecipient(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, media []byte, recipient types.JID) (uploaded whatsmeow.UploadResponse, err error) {

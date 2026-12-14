@@ -594,8 +594,8 @@ func chatwootIdentifierForJID(jid string) string {
 // is available or the contact is unknown, letting callers fall back to the live
 // event pushname / phone number.
 func lookupContactDisplayName(ctx context.Context, jid string) string {
-	client := ClientFromContext(ctx)
-	if client == nil || client.Store == nil || client.Store.Contacts == nil {
+	contacts := sessionContacts(ctx, ClientFromContext(ctx))
+	if contacts == nil {
 		return ""
 	}
 	parsed, err := types.ParseJID(jid)
@@ -604,7 +604,7 @@ func lookupContactDisplayName(ctx context.Context, jid string) string {
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	contact, err := client.Store.Contacts.GetContact(lookupCtx, parsed)
+	contact, err := contacts.GetContact(lookupCtx, parsed)
 	if err != nil || !contact.Found {
 		return ""
 	}
@@ -1383,9 +1383,8 @@ func revokeAuthKey(deviceID, chatJID, messageID string) string {
 // already recorded for this message: the forwarder may not have read it yet.
 // Only Chatwoot forwarding reads it, so nothing is kept while Chatwoot is off.
 func NoteMessageRevokeAuthorization(deviceID, chatJID, messageID string, authorized bool) {
-	deviceID = strings.TrimSpace(deviceID)
 	messageID = strings.TrimSpace(messageID)
-	if !config.ChatwootEnabled || deviceID == "" || messageID == "" {
+	if !config.ChatwootEnabled || strings.TrimSpace(deviceID) == "" || messageID == "" {
 		return
 	}
 	if !authorized {
@@ -1411,9 +1410,8 @@ func messageEventAuthKey(deviceID, eventID string) string {
 // so an unauthorized edit or revoke can be skipped without erasing an earlier
 // authorization of the same target message.
 func NoteMessageEventAuthorization(deviceID, eventID string, authorized bool) {
-	deviceID = strings.TrimSpace(deviceID)
 	eventID = strings.TrimSpace(eventID)
-	if !config.ChatwootEnabled || deviceID == "" || eventID == "" {
+	if !config.ChatwootEnabled || strings.TrimSpace(deviceID) == "" || eventID == "" {
 		return
 	}
 	sweepAuthNotes()
@@ -1425,7 +1423,7 @@ func NoteMessageEventAuthorization(deviceID, eventID string, authorized bool) {
 
 // MessageEventAuthorized reports the decision recorded for one protocol event.
 func MessageEventAuthorized(deviceID, eventID string) (authorized bool, ok bool) {
-	key := messageEventAuthKey(strings.TrimSpace(deviceID), strings.TrimSpace(eventID))
+	key := messageEventAuthKey(deviceID, strings.TrimSpace(eventID))
 	v, found := messageEventAuthNotes.Load(key)
 	if !found {
 		return false, false
@@ -1454,7 +1452,7 @@ func chatwootEventDenied(deviceID string, data map[string]any) bool {
 
 // MessageRevokeAuthorized reports a previously recorded revoke decision.
 func MessageRevokeAuthorized(deviceID, chatJID, messageID string) (authorized bool, ok bool) {
-	key := revokeAuthKey(strings.TrimSpace(deviceID), chatJID, strings.TrimSpace(messageID))
+	key := revokeAuthKey(deviceID, chatJID, strings.TrimSpace(messageID))
 	v, found := revokeAuthNotes.Load(key)
 	if !found {
 		return false, false

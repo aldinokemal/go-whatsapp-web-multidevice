@@ -374,10 +374,12 @@ func (s *ScheduleService) Done() <-chan struct{} {
 // garbageCollectAssets removes media directories no live job owns. If the live
 // set cannot be read it deletes nothing.
 func (s *ScheduleService) garbageCollectAssets() {
-	garbageCollectSendAssets(filepath.Join(s.mediaRoot, "scheduled"), s.repo.ListScheduledSendIDs)
+	garbageCollectSendAssets(filepath.Join(s.mediaRoot, "scheduled"), s.repo.ListScheduledSendIDs, func(root, id string) {
+		_ = os.RemoveAll(filepath.Join(root, id))
+	})
 }
 
-func garbageCollectSendAssets(root string, liveIDs func() ([]string, error)) {
+func garbageCollectSendAssets(root string, liveIDs func() ([]string, error), removeOrphan func(root, id string)) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
@@ -396,7 +398,7 @@ func garbageCollectSendAssets(root string, liveIDs func() ([]string, error)) {
 			continue
 		}
 		if _, ok := known[entry.Name()]; !ok {
-			_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+			removeOrphan(root, entry.Name())
 		}
 	}
 }

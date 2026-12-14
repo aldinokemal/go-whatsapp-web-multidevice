@@ -21,6 +21,12 @@ func TestParseScheduleOptionsValidatesRecurrence(t *testing.T) {
 		options domainSend.ScheduleOptions
 		wantErr string
 	}{
+		{name: "last UTC second", options: domainSend.ScheduleOptions{ScheduledAt: "9999-12-31T18:59:59-05:00", Timezone: "America/New_York"}},
+		{name: "end overflows in UTC", options: func() domainSend.ScheduleOptions {
+			o := base
+			o.EndAt = "9999-12-31T23:59:59-05:00"
+			return o
+		}(), wantErr: "end_at"},
 		{name: "valid weekly", options: func() domainSend.ScheduleOptions {
 			o := base
 			o.Recurrence = "weekly"

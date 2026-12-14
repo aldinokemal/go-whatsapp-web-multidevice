@@ -41,10 +41,14 @@ func TestPersistAssetRejectsExistingFile(t *testing.T) {
 	file, cleanup, err := utils.NewMultipartFile("file", "report.bin", "text/plain", bytes.NewBufferString("replacement"))
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
-	path := filepath.Join(dir, "file-report.bin")
+	path := filepath.Join(dir, "attachment")
 	require.NoError(t, os.WriteFile(path, []byte("original"), 0600))
 	_, err = persistAsset(dir, "file", file)
-	require.ErrorIs(t, err, os.ErrExist)
+	require.ErrorAs(t, err, new(pkgError.InternalServerError))
+	require.NotContains(t, err.Error(), dir)
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(content))
 }
 
 func TestScheduledDocumentPreservesExplicitMIME(t *testing.T) {

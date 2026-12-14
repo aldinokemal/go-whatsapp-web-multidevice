@@ -14,12 +14,12 @@ import (
 func InitRestBlast(router fiber.Router, service send.IBlastUsecase) {
 	routes := router.Group("/send/blasts")
 	routes.Post("/preview", func(c fiber.Ctx) error {
-		p, err := service.Preview(c.Context(), blastRequest(c))
+		p, err := service.Preview(c.Context(), blastRequest(c, false))
 		utils.PanicIfNeeded(err)
 		return blastResponse(c, "Blast preview generated", p)
 	})
 	routes.Post("", func(c fiber.Ctx) error {
-		b, err := service.Create(c.Context(), blastRequest(c))
+		b, err := service.Create(c.Context(), blastRequest(c, true))
 		utils.PanicIfNeeded(err)
 		return blastResponse(c, "Blast created", b)
 	})
@@ -55,16 +55,20 @@ func blastFilter(c fiber.Ctx) send.BlastFilter {
 	return send.BlastFilter{Status: strings.TrimSpace(c.Query("status")), Limit: pageQueryInt(c, "limit"), Offset: pageQueryInt(c, "offset")}
 }
 
-func blastRequest(c fiber.Ctx) send.BlastRequest {
+func blastRequest(c fiber.Ctx, create bool) send.BlastRequest {
 	form, err := c.MultipartForm()
 	if err != nil || len(form.File["recipients_csv"]) != 1 {
 		panic(pkgError.ValidationError("send one recipients_csv file using multipart/form-data"))
 	}
 	for name, values := range form.Value {
+		if len(values) != 1 {
+			panic(pkgError.ValidationError("duplicate blast field"))
+		}
 		switch name {
 		case "name", "message_type", "template", "scheduled_at", "timezone", "interval_seconds":
-			if len(values) != 1 {
-				panic(pkgError.ValidationError("duplicate blast field: " + name))
+		case "sender_ref":
+			if !create || values[0] == "" {
+				panic(pkgError.ValidationError("sender_ref must be the value from a full preview"))
 			}
 		default:
 			panic(pkgError.ValidationError("unexpected blast form field"))
@@ -72,6 +76,7 @@ func blastRequest(c fiber.Ctx) send.BlastRequest {
 	}
 	values := url.Values(form.Value)
 	r := send.BlastRequest{CSV: form.File["recipients_csv"][0], Name: values.Get("name")}
+	r.SenderRef = values.Get("sender_ref")
 	r.MessageType = values.Get("message_type")
 	r.Template = values.Get("template")
 	r.ScheduledAt = values.Get("scheduled_at")

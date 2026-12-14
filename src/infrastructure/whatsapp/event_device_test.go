@@ -353,4 +353,4 @@ func TestHandlerStreamReplacedForwardsDisconnect(t *testing.T) {
 	assert.Equal(t, map[string]any{"reason": "stream_replaced", "auto_reconnect": false}, delivered.body["payload"])
 }
 
-func (deviceEventConfigRepo) PauseBlastsByAccount(string, string) error { return nil }
+func (deviceEventConfigRepo) QueueBlastPause(string, string) {}

@@ -377,6 +377,10 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 	}))
 	now := time.Now()
 	require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture("job", slot, "active", now)))
+	var removed []string
+	repo.removeBlastAsset = func(id, asset string) { removed = append(removed, id, asset) }
+	blast := domainChatStorage.Blast{ID: "blast", DeviceID: slot, Account: account, IntervalSeconds: 2, AssetJSON: "upload"}
+	require.NoError(t, repo.CreateBlast(&blast, []domainChatStorage.BlastRecipient{{Row: 2}}))
 	for _, partition := range []string{slot, account} {
 		seedChatMessage(t, repo, partition, peer, "msg", "hello", now)
 	}
@@ -384,6 +388,7 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
 	require.NoError(t, err)
 	require.ErrorContains(t, repo.PurgeDeviceData(slot, slot, account), "injected failure")
+	require.Empty(t, removed)
 	checkRows := func(want int) {
 		t.Helper()
 		for query, n := range map[string]int{
@@ -391,6 +396,8 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 			"SELECT count(*) FROM chatwoot_device_configs": 1,
 			"SELECT count(*) FROM chatwoot_message_links":  1,
 			"SELECT count(*) FROM scheduled_sends":         1,
+			"SELECT count(*) FROM blasts":                  1,
+			"SELECT count(*) FROM blast_recipients":        1,
 			"SELECT count(*) FROM messages":                2,
 			"SELECT count(*) FROM chats":                   2,
 		} {
@@ -403,6 +410,7 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 	_, err = repo.db.Exec("DROP TRIGGER fail_purge")
 	require.NoError(t, err)
 	require.NoError(t, repo.PurgeDeviceData(slot, slot, account))
+	require.Equal(t, []string{"blast", "upload"}, removed)
 	checkRows(0)
 }
 

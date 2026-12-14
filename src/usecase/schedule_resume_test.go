@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
@@ -20,10 +21,11 @@ import (
 // database at path, as a restarted process or a second worker has.
 func newScheduleTestServiceAt(t *testing.T, path, mediaRoot string, base domainSend.ISendUsecase, now time.Time) (*ScheduleService, scheduleStore) {
 	t.Helper()
-	db, err := sql.Open(sqlite.DriverName, path)
+	uri := sqlite.FormatChatStorageURI(path, config.ChatStorageEnableWAL, config.ChatStorageEnableForeignKeys)
+	db, err := sql.Open(sqlite.DriverName, uri)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	repo := chatstorage.NewStorageRepository(db)
+	repo := chatstorage.NewStorageRepositoryWithMedia(db, BlastAssetCleanup(mediaRoot))
 	require.NoError(t, repo.InitializeSchema())
 	service := NewScheduleService(repo, base, nil, mediaRoot)
 	service.now = func() time.Time { return now }

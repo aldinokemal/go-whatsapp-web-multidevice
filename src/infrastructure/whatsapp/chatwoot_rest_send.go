@@ -34,7 +34,7 @@ type restSendMirrorKey struct{}
 func ContextForChatwootRESTSend(ctx context.Context) context.Context {
 	device, _ := DeviceFromContext(ctx)
 	if config.ChatwootForwardRESTSends && config.ChatwootEnabled && device != nil && ChatwootReceivesMessages() {
-		if sender := device.eventDevice(device.GetClient()); sender != nil && sender.JID() != "" {
+		if sender := device.PairedSender(); sender != nil {
 			return context.WithValue(ContextWithDevice(ctx, sender), restSendMirrorKey{}, sender)
 		}
 	}

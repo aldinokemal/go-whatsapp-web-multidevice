@@ -148,10 +148,9 @@ func restServer(_ *cobra.Command, _ []string) {
 	go func() {
 		workers.Wait()
 		svc.dm.DisconnectAll()
-		// Even a sender that exceeded its grace period can still enqueue
-		// a sent-message write. Stop all producers before waiting on those writes.
-		<-svc.sendWorkersDone
-		svc.waitSends()
+		if err := svc.drainSends(shutdownCtx); err != nil {
+			logrus.WithError(err).Error("failed to persist pending blast pauses on shutdown")
+		}
 		close(drained)
 	}()
 	select {
@@ -166,6 +165,14 @@ func restServer(_ *cobra.Command, _ []string) {
 	if err := svc.db.Close(); err != nil {
 		logrus.Warnf("Chat storage close: %v", err)
 	}
+}
+
+// A sender that outlived the initial grace period can still enqueue writes
+// and restrictions. Flush after the last producer, before closing SQLite.
+func (svc services) drainSends(ctx context.Context) error {
+	<-svc.sendWorkersDone
+	svc.waitSends()
+	return svc.repo.FlushBlastPauses(ctx)
 }
 
 // buildApp mounts the production routes without listening or connecting devices.

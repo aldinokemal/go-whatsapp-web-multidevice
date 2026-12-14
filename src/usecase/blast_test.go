@@ -1,11 +1,15 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"mime/multipart"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,17 +23,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 )
 
 func blastFixture(t *testing.T, sender send.ISendUsecase, count int) (*BlastService, context.Context, send.BlastRequest) {
 	t.Helper()
-	_, repo := newScheduleTestService(t, nil)
+	scheduler, repo := newScheduleTestService(t, nil)
 	dm := whatsapp.NewDeviceManager(nil, nil, nil)
 	jid := types.NewJID("15550000000", types.DefaultUserServer)
 	inst := whatsapp.NewDeviceInstance("slot-a", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, nil)
 	dm.AddDevice(inst)
-	s := NewBlastService(repo.(db.BlastRepository), sender, dm, t.TempDir())
+	s := NewBlastService(repo.(db.BlastRepository), sender, dm, scheduler.mediaRoot)
 	s.now = func() time.Time { return scheduleTestNow }
 	var csv strings.Builder
 	csv.WriteString("phone,name\n")
@@ -79,6 +84,87 @@ func TestBlastPreviewAndCreate(t *testing.T) {
 	require.ErrorIs(t, err, pkgError.ErrBlastNotFound)
 }
 
+func TestBlastRetryAfterRegistryReload(t *testing.T) {
+	s, _, req := blastFixture(t, nil, 1)
+	repo := s.repo.(db.IChatStorageRepository)
+	jid := types.NewADJID("12025550107", types.WhatsAppDomain, 28)
+	container := scheduledPollClient(t, jid).Store.Container.(*sqlstore.Container)
+	created := time.Date(2026, 1, 2, 3, 4, 5, 678901234, time.FixedZone("WIB", 7*3600))
+	require.NoError(t, repo.SaveDeviceRecord(&db.DeviceRecord{
+		DeviceID: "sales", JID: jid.ToNonAD().String(), ADJID: jid.String(), CreatedAt: created,
+	}))
+	reload := func() context.Context {
+		s.manager = whatsapp.NewDeviceManager(container, nil, repo)
+		require.NoError(t, s.manager.LoadExistingDevices(t.Context()))
+		slot, err := s.manager.EnsureClient(t.Context(), "sales")
+		require.NoError(t, err)
+		data, err := json.Marshal(convertInstance(slot))
+		require.NoError(t, err)
+		require.Contains(t, string(data), created.UTC().Format(time.RFC3339Nano))
+		return whatsapp.ContextWithDevice(whatsapp.ContextWithIdempotencyKey(t.Context(), "retry"), slot)
+	}
+	ctx := reload()
+	preview, err := s.Preview(ctx, req)
+	require.NoError(t, err)
+	require.NotEmpty(t, preview.SenderRef)
+	req.SenderRef = preview.SenderRef
+	first, err := s.Create(ctx, req)
+	require.NoError(t, err)
+	retry, err := s.Create(reload(), req)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, retry.ID)
+}
+
+func TestBlastRetryAfterStartupWithoutRegistryRecord(t *testing.T) {
+	s, _, req := blastFixture(t, nil, 1)
+	repo := s.repo.(db.IChatStorageRepository)
+	jid := types.NewADJID("12025550107", types.WhatsAppDomain, 28)
+	container := scheduledPollClient(t, jid).Store.Container.(*sqlstore.Container)
+	reload := func() context.Context {
+		// InitWaCLI adopts the first session before loading the registry.
+		device, err := container.GetFirstDevice(t.Context())
+		require.NoError(t, err)
+		s.manager = whatsapp.NewDeviceManager(container, nil, repo)
+		s.manager.EnsureDefault(whatsapp.NewDeviceInstance(jid.String(), whatsmeow.NewClient(device, nil), repo))
+		require.NoError(t, s.manager.LoadExistingDevices(t.Context()))
+		slot, ok := s.manager.GetDevice(jid.String())
+		require.True(t, ok)
+		return whatsapp.ContextWithDevice(whatsapp.ContextWithIdempotencyKey(t.Context(), "retry"), slot)
+	}
+	ctx := reload()
+	preview, err := s.Preview(ctx, req)
+	require.NoError(t, err)
+	req.SenderRef = preview.SenderRef
+	first, err := s.Create(ctx, req)
+	require.NoError(t, err)
+	again, err := s.Create(reload(), req)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, again.ID)
+}
+
+func TestBlastLegacyKeyOnlyReplaysExistingReceipt(t *testing.T) {
+	s, ctx, req := blastFixture(t, nil, 1)
+	ctx = whatsapp.ContextWithIdempotencyKey(ctx, "key")
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	req.SenderRef = fmt.Sprintf("%x", sha256.Sum256([]byte("gowa-blast-sender\x00slot-a\x00"+slot.JID())))
+	_, err := s.Create(ctx, req)
+	require.ErrorAs(t, err, new(pkgError.DeviceStateError))
+	hash, err := blastFingerprint(req)
+	require.NoError(t, err)
+	legacy := db.Blast{
+		ID:       fmt.Sprintf("%x", sha256.Sum256([]byte("gowa-blast\x00slot-a\x00key"))),
+		DeviceID: slot.ID(), Account: slot.JID(), RequestHash: hash,
+		Name: req.Name, MessageType: req.MessageType, IntervalSeconds: 2,
+	}
+	require.NoError(t, s.repo.CreateBlast(&legacy, []db.BlastRecipient{{Row: 2, Phone: "15550000001", Message: "Hi Person 1"}}))
+	retry, err := s.Create(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, legacy.ID, retry.ID)
+	req.Template = "changed"
+	_, err = s.Create(ctx, req)
+	require.ErrorAs(t, err, new(pkgError.IdempotencyKeyReusedError))
+}
+
 type blastFake struct {
 	send.ISendUsecase
 	send func(context.Context, send.MessageRequest) error
@@ -105,6 +191,7 @@ func TestBlastPacingAndCancel(t *testing.T) {
 	b, err := s.Create(ctx, req)
 	require.NoError(t, err)
 	s.runDue(ctx)
+	s.writes.Wait()
 	require.Zero(t, calls, "offline")
 	s.online = func(*whatsmeow.Client) bool { return true }
 	for i := 1; i <= 10; i++ {
@@ -174,17 +261,18 @@ func TestBlastSlotLifecycle(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("missing send")
 		}
-		slot, _ := whatsapp.DeviceFromContext(ctx)
-		lockCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		enqueueCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+		next, createErr := s.Create(enqueueCtx, req)
+		stop()
+		purgeCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 		defer cancel()
-		unlock, lockErr := slot.LockLogin(lockCtx)
-		if unlock != nil {
-			unlock()
-		}
+		purgeErr := s.manager.PurgeDevice(purgeCtx, "slot-a")
 		_, cancelErr := s.Action(ctx, job.ID, "cancel")
 		close(release)
 		s.writes.Wait()
-		require.ErrorIs(t, lockErr, context.DeadlineExceeded)
+		require.NoError(t, createErr)
+		require.Equal(t, 3, next.Pending)
+		require.ErrorIs(t, purgeErr, context.DeadlineExceeded)
 		require.NoError(t, cancelErr)
 		result, err := s.Get(ctx, job.ID)
 		require.NoError(t, err)
@@ -246,14 +334,23 @@ func (f *blastMediaFake) SendFile(_ context.Context, r send.FileRequest) (send.G
 }
 
 func TestBlastScheduledMedia(t *testing.T) {
-	for _, tc := range []struct{ kind, mime string }{{"image", "image/png"}, {"video", "video/mp4"}, {"file", "text/plain"}} {
+	for _, tc := range []struct{ kind, mime string }{{"image", "image/png"}, {"video", "video/avi"}, {"file", "text/plain"}} {
 		t.Run(tc.kind, func(t *testing.T) {
 			fake := &blastMediaFake{}
 			s, ctx, req := blastFixture(t, fake, 2)
 			s.online = func(*whatsmeow.Client) bool { return true }
 			now := scheduleTestNow
 			s.now = func() time.Time { return now }
-			file, cleanup, err := utils.NewMultipartFile(tc.kind, "sample", tc.mime, strings.NewReader("demo"))
+			data := []byte("demo")
+			switch tc.kind {
+			case "image":
+				var buf bytes.Buffer
+				require.NoError(t, png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3, 4))))
+				data = buf.Bytes()
+			case "video":
+				data = testAVI(t)
+			}
+			file, cleanup, err := utils.NewMultipartFile(tc.kind, "sample", tc.mime, bytes.NewReader(data))
 			require.NoError(t, err)
 			t.Cleanup(cleanup)
 			req.MessageType = tc.kind
@@ -279,12 +376,12 @@ func TestBlastScheduledMedia(t *testing.T) {
 			require.Equal(t, b.ID, replay.ID)
 			s.runDue(ctx)
 			s.writes.Wait()
-			require.Equal(t, []string{p.Previews[0].Message + ":demo"}, fake.captions)
+			require.Equal(t, []string{p.Previews[0].Message + ":" + string(data)}, fake.captions)
 			require.DirExists(t, dir)
 			now = now.Add(2 * time.Second)
 			s.runDue(ctx)
 			s.writes.Wait()
-			require.Equal(t, []string{"Hi Person 1:demo", "Hi Person 2:demo"}, fake.captions)
+			require.Equal(t, []string{"Hi Person 1:" + string(data), "Hi Person 2:" + string(data)}, fake.captions)
 			require.NoDirExists(t, dir)
 			result, err := s.Get(ctx, b.ID)
 			require.NoError(t, err)
@@ -301,14 +398,12 @@ func TestBlastRestartDoesNotReplayInFlight(t *testing.T) {
 	first, err := s.repo.ClaimBlastRecipient("slot-a", b.ID, "pinned", s.now())
 	require.NoError(t, err)
 	require.NotNil(t, first)
-	require.NoError(t, os.MkdirAll(filepath.Join(s.root, "orphan"), 0700))
 	worker, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done, err := s.Start(worker)
 	require.NoError(t, err)
 	cancel()
 	<-done
-	require.NoDirExists(t, filepath.Join(s.root, "orphan"))
 	page, err := s.Recipients(ctx, b.ID, send.BlastFilter{})
 	require.NoError(t, err)
 	require.Equal(t, "unknown", page.Data[0].Status)

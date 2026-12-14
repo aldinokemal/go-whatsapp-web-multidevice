@@ -35,8 +35,25 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 	if _, err := tx.Exec("DELETE FROM blast_recipients WHERE blast_id IN (SELECT id FROM blasts WHERE device_id = ?)", deviceID); err != nil {
 		return fmt.Errorf("delete blast recipients: %w", err)
 	}
-	if _, err := tx.Exec("DELETE FROM blasts WHERE device_id = ?", deviceID); err != nil {
+	// A new job can reuse the same slot and idempotency key. Keep the exact
+	// upload generation deleted by this transaction until commit succeeds.
+	rows, err := tx.Query("DELETE FROM blasts WHERE device_id = ? RETURNING id, asset_json", deviceID)
+	if err != nil {
 		return fmt.Errorf("delete blasts: %w", err)
+	}
+	defer rows.Close()
+	assets := make(map[string]string)
+	for rows.Next() {
+		var id, asset string
+		if err := rows.Scan(&id, &asset); err != nil {
+			return err
+		}
+		if asset != "" {
+			assets[id] = asset
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	for _, key := range partitions {
 		// A legacy slot skipped during startup can still share the account.
@@ -49,9 +66,9 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 		if shared {
 			continue
 		}
+		// Cooldowns are account deadlines. Even the last slot can be re-paired
+		// before expiry. RecoverBlasts prunes expired deadlines at startup.
 		for _, query := range []string{
-			// A sibling can still have a queue even when no device record was persisted.
-			"DELETE FROM blast_cooldowns WHERE account = ?1 AND NOT EXISTS (SELECT 1 FROM blasts WHERE account = ?1)",
 			"DELETE FROM message_reactions WHERE device_id = ?",
 			"DELETE FROM message_edits WHERE device_id = ?",
 			"DELETE FROM chatwoot_message_links WHERE device_id = ?",
@@ -68,7 +85,15 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 	if _, err := tx.Exec("DELETE FROM devices WHERE device_id = ?", deviceID); err != nil {
 		return fmt.Errorf("delete device record: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if r.removeBlastAsset != nil {
+		for id, asset := range assets {
+			r.removeBlastAsset(id, asset)
+		}
+	}
+	return nil
 }
 
 // SaveDeviceRecord upserts a device registration for persistence across restarts.

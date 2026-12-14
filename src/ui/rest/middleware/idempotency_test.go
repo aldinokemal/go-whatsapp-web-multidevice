@@ -1,12 +1,14 @@
 package middleware
 
 import (
+	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIdempotencyKeyMiddleware(t *testing.T) {
@@ -17,27 +19,35 @@ func TestIdempotencyKeyMiddleware(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		key        string
+		keys       []string
 		wantStatus int
 		wantBody   string
 	}{
-		{"", 200, ""},
-		{"order-42", 200, "order-42"},
-		{strings.Repeat("a", 256), 400, ""},
-		{"tab\there", 400, ""},
+		{nil, 200, ""},
+		{[]string{"order-42"}, 200, "order-42"},
+		{[]string{strings.Repeat("a", 255)}, 200, strings.Repeat("a", 255)},
+		{[]string{""}, 400, ""},
+		{[]string{"   "}, 400, ""},
+		{[]string{"one", "two"}, 400, ""},
+		{[]string{"same", "same"}, 400, ""},
+		{[]string{"one", ""}, 400, ""},
+		{[]string{strings.Repeat("a", 256)}, 400, ""},
+		{[]string{"tab\there"}, 400, ""},
 	} {
 		req := httptest.NewRequest("GET", "/", nil)
-		if tc.key != "" {
-			req.Header.Set("Idempotency-Key", tc.key)
+		for _, key := range tc.keys {
+			req.Header.Add("Idempotency-Key", key)
 		}
 		resp, err := app.Test(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body := make([]byte, 64)
-		n, _ := resp.Body.Read(body)
-		if resp.StatusCode != tc.wantStatus || (tc.wantStatus == 200 && string(body[:n]) != tc.wantBody) {
-			t.Errorf("key %q: status %d body %q", tc.key, resp.StatusCode, body[:n])
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, resp.Body.Close())
+		require.NoError(t, err)
+		require.Equal(t, tc.wantStatus, resp.StatusCode, "keys %q", tc.keys)
+		if tc.wantStatus == 200 {
+			require.Equal(t, tc.wantBody, string(body))
+		} else {
+			require.Contains(t, string(body), "INVALID_IDEMPOTENCY_KEY")
 		}
 	}
 }

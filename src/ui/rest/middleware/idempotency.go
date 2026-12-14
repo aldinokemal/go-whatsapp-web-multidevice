@@ -1,8 +1,6 @@
 package middleware
 
 import (
-	"strings"
-
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
@@ -16,29 +14,29 @@ const maxIdempotencyKeyLength = 255
 // result instead of sending again.
 func IdempotencyKey() fiber.Handler {
 	return func(c fiber.Ctx) error {
-		key := c.Get("Idempotency-Key")
-		if key == "" {
+		keys := c.Request().Header.PeekAll("Idempotency-Key")
+		if len(keys) == 0 {
 			return c.Next()
 		}
-		if !validIdempotencyKey(key) {
+		if len(keys) != 1 || !validIdempotencyKey(keys[0]) {
 			return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 				Status:  400,
 				Code:    "INVALID_IDEMPOTENCY_KEY",
-				Message: "Idempotency-Key must be 1-255 printable ASCII characters",
+				Message: "Provide a single Idempotency-Key of 1-255 printable ASCII characters",
 			})
 		}
 		// Fiber reuses header buffers after the request; keep an owned copy.
-		c.SetContext(whatsapp.ContextWithIdempotencyKey(c.Context(), strings.Clone(key)))
+		c.SetContext(whatsapp.ContextWithIdempotencyKey(c.Context(), string(keys[0])))
 		return c.Next()
 	}
 }
 
-func validIdempotencyKey(key string) bool {
-	if len(key) > maxIdempotencyKeyLength {
+func validIdempotencyKey(key []byte) bool {
+	if len(key) == 0 || len(key) > maxIdempotencyKeyLength {
 		return false
 	}
-	for i := 0; i < len(key); i++ {
-		if key[i] < 0x20 || key[i] > 0x7e {
+	for _, b := range key {
+		if b < 0x20 || b > 0x7e {
 			return false
 		}
 	}

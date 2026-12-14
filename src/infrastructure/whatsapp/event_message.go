@@ -44,20 +44,24 @@ func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt 
 // WHATSAPP_WEBHOOK_INCLUDE_OUTGOING is on. WhatsApp does not echo these sends back
 // as events. Chatwoot is skipped: it already mirrors API sends itself.
 func ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, resp whatsmeow.SendResponse) error {
-	if !config.WhatsappWebhookIncludeOutgoing || client == nil || client.Store == nil || client.Store.ID == nil || msg == nil {
+	if !config.WhatsappWebhookIncludeOutgoing || client == nil || client.Store == nil || msg == nil {
+		return nil
+	}
+	account, name := webhookAccount(ctx, client)
+	if account.IsEmpty() {
 		return nil
 	}
 	evt := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{
 				Chat:     recipient.ToNonAD(),
-				Sender:   client.Store.ID.ToNonAD(),
+				Sender:   account,
 				IsFromMe: true,
 				IsGroup:  recipient.Server == types.GroupServer,
 			},
 			ID:        resp.ID,
 			Timestamp: resp.Timestamp,
-			PushName:  client.Store.PushName,
+			PushName:  name,
 		},
 		Message: msg,
 	}
@@ -85,12 +89,24 @@ func isReactionMessage(evt *events.Message) bool {
 	return utils.UnwrapMessage(evt.Message).GetReactionMessage() != nil
 }
 
-func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) *WebhookEvent {
-	event := &WebhookEvent{}
-	if client != nil && client.Store != nil && client.Store.ID != nil {
-		deviceJID := NormalizeJIDFromLID(ctx, client.Store.ID.ToNonAD(), client)
-		event.DeviceJID = deviceJID.ToNonAD().String()
+// An acknowledged message can reach its webhook after a remote logout has
+// cleared the client's identity and contact store. Keep the admitted sender.
+func webhookAccount(ctx context.Context, client *whatsmeow.Client) (types.JID, string) {
+	if slot, _ := DeviceFromContext(ctx); slot != nil {
+		if sender := slot.PairedSender(); sender != nil && sender.GetClient() == client {
+			return sender.accountJID(), sender.DisplayName()
+		}
+		return types.EmptyJID, ""
 	}
+	if client == nil || client.Store == nil {
+		return types.EmptyJID, ""
+	}
+	return client.Store.GetJID().ToNonAD(), client.Store.PushName
+}
+
+func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) *WebhookEvent {
+	account, _ := webhookAccount(ctx, client)
+	event := &WebhookEvent{DeviceJID: NormalizeJIDFromLID(ctx, account, client).ToNonAD().String()}
 	event.Event, event.Payload = buildEventPayload(ctx, client, evt, preparedPoll...)
 	return event
 }

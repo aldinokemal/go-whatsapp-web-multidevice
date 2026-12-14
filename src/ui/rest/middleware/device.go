@@ -12,7 +12,7 @@ import (
 
 const DeviceIDHeader = "X-Device-Id"
 
-// DeviceMiddleware fetches a device instance by header (preferred), path param, or query param
+// DeviceMiddleware fetches a device instance by header (preferred) or query param
 // and injects it into the context. It falls back to the default/only device for single-device mode.
 func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 	return func(c fiber.Ctx) error {
@@ -31,19 +31,20 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 			})
 		}
 
-		deviceID := strings.TrimSpace(c.Get(DeviceIDHeader))
-		// URL-decode the header value to support non-ASCII characters
-		if decoded, err := url.QueryUnescape(deviceID); err == nil {
+		// Like /devices/:device_id, the header preserves literal '+' characters.
+		// Fiber already applies query decoding to the device_id fallback.
+		deviceID := c.Get(DeviceIDHeader)
+		if decoded, err := url.PathUnescape(deviceID); err == nil {
 			deviceID = decoded
 		}
 		if deviceID == "" {
-			deviceID = strings.TrimSpace(c.Query("device_id"))
+			deviceID = c.Query("device_id")
 		}
 
 		instance, resolvedID, err := dm.ResolveDevice(deviceID)
 		if err != nil {
 			// ResolveDevice returns an ID when provided but missing; use it for payload clarity.
-			if resolvedID != "" || strings.TrimSpace(deviceID) != "" {
+			if resolvedID != "" {
 				return c.Status(fiber.StatusNotFound).JSON(utils.ResponseData{
 					Status:  fiber.StatusNotFound,
 					Code:    "DEVICE_NOT_FOUND",

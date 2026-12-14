@@ -11,6 +11,7 @@ import (
 // BlastRequest is multipart-only. The CSV is consumed before the request returns.
 type BlastRequest struct {
 	Name            string
+	SenderRef       string
 	MessageType     string
 	Template        string
 	ScheduledAt     string
@@ -32,6 +33,7 @@ type BlastRowError struct {
 }
 
 type BlastPreview struct {
+	SenderRef                string          `json:"sender_ref,omitempty"`
 	Total                    int             `json:"total"`
 	Valid                    int             `json:"valid"`
 	Invalid                  int             `json:"invalid"`

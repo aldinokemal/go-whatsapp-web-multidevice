@@ -1,6 +1,7 @@
 package chatstorage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -162,25 +163,45 @@ func (r *SQLiteRepository) ChangeBlastStatus(deviceID, id, action string) (bool,
 	return true, nil
 }
 
+const pauseAccountBlasts = `UPDATE blasts SET status='paused',last_error=?,updated_at=?
+	WHERE account=? AND status IN ('queued','running')`
+
+// WhatsApp events must not wait on a SQLite writer. The claim checks this
+// same map, including candidates that were selected before the event.
+func (r *SQLiteRepository) QueueBlastPause(account, reason string) {
+	r.blastPauses.LoadOrStore(account, reason)
+}
+
 func (r *SQLiteRepository) PauseBlastsByAccount(account, reason string) error {
-	_, err := r.db.Exec(`UPDATE blasts SET status='paused',last_error=?,updated_at=?
-		WHERE account=? AND status IN ('queued','running')`, reason, formatMessageTime(time.Now()), account)
+	if prior, loaded := r.blastPauses.Swap(account, nil); loaded && prior == nil {
+		return nil
+	}
+	return r.writeBlastPause(context.Background(), account, reason)
+}
+
+func (r *SQLiteRepository) writeBlastPause(ctx context.Context, account, reason string) error {
+	_, err := r.db.ExecContext(ctx, pauseAccountBlasts, reason, formatMessageTime(time.Now()), account)
+	if err != nil {
+		r.blastPauses.Store(account, reason)
+	} else {
+		r.blastPauses.Delete(account)
+	}
 	return err
 }
 
-func (r *SQLiteRepository) LiveBlastIDs() ([]string, error) {
-	rows, err := r.db.Query(`SELECT id FROM blasts WHERE status IN ('queued','running','paused') OR sending=1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+// The worker flushes queued pauses on each tick and REST flushes once more
+// after producers drain. Claim each write once so a retry cannot undo resume.
+func (r *SQLiteRepository) FlushBlastPauses(ctx context.Context) error {
+	var result error
+	r.blastPauses.Range(func(account, reason any) bool {
+		if reason != nil && r.blastPauses.CompareAndSwap(account, reason, nil) {
+			result = errors.Join(result, r.writeBlastPause(ctx, account.(string), reason.(string)))
 		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+		return ctx.Err() == nil
+	})
+	return result
+}
+
+func (r *SQLiteRepository) LiveBlastIDs() ([]string, error) {
+	return scanSendIDs(r.db.Query(`SELECT id FROM blasts WHERE status IN ('queued','running','paused') OR sending=1`))
 }

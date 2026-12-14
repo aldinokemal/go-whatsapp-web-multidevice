@@ -10,13 +10,85 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestPurgeWaitsForBlastHistoryAndOutgoingWebhook(t *testing.T) {
+	enabled := config.WhatsappWebhookIncludeOutgoing
+	config.WhatsappWebhookIncludeOutgoing = true
+	t.Cleanup(func() { config.WhatsappWebhookIncludeOutgoing = enabled })
+
+	started, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	s, ctx, req := blastFixture(t, nil, 1)
+	repo := s.repo.(chatstorage.IChatStorageRepository)
+	s.manager = whatsapp.NewDeviceManager(nil, nil, repo)
+	slot, err := s.manager.CreateDevice(ctx, device.AddRequest{DeviceID: "sales",
+		DeviceWebhookConfig: &chatstorage.DeviceWebhookConfig{WebhookURL: &server.URL}})
+	require.NoError(t, err)
+	slot.SetClient(whatsmeow.NewClient(whatsapp.ClientFromContext(ctx).Store, nil))
+	ctx = whatsapp.ContextWithDevice(ctx, slot)
+	account := slot.JID()
+	ready := make(chan struct{})
+	sender := NewSendService(&gatedRESTMirrorStore{IChatStorageRepository: repo, ready: ready})
+	sender.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
+	var sentID string
+	sender.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sentID = extra[0].ID
+		return whatsmeow.SendResponse{ID: sentID, Timestamp: s.now()}, nil
+	}
+	s.base = sender
+	s.online = func(*whatsmeow.Client) bool { return true }
+	t.Cleanup(sender.Wait)
+	releaseWrite := sync.OnceFunc(func() { close(ready) })
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseWrite)
+	t.Cleanup(unblock)
+	job, err := s.Create(ctx, req)
+	require.NoError(t, err)
+	s.runDue(t.Context())
+	s.writes.Wait()
+	result, err := s.Get(ctx, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Sent)
+
+	// A purge must leave the slot intact while its acknowledged send still
+	// owns the chat write or could resolve a webhook against that slot.
+	assertBusy := func() {
+		t.Helper()
+		wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		require.ErrorIs(t, s.manager.PurgeDevice(wait, slot.ID()), context.DeadlineExceeded)
+		require.NotNil(t, slot.GetClient())
+	}
+	assertBusy()
+	releaseWrite()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("outgoing webhook did not run")
+	}
+	assertBusy()
+	unblock()
+	require.NoError(t, s.manager.PurgeDevice(ctx, slot.ID()))
+	sender.Wait()
+	message, err := repo.GetMessageByIDAndDevice(account, sentID)
+	require.NoError(t, err)
+	require.Nil(t, message)
+}
 
 func TestOutgoingWebhookBackpressure(t *testing.T) {
 	started, release := make(chan struct{}, 1), make(chan struct{})
@@ -38,6 +110,9 @@ func TestOutgoingWebhookBackpressure(t *testing.T) {
 	sends := 0
 	service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		sends++
+		if sends == 3 {
+			panic("interrupted send")
+		}
 		if sends > 1 {
 			return whatsmeow.SendResponse{}, errors.New("send failed")
 		}
@@ -72,4 +147,10 @@ func TestOutgoingWebhookBackpressure(t *testing.T) {
 	require.ErrorContains(t, send(retry), "send failed")
 	require.Equal(t, 2, sends)
 	require.Empty(t, service.webhookSlots)
+
+	// Recovery at the API or worker boundary must not leak either reservation.
+	require.PanicsWithValue(t, "interrupted send", func() { _ = send(retry) })
+	require.Empty(t, service.webhookSlots)
+	require.ErrorContains(t, send(retry), "send failed")
+	require.Equal(t, 4, sends)
 }

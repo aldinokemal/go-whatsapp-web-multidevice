@@ -442,5 +442,18 @@ func (r *SQLiteRepository) getMigrations() []string {
 		CREATE INDEX idx_blast_recipients_status ON blast_recipients(blast_id, status, row_num);
 		CREATE UNIQUE INDEX idx_blast_recipients_message ON blast_recipients(blast_id, message_id)
 			WHERE message_id <> ''`,
+
+		// Migration 63: Distinct CSV numbers can resolve to the same recipient.
+		// Recover prior destinations from outgoing history when available. If
+		// aliases already exist, only one reservation per destination is needed.
+		// Prefer the message ID index over scanning a whole account per row.
+		`ALTER TABLE blast_recipients ADD COLUMN resolved_jid TEXT;
+		CREATE UNIQUE INDEX idx_blast_recipients_resolved ON blast_recipients(blast_id, resolved_jid)
+			WHERE resolved_jid IS NOT NULL;
+		UPDATE OR IGNORE blast_recipients AS r SET resolved_jid = COALESCE((
+			SELECT m.chat_jid FROM messages m JOIN blasts b ON likely(b.account=m.device_id)
+			WHERE b.id=r.blast_id AND m.id=r.message_id AND m.is_from_me=1 LIMIT 1
+		), phone || '@s.whatsapp.net')
+		WHERE status IN ('sent','sending','unknown') AND blast_id IN (SELECT id FROM blasts WHERE pending>0)`,
 	}
 }

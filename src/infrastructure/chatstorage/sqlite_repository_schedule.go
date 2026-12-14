@@ -145,7 +145,10 @@ func (r *SQLiteRepository) ClaimExpiredScheduledSend(now, leaseUntil time.Time, 
 }
 
 func (r *SQLiteRepository) ListScheduledSendIDs() ([]string, error) {
-	rows, err := r.db.Query(`SELECT id FROM scheduled_sends WHERE status IN ('active', 'running', 'paused')`)
+	return scanSendIDs(r.db.Query(`SELECT id FROM scheduled_sends WHERE status IN ('active', 'running', 'paused')`))
+}
+
+func scanSendIDs(rows *sql.Rows, err error) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}

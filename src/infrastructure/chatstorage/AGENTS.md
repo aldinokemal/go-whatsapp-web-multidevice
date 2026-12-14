@@ -24,11 +24,20 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `blasts` also uses the slot alias. Its `account` binds the original sender and
   shares one in-flight recipient across sibling slots. Keep the account deadline
-  in `blast_cooldowns` so removing a slot cannot advance a sibling’s turn. Compare
+  in `blast_cooldowns` even after the last slot is purged. The same account can
+  return before its deadline. Startup prunes expired deadlines. Compare
   `formatMessageTime` UTC timestamps and compute deadlines in Go to keep nanoseconds.
   A started job keeps its slot even while paused. Otherwise use the earliest
   schedule, then creation time and ID to break ties. Recheck eligibility
   at claim time, and update counters and recipient state in the same transaction.
+  Reserve `resolved_jid` per Blast under the active message ID. Keep the
+  reservation on unknown outcomes. Only a proven pre-dispatch release may
+  clear the reservation and restore pending, or honour concurrent cancellation.
+  If the first claim did not dispatch, return a running job to queued.
+  The internal `restricted` outcome fails the row and pauses the sending
+  account in one transaction. For restrictions from other sends or events,
+  block claims on that account until the pending pause write succeeds.
+  Flush queued pauses at the next scan and after senders drain on shutdown.
   On startup, recover interrupted sends as unknown and never retry them.
 - `scheduled_sends.pending_message_id` is the WhatsApp id of the occurrence being
   attempted: set under the lease before the first attempt, kept across retries,
@@ -57,7 +66,10 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   partial webhook updates atomic and clear credentials when URLs change.
 - `PurgeDeviceData` deletes the slot, its `scheduled_sends`, blasts and recipients, Chatwoot config
   and unshared history in one transaction. Recheck persisted sibling slots
-  before deleting account data. Scheduled media
+  before deleting account data. Capture the deleted Blast IDs and asset metadata
+  in that transaction. Run the configured cleanup only after commit and only
+  for each removed upload generation. A reused ID may already own a new file.
+  Scheduled media
   under `storages/scheduled/<id>` is removed on completion, failure, or cancel, and
   by the startup GC.
 - Preserve device registry operations during purge/load changes. Poll definitions

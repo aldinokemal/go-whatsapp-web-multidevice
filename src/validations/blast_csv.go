@@ -182,8 +182,9 @@ func blastCSVColumns(headers []string) ([]string, map[string]int, error) {
 
 func blastCSVPhone(value string, seen map[string]struct{}) (string, string) {
 	digits := strings.TrimPrefix(strings.TrimSpace(value), "+")
-	if len(digits) == 0 || len(digits) > 15 || digits[0] == '0' || strings.Trim(digits, "0123456789") != "" {
-		return "", "phone must be an international number with up to 15 digits and an optional leading +"
+	// A country calling code alone can take up to three digits.
+	if len(digits) < 4 || len(digits) > 15 || digits[0] == '0' || strings.Trim(digits, "0123456789") != "" {
+		return "", "phone must be an international number with 4 to 15 digits and an optional leading +"
 	}
 	if _, exists := seen[digits]; exists {
 		return "", "duplicate phone number"

@@ -16,9 +16,8 @@ type scopeRepo struct {
 	pausedAccount string
 }
 
-func (r *scopeRepo) PauseBlastsByAccount(account, _ string) error {
+func (r *scopeRepo) QueueBlastPause(account, _ string) {
 	r.pausedAccount = account
-	return nil
 }
 
 func (r *scopeRepo) GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error) {

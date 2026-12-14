@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	db "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,57 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
+
+type heldPollDefinition struct {
+	db.IChatStorageRepository
+	entered, resume chan struct{}
+}
+
+func (r *heldPollDefinition) UpsertPollDefinition(p *db.PollDefinition) error {
+	close(r.entered)
+	<-r.resume
+	return r.IChatStorageRepository.UpsertPollDefinition(p)
+}
+
+func TestPurgeWaitsForSentPollDefinition(t *testing.T) {
+	repo := newScopeFixture(t).repo
+	manager := whatsapp.NewDeviceManager(nil, nil, repo)
+	jid := types.NewADJID("12025550101", 0, 7)
+	slot := whatsapp.NewDeviceInstance("sales", whatsmeow.NewClient(&store.Device{ID: &jid}, nil), repo)
+	manager.AddDevice(slot)
+	ctx := whatsapp.ContextWithDevice(t.Context(), slot)
+	r := &heldPollDefinition{repo, make(chan struct{}), make(chan struct{})}
+	base := NewSendService(r)
+	base.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
+	base.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{ID: "poll", Timestamp: time.Now()}, nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := base.SendPoll(ctx, domainSend.PollRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeMember.User},
+			Question: "Lunch?", Options: []string{"Pizza", "Sushi"}, MaxAnswer: 1})
+		done <- err
+	}()
+	select {
+	case <-r.entered:
+	case err := <-done:
+		t.Fatalf("poll returned early: %v", err)
+	case <-time.After(3 * time.Second):
+		close(r.resume)
+		t.Fatal("poll did not reach storage")
+	}
+	base.Wait()
+	wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	err := manager.PurgeDevice(wait, slot.ID())
+	close(r.resume)
+	require.NoError(t, <-done)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, manager.PurgeDevice(ctx, slot.ID()))
+	poll, err := repo.GetPollDefinitionByIDAndDevice(jid.ToNonAD().String(), "poll")
+	require.NoError(t, err)
+	require.Nil(t, poll)
+}
 
 func TestImmediatePollRetryDecryptsVotesWithDeliveredSecret(t *testing.T) {
 	creator := types.NewJID("628111", types.DefaultUserServer)

@@ -52,13 +52,21 @@ to drain pending writes before shutdown.
   the pinned id.
   Polls also persist `pending_poll_secret` with the id and reuse it in the builder.
   Legacy unknown attempts are skipped/failed; no exactly-once delivery is promised.
-- `blast.go` and `blast_worker.go` use the undecorated sender. Store one CSV
-  snapshot per blast with an ordered row per recipient, plus one shared upload.
-  Recheck slot ownership under the login lock when inserting and dispatching.
-  An offline slot consumes no row. Record an ambiguous attempt as unknown.
+- `blast.go` and `blast_worker.go` use the undecorated sender. Store one rendered
+  row per recipient and one shared upload. The registry and full preview
+  share a `sender_ref` bound to the confirmed account and persisted slot
+  creation time. Check it on create when supplied. A legacy key can replay
+  an existing receipt only. Purge must invalidate old URLs and references.
+  Recheck slot ownership under the login gate at insert and claim, and read
+  the current asset there. Release the gate before network I/O. The admitted
+  sender protects the claim and its asynchronous writes from purge.
+  Reserve the resolved destination before `SendMessage`. Return a claim to
+  pending only when dispatch provably did not happen. An uncertain ACK stays
+  unknown. A Blast 463 pauses the account in the outcome transaction.
   Cancellation affects pending rows immediately and leaves the current attempt
   to settle. Preserve the account cooldown after every attempt across blasts.
-  Drain both workers before waiting on the base sender at shutdown.
+  Drain both workers and the base sender before the final account-pause
+  flush. Shutdown may retry a known outcome but must never resend it.
 - `chat.go` owns history queries; `message.go` owns reactions, revokes, edits, and
   other message actions. Message actions read the calling device's own stored copy
   in the requested chat; a lookup by ID alone can return another device's row,
