@@ -5,11 +5,18 @@ your GOWA release. Check that version and select its matching SDK package.
 
 ## CSV Blast and storage
 
-The OpenAPI 10.3.0 candidate adds eight Blast operations to the send API.
+OpenAPI 10.3.0 adds eight Blast operations to the send API.
 Check `GET /app/info` for `results.blast_sends` and use a client generated from
-that contract. The 10.2.0 packages predate Blast. Until matching packages are
-published, use the [REST examples](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
-or generate a client from the [candidate specification](../openapi.yaml).
+that contract. The 10.2.0 packages predate Blast.
+
+| SDK | Install the 10.3.0 client |
+| --- | --- |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.3.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.3.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.3.0` |
+
+See the [REST examples](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
+and [OpenAPI specification](../openapi.yaml) for the CSV and media fields.
 
 Use the same device for preview and creation. Compare the preview's
 `sender_ref` with `GET /devices/{device_id}`. The default device list omits

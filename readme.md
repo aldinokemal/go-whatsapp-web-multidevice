@@ -11,6 +11,18 @@
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-on%20GitHub-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/aldinokemal)
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
 
+## New in v10.3.0 · CSV Blast
+
+Send personalized reminders to people who opted in. In [gowa-ui v1.17.0](https://github.com/aldinokemal/gowa-ui/releases/tag/v1.17.0)
+or later, choose **Messaging → Blast**, upload a CSV, preview the messages
+and verify the sending account. Send now or schedule a single start, then
+track each recipient and pause, resume or cancel pending work.
+
+[Follow the Blast guide](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
+or check `results.blast_sends` in `GET /app/info` before using the REST API.
+Existing SQLite installations keep their data. For a new deployment, you can
+also [use PostgreSQL for every table](docs/neon.md).
+
 ## Upgrading to GOWA v10
 
 GOWA v10 changes device routes, list responses, webhook identities, and MCP permissions.
@@ -72,7 +84,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 
 ## n8n Community Node
 
-On node builds with **Send → Preview Blast** and **Send → Create Blast**, use workflow node version 2 with a server that reports `blast_sends: true`. Start with a preview and verify the selected sender before creating a campaign.
+For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check that the server reports `blast_sends: true`. Run **Send → Preview Blast**, verify the sender and confirm consent before **Send → Create Blast**.
 
 - [n8n package](https://www.npmjs.com/package/@aldinokemal2104/n8n-nodes-gowa)
 - Go to **Settings → Community Nodes**, enter `@aldinokemal2104/n8n-nodes-gowa`, and select **Install**.
@@ -476,7 +488,7 @@ Run `./whatsapp --help` to see all command-line flags.
 ### Docker
 
 Docker avoids the need to install Go, FFmpeg, and libwebp directly on the host.
-Official v10.2.0 images ship the [voice plugin](docs/voice-calls.md) for Linux
+Official images since v10.2.0 ship the [voice plugin](docs/voice-calls.md) for Linux
 AMD64, ARM64 and ARMv7 under `/opt/gowa-voip`. Voice is off by default.
 Building an image from source requires the pinned public plugin assets or
 an [offline release directory](docs/voice-plugin.md#docker-builds).
