@@ -5,11 +5,16 @@ import (
 	"sync"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/lib/pq"
 )
 
-// SQLiteRepository implements Repository using SQLite
-type SQLiteRepository struct {
+// SQLiteRepository is retained for callers using the original concrete type.
+type SQLiteRepository = SQLRepository
+
+// SQLRepository shares business rules between SQLite and PostgreSQL.
+type SQLRepository struct {
 	db               *sql.DB
+	postgres         bool
 	removeBlastAsset func(id, assetJSON string)
 	blastPauseMu     sync.Mutex
 	blastPauses      map[string]*blastPause
@@ -22,12 +27,13 @@ func NewStorageRepository(db *sql.DB) domainChatStorage.IChatStorageRepository {
 
 // NewStorageRepositoryWithMedia removes owned uploads after a successful device purge.
 func NewStorageRepositoryWithMedia(db *sql.DB, removeBlastAsset func(id, assetJSON string)) domainChatStorage.IChatStorageRepository {
-	return &SQLiteRepository{db: db, removeBlastAsset: removeBlastAsset}
+	_, postgres := db.Driver().(*pq.Driver)
+	return &SQLRepository{db: db, postgres: postgres, removeBlastAsset: removeBlastAsset}
 }
 
 // getCount is a private helper for count queries
-func (r *SQLiteRepository) getCount(query string, args ...any) (int64, error) {
+func (r *SQLRepository) getCount(query string, args ...any) (int64, error) {
 	var count int64
-	err := r.db.QueryRow(query, args...).Scan(&count)
+	err := r.db.QueryRow(r.bind(query), args...).Scan(&count)
 	return count, err
 }

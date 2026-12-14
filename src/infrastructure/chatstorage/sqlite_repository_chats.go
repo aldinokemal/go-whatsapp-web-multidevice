@@ -12,7 +12,7 @@ import (
 )
 
 // StoreChat creates or updates a chat
-func (r *SQLiteRepository) StoreChat(chat *domainChatStorage.Chat) error {
+func (r *SQLRepository) StoreChat(chat *domainChatStorage.Chat) error {
 	now := time.Now()
 	chat.UpdatedAt = now
 
@@ -21,55 +21,61 @@ func (r *SQLiteRepository) StoreChat(chat *domainChatStorage.Chat) error {
 	meaningful := strings.TrimSpace(chat.Name) != "" && chat.Name != chat.JID &&
 		chat.Name != groupID && strings.TrimPrefix(chat.Name, "Group ") != groupID
 
-	// Async writers can finish out of order. Compare activity atomically in
-	// UTC but keep the winning driver-native value for chat-list ordering.
-	// Convert the offset separately so SQLite never rounds fractional seconds.
-	const upsertChat = `
+	// Async writers can finish out of order. PostgreSQL stores canonical UTC
+	// text. Normalize existing driver-native SQLite values for comparison only.
+	stamp := formatMessageTime(chat.LastMessageTime)
+	var activity any = chat.LastMessageTime
+	stored := `(
+		WITH stamp(seconds, tail) AS (
+			SELECT substr(chats.last_message_time, 1, 19), substr(chats.last_message_time, 20)
+		), parts AS (
+			SELECT seconds, tail, ltrim(tail, '.0123456789') AS zone FROM stamp
+		)
+		SELECT datetime(seconds || CASE WHEN zone GLOB ' [+-][0-9][0-9][0-9][0-9] *'
+			THEN substr(zone, 2, 3) || ':' || substr(zone, 5, 2) ELSE zone END)
+			|| substr(tail, 1, length(tail) - length(zone)) || '+00:00'
+		FROM parts
+	)`
+	if r.postgres {
+		activity = stamp
+		stored = "chats.last_message_time"
+	}
+	upsertChat := `
 		INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(jid, device_id) DO UPDATE SET
 			name = CASE WHEN ? OR (? AND chats.name IN ('', 'Group ' || ?, chats.jid, ?)) THEN excluded.name ELSE chats.name END,
-			last_message_time = CASE WHEN (
-				WITH stamp(seconds, tail) AS (
-					SELECT substr(chats.last_message_time, 1, 19), substr(chats.last_message_time, 20)
-				), parts AS (
-					SELECT seconds, tail, ltrim(tail, '.0123456789') AS zone FROM stamp
-				)
-				SELECT datetime(seconds || CASE WHEN zone GLOB ' [+-][0-9][0-9][0-9][0-9] *'
-					THEN substr(zone, 2, 3) || ':' || substr(zone, 5, 2) ELSE zone END)
-					|| substr(tail, 1, length(tail) - length(zone)) || '+00:00'
-				FROM parts
-			) >= ? THEN chats.last_message_time ELSE excluded.last_message_time END,
+			last_message_time = CASE WHEN ` + stored + ` >= ? THEN chats.last_message_time ELSE excluded.last_message_time END,
 			ephemeral_expiration = excluded.ephemeral_expiration,
 			updated_at = excluded.updated_at,
 			archived = excluded.archived
 	`
-	_, err := r.db.Exec(upsertChat, chat.JID, chat.DeviceID, chat.Name, chat.LastMessageTime, chat.EphemeralExpiration,
-		now, now, chat.Archived, !group, meaningful, groupID, groupID, formatMessageTime(chat.LastMessageTime))
+	_, err := r.db.Exec(r.bind(upsertChat), chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
+		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp)
 	return err
 }
 
 // UpdateGroupSubject updates only the name and timestamp of an existing group row.
-func (r *SQLiteRepository) UpdateGroupSubject(deviceID, groupJID, subject string) (bool, error) {
+func (r *SQLRepository) UpdateGroupSubject(deviceID, groupJID, subject string) (bool, error) {
 	return r.setGroupSubject(deviceID, groupJID, subject, false)
 }
 
 // FillGroupSubject changes only a placeholder on this device. A completed lookup
 // must never undo a rename or a meaningful name already supplied by history.
-func (r *SQLiteRepository) FillGroupSubject(deviceID, groupJID, subject string) error {
+func (r *SQLRepository) FillGroupSubject(deviceID, groupJID, subject string) error {
 	_, err := r.setGroupSubject(deviceID, groupJID, subject, true)
 	return err
 }
 
-func (r *SQLiteRepository) setGroupSubject(deviceID, groupJID, subject string, onlyPlaceholder bool) (bool, error) {
+func (r *SQLRepository) setGroupSubject(deviceID, groupJID, subject string, onlyPlaceholder bool) (bool, error) {
 	groupID, isGroup := strings.CutSuffix(groupJID, "@g.us")
 	if deviceID == "" || !isGroup || groupID == "" || strings.TrimSpace(subject) == "" {
 		return false, fmt.Errorf("group subject requires device id, group JID, and nonempty subject")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result, err := r.db.ExecContext(ctx, `UPDATE chats SET name = ?, updated_at = ?
-		WHERE device_id = ? AND jid = ? AND (NOT ? OR name IN ('', 'Group ' || ?, jid, ?))`, subject, time.Now(), deviceID, groupJID, onlyPlaceholder, groupID, groupID)
+	result, err := r.db.ExecContext(ctx, r.bind(`UPDATE chats SET name = ?, updated_at = ?
+		WHERE device_id = ? AND jid = ? AND (NOT ? OR name IN ('', 'Group ' || ?, jid, ?))`), subject, time.Now(), deviceID, groupJID, onlyPlaceholder, groupID, groupID)
 	if err != nil {
 		return false, err
 	}
@@ -78,14 +84,14 @@ func (r *SQLiteRepository) setGroupSubject(deviceID, groupJID, subject string, o
 }
 
 // GetChatByDevice retrieves a chat by JID for a specific device
-func (r *SQLiteRepository) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
+func (r *SQLRepository) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
 	query := `
 		SELECT device_id, jid, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived
 		FROM chats
 		WHERE jid = ? AND device_id = ?
 	`
 
-	chat, err := r.scanChat(r.db.QueryRow(query, jid, deviceID))
+	chat, err := r.scanChat(r.db.QueryRow(r.bind(query), jid, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -94,8 +100,12 @@ func (r *SQLiteRepository) GetChatByDevice(deviceID, jid string) (*domainChatSto
 }
 
 // GetPrivateChatNames returns just the labels a device's contact store can override.
-func (r *SQLiteRepository) GetPrivateChatNames(deviceID string) (map[string]string, error) {
-	rows, err := r.db.Query(`SELECT jid,name FROM chats WHERE device_id = ? AND (jid GLOB '*@s.whatsapp.net' OR jid GLOB '*@lid')`, deviceID)
+func (r *SQLRepository) GetPrivateChatNames(deviceID string) (map[string]string, error) {
+	suffixes := `jid GLOB '*@s.whatsapp.net' OR jid GLOB '*@lid'`
+	if r.postgres {
+		suffixes = `jid LIKE '%@s.whatsapp.net' OR jid LIKE '%@lid'`
+	}
+	rows, err := r.db.Query(r.bind(`SELECT jid,name FROM chats WHERE device_id = ? AND (`+suffixes+`)`), deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -112,21 +122,25 @@ func (r *SQLiteRepository) GetPrivateChatNames(deviceID string) (map[string]stri
 }
 
 // filteredChatsQuery keeps the page and its total on the same name and device filters.
-func filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (string, []any) {
+func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (string, []any) {
 	var prefix, join string
 	var conditions []string
 	var args []any
 	if filter.SearchName != "" {
-		nameFilter := "c.name LIKE '%' || ? || '%'"
+		name := "c.name"
 		if len(filter.ContactNames) > 0 && filter.DeviceID != "" {
 			// Materialize once so SQLite can index the address book by JID for the join.
 			names, _ := json.Marshal(filter.ContactNames) // map[string]string always encodes
-			prefix = `WITH contacts(jid,name) AS MATERIALIZED (SELECT key, value FROM json_each(?)) `
+			entries := "json_each(?)"
+			if r.postgres {
+				entries = "json_each_text(?::json)"
+			}
+			prefix = `WITH contacts(jid,name) AS MATERIALIZED (SELECT key, value FROM ` + entries + `) `
 			join = " LEFT JOIN contacts ON contacts.jid = c.jid"
-			nameFilter = "COALESCE(contacts.name, c.name) LIKE '%' || ? || '%'"
+			name = "COALESCE(contacts.name, c.name)"
 			args = append(args, string(names))
 		}
-		conditions = append(conditions, nameFilter)
+		conditions = append(conditions, r.containsText(name))
 		args = append(args, filter.SearchName)
 	}
 
@@ -141,17 +155,17 @@ func filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (strin
 	}
 
 	if filter.UnnamedGroups {
-		conditions = append(conditions, `c.jid GLOB '*@g.us' AND c.name IN
+		group := `c.jid GLOB '*@g.us'`
+		if r.postgres {
+			group = `c.jid LIKE '%@g.us'`
+		}
+		conditions = append(conditions, group+` AND c.name IN
 			('', c.jid, replace(c.jid, '@g.us', ''), 'Group ' || replace(c.jid, '@g.us', ''))`)
 	}
 
 	if filter.IsArchived != nil {
 		conditions = append(conditions, "c.archived = ?")
-		if *filter.IsArchived {
-			args = append(args, 1)
-		} else {
-			args = append(args, 0)
-		}
+		args = append(args, *filter.IsArchived)
 	}
 
 	projection := "SELECT COUNT(*) FROM chats c"
@@ -163,21 +177,20 @@ func filteredChatsQuery(filter *domainChatStorage.ChatFilter, count bool) (strin
 		parts = append(parts, " WHERE ", strings.Join(conditions, " AND "))
 	}
 	if !count {
-		parts = append(parts, " ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC LIMIT ? OFFSET ?")
-		limit, offset := -1, 0
+		parts = append(parts, " ORDER BY c.last_message_time DESC, c.jid ASC, c.device_id ASC")
 		if filter.Limit > 0 {
 			filter.Limit = min(filter.Limit, 1000)
-			limit, offset = filter.Limit, max(0, filter.Offset)
+			parts = append(parts, " LIMIT ? OFFSET ?")
+			args = append(args, filter.Limit, max(0, filter.Offset))
 		}
-		args = append(args, limit, offset)
 	}
 	return strings.Join(parts, ""), args
 }
 
 // GetChats retrieves chats with filtering.
-func (r *SQLiteRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
-	query, args := filteredChatsQuery(filter, false)
-	rows, err := r.db.Query(query, args...)
+func (r *SQLRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
+	query, args := r.filteredChatsQuery(filter, false)
+	rows, err := r.db.Query(r.bind(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -196,17 +209,17 @@ func (r *SQLiteRepository) GetChats(filter *domainChatStorage.ChatFilter) ([]*do
 }
 
 // scanChat is a private helper for scanning chat rows
-func (r *SQLiteRepository) scanChat(scanner interface{ Scan(...any) error }) (*domainChatStorage.Chat, error) {
+func (r *SQLRepository) scanChat(scanner interface{ Scan(...any) error }) (*domainChatStorage.Chat, error) {
 	chat := &domainChatStorage.Chat{}
 	err := scanner.Scan(
-		&chat.DeviceID, &chat.JID, &chat.Name, &chat.LastMessageTime, &chat.EphemeralExpiration,
+		&chat.DeviceID, &chat.JID, &chat.Name, scanTime(&chat.LastMessageTime), &chat.EphemeralExpiration,
 		&chat.CreatedAt, &chat.UpdatedAt, &chat.Archived,
 	)
 	return chat, err
 }
 
 // GetFilteredChatCount returns the count of chats matching the given filter
-func (r *SQLiteRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFilter) (int64, error) {
-	query, args := filteredChatsQuery(filter, true)
+func (r *SQLRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFilter) (int64, error) {
+	query, args := r.filteredChatsQuery(filter, true)
 	return r.getCount(query, args...)
 }

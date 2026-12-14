@@ -13,8 +13,8 @@ import (
 )
 
 // PurgeDeviceData removes the slot, its schedules, blasts and Chatwoot config, and
-// any unshared chat partitions in a single local transaction.
-func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string) error {
+// any unshared chat partitions in a single transaction.
+func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) error {
 	if strings.TrimSpace(deviceID) == "" {
 		return fmt.Errorf("device id is required")
 	}
@@ -24,20 +24,30 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 	}
 	defer tx.Rollback()
 
-	// The first write locks the registry snapshot before checking sibling slots.
-	if err := deleteChatwootDeviceConfig(tx, deviceID); err != nil {
+	// SQLite serializes writers at the first delete. On PostgreSQL, block
+	// registry writes, including sibling purges, until the last-slot check
+	// and partition cleanup commit. Normal device reads remain available.
+	if r.postgres {
+		if _, err := tx.Exec("LOCK TABLE devices IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+			return fmt.Errorf("lock device registry: %w", err)
+		}
+	}
+	if err := r.deleteChatwootDeviceConfig(tx, deviceID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM scheduled_sends WHERE device_id = ?", deviceID); err != nil {
+	if _, err := tx.Exec(r.bind("DELETE FROM scheduled_sends WHERE device_id = ?"), deviceID); err != nil {
 		return fmt.Errorf("delete scheduled sends: %w", err)
 	}
-	// Some callers open SQLite without foreign key enforcement.
-	if _, err := tx.Exec("DELETE FROM blast_recipients WHERE blast_id IN (SELECT id FROM blasts WHERE device_id = ?)", deviceID); err != nil {
-		return fmt.Errorf("delete blast recipients: %w", err)
+	// PostgreSQL cascades from the parent. Some callers open SQLite
+	// without foreign key enforcement, so explicitly delete children there.
+	if !r.postgres {
+		if _, err := tx.Exec("DELETE FROM blast_recipients WHERE blast_id IN (SELECT id FROM blasts WHERE device_id = ?)", deviceID); err != nil {
+			return fmt.Errorf("delete blast recipients: %w", err)
+		}
 	}
 	// A new job can reuse the same slot and idempotency key. Keep the exact
 	// upload generation deleted by this transaction until commit succeeds.
-	rows, err := tx.Query("DELETE FROM blasts WHERE device_id = ? RETURNING id, asset_json", deviceID)
+	rows, err := tx.Query(r.bind("DELETE FROM blasts WHERE device_id = ? RETURNING id, asset_json"), deviceID)
 	if err != nil {
 		return fmt.Errorf("delete blasts: %w", err)
 	}
@@ -58,9 +68,9 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 	for _, key := range partitions {
 		// A legacy slot skipped during startup can still share the account.
 		var shared bool
-		if err := tx.QueryRow(`SELECT EXISTS (
+		if err := tx.QueryRow(r.bind(`SELECT EXISTS (
 			SELECT 1 FROM devices WHERE device_id <> ? AND (device_id = ? OR TRIM(jid) = ?)
-		)`, deviceID, key, key).Scan(&shared); err != nil {
+		)`), deviceID, key, key).Scan(&shared); err != nil {
 			return fmt.Errorf("check shared chat partition: %w", err)
 		}
 		if shared {
@@ -77,12 +87,12 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 			"DELETE FROM messages WHERE device_id = ?",
 			"DELETE FROM chats WHERE device_id = ?",
 		} {
-			if _, err := tx.Exec(query, key); err != nil {
+			if _, err := tx.Exec(r.bind(query), key); err != nil {
 				return fmt.Errorf("purge device data (%s): %w", query, err)
 			}
 		}
 	}
-	if _, err := tx.Exec("DELETE FROM devices WHERE device_id = ?", deviceID); err != nil {
+	if _, err := tx.Exec(r.bind("DELETE FROM devices WHERE device_id = ?"), deviceID); err != nil {
 		return fmt.Errorf("delete device record: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -98,7 +108,7 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 
 // SaveDeviceRecord registers sessions discovered during startup reconciliation.
 // Callbacks must use UpdateDeviceSession so they cannot recreate a purged slot.
-func (r *SQLiteRepository) SaveDeviceRecord(record *domainChatStorage.DeviceRecord) error {
+func (r *SQLRepository) SaveDeviceRecord(record *domainChatStorage.DeviceRecord) error {
 	if record == nil || strings.TrimSpace(record.DeviceID) == "" {
 		return fmt.Errorf("device record with id is required")
 	}
@@ -109,22 +119,22 @@ func (r *SQLiteRepository) SaveDeviceRecord(record *domainChatStorage.DeviceReco
 	}
 	record.UpdatedAt = now
 
-	_, err := r.db.Exec(`
+	_, err := r.db.Exec(r.bind(`
 		INSERT INTO devices (device_id, display_name, jid, ad_jid, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			display_name = excluded.display_name, jid = excluded.jid,
 			ad_jid = excluded.ad_jid, updated_at = excluded.updated_at
-	`, record.DeviceID, record.DisplayName, record.JID, record.ADJID, formatMessageTime(record.CreatedAt), formatMessageTime(record.UpdatedAt))
+	`), record.DeviceID, record.DisplayName, record.JID, record.ADJID, formatMessageTime(record.CreatedAt), formatMessageTime(record.UpdatedAt))
 	return err
 }
 
-func (r *SQLiteRepository) UpdateDeviceSession(record *domainChatStorage.DeviceRecord) (bool, error) {
+func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceRecord) (bool, error) {
 	if record == nil || record.DeviceID == "" || record.CreatedAt.IsZero() {
 		return false, fmt.Errorf("device id and creation time are required")
 	}
-	result, err := r.db.Exec(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?
-		WHERE device_id=? AND created_at=?`, record.DisplayName, record.JID, record.ADJID,
+	result, err := r.db.Exec(r.bind(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?
+		WHERE device_id=? AND created_at=?`), record.DisplayName, record.JID, record.ADJID,
 		formatMessageTime(time.Now()), record.DeviceID, formatMessageTime(record.CreatedAt))
 	if err != nil {
 		return false, err
@@ -134,11 +144,11 @@ func (r *SQLiteRepository) UpdateDeviceSession(record *domainChatStorage.DeviceR
 }
 
 // ListDeviceRecords returns all registered devices.
-func (r *SQLiteRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
+func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
 	rows, err := r.db.Query(`
 		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), created_at, updated_at
 		FROM devices
-		ORDER BY created_at ASC
+		ORDER BY created_at ASC, device_id
 	`)
 	if err != nil {
 		return nil, err
@@ -148,7 +158,7 @@ func (r *SQLiteRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecor
 	var records []*domainChatStorage.DeviceRecord
 	for rows.Next() {
 		var rec domainChatStorage.DeviceRecord
-		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, scanTime(&rec.CreatedAt), &rec.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if rec.CreatedAt.IsZero() {
@@ -165,17 +175,17 @@ func (r *SQLiteRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecor
 // while it is unambiguous: when several slots share the number (sibling companions,
 // issue #760) it returns nil so callers fall back to their global defaults instead of
 // acting on an arbitrary sibling's record (e.g. webhook routing).
-func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.DeviceRecord, error) {
+func (r *SQLRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.DeviceRecord, error) {
 	if strings.TrimSpace(jid) == "" {
 		return nil, fmt.Errorf("jid is required")
 	}
 
-	rows, err := r.db.Query(`
+	rows, err := r.db.Query(r.bind(`
 		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, ''), created_at, updated_at
 		FROM devices
 		WHERE jid = ? OR ad_jid = ?
 		LIMIT 2
-	`, jid, jid)
+	`), jid, jid)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +205,7 @@ func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.
 			&rec.WebhookEvents,
 			&rec.WebhookInsecureSkipVerify,
 			&headers,
-			&rec.CreatedAt,
+			scanTime(&rec.CreatedAt),
 			&rec.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -222,7 +232,7 @@ func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.
 
 // CreateDeviceRecord inserts the slot before it becomes available for pairing.
 // Unlike saving session metadata, creation must never overwrite an existing slot.
-func (r *SQLiteRepository) CreateDeviceRecord(ctx context.Context, id string, createdAt time.Time, webhook *domainChatStorage.DeviceWebhookConfig, proxyURL string) error {
+func (r *SQLRepository) CreateDeviceRecord(ctx context.Context, id string, createdAt time.Time, webhook *domainChatStorage.DeviceWebhookConfig, proxyURL string) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("device id is required")
 	}
@@ -234,11 +244,11 @@ func (r *SQLiteRepository) CreateDeviceRecord(ctx context.Context, id string, cr
 		return err
 	}
 	stamp := formatMessageTime(createdAt)
-	result, err := r.db.ExecContext(ctx, `
+	result, err := r.db.ExecContext(ctx, r.bind(`
 		INSERT INTO devices (device_id, display_name, jid, created_at, updated_at, proxy_url,
 			webhook_url, webhook_secret, webhook_events, webhook_insecure_skip_verify, webhook_headers)
 		VALUES (?, '', '', ?, ?, ?, NULLIF(?, ''), ?, ?, ?, COALESCE(?, ''))
-		ON CONFLICT(device_id) DO NOTHING`,
+		ON CONFLICT(device_id) DO NOTHING`),
 		id, stamp, stamp, proxyURL, webhook.WebhookURL, webhook.WebhookSecret,
 		webhook.WebhookEvents, webhook.WebhookInsecureSkipVerify, headers)
 	if err != nil {
@@ -268,7 +278,7 @@ func encodeWebhookHeaders(headers map[string]string) (*string, error) {
 
 // PatchDeviceWebhookConfig merges against the stored row atomically. Never carry
 // credentials across destinations, even when two dashboards edit the same slot.
-func (r *SQLiteRepository) PatchDeviceWebhookConfig(ctx context.Context, deviceID string, patch domainChatStorage.DeviceWebhookPatch) (*domainChatStorage.DeviceWebhookConfig, error) {
+func (r *SQLRepository) PatchDeviceWebhookConfig(ctx context.Context, deviceID string, patch domainChatStorage.DeviceWebhookPatch) (*domainChatStorage.DeviceWebhookConfig, error) {
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, fmt.Errorf("device id is required")
 	}
@@ -286,18 +296,18 @@ func (r *SQLiteRepository) PatchDeviceWebhookConfig(ctx context.Context, deviceI
 			updated_at = ?6
 		WHERE device_id = ?7 RETURNING webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''),
 			COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, '')`
-	return scanWebhookConfig(r.db.QueryRowContext(ctx, query,
+	return scanWebhookConfig(r.db.QueryRowContext(ctx, r.bind(query),
 		patch.WebhookURL, patch.WebhookSecret, headers, patch.WebhookEvents, patch.WebhookInsecureSkipVerify, time.Now(), deviceID))
 }
 
-func (r *SQLiteRepository) GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*domainChatStorage.DeviceWebhookConfig, error) {
+func (r *SQLRepository) GetDeviceWebhookConfig(ctx context.Context, deviceID string) (*domainChatStorage.DeviceWebhookConfig, error) {
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, fmt.Errorf("device id is required")
 	}
 	const query = `SELECT webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''),
 			COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, '')
 		FROM devices WHERE device_id = ?`
-	config, err := scanWebhookConfig(r.db.QueryRowContext(ctx, query, deviceID))
+	config, err := scanWebhookConfig(r.db.QueryRowContext(ctx, r.bind(query), deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -331,11 +341,11 @@ func decodeWebhookHeaders(raw string) (map[string]string, error) {
 }
 
 // SetDeviceProxyURL stores the device's outbound proxy; empty clears it.
-func (r *SQLiteRepository) SetDeviceProxyURL(deviceID, proxyURL string) error {
+func (r *SQLRepository) SetDeviceProxyURL(deviceID, proxyURL string) error {
 	if strings.TrimSpace(deviceID) == "" {
 		return fmt.Errorf("device id is required")
 	}
-	result, err := r.db.Exec(`UPDATE devices SET proxy_url = ?, updated_at = ? WHERE device_id = ?`, proxyURL, time.Now(), deviceID)
+	result, err := r.db.Exec(r.bind(`UPDATE devices SET proxy_url = ?, updated_at = ? WHERE device_id = ?`), proxyURL, time.Now(), deviceID)
 	if err != nil {
 		return err
 	}
@@ -351,12 +361,12 @@ func (r *SQLiteRepository) SetDeviceProxyURL(deviceID, proxyURL string) error {
 
 // GetDeviceProxyURL returns the device's own proxy, or "" when it has none or
 // the device is not registered.
-func (r *SQLiteRepository) GetDeviceProxyURL(deviceID string) (string, error) {
+func (r *SQLRepository) GetDeviceProxyURL(deviceID string) (string, error) {
 	if strings.TrimSpace(deviceID) == "" {
 		return "", fmt.Errorf("device id is required")
 	}
 	var proxyURL string
-	err := r.db.QueryRow(`SELECT COALESCE(proxy_url, '') FROM devices WHERE device_id = ? LIMIT 1`, deviceID).Scan(&proxyURL)
+	err := r.db.QueryRow(r.bind(`SELECT COALESCE(proxy_url, '') FROM devices WHERE device_id = ? LIMIT 1`), deviceID).Scan(&proxyURL)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}

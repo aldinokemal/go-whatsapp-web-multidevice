@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -270,6 +271,7 @@ func initEnvConfig() {
 
 	envString("db-uri", "db_uri", &config.DBURI)
 	envString("db-keys-uri", "db_keys_uri", &config.DBKeysURI)
+	envString("chat-storage-uri", "chat_storage_uri", &config.ChatStorageURI)
 
 	envString("autoreply", "whatsapp_auto_reply", &config.WhatsappAutoReplyMessage)
 	envBool("auto-mark-read", "whatsapp_auto_mark_read", &config.WhatsappAutoMarkRead)
@@ -463,13 +465,18 @@ func initFlags() {
 		&config.DBURI,
 		"db-uri", "",
 		config.DBURI,
-		`the database uri to store the connection data database uri (by default, we'll use sqlite3 under storages/whatsapp.db). database uri --db-uri <string> | example: --db-uri="file:storages/whatsapp.db?_foreign_keys=on or postgres://user:password@localhost:5432/whatsapp"`,
+		"WhatsApp session URI. A PostgreSQL URI also stores application data and MCP OAuth by default.",
 	)
 	rootCmd.PersistentFlags().StringVarP(
 		&config.DBKeysURI,
 		"db-keys-uri", "",
 		config.DBKeysURI,
 		`the database uri to store the optional keys cache (by default, we'll use the same database uri). avoid in-memory storage in production. database uri --db-keys-uri <string> | example: --db-keys-uri="file:storages/whatsapp-keys.db?_foreign_keys=on"`,
+	)
+
+	rootCmd.PersistentFlags().StringVar(
+		&config.ChatStorageURI, "chat-storage-uri", config.ChatStorageURI,
+		"Override the application database for chat, devices, schedules and Blast (defaults to PostgreSQL DB_URI or file:storages/chatstorage.db)",
 	)
 
 	// WhatsApp flags
@@ -761,13 +768,81 @@ func initFlags() {
 	)
 }
 
-func initChatStorage() (*sql.DB, error) {
-	if err := whatsapp.SecureSQLiteFile(config.ChatStorageURI); err != nil {
-		return nil, fmt.Errorf("prepare chat storage file: %w", err)
-	}
-	connStr := sqlite.FormatChatStorageURI(config.ChatStorageURI, config.ChatStorageEnableWAL, config.ChatStorageEnableForeignKeys)
+const defaultChatStorageURI = "file:storages/chatstorage.db"
 
-	db, err := sql.Open(sqlite.DriverName, connStr)
+func chatStorageURI() (string, error) {
+	if override := strings.Trim(config.ChatStorageURI, `"'`); override != "" {
+		if !whatsapp.IsPostgresURI(override) && !strings.HasPrefix(override, "file:") {
+			return "", fmt.Errorf("CHAT_STORAGE_URI must start with file:, postgres:// or postgresql://")
+		}
+		return override, nil
+	}
+	if !whatsapp.IsPostgresURI(config.DBURI) {
+		return defaultChatStorageURI, nil
+	}
+	// Legacy PostgreSQL deployments have a local registry and queues. Starting
+	// with an empty remote queue would also garbage-collect their attachments.
+	if existing, err := whatsapp.ExistingSQLiteFileURI(defaultChatStorageURI); err != nil {
+		return "", fmt.Errorf("check previous chat storage: %w", err)
+	} else if existing != "" {
+		return "", fmt.Errorf("existing storages/chatstorage.db detected. Set CHAT_STORAGE_URI=%s to keep its data and queues, or back up the entire storage volume and start with a fresh volume for PostgreSQL", defaultChatStorageURI)
+	}
+	return config.DBURI, nil
+}
+
+// A fresh database must not let startup cleanup remove another store's
+// queued uploads, including when switching back to SQLite.
+func checkQueuedUploads(db *sql.DB, postgres bool) error {
+	for dir, table := range map[string]string{"scheduled": "scheduled_sends", "blasts": "blasts"} {
+		path := filepath.Join(config.PathStorages, dir)
+		entries, err := os.ReadDir(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", path, err)
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			var exists bool
+			query := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)`
+			if postgres {
+				query = `SELECT to_regclass($1) IS NOT NULL`
+			}
+			if err := db.QueryRow(query, table).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return fmt.Errorf("found uploads under %s without a %s table. Restore the matching database or use a fresh storage volume", path, table)
+			}
+			break
+		}
+	}
+	return nil
+}
+
+func initChatStorage() (*sql.DB, error) {
+	uri, err := chatStorageURI()
+	if err != nil {
+		return nil, err
+	}
+	driver := sqlite.DriverName
+	var connStr string
+	if whatsapp.IsPostgresURI(uri) {
+		driver = "postgres"
+		connStr, err = whatsapp.PostgresDSN(uri)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if err := whatsapp.SecureSQLiteFile(uri); err != nil {
+			return nil, fmt.Errorf("prepare chat storage file: %w", err)
+		}
+		connStr = sqlite.FormatChatStorageURI(uri, config.ChatStorageEnableWAL, config.ChatStorageEnableForeignKeys)
+	}
+	db, err := sql.Open(driver, connStr)
 	if err != nil {
 		return nil, err
 	}
@@ -786,6 +861,10 @@ func initChatStorage() (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
+	if err := checkQueuedUploads(db, driver == "postgres"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 

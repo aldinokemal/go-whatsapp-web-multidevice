@@ -16,6 +16,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMcpOAuthStorageURI(t *testing.T) {
+	oldDB, oldOAuth := config.DBURI, config.McpOAuthDBURI
+	t.Cleanup(func() { config.DBURI, config.McpOAuthDBURI = oldDB, oldOAuth })
+	config.DBURI = "file:storages/whatsapp.db"
+	config.McpOAuthDBURI = ""
+	require.Empty(t, mcpOAuthStorageURI(), "use the dedicated OAuth default for SQLite")
+	config.DBURI = "postgresql://localhost/gowa"
+	require.Equal(t, config.DBURI, mcpOAuthStorageURI())
+	for _, override := range []string{"file:storages/oauth.db", "postgres://localhost/other"} {
+		config.McpOAuthDBURI = override
+		require.Equal(t, override, mcpOAuthStorageURI())
+	}
+}
+
 func TestMcpOAuthMiddlewareOnlyProtectsMcpRoute(t *testing.T) {
 	tests := []struct {
 		name     string

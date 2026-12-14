@@ -390,7 +390,7 @@ replacement destination. The WhatsApp send result remains unchanged.
 ```
 
 For a removal, `reaction` is an empty string. The optional `removed_reaction`
-contains the removed emoji when it was available in local chat storage. It is
+contains the removed emoji when it was available in GOWA's chat storage. It is
 omitted when the original reaction is unknown.
 
 ### Poll Messages

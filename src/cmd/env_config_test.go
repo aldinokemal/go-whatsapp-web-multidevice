@@ -18,7 +18,7 @@ func TestEnvironmentFlagPrecedence(t *testing.T) {
 	if os.Getenv("GOWA_ENV_CONFIG_HELPER") == "1" {
 		require.NoError(t, rootCmd.ParseFlags([]string{
 			"--port=4444", "--debug=false", "--ui-update-interval=2h", "--basic-auth=user:cli:pass",
-			"--db-keys-uri=", "--webhook-events=message", "--auto-download-media=false",
+			"--db-keys-uri=", "--chat-storage-uri=file:cli.db", "--webhook-events=message", "--auto-download-media=false",
 			"--chatwoot-days-limit-import-messages=7", "--chatwoot-enabled=true", "--voip-enabled=false",
 		}))
 		initEnvConfig()
@@ -28,6 +28,7 @@ func TestEnvironmentFlagPrecedence(t *testing.T) {
 		require.Equal(t, []string{"user:cli:pass"}, config.AppBasicAuthCredential)
 		require.True(t, config.AppStaticsRequireAuth)
 		require.Empty(t, config.DBKeysURI)
+		require.Equal(t, "file:cli.db", config.ChatStorageURI)
 		require.Equal(t, []string{"message"}, config.WhatsappWebhookEvents)
 		require.False(t, config.WhatsappAutoDownloadMedia)
 		require.False(t, config.WhatsappVoIPEnabled)
@@ -45,7 +46,7 @@ func TestEnvironmentFlagPrecedence(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte(
 		"APP_HOST=file-host\nAPP_DEBUG=true\nWHATSAPP_WEBHOOK_HEADERS=Authorization: Bearer test-only\n"), 0600))
 	env := []string{"GOWA_ENV_CONFIG_HELPER=1", "APP_HOST=env-host", "APP_PORT=9999",
-		"APP_UI_UPDATE_INTERVAL=3600", "APP_BASIC_AUTH=user:env", "APP_STATICS_REQUIRE_AUTH=true", "DB_KEYS_URI=file:keys.db",
+		"APP_UI_UPDATE_INTERVAL=3600", "APP_BASIC_AUTH=user:env", "APP_STATICS_REQUIRE_AUTH=true", "DB_KEYS_URI=file:keys.db", "CHAT_STORAGE_URI=file:env.db",
 		"WHATSAPP_WEBHOOK_EVENTS=message.ack", "WHATSAPP_AUTO_DOWNLOAD_MEDIA=true",
 		"WHATSAPP_VOIP_ENABLED=true", "WHATSAPP_VOIP_PLUGIN_PATH=/signed/worker",
 		"CHATWOOT_DAYS_LIMIT_IMPORT_MESSAGES=3", "CHATWOOT_ENABLED=false", "WHATSAPP_PRESENCE_PULSE_DURATION=30s",

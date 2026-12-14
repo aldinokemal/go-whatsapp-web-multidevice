@@ -16,6 +16,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	"github.com/lib/pq"
 )
 
 type store struct {
@@ -41,7 +42,7 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
     redirect_uris_json TEXT NOT NULL,
     application_type TEXT NOT NULL,
     token_endpoint_auth_method TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_clients_created_at ON oauth_clients(created_at);
 CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
@@ -52,9 +53,9 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
     code_challenge TEXT NOT NULL,
     resource TEXT NOT NULL,
     scope TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
-    used_at INTEGER,
-    created_at INTEGER NOT NULL,
+    expires_at BIGINT NOT NULL,
+    used_at BIGINT,
+    created_at BIGINT NOT NULL,
     FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires_at ON oauth_authorization_codes(expires_at);
@@ -67,9 +68,9 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     subject TEXT NOT NULL,
     resource TEXT NOT NULL,
     scope TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
-    revoked_at INTEGER,
-    created_at INTEGER NOT NULL,
+    expires_at BIGINT NOT NULL,
+    revoked_at BIGINT,
+    created_at BIGINT NOT NULL,
     FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id);
@@ -83,7 +84,7 @@ CREATE TABLE IF NOT EXISTS oauth_consents (
     redirect_uri TEXT NOT NULL,
     code_challenge TEXT NOT NULL,
     resource TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
+    expires_at BIGINT NOT NULL,
     FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_consents_expires_at ON oauth_consents(expires_at);
@@ -99,50 +100,47 @@ func storageURIOrDefault(uri string) string {
 
 // RevokeStoredGrants reconciles a dormant OAuth store without creating a database or schema.
 func RevokeStoredGrants(uri string, usernames []string) error {
-	existingURI, err := whatsapp.ExistingSQLiteFileURI(storageURIOrDefault(uri))
-	if err != nil || existingURI == "" {
-		return err
-	}
-	db, err := sql.Open(sqlite.DriverName, existingURI)
-	if err != nil {
+	db, err := openOAuthDB(storageURIOrDefault(uri), false)
+	if err != nil || db == nil {
 		return err
 	}
 	defer func() { _ = db.Close() }()
 	return revokeRemovedAccounts(context.Background(), db, usernames)
 }
 
-func openStore(uri string) (*store, error) {
+func openOAuthDB(uri string, create bool) (*sql.DB, error) {
+	if whatsapp.IsPostgresURI(uri) {
+		dsn, err := whatsapp.PostgresDSN(uri)
+		if err != nil {
+			return nil, err
+		}
+		return sql.Open("postgres", dsn)
+	}
+	if !create {
+		existing, err := whatsapp.ExistingSQLiteFileURI(uri)
+		if err != nil || existing == "" {
+			return nil, err
+		}
+		return sql.Open(sqlite.DriverName, existing)
+	}
 	uri = sqlite.FileURI(uri)
 	if err := whatsapp.SecureSQLiteFile(uri); err != nil {
 		return nil, fmt.Errorf("prepare oauth storage: %w", err)
 	}
-	db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(uri, true, true))
+	return sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(uri, true, true))
+}
+
+func openStore(uri string) (*store, error) {
+	db, err := openOAuthDB(uri, true)
 	if err != nil {
 		return nil, fmt.Errorf("open oauth storage: %w", err)
 	}
-	// OAuth writes are low-volume and transaction-sensitive. One connection
-	// avoids SQLite write races while still keeping WAL enabled for durability.
+	// Bound the registration endpoint's connection usage and keep a single
+	// writer for SQLite. PostgreSQL also serializes writes across instances.
 	db.SetMaxOpenConns(1)
-
-	ctx := context.Background()
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("ping oauth storage: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, oauthSchema); err != nil {
+	if err := initializeStore(context.Background(), db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize oauth storage: %w", err)
-	}
-	// Grants issued before permission scopes carry the all-access "mcp" scope.
-	// Revoke them so every client re-authorizes with explicit scopes.
-	for _, query := range []string{
-		"DELETE FROM oauth_authorization_codes WHERE scope = ?",
-		"DELETE FROM oauth_tokens WHERE scope = ?",
-	} {
-		if _, err := db.ExecContext(ctx, query, legacyScope); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("revoke legacy oauth grants: %w", err)
-		}
 	}
 	return &store{
 		db:                        db,
@@ -153,9 +151,75 @@ func openStore(uri string) (*store, error) {
 	}, nil
 }
 
+// Serialize the low-volume OAuth writes across PostgreSQL connections. A
+// registration limit check, a single-use exchange and family revocation must
+// each see the previous writer's commit before reading the affected grants.
+func beginWrite(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	if _, postgres := db.Driver().(*pq.Driver); !postgres {
+		return db.BeginTx(ctx, nil)
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('gowa:oauth:' || current_schema(), 0))`); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+func initializeStore(ctx context.Context, db *sql.DB) error {
+	tx, err := beginWrite(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, oauthSchema); err != nil {
+		return err
+	}
+	// Grants issued before permission scopes carry the all-access "mcp" scope.
+	// Revoke them so every client re-authorizes with explicit scopes.
+	for _, query := range []string{
+		"DELETE FROM oauth_authorization_codes WHERE scope = $1",
+		"DELETE FROM oauth_tokens WHERE scope = $1",
+	} {
+		if _, err := tx.ExecContext(ctx, query, legacyScope); err != nil {
+			return fmt.Errorf("revoke legacy oauth grants: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func revokeRemovedPostgresAccounts(ctx context.Context, db *sql.DB, usernames []string) error {
+	tx, err := beginWrite(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A disabled server may share DB_URI without ever having used OAuth.
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('oauth_tokens') IS NOT NULL
+		OR to_regclass('oauth_authorization_codes') IS NOT NULL
+		OR to_regclass('oauth_consents') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	// A nil roster must bind as an empty array so all grants are removed.
+	active := pq.Array(append([]string{}, usernames...))
+	for _, table := range []string{"oauth_consents", "oauth_authorization_codes", "oauth_tokens"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE subject <> ALL($1::text[])", active); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // Reconcile persisted grants before serving requests with the new account list.
 // A shared client can own grants for several accounts, so match by subject.
 func revokeRemovedAccounts(ctx context.Context, db *sql.DB, usernames []string) error {
+	if _, postgres := db.Driver().(*pq.Driver); postgres {
+		return revokeRemovedPostgresAccounts(ctx, db, usernames)
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -247,7 +311,7 @@ func insertClient(ctx context.Context, ex execer, client Client) error {
 INSERT INTO oauth_clients (
     client_id, client_name, redirect_uris_json, application_type,
     token_endpoint_auth_method, created_at
-) VALUES (?, ?, ?, ?, ?, ?)`,
+) VALUES ($1, $2, $3, $4, $5, $6)`,
 		client.ID,
 		client.Name,
 		string(redirects),
@@ -263,9 +327,9 @@ INSERT INTO oauth_clients (
 
 // registerClient applies durable global bounds to the unauthenticated DCR
 // surface. The database-backed window works across process restarts, and the
-// total cap prevents registrations from growing the SQLite file indefinitely.
+// total cap prevents registrations from growing the database indefinitely.
 func (s *store) registerClient(ctx context.Context, client Client) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.db)
 	if err != nil {
 		return err
 	}
@@ -287,7 +351,7 @@ func (s *store) registerClient(ctx context.Context, client Client) error {
 	var recent int
 	windowStart := client.CreatedAt.Add(-s.registrationWindow).Unix()
 	if err := tx.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM oauth_clients WHERE created_at > ?`, windowStart).Scan(&recent); err != nil {
+SELECT COUNT(*) FROM oauth_clients WHERE created_at > $1`, windowStart).Scan(&recent); err != nil {
 		return err
 	}
 	if recent >= s.maxRegistrationsPerWindow {
@@ -309,7 +373,7 @@ func (s *store) getClient(ctx context.Context, clientID string) (Client, error) 
 	err := s.db.QueryRowContext(ctx, `
 SELECT client_id, client_name, redirect_uris_json, application_type,
        token_endpoint_auth_method, created_at
-FROM oauth_clients WHERE client_id = ?`, clientID).Scan(
+FROM oauth_clients WHERE client_id = $1`, clientID).Scan(
 		&client.ID,
 		&client.Name,
 		&redirectsJSON,
@@ -334,7 +398,7 @@ func (s *store) exchangeConsent(ctx context.Context, token, scope string, now ti
 	if err != nil {
 		return "", err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.db)
 	if err != nil {
 		return "", err
 	}
@@ -347,8 +411,8 @@ INSERT INTO oauth_authorization_codes (
     code_hash, client_id, subject, redirect_uri, code_challenge,
     resource, scope, expires_at, created_at
 )
-SELECT ?, client_id, subject, redirect_uri, code_challenge, resource, ?, ?, ?
-FROM oauth_consents WHERE consent_hash = ?`,
+SELECT $1, client_id, subject, redirect_uri, code_challenge, resource, $2, $3, $4
+FROM oauth_consents WHERE consent_hash = $5`,
 		hashSecret(code), scope, now.Add(ttl).Unix(), now.Unix(), hashSecret(token))
 	if err != nil {
 		return "", fmt.Errorf("store authorization code: %w", err)
@@ -356,7 +420,7 @@ FROM oauth_consents WHERE consent_hash = ?`,
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return "", ErrInvalidGrant
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_consents WHERE consent_hash = ?`, hashSecret(token)); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_consents WHERE consent_hash = $1`, hashSecret(token)); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -372,7 +436,7 @@ func (s *store) exchangeAuthorizationCode(
 	accessTTL time.Duration,
 	refreshTTL time.Duration,
 ) (TokenPair, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.db)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -398,7 +462,7 @@ func (s *store) exchangeAuthorizationCode(
 SELECT client_id, subject, redirect_uri, code_challenge, resource, scope,
        expires_at, used_at
 FROM oauth_authorization_codes JOIN oauth_clients USING (client_id)
-WHERE code_hash = ?`, codeHash).Scan(
+WHERE code_hash = $1`, codeHash).Scan(
 		&clientID,
 		&subject,
 		&redirectURI,
@@ -432,8 +496,8 @@ WHERE code_hash = ?`, codeHash).Scan(
 
 	result, err := tx.ExecContext(ctx, `
 UPDATE oauth_authorization_codes
-SET used_at = ?
-WHERE code_hash = ? AND used_at IS NULL`, now.Unix(), codeHash)
+SET used_at = $1
+WHERE code_hash = $2 AND used_at IS NULL`, now.Unix(), codeHash)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -459,7 +523,7 @@ func (s *store) rotateRefreshToken(
 	accessTTL time.Duration,
 	refreshTTL time.Duration,
 ) (TokenPair, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.db)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -481,7 +545,7 @@ func (s *store) rotateRefreshToken(
 	err = tx.QueryRowContext(ctx, `
 SELECT family_id, client_id, subject, resource, scope, expires_at, revoked_at
 FROM oauth_tokens JOIN oauth_clients USING (client_id)
-WHERE token_hash = ? AND token_type = 'refresh'`, hashSecret(req.RefreshToken)).Scan(
+WHERE token_hash = $1 AND token_type = 'refresh'`, hashSecret(req.RefreshToken)).Scan(
 		&familyID,
 		&clientID,
 		&subject,
@@ -512,8 +576,8 @@ WHERE token_hash = ? AND token_type = 'refresh'`, hashSecret(req.RefreshToken)).
 
 	result, err := tx.ExecContext(ctx, `
 UPDATE oauth_tokens
-SET revoked_at = ?
-WHERE token_hash = ? AND token_type = 'refresh' AND revoked_at IS NULL`,
+SET revoked_at = $1
+WHERE token_hash = $2 AND token_type = 'refresh' AND revoked_at IS NULL`,
 		now.Unix(), hashSecret(req.RefreshToken))
 	if err != nil {
 		return TokenPair{}, err
@@ -539,8 +603,8 @@ WHERE token_hash = ? AND token_type = 'refresh' AND revoked_at IS NULL`,
 func revokeReplayedGrant(ctx context.Context, tx *sql.Tx, familyID string, now time.Time, replayErr error) error {
 	if _, err := tx.ExecContext(ctx, `
 UPDATE oauth_tokens
-SET revoked_at = ?
-WHERE family_id = ? AND revoked_at IS NULL`, now.Unix(), familyID); err != nil {
+SET revoked_at = $1
+WHERE family_id = $2 AND revoked_at IS NULL`, now.Unix(), familyID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -550,13 +614,21 @@ WHERE family_id = ? AND revoked_at IS NULL`, now.Unix(), familyID); err != nil {
 }
 
 func (s *store) revokeToken(ctx context.Context, clientID, token string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `
-UPDATE oauth_tokens SET revoked_at = ?
+	tx, err := beginWrite(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
+UPDATE oauth_tokens SET revoked_at = $1
 WHERE revoked_at IS NULL AND family_id = (
     SELECT family_id FROM oauth_tokens
-    WHERE token_hash = ? AND client_id = ? AND revoked_at IS NULL AND expires_at > ?
+    WHERE token_hash = $2 AND client_id = $3 AND revoked_at IS NULL AND expires_at > $4
 )`, now.Unix(), hashSecret(token), clientID, now.Unix())
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // cleanupExpiredTx drops expired authorization codes and tokens. A consumed
@@ -565,15 +637,15 @@ WHERE revoked_at IS NULL AND family_id = (
 // lifetime after it expires. Expired refresh tokens that were never consumed
 // are not ancestors and are deleted with the other expired rows.
 func cleanupExpiredTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_consents WHERE expires_at <= ?`, now.Unix()); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_consents WHERE expires_at <= $1`, now.Unix()); err != nil {
 		return fmt.Errorf("delete expired consents: %w", err)
 	}
 	// Keep consumed codes only while a replay could revoke a live family.
 	if _, err := tx.ExecContext(ctx, `
 DELETE FROM oauth_authorization_codes
-WHERE expires_at <= ? AND (used_at IS NULL OR NOT EXISTS (
+WHERE expires_at <= $1 AND (used_at IS NULL OR NOT EXISTS (
     SELECT 1 FROM oauth_tokens
-    WHERE family_id = oauth_authorization_codes.code_hash AND revoked_at IS NULL AND expires_at > ?
+    WHERE family_id = oauth_authorization_codes.code_hash AND revoked_at IS NULL AND expires_at > $2
 ))`, now.Unix(), now.Unix()); err != nil {
 		return fmt.Errorf("delete expired authorization codes: %w", err)
 	}
@@ -582,17 +654,17 @@ DELETE FROM oauth_tokens
 WHERE token_hash IN (
     SELECT expired.token_hash
     FROM oauth_tokens AS expired
-    WHERE expired.expires_at <= ?
+    WHERE expired.expires_at <= $1
       AND NOT (
           expired.token_type = 'refresh'
           AND expired.revoked_at IS NOT NULL
-          AND expired.expires_at > ?
+          AND expired.expires_at > $2
           AND EXISTS (
               SELECT 1
               FROM oauth_tokens AS live
               WHERE live.family_id = expired.family_id
                 AND live.revoked_at IS NULL
-                AND live.expires_at > ?
+                AND live.expires_at > $3
           )
       )
 )`, now.Unix(), now.Add(-refreshTokenTTL).Unix(), now.Unix()); err != nil {
@@ -604,7 +676,7 @@ WHERE token_hash IN (
 func cleanupUnusedClientsTx(ctx context.Context, tx *sql.Tx, cutoff time.Time) error {
 	if _, err := tx.ExecContext(ctx, `
 DELETE FROM oauth_clients
-WHERE created_at <= ?
+WHERE created_at <= $1
   AND NOT EXISTS (
       SELECT 1 FROM oauth_consents
       WHERE oauth_consents.client_id = oauth_clients.client_id
@@ -636,7 +708,7 @@ func (s *store) validateAccessToken(ctx context.Context, rawToken, resource stri
 	err := s.db.QueryRowContext(ctx, `
 SELECT subject, client_id, scope, resource, expires_at, revoked_at
 FROM oauth_tokens JOIN oauth_clients USING (client_id)
-WHERE token_hash = ? AND token_type = 'access'`, hashSecret(rawToken)).Scan(
+WHERE token_hash = $1 AND token_type = 'access'`, hashSecret(rawToken)).Scan(
 		&principal.Subject,
 		&principal.ClientID,
 		&principal.Scope,
@@ -680,7 +752,7 @@ func issueTokenPairTx(
 INSERT INTO oauth_tokens (
     token_hash, token_type, family_id, client_id, subject, resource, scope,
     expires_at, created_at
-) VALUES (?, 'access', ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES ($1, 'access', $2, $3, $4, $5, $6, $7, $8)`,
 		hashSecret(accessToken), familyID, clientID, subject, resource, scope,
 		now.Add(accessTTL).Unix(), now.Unix()); err != nil {
 		return TokenPair{}, err
@@ -689,7 +761,7 @@ INSERT INTO oauth_tokens (
 INSERT INTO oauth_tokens (
     token_hash, token_type, family_id, client_id, subject, resource, scope,
     expires_at, created_at
-) VALUES (?, 'refresh', ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES ($1, 'refresh', $2, $3, $4, $5, $6, $7, $8)`,
 		hashSecret(refreshToken), familyID, clientID, subject, resource, scope,
 		now.Add(refreshTTL).Unix(), now.Unix()); err != nil {
 		return TokenPair{}, err

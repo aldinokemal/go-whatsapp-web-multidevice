@@ -15,13 +15,19 @@ project root into `/app/storages` and `/app/statics`.
 | --- | --- |
 | `statics/media/` | Media downloaded for webhook payloads; REST/MCP downloads also use subdirectories by chat and message date. |
 | `storages/<timestamp>-<uuid>-<name>` | Private status and broadcast images, plus any older image copies. |
-| `storages/whatsapp.db` | WhatsApp session and encryption state by default. Preserve it and any separate database configured with `DB_KEYS_URI`. |
-| `storages/chatstorage.db` | Chat/message history and other application records. Deleting media files does not prune this database. |
-| `storages/oauth.db` | MCP OAuth data by default. |
+| `storages/whatsapp.db` | Default SQLite store for WhatsApp sessions and keys. |
+| `storages/chatstorage.db` | Default SQLite store for the device registry, chat history, schedules, Blast and other application records. |
+| `storages/oauth.db` | Default SQLite store for MCP OAuth when enabled. |
 | `storages/scheduled/` | Attachments retained for scheduled sends. Let the scheduler manage these files. |
 | `storages/blasts/` | Reserved for shared Blast attachments. Keep exports, backups and other files outside this directory. |
 | `storages/ui/` | Cached web dashboard. |
 | `storages/history-*.json` | Plaintext history dumps from older versions. The commands below leave them intact. |
+
+With a PostgreSQL `DB_URI`, the tables above share that database unless you set
+`DB_KEYS_URI`, `CHAT_STORAGE_URI` or `MCP_OAUTH_DB_URI` separately. Media and queued
+attachments stay on disk. Preserve both volumes and all configured databases.
+[Check the existing stores](neon.md#existing-installations) before switching databases.
+Startup cleanup can remove uploads that have no matching job in the selected store.
 
 GOWA v10 stores ordinary incoming images once in `statics/media/` and processes
 history sync directly into the database. Review any old dumps separately because

@@ -1,6 +1,6 @@
 # Working on GOWA
 
-GOWA is a Go WhatsApp API server using whatsmeow, Fiber, and SQLite. The Go module
+GOWA is a Go WhatsApp API server using whatsmeow, Fiber, SQLite and PostgreSQL. The Go module
 and local runtime directory are `src/`. `rest` also mounts MCP at `/mcp` when
 enabled; both transports share the same device manager and usecases.
 
@@ -68,6 +68,10 @@ enabled; both transports share the same device manager and usecases.
 - Startup and configuration: `src/cmd/root.go`, `src/cmd/rest.go`,
   `src/cmd/helpers.go`, `src/config/settings.go`, and `src/.env.example`. Configuration
   uses package globals. Explicit flags override environment and `.env` values.
+  PostgreSQL `DB_URI` is the default for sessions, application tables, and MCP
+  OAuth. Preserve the `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI`
+  overrides and separate default SQLite files. Never switch queued uploads to
+  an empty database silently. Keep one REST process per store.
   `initApp` assembles services for REST and MCP. Use `buildApp` to exercise the
   production routes with injected dependencies without reconnecting devices.
 - Packaging: `docker/golang.Dockerfile`, `docker/entrypoint.sh`, and `.github/workflows/`.

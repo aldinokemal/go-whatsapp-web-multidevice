@@ -7,5 +7,6 @@ var (
 	McpOAuthEnabled     = false
 	McpOAuthIssuerURL   = ""
 	McpOAuthResourceURL = ""
-	McpOAuthDBURI       = "file:storages/oauth.db"
+	// A blank override follows a PostgreSQL DB_URI or uses storages/oauth.db.
+	McpOAuthDBURI = ""
 )

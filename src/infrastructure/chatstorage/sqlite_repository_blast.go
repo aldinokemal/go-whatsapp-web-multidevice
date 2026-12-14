@@ -12,7 +12,7 @@ import (
 	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
-func (r *SQLiteRepository) CreateBlast(b *domain.Blast, rows []domain.BlastRecipient) error {
+func (r *SQLRepository) CreateBlast(b *domain.Blast, rows []domain.BlastRecipient) error {
 	if b == nil || b.ID == "" || b.DeviceID == "" || b.Account == "" || len(rows) == 0 {
 		return errors.New("blast requires an id, slot, account and recipients")
 	}
@@ -29,14 +29,20 @@ func (r *SQLiteRepository) CreateBlast(b *domain.Blast, rows []domain.BlastRecip
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO blasts (id,device_id,account,name,message_type,asset_json,request_hash,
+	_, err = tx.Exec(r.bind(`INSERT INTO blasts (id,device_id,account,name,message_type,asset_json,request_hash,
 		interval_seconds,scheduled_at,created_at,updated_at,pending)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, b.ID, b.DeviceID, b.Account, b.Name, b.MessageType, b.AssetJSON, b.RequestHash,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`), b.ID, b.DeviceID, b.Account, b.Name, b.MessageType, b.AssetJSON, b.RequestHash,
 		b.IntervalSeconds, formatMessageTime(scheduled), formatMessageTime(created), formatMessageTime(created), len(rows))
 	if err != nil {
 		return err
 	}
-	insert, err := tx.Prepare(`INSERT INTO blast_recipients (blast_id,row_num,phone,message) VALUES (?,?,?,?)`)
+	// Stream the CSV rows through lib/pq in the same transaction. A separate
+	// network round trip per recipient would make large imports impractical.
+	query := `INSERT INTO blast_recipients (blast_id,row_num,phone,message) VALUES (?,?,?,?)`
+	if r.postgres {
+		query = `COPY blast_recipients (blast_id,row_num,phone,message) FROM STDIN`
+	}
+	insert, err := tx.Prepare(r.bind(query))
 	if err != nil {
 		return err
 	}
@@ -44,6 +50,12 @@ func (r *SQLiteRepository) CreateBlast(b *domain.Blast, rows []domain.BlastRecip
 	for _, row := range rows {
 		if _, err := insert.Exec(b.ID, row.Row, row.Phone, row.Message); err != nil {
 			return fmt.Errorf("insert blast row %d: %w", row.Row, err)
+		}
+	}
+	if r.postgres {
+		// COPY reports buffered errors on the final no-argument Exec.
+		if _, err := insert.Exec(); err != nil {
+			return fmt.Errorf("copy blast recipients: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -64,7 +76,7 @@ type blastScanner interface{ Scan(...any) error }
 func scanBlast(s blastScanner) (domain.Blast, error) {
 	var b domain.Blast
 	err := s.Scan(&b.ID, &b.DeviceID, &b.Account, &b.Name, &b.MessageType, &b.AssetJSON, &b.RequestHash,
-		&b.IntervalSeconds, &b.ScheduledAt, &b.CreatedAt, &b.UpdatedAt, &b.Status, &b.LastError,
+		&b.IntervalSeconds, scanTime(&b.ScheduledAt), scanTime(&b.CreatedAt), scanTime(&b.UpdatedAt), &b.Status, &b.LastError,
 		&b.Pending, &b.Sending, &b.Sent, &b.Failed, &b.Unknown, &b.Cancelled)
 	b.Total = b.Pending + b.Sending + b.Sent + b.Failed + b.Unknown + b.Cancelled
 	return b, err
@@ -72,12 +84,12 @@ func scanBlast(s blastScanner) (domain.Blast, error) {
 
 func scanBlastRecipient(s blastScanner) (domain.BlastRecipient, error) {
 	var row domain.BlastRecipient
-	err := s.Scan(&row.Row, &row.Phone, &row.Message, &row.Status, &row.MessageID, &row.LastError, &row.SentAt)
+	err := s.Scan(&row.Row, &row.Phone, &row.Message, &row.Status, &row.MessageID, &row.LastError, scanTime(&row.SentAt))
 	return row, err
 }
 
-func (r *SQLiteRepository) GetBlast(deviceID, id string) (*domain.Blast, error) {
-	b, err := scanBlast(r.db.QueryRow("SELECT "+blastColumns+" FROM blasts WHERE device_id=? AND id=?", deviceID, id))
+func (r *SQLRepository) GetBlast(deviceID, id string) (*domain.Blast, error) {
+	b, err := scanBlast(r.db.QueryRow(r.bind("SELECT "+blastColumns+" FROM blasts WHERE device_id=? AND id=?"), deviceID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -88,17 +100,17 @@ func (r *SQLiteRepository) GetBlast(deviceID, id string) (*domain.Blast, error) 
 }
 
 // Read the count and page from one snapshot while the worker changes statuses.
-func blastPage[T any](db *sql.DB, columns, from, order string, args []any, limit, offset int, scan func(blastScanner) (T, error)) ([]T, int, error) {
-	tx, err := db.Begin()
+func blastPage[T any](r *SQLRepository, columns, from, order string, args []any, limit, offset int, scan func(blastScanner) (T, error)) ([]T, int, error) {
+	tx, err := r.readSnapshot(context.Background())
 	if err != nil {
 		return nil, 0, err
 	}
 	defer tx.Rollback()
 	var total int
-	if err := tx.QueryRow("SELECT COUNT(*) "+from, args...).Scan(&total); err != nil {
+	if err := tx.QueryRow(r.bind("SELECT COUNT(*) "+from), args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.Query("SELECT "+columns+" "+from+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	rows, err := tx.Query(r.bind("SELECT "+columns+" "+from+" ORDER BY "+order+" LIMIT ? OFFSET ?"), append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -114,22 +126,22 @@ func blastPage[T any](db *sql.DB, columns, from, order string, args []any, limit
 	return data, total, rows.Err()
 }
 
-func (r *SQLiteRepository) ListBlasts(deviceID, status string, limit, offset int) ([]domain.Blast, int, error) {
-	return blastPage(r.db, blastColumns, `FROM blasts WHERE device_id=?1 AND (?2='' OR status=?2)`,
+func (r *SQLRepository) ListBlasts(deviceID, status string, limit, offset int) ([]domain.Blast, int, error) {
+	return blastPage(r, blastColumns, `FROM blasts WHERE device_id=?1 AND (?2='' OR status=?2)`,
 		"created_at DESC,id", []any{deviceID, status}, limit, offset, scanBlast)
 }
 
-func (r *SQLiteRepository) ListBlastRecipients(deviceID, id, status string, limit, offset int) ([]domain.BlastRecipient, int, error) {
+func (r *SQLRepository) ListBlastRecipients(deviceID, id, status string, limit, offset int) ([]domain.BlastRecipient, int, error) {
 	from := `FROM blast_recipients WHERE blast_id=(SELECT id FROM blasts WHERE device_id=? AND id=?)`
 	args := []any{deviceID, id}
 	if status != "" {
 		from += " AND status=?"
 		args = append(args, status)
 	}
-	return blastPage(r.db, blastRecipientColumns, from, "row_num", args, limit, offset, scanBlastRecipient)
+	return blastPage(r, blastRecipientColumns, from, "row_num", args, limit, offset, scanBlastRecipient)
 }
 
-func (r *SQLiteRepository) ChangeBlastStatus(deviceID, id, action string) (bool, error) {
+func (r *SQLRepository) ChangeBlastStatus(deviceID, id, action string) (bool, error) {
 	var change string
 	switch action {
 	case "pause":
@@ -147,7 +159,7 @@ func (r *SQLiteRepository) ChangeBlastStatus(deviceID, id, action string) (bool,
 		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec("UPDATE blasts SET updated_at=?,"+change, formatMessageTime(time.Now()), deviceID, id)
+	result, err := tx.Exec(r.bind("UPDATE blasts SET updated_at=?,"+change), formatMessageTime(time.Now()), deviceID, id)
 	if err != nil {
 		return false, err
 	}
@@ -155,7 +167,7 @@ func (r *SQLiteRepository) ChangeBlastStatus(deviceID, id, action string) (bool,
 		return false, err
 	}
 	if action == "cancel" {
-		if _, err := tx.Exec("UPDATE blast_recipients SET status='cancelled' WHERE blast_id=? AND status='pending'", id); err != nil {
+		if _, err := tx.Exec(r.bind("UPDATE blast_recipients SET status='cancelled' WHERE blast_id=? AND status='pending'"), id); err != nil {
 			return false, err
 		}
 	}
@@ -175,15 +187,15 @@ type blastPause struct {
 	writing bool
 }
 
-func (r *SQLiteRepository) blastPausePending(account string) bool {
+func (r *SQLRepository) blastPausePending(account string) bool {
 	r.blastPauseMu.Lock()
 	defer r.blastPauseMu.Unlock()
 	return r.blastPauses[account] != nil
 }
 
-// WhatsApp events must not wait on a SQLite writer. The claim checks this
+// WhatsApp events must not wait on a database writer. The claim checks this
 // same map, including candidates that were selected before the event.
-func (r *SQLiteRepository) QueueBlastPause(account, reason string) {
+func (r *SQLRepository) QueueBlastPause(account, reason string) {
 	r.blastPauseMu.Lock()
 	defer r.blastPauseMu.Unlock()
 	if r.blastPauses == nil {
@@ -196,12 +208,12 @@ func (r *SQLiteRepository) QueueBlastPause(account, reason string) {
 	}
 }
 
-func (r *SQLiteRepository) PauseBlastsByAccount(account, reason string) error {
+func (r *SQLRepository) PauseBlastsByAccount(account, reason string) error {
 	r.QueueBlastPause(account, reason)
 	return r.writeBlastPause(context.Background(), account)
 }
 
-func (r *SQLiteRepository) writeBlastPause(ctx context.Context, account string) error {
+func (r *SQLRepository) writeBlastPause(ctx context.Context, account string) error {
 	r.blastPauseMu.Lock()
 	p := r.blastPauses[account]
 	if p == nil || p.writing {
@@ -212,7 +224,7 @@ func (r *SQLiteRepository) writeBlastPause(ctx context.Context, account string) 
 	p.writing, p.reason = true, ""
 	r.blastPauseMu.Unlock()
 
-	_, err := r.db.ExecContext(ctx, pauseAccountBlasts, reason, formatMessageTime(time.Now()), account)
+	_, err := r.db.ExecContext(ctx, r.bind(pauseAccountBlasts), reason, formatMessageTime(time.Now()), account)
 
 	// A resume and another restriction may both have happened after commit
 	// but before ExecContext returned. Never drop that second request.
@@ -229,7 +241,7 @@ func (r *SQLiteRepository) writeBlastPause(ctx context.Context, account string) 
 
 // Snapshot only keys. Each write claims the current request under the mutex,
 // so a stale scan cannot replay a completed pause after a manual resume.
-func (r *SQLiteRepository) FlushBlastPauses(ctx context.Context) error {
+func (r *SQLRepository) FlushBlastPauses(ctx context.Context) error {
 	r.blastPauseMu.Lock()
 	accounts := slices.Collect(maps.Keys(r.blastPauses))
 	r.blastPauseMu.Unlock()
@@ -250,6 +262,6 @@ func (r *SQLiteRepository) FlushBlastPauses(ctx context.Context) error {
 	return result
 }
 
-func (r *SQLiteRepository) LiveBlastIDs() ([]string, error) {
+func (r *SQLRepository) LiveBlastIDs() ([]string, error) {
 	return scanSendIDs(r.db.Query(`SELECT id FROM blasts WHERE status IN ('queued','running','paused') OR sending=1`))
 }

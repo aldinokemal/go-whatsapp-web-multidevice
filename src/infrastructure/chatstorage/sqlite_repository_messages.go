@@ -1,11 +1,13 @@
 package chatstorage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 
 // GetMessageByIDAndDevice retrieves a message by its ID scoped to a specific device,
 // so a message ID belonging to another device cannot be read from device-isolated flows.
-func (r *SQLiteRepository) GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error) {
+func (r *SQLRepository) GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error) {
 	query := `
 		SELECT id, chat_jid, device_id, sender, content, timestamp, is_from_me,
 			media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
@@ -24,7 +26,7 @@ func (r *SQLiteRepository) GetMessageByIDAndDevice(deviceID, id string) (*domain
 		LIMIT 1
 	`
 
-	message, err := r.scanMessage(r.db.QueryRow(query, id, deviceID))
+	message, err := r.scanMessage(r.db.QueryRow(r.bind(query), id, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -33,17 +35,17 @@ func (r *SQLiteRepository) GetMessageByIDAndDevice(deviceID, id string) (*domain
 }
 
 // GetMessageEdits returns the edit history for a specific message.
-func (r *SQLiteRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*domainChatStorage.MessageEdit, error) {
+func (r *SQLRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*domainChatStorage.MessageEdit, error) {
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, fmt.Errorf("device_id is required for edit history")
 	}
-	rows, err := r.db.Query(`
+	rows, err := r.db.Query(r.bind(`
 		SELECT original_message_id, edit_event_id, chat_jid, device_id, editor,
 			previous_content, new_content, edited_at, created_at
 		FROM message_edits
 		WHERE original_message_id = ? AND device_id = ?
 		ORDER BY edited_at ASC, created_at ASC
-	`, originalMessageID, deviceID)
+	`), originalMessageID, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -65,32 +67,41 @@ func (r *SQLiteRepository) GetMessageEdits(originalMessageID, deviceID string) (
 
 // StoreMessage creates or updates a message. Empty ContextMetadata means context
 // was not supplied, so partial replays preserve any stored reply relationship.
-func (r *SQLiteRepository) StoreMessage(message *domainChatStorage.Message) error {
+func (r *SQLRepository) StoreMessage(message *domainChatStorage.Message) error {
 	return r.upsertMessage(context.Background(), message, false)
 }
 
 // StoreSentMessage preserves edits that arrived before async storage.
-func (r *SQLiteRepository) StoreSentMessage(ctx context.Context, message *domainChatStorage.Message) error {
+func (r *SQLRepository) StoreSentMessage(ctx context.Context, message *domainChatStorage.Message) error {
 	return r.upsertMessage(ctx, message, true)
 }
 
-// An edit can arrive before the async sent-message write. Check for edits
-// inside the upsert so a delayed send can fill in metadata without reverting it.
-// Check ownership atomically on redelivery. Linked devices can use different
-// sender JIDs for the same account.
-const upsertMessageSQL = `
-	INSERT INTO messages (id, chat_jid, device_id, sender, content, timestamp, is_from_me,
-	media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
-	file_enc_sha256, file_length, referral_metadata, context_metadata, created_at, updated_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	ON CONFLICT(id, chat_jid, device_id) DO UPDATE SET
-		sender = excluded.sender,
-		content = CASE WHEN ? AND EXISTS (
+const messageInsert = "INSERT INTO messages (" + messageListColumns + ") VALUES "
+const messageValues = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+
+// A delayed acknowledgement may fill in metadata but must preserve edits.
+// In PostgreSQL a conflict can wait for an edit committed after the query's
+// snapshot. Read the marker on the conflicting row rather than stale history.
+func (r *SQLRepository) messageUpsertSQL(rows int, preserveEdits bool) string {
+	content := "excluded.content"
+	if preserveEdits {
+		edited := `EXISTS (
 			SELECT 1 FROM message_edits
 			WHERE original_message_id = messages.id
 			  AND chat_jid = messages.chat_jid
 			  AND device_id = messages.device_id
-		) THEN messages.content ELSE excluded.content END,
+		)`
+		if r.postgres {
+			edited = "messages.has_edits"
+		}
+		content = "CASE WHEN " + edited + " THEN messages.content ELSE excluded.content END"
+	}
+	// Check ownership atomically on redelivery. Linked devices can use
+	// different sender JIDs for the same account.
+	return r.bind(messageInsert + strings.Repeat(messageValues+",", rows-1) + messageValues + `
+	ON CONFLICT(id, chat_jid, device_id) DO UPDATE SET
+		sender = excluded.sender,
+		content = ` + content + `,
 		timestamp = excluded.timestamp, is_from_me = excluded.is_from_me,
 		media_type = excluded.media_type, call_metadata = excluded.call_metadata,
 		filename = excluded.filename, url = excluded.url, direct_path = excluded.direct_path,
@@ -101,36 +112,37 @@ const upsertMessageSQL = `
 		updated_at = excluded.updated_at
 	WHERE messages.is_from_me = excluded.is_from_me
 	  AND (messages.is_from_me OR (messages.sender <> '' AND messages.sender = excluded.sender))
-`
+	`)
+}
 
-func messageArgs(m *domainChatStorage.Message, now time.Time, preserveEdits bool) []any {
+func messageArgs(m *domainChatStorage.Message, now time.Time) []any {
 	m.CreatedAt, m.UpdatedAt = now, now
 	return []any{
 		m.ID, m.ChatJID, m.DeviceID, m.Sender, m.Content, formatMessageTime(m.Timestamp), m.IsFromMe,
 		m.MediaType, m.CallMetadata, m.Filename, m.URL, m.DirectPath, m.MediaKey, m.FileSHA256,
-		m.FileEncSHA256, m.FileLength, m.ReferralMetadata, m.ContextMetadata, now, now, preserveEdits,
+		m.FileEncSHA256, m.FileLength, m.ReferralMetadata, m.ContextMetadata, now, now,
 	}
 }
 
-func (r *SQLiteRepository) upsertMessage(ctx context.Context, message *domainChatStorage.Message, preserveEdits bool) error {
+func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatStorage.Message, preserveEdits bool) error {
 	if message.Content == "" && message.MediaType == "" {
 		return nil
 	}
-	_, err := r.db.ExecContext(ctx, upsertMessageSQL, messageArgs(message, time.Now(), preserveEdits)...)
+	_, err := r.db.ExecContext(ctx, r.messageUpsertSQL(1, preserveEdits), messageArgs(message, time.Now())...)
 	return err
 }
 
 // UpdateMessageMedia replaces only the media location and integrity fields of
 // one device's stored message. It never rewrites content or other fields, so a
 // concurrent edit stored while the media was being recovered is preserved.
-func (r *SQLiteRepository) UpdateMessageMedia(deviceID, chatJID, messageID string, media domainChatStorage.MessageMedia) error {
+func (r *SQLRepository) UpdateMessageMedia(deviceID, chatJID, messageID string, media domainChatStorage.MessageMedia) error {
 	if deviceID == "" || chatJID == "" || messageID == "" {
 		return errors.New("device ID, chat JID and message ID are required")
 	}
-	result, err := r.db.Exec(`
+	result, err := r.db.Exec(r.bind(`
 		UPDATE messages SET url = ?, direct_path = ?, file_sha256 = ?, file_enc_sha256 = ?, file_length = ?, updated_at = ?
 		WHERE id = ? AND chat_jid = ? AND device_id = ?
-	`, media.URL, media.DirectPath, media.FileSHA256, media.FileEncSHA256, media.FileLength, time.Now(),
+	`), media.URL, media.DirectPath, media.FileSHA256, media.FileEncSHA256, media.FileLength, time.Now(),
 		messageID, chatJID, deviceID)
 	if err != nil {
 		return err
@@ -141,7 +153,7 @@ func (r *SQLiteRepository) UpdateMessageMedia(deviceID, chatJID, messageID strin
 	return nil
 }
 
-func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Message) error {
+func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -152,7 +164,14 @@ func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Mess
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(upsertMessageSQL)
+	if r.postgres {
+		if err := r.storePostgresMessageBatch(tx, messages); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+
+	stmt, err := tx.Prepare(r.messageUpsertSQL(1, false))
 	if err != nil {
 		return fmt.Errorf("failed to prepare message upsert: %w", err)
 	}
@@ -163,7 +182,7 @@ func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Mess
 		if message.Content == "" && message.MediaType == "" {
 			continue
 		}
-		if _, err := stmt.Exec(messageArgs(message, now, false)...); err != nil {
+		if _, err := stmt.Exec(messageArgs(message, now)...); err != nil {
 			return fmt.Errorf("failed to store message %s: %w", message.ID, err)
 		}
 	}
@@ -171,8 +190,41 @@ func (r *SQLiteRepository) StoreMessagesBatch(messages []*domainChatStorage.Mess
 	return tx.Commit()
 }
 
+// Amortize network round trips during history sync. PostgreSQL cannot update
+// one conflict key twice in a single INSERT, so flush before a repeated key.
+func (r *SQLRepository) storePostgresMessageBatch(tx *sql.Tx, messages []*domainChatStorage.Message) error {
+	// Lock overlapping batches in the same order without changing the
+	// caller's slice or the order of updates to a repeated identity.
+	compare := func(a, b *domainChatStorage.Message) int {
+		return cmp.Or(strings.Compare(a.DeviceID, b.DeviceID), strings.Compare(a.ChatJID, b.ChatJID), strings.Compare(a.ID, b.ID))
+	}
+	messages = slices.DeleteFunc(slices.Clone(messages), func(m *domainChatStorage.Message) bool {
+		return m.Content == "" && m.MediaType == ""
+	})
+	slices.SortStableFunc(messages, compare)
+
+	const batchSize = 200
+	now := time.Now()
+	var args []any
+	for len(messages) > 0 {
+		n := 1
+		for n < min(batchSize, len(messages)) && compare(messages[n-1], messages[n]) != 0 {
+			n++
+		}
+		args = args[:0]
+		for _, message := range messages[:n] {
+			args = append(args, messageArgs(message, now)...)
+		}
+		if _, err := tx.Exec(r.messageUpsertSQL(n, false), args...); err != nil {
+			return fmt.Errorf("failed to store message batch: %w", err)
+		}
+		messages = messages[n:]
+	}
+	return nil
+}
+
 // StoreReaction creates, updates, or removes a message reaction.
-func (r *SQLiteRepository) StoreReaction(reaction *domainChatStorage.Reaction) error {
+func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) error {
 	if reaction == nil {
 		return nil
 	}
@@ -180,10 +232,10 @@ func (r *SQLiteRepository) StoreReaction(reaction *domainChatStorage.Reaction) e
 		return fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
 	}
 	if reaction.Emoji == "" {
-		_, err := r.db.Exec(`
+		_, err := r.db.Exec(r.bind(`
 			DELETE FROM message_reactions
 			WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ?
-		`, reaction.MessageID, reaction.ChatJID, reaction.ReactorJID, reaction.DeviceID)
+		`), reaction.MessageID, reaction.ChatJID, reaction.ReactorJID, reaction.DeviceID)
 		return err
 	}
 
@@ -193,7 +245,7 @@ func (r *SQLiteRepository) StoreReaction(reaction *domainChatStorage.Reaction) e
 	}
 	reaction.UpdatedAt = now
 
-	_, err := r.db.Exec(`
+	_, err := r.db.Exec(r.bind(`
 		INSERT INTO message_reactions (
 			message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
 			reaction_timestamp, created_at, updated_at
@@ -201,12 +253,12 @@ func (r *SQLiteRepository) StoreReaction(reaction *domainChatStorage.Reaction) e
 		ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
 			chat_jid = excluded.chat_jid, emoji = excluded.emoji, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
-	`, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
+	`), reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
 		reaction.Emoji, reaction.IsFromMe, reaction.Timestamp, reaction.CreatedAt, reaction.UpdatedAt)
 	return err
 }
 
-func filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (string, []any, error) {
+func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (string, []any, error) {
 	if filter == nil || filter.DeviceID == "" {
 		return "", nil, fmt.Errorf("device_id is required for message queries (data isolation)")
 	}
@@ -218,11 +270,11 @@ func filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) 
 	args := []any{filter.DeviceID, filter.ChatJID}
 	if filter.Search != "" {
 		if strings.TrimSpace(filter.Search) == "" {
-			parts = append(parts, " AND 0")
+			parts = append(parts, " AND FALSE")
 			return strings.Join(parts, ""), args, nil
 		}
-		parts = append(parts, " AND LOWER(content) LIKE '%' || ? || '%'")
-		args = append(args, strings.ToLower(filter.Search))
+		parts = append(parts, " AND ", r.containsText("content"))
+		args = append(args, filter.Search)
 	}
 
 	// Timestamps are stored as UTC text and compared as strings, so bounds must be UTC too.
@@ -246,19 +298,18 @@ func filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) 
 	}
 
 	if !count {
-		parts = append(parts, " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?")
-		limit, offset := -1, 0
+		parts = append(parts, " ORDER BY timestamp DESC, id DESC")
 		if filter.Limit > 0 {
 			filter.Limit = min(filter.Limit, 1000)
-			limit, offset = filter.Limit, max(0, filter.Offset)
+			parts = append(parts, " LIMIT ? OFFSET ?")
+			args = append(args, filter.Limit, max(0, filter.Offset))
 		}
-		args = append(args, limit, offset)
 	}
 	return strings.Join(parts, ""), args, nil
 }
 
-func (r *SQLiteRepository) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
-	query, args, err := filteredMessagesQuery(filter, true)
+func (r *SQLRepository) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
+	query, args, err := r.filteredMessagesQuery(filter, true)
 	if err != nil {
 		return 0, err
 	}
@@ -266,12 +317,12 @@ func (r *SQLiteRepository) GetFilteredMessageCount(filter *domainChatStorage.Mes
 }
 
 // GetMessages retrieves messages with filtering.
-func (r *SQLiteRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
-	query, args, err := filteredMessagesQuery(filter, false)
+func (r *SQLRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
+	query, args, err := r.filteredMessagesQuery(filter, false)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.db.Query(query, args...)
+	rows, err := r.db.Query(r.bind(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +348,7 @@ func (r *SQLiteRepository) GetMessages(filter *domainChatStorage.MessageFilter) 
 	return messages, nil
 }
 
-func (r *SQLiteRepository) loadMessageReactions(deviceID, chatJID string, messages []*domainChatStorage.Message) error {
+func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages []*domainChatStorage.Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -323,15 +374,15 @@ func (r *SQLiteRepository) loadMessageReactions(deviceID, chatJID string, messag
 		if err != nil {
 			return err
 		}
-		const query = `
+		query := `
 			SELECT message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
 				reaction_timestamp, created_at, updated_at
 			FROM message_reactions
-			WHERE device_id = ? AND chat_jid = ? AND message_id IN (SELECT value FROM json_each(?))
+			WHERE device_id = ? AND chat_jid = ? AND message_id IN (` + r.jsonArrayValues() + `)
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
 
-		rows, err := r.db.Query(query, deviceID, chatJID, string(ids))
+		rows, err := r.db.Query(r.bind(query), deviceID, chatJID, string(ids))
 		if err != nil {
 			return err
 		}
@@ -366,23 +417,23 @@ func (r *SQLiteRepository) loadMessageReactions(deviceID, chatJID string, messag
 
 // DeleteMessageByDevice deletes a specific message for a specific device.
 // Chatwoot links are intentionally preserved for asynchronous delete sync.
-func (r *SQLiteRepository) DeleteMessageByDevice(deviceID, id, chatJID string) error {
+func (r *SQLRepository) DeleteMessageByDevice(deviceID, id, chatJID string) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec("DELETE FROM message_reactions WHERE message_id = ? AND chat_jid = ? AND device_id = ?", id, chatJID, deviceID); err != nil {
+	if _, err := tx.Exec(r.bind("DELETE FROM message_reactions WHERE message_id = ? AND chat_jid = ? AND device_id = ?"), id, chatJID, deviceID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM message_edits WHERE original_message_id = ? AND chat_jid = ? AND device_id = ?", id, chatJID, deviceID); err != nil {
+	if _, err := tx.Exec(r.bind("DELETE FROM message_edits WHERE original_message_id = ? AND chat_jid = ? AND device_id = ?"), id, chatJID, deviceID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM poll_definitions WHERE poll_message_id = ? AND chat_jid = ? AND device_id = ?", id, chatJID, deviceID); err != nil {
+	if _, err := tx.Exec(r.bind("DELETE FROM poll_definitions WHERE poll_message_id = ? AND chat_jid = ? AND device_id = ?"), id, chatJID, deviceID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM messages WHERE id = ? AND chat_jid = ? AND device_id = ?", id, chatJID, deviceID); err != nil {
+	if _, err := tx.Exec(r.bind("DELETE FROM messages WHERE id = ? AND chat_jid = ? AND device_id = ?"), id, chatJID, deviceID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -396,12 +447,12 @@ const messageListColumns = `id, chat_jid, device_id, sender, content, timestamp,
 const selectDeviceMessages = "SELECT " + messageListColumns + " FROM messages WHERE device_id = ?"
 
 // scanMessage is a private helper for scanning message rows
-func (r *SQLiteRepository) scanMessage(scanner interface{ Scan(...any) error }) (*domainChatStorage.Message, error) {
+func (r *SQLRepository) scanMessage(scanner interface{ Scan(...any) error }) (*domainChatStorage.Message, error) {
 	message := &domainChatStorage.Message{}
 	var contextMetadata sql.NullString
 	err := scanner.Scan(
 		&message.ID, &message.ChatJID, &message.DeviceID, &message.Sender, &message.Content,
-		&message.Timestamp, &message.IsFromMe, &message.MediaType, &message.CallMetadata, &message.Filename,
+		scanTime(&message.Timestamp), &message.IsFromMe, &message.MediaType, &message.CallMetadata, &message.Filename,
 		&message.URL, &message.DirectPath, &message.MediaKey, &message.FileSHA256, &message.FileEncSHA256,
 		&message.FileLength, &message.ReferralMetadata, &contextMetadata, &message.CreatedAt, &message.UpdatedAt,
 	)

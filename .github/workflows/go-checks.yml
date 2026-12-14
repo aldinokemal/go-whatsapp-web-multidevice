@@ -12,6 +12,18 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: gowa
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: gowa_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U gowa -d gowa_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
         working-directory: src
@@ -22,11 +34,14 @@ jobs:
       - name: Check Docker excludes secrets and uploads
         run: |
           dir=$(mktemp -d)
-          mkdir -p "$dir/context/src/"{storages,statics,tmp}
+          mkdir -p "$dir/context/src/"{storages,statics,tmp,infrastructure/chatstorage}
           cp ../.dockerignore "$dir/context/"
           touch "$dir/context/src/"{main.go,.env,storages/session.db,statics/upload.go,tmp/cache.go}
+          cp infrastructure/chatstorage/postgres_schema.sql "$dir/context/src/infrastructure/chatstorage/"
           printf 'FROM scratch\nCOPY . /\n' | docker build -f - -o "type=local,dest=$dir/out" "$dir/context"
-          test "$(find "$dir/out" -type f)" = "$dir/out/src/main.go"
+          test -f "$dir/out/src/main.go"
+          cmp infrastructure/chatstorage/postgres_schema.sql "$dir/out/src/infrastructure/chatstorage/postgres_schema.sql"
+          test "$(find "$dir/out" -type f | wc -l)" -eq 2
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: src/go.mod
@@ -34,4 +49,6 @@ jobs:
       - name: Install media tools for tests
         run: sudo apt-get update && sudo apt-get install -y ffmpeg webp
       - run: go test ./...
+        env:
+          GOWA_TEST_POSTGRES_URI: postgres://gowa:test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/gowa_test?sslmode=disable
       - run: go vet ./...

@@ -9,7 +9,11 @@ import (
 // _____________________________________________________________________________________________________________________
 
 // initializeSchema creates or migrates the database schema
-func (r *SQLiteRepository) InitializeSchema() error {
+func (r *SQLRepository) InitializeSchema() error {
+	if r.postgres {
+		return r.initializePostgres()
+	}
+
 	// Get current schema version
 	version, err := r.getSchemaVersion()
 	if err != nil {
@@ -30,7 +34,7 @@ func (r *SQLiteRepository) InitializeSchema() error {
 }
 
 // getSchemaVersion returns the current schema version
-func (r *SQLiteRepository) getSchemaVersion() (int, error) {
+func (r *SQLRepository) getSchemaVersion() (int, error) {
 	// Create schema_info table if it doesn't exist
 	_, err := r.db.Exec(`
 		CREATE TABLE IF NOT EXISTS schema_info (
@@ -53,7 +57,7 @@ func (r *SQLiteRepository) getSchemaVersion() (int, error) {
 }
 
 // runMigration executes a migration
-func (r *SQLiteRepository) runMigration(migration string, version int) error {
+func (r *SQLRepository) runMigration(migration string, version int) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
@@ -85,9 +89,8 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 	return tx.Commit()
 }
 
-// getMigrations returns all database migrations
-// Compatible with SQLite, MySQL, and PostgreSQL
-func (r *SQLiteRepository) getMigrations() []string {
+// getMigrations returns the append-only SQLite migration history.
+func (r *SQLRepository) getMigrations() []string {
 	return []string{
 		// Migration 1: Create chats table
 		`CREATE TABLE IF NOT EXISTS chats (

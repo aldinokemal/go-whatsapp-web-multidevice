@@ -103,10 +103,11 @@ var (
 	// to the WhatsApp WebSocket dialer.
 	WhatsappProxy = ""
 
-	ChatStorageURI               = "file:storages/chatstorage.db"
+	// Blank selects DBURI for PostgreSQL and the dedicated chat file for SQLite.
+	ChatStorageURI               string
 	ChatStorageEnableForeignKeys = true
 	ChatStorageEnableWAL         = true
-	ChatStorageMaxOpenConns      = 5 // Max concurrent SQLite connections for chat storage (WAL allows concurrent readers + 1 writer)
+	ChatStorageMaxOpenConns      = 5 // Application pool only. WhatsApp and OAuth own their connections.
 
 	ChatwootEnabled   = false
 	ChatwootURL       = ""

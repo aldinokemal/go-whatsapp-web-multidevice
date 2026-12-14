@@ -11,8 +11,10 @@ import (
 
 // Use the same text for both drivers. A UTC suffix (+00:00) sorts before the
 // fractional digits, so whole seconds and trimmed fractions order correctly.
+const storageTimeLayout = "2006-01-02 15:04:05.999999999-07:00"
+
 func formatMessageTime(t time.Time) string {
-	return t.UTC().Format("2006-01-02 15:04:05.999999999-07:00")
+	return t.UTC().Format(storageTimeLayout)
 }
 
 const updateMessageTimestamp = "UPDATE messages SET timestamp = ? WHERE rowid = ?"

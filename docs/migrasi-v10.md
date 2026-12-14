@@ -175,7 +175,7 @@ The page leaves `whatsapp:delete` and `whatsapp:session` unchecked even when the
 
 When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Clients such as the Claude connector must authorize again after the upgrade. See [MCP OAuth](mcp-oauth.md#permissions-and-devices).
 
-**Revoke all OAuth grants before downgrading.** GOWA v9 ignores these scopes and gives restricted v10 tokens full access. Stop GOWA and delete the OAuth database (default `storages/oauth.db`).
+**Revoke all OAuth grants before downgrading.** GOWA v9 ignores these scopes and gives restricted v10 tokens full access. Stop GOWA and revoke the grants in every OAuth store that v9 will use. If the database also holds WhatsApp sessions or application records, clear only the OAuth grants. Deleting the database would remove those records too.
 
 ## Webhook delivery and device settings
 
@@ -247,6 +247,7 @@ Update DTOs, use cases, applicable adapters, OpenAPI and MCP schemas together in
 - Review explicit flags because they now override environment variables. Include units in durations, such as `1h` or `300s`. Intervals without units prevent startup.
 - Rotate credentials previously logged through `WHATSAPP_WEBHOOK_HEADERS`. Check archived logs and old `storages/history-*.json` files. The server no longer creates these dumps and leaves existing files in place.
 - If you imported history directly into Chatwoot PostgreSQL, back up the databases and verify account, inbox and contact mappings. Repeat the import for the affected period so existing conversation links use `display_id`. The import reads up to 500 messages per chat. Check older links beyond that limit separately.
+- Check `whatsapp rest --help` for `--chat-storage-uri`. On builds with this flag, a PostgreSQL `DB_URI` also becomes the default for chat storage and MCP OAuth. GOWA does not copy old SQLite data. If `storages/chatstorage.db` exists, set `CHAT_STORAGE_URI=file:storages/chatstorage.db` to keep your registry, chats, schedules and Blast jobs. Use `MCP_OAUTH_DB_URI=file:storages/oauth.db` to keep local OAuth grants. [Review the backup and switch procedure](neon.md#existing-installations) before moving to PostgreSQL.
 - If you use `DB_KEYS_URI`, test sessions paired while the server was already running. The fix for new pairings does not migrate existing keys automatically.
 - Select the pairing slot in `/ws?device_id=...` before requesting a code. `/app/info` advertises support for a phone number in the request body through `login_code_body`.
 - To forward media with expired references, enable `force_reupload` before sending. The forward handler does not retry with a new ID when WhatsApp has yet to acknowledge the send. Starring a message or deleting it for yourself requires a stored copy in the selected chat and account.

@@ -13,7 +13,7 @@ import (
 // The messages table is keyed by (id, chat_jid, device_id), so callers that
 // already know the chat must include it to avoid selecting a colliding ID from
 // another conversation on the same device.
-func (r *SQLiteRepository) GetMessageByIDChatAndDevice(deviceID, chatJID, id string) (*domainChatStorage.Message, error) {
+func (r *SQLRepository) GetMessageByIDChatAndDevice(deviceID, chatJID, id string) (*domainChatStorage.Message, error) {
 	query := `
 		SELECT id, chat_jid, device_id, sender, content, timestamp, is_from_me,
 			media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
@@ -23,7 +23,7 @@ func (r *SQLiteRepository) GetMessageByIDChatAndDevice(deviceID, chatJID, id str
 		LIMIT 1
 	`
 
-	message, err := r.scanMessage(r.db.QueryRow(query, id, chatJID, deviceID))
+	message, err := r.scanMessage(r.db.QueryRow(r.bind(query), id, chatJID, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -40,7 +40,7 @@ func (r *SQLiteRepository) GetMessageByIDChatAndDevice(deviceID, chatJID, id str
 // with id "call:<callID>") are excluded: the phone only recognizes real
 // WebMessageInfo IDs as history-sync anchors, so a call row would repeatedly
 // produce an invalid oldest_msg_id.
-func (r *SQLiteRepository) GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error) {
+func (r *SQLRepository) GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error) {
 	query := `
 		SELECT id, chat_jid, device_id, sender, content, timestamp, is_from_me,
 			media_type, call_metadata, filename, url, direct_path, media_key, file_sha256,
@@ -51,14 +51,14 @@ func (r *SQLiteRepository) GetOldestMessageByDevice(deviceID, chatJID string) (*
 		LIMIT 1
 	`
 
-	message, err := r.scanMessage(r.db.QueryRow(query, chatJID, deviceID))
+	message, err := r.scanMessage(r.db.QueryRow(r.bind(query), chatJID, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	return message, err
 }
 
-func (r *SQLiteRepository) GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*domainChatStorage.Message, error) {
+func (r *SQLRepository) GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*domainChatStorage.Message, error) {
 	if deviceID == "" || len(chatJIDs) == 0 {
 		return nil, fmt.Errorf("device and chat are required for message anchor lookup")
 	}
@@ -68,7 +68,7 @@ func (r *SQLiteRepository) GetNewestMessageAnchor(ctx context.Context, deviceID 
 	}
 	// Take one indexed candidate per spelling before comparing timestamps.
 	// Sorting all messages across the aliases would scan the entire chat.
-	const query = `
+	query := `
     SELECT id, sender, is_from_me, timestamp
     FROM messages
     WHERE rowid IN (
@@ -79,8 +79,20 @@ func (r *SQLiteRepository) GetNewestMessageAnchor(ctx context.Context, deviceID 
         FROM json_each(?) AS alias
     )
     ORDER BY timestamp DESC, id DESC, chat_jid DESC LIMIT 1`
+	if r.postgres {
+		query = `
+			SELECT m.id, m.sender, m.is_from_me, m.timestamp
+			FROM json_array_elements_text(?2::json) AS alias
+			CROSS JOIN LATERAL (
+				SELECT id, sender, is_from_me, timestamp, chat_jid FROM messages
+				WHERE chat_jid = alias.value AND device_id = ?1
+				  AND id != '' AND (media_type IS NULL OR media_type != 'call')
+				ORDER BY timestamp DESC, id DESC LIMIT 1
+			) AS m
+			ORDER BY m.timestamp DESC, m.id DESC, m.chat_jid DESC LIMIT 1`
+	}
 	var m domainChatStorage.Message
-	err = r.db.QueryRowContext(ctx, query, deviceID, string(aliases)).Scan(&m.ID, &m.Sender, &m.IsFromMe, &m.Timestamp)
+	err = r.db.QueryRowContext(ctx, r.bind(query), deviceID, string(aliases)).Scan(&m.ID, &m.Sender, &m.IsFromMe, scanTime(&m.Timestamp))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

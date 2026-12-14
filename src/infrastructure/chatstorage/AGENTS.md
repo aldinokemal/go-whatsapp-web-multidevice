@@ -3,8 +3,10 @@
 `sqlite_repository.go` defines the repository and constructor. Find queries by
 topic in `sqlite_repository_*.go`. Chatwoot links, configs and the retry queue
 live in `sqlite_repository_chatwoot.go`, `sqlite_repository_chatwoot_config.go`
-and `sqlite_repository_chatwoot_queue.go`. Schema changes belong in
-`sqlite_repository_migrations.go`.
+and `sqlite_repository_chatwoot_queue.go`. SQLite migrations live in
+`sqlite_repository_migrations.go`. PostgreSQL starts from the embedded
+`postgres_schema.sql`. Append PostgreSQL changes in `postgres_migrations.go`
+and keep both dialects aligned.
 For a contract change, update `domains/chatstorage.IChatStorageRepository`
 and check whether the WhatsApp wrapper needs a device-scoped override.
 
@@ -49,7 +51,11 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - Poll occurrences persist `pending_poll_secret` atomically with the id; clear both
   when moving to a new occurrence. `legacy_attempt_unknown` marks pre-protocol
   running/retried rows for conservative skip/fail recovery, including paused retries.
-- Parameterize values in SQL; dynamic clauses use fixed fragments plus arguments.
+- Parameterize values in SQL. Pass assembled statements with `?` or `?N`
+  placeholders to `r.bind` once, including transaction and prepared statements.
+  Use only fixed fragments. The converter treats every question mark as a
+  placeholder. Use `scanTime` for PostgreSQL C-collated UTC timestamps that
+  must preserve nanoseconds. Keep `messages.has_edits` atomic with edit history.
 - `message_edits` retains append-only history while the current message updates.
 
 ## Schema and cleanup
@@ -81,6 +87,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - Preserve device registry operations during purge/load changes. Poll definitions
   use `(device_id, chat_jid, poll_message_id)` and must retain that scope.
 
-Storage tests use real SQLite with temporary or in-memory databases. For schema,
+Run PostgreSQL tests with `GOWA_TEST_POSTGRES_URI` set to a direct URL for a
+dedicated test database. Each test creates and drops its own random schema.
+Use `pgtest.Open` to share that isolated schema between connections.
+SQLite tests use real SQLite with temporary or in-memory databases. For schema,
 isolation, or cleanup changes, cover the affected query and deletion behavior with
 those fixtures; exercise CGO/purego variants when driver behavior is involved.
