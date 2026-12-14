@@ -27,6 +27,9 @@ func ValidateBlast(ctx context.Context, r send.BlastRequest, now time.Time, head
 	if err != nil {
 		return time.Time{}, pkgError.ValidationError(err.Error())
 	}
+	if !validBlastText(r.Name) {
+		return time.Time{}, pkgError.ValidationError("blast name must be UTF-8 without NUL bytes")
+	}
 	if strings.TrimSpace(r.Name) == "" {
 		return time.Time{}, pkgError.ValidationError("name is required")
 	}

@@ -3327,7 +3327,7 @@ paths:
         - message
       summary: Forward Message
       description: |
-        Forward a message that exists in local chat storage to another chat by message ID.
+        Forward a message that exists in GOWA's chat storage to another chat by message ID.
         Text and standard media types (image, video, video note, audio, document, sticker) are supported.
         Media references are reused by default. Set `force_reupload` before sending if the references are stale.
         Forwarding media to a newsletter always re-uploads it. The forward handler does not retry with a new message ID after a missing acknowledgement.
@@ -3951,7 +3951,7 @@ paths:
       description: >-
         Asks the phone for older messages of a chat on demand (what WhatsApp
         Web does when you scroll up / "load older messages"). The request is
-        anchored at the oldest message currently stored locally for that
+        anchored at the oldest message currently stored by GOWA for that
         chat, so the chat must already have at least one stored message. The
         phone answers asynchronously with a history sync event that gets
         persisted into chat storage; this endpoint only confirms the request
@@ -6541,12 +6541,12 @@ components:
             scheduled_at:
               type: string
               format: date-time
-              example: '2026-10-01T02:00:00Z'
+              example: '2027-10-01T02:00:00Z'
               description: Scheduled sends only. The first send time.
             next_run_at:
               type: string
               format: date-time
-              example: '2026-10-01T02:00:00Z'
+              example: '2027-10-01T02:00:00Z'
               description: Scheduled sends only. When the worker sends next.
     BlastCreateUpload:
       type: object
@@ -6577,6 +6577,7 @@ components:
     BlastUpload:
       type: object
       description: |
+        The CSV, Blast name and template must be UTF-8 without NUL bytes.
         The entire multipart body, including the CSV, shared attachment, form
         fields, and multipart framing, must fit within the `max_video_size` in
         bytes reported by `GET /app/info`.
@@ -6903,7 +6904,7 @@ components:
         scheduled_at:
           type: string
           format: date-time
-          example: '2026-10-01T09:00:00+07:00'
+          example: '2027-10-01T09:00:00+07:00'
           description: RFC3339 time of the first send. Must be in the future. The first send always happens at this time, even if it falls outside `weekdays` or `day_of_month`; those set the repeats that follow.
         timezone:
           type: string
@@ -6932,7 +6933,7 @@ components:
         end_at:
           type: string
           format: date-time
-          example: '2026-12-31T23:59:59+07:00'
+          example: '2027-12-31T23:59:59+07:00'
           description: Recurring only. No sends happen after this time; must be after scheduled_at.
         occurrence_limit:
           type: integer
@@ -6970,11 +6971,11 @@ components:
         scheduled_at:
           type: string
           format: date-time
-          example: '2026-10-01T02:00:00Z'
+          example: '2027-10-01T02:00:00Z'
         next_run_at:
           type: string
           format: date-time
-          example: '2026-10-01T02:00:00Z'
+          example: '2027-10-01T02:00:00Z'
           description: Omitted when no run is left
         timezone:
           type: string

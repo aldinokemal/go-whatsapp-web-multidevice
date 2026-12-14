@@ -128,8 +128,8 @@ func ParseBlastCSV(file *multipart.FileHeader, template string, interval int, he
 		row, _ := reader.FieldPos(0)
 		row += skippedLines
 		for _, value := range record {
-			if !utf8.ValidString(value) {
-				return domainSend.BlastPreview{}, nil, pkgError.ValidationError(fmt.Sprintf("recipients_csv must be UTF-8 (row %d)", row))
+			if !validBlastText(value) {
+				return domainSend.BlastPreview{}, nil, pkgError.ValidationError(fmt.Sprintf("recipients_csv must be UTF-8 without NUL bytes (row %d)", row))
 			}
 		}
 
@@ -172,6 +172,12 @@ func ParseBlastCSV(file *multipart.FileHeader, template string, interval int, he
 	return preview, snapshot, nil
 }
 
+// PostgreSQL text cannot represent NUL. Reject it before a successful
+// preview can produce a campaign that fails halfway through COPY.
+func validBlastText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
 func blastCSVColumns(headers []string) ([]string, map[string]int, error) {
 	if len(headers) > maxBlastCSVColumns {
 		return nil, nil, pkgError.ValidationError("recipients_csv may contain at most 256 columns")
@@ -180,7 +186,7 @@ func blastCSVColumns(headers []string) ([]string, map[string]int, error) {
 	columns := make(map[string]int, len(headers))
 	for i, header := range headers {
 		key := strings.TrimSpace(header)
-		if key == "" || !utf8.ValidString(key) || strings.ContainsAny(key, "{}") {
+		if key == "" || !validBlastText(key) || strings.ContainsAny(key, "{}") {
 			return nil, nil, pkgError.ValidationError(fmt.Sprintf("invalid CSV header at column %d", i+1))
 		}
 		if _, exists := columns[key]; exists {
@@ -225,8 +231,8 @@ func compileBlastTemplate(template string, columns map[string]int) (blastTemplat
 	if len(template) > maxBlastMessageBytes {
 		return blastTemplate{}, pkgError.ValidationError("blast template exceeds 64 KiB")
 	}
-	if !utf8.ValidString(template) {
-		return blastTemplate{}, pkgError.ValidationError("blast template must be UTF-8")
+	if !validBlastText(template) {
+		return blastTemplate{}, pkgError.ValidationError("blast template must be UTF-8 without NUL bytes")
 	}
 	result := blastTemplate{occurrences: make([]int, len(columns))}
 	malformed := pkgError.ValidationError("malformed blast template tag; use {{column_name}}")

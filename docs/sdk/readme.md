@@ -2,6 +2,23 @@
 
 New SDK packages follow `info.version` in the OpenAPI document shipped with
 your GOWA release. Check that version and select its matching SDK package.
+
+## CSV Blast and storage
+
+The OpenAPI 10.3.0 candidate adds eight Blast operations to the send API.
+Check `GET /app/info` for `results.blast_sends` and use a client generated from
+that contract. The 10.2.0 packages predate Blast. Until matching packages are
+published, use the [REST examples](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
+or generate a client from the [candidate specification](../openapi.yaml).
+
+Use the same device for preview and creation. Compare the preview's
+`sender_ref` with the selected device, then include that value and a unique
+`Idempotency-Key` when creating the campaign. Reuse the key only for an
+unchanged retry. Keep database URIs on the server. Changing chat storage to
+[PostgreSQL](../neon.md) requires no SDK configuration.
+
+## Legacy SDKs
+
 The legacy SDKs published for GOWA v9.11.0 contain OpenAPI 9.7.0 and use the
 following install commands:
 

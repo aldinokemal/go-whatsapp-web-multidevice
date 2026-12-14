@@ -72,6 +72,8 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 
 ## n8n Community Node
 
+On node builds with **Send → Preview Blast** and **Send → Create Blast**, use workflow node version 2 with a server that reports `blast_sends: true`. Start with a preview and verify the selected sender before creating a campaign.
+
 - [n8n package](https://www.npmjs.com/package/@aldinokemal2104/n8n-nodes-gowa)
 - Go to **Settings → Community Nodes**, enter `@aldinokemal2104/n8n-nodes-gowa`, and select **Install**.
 
@@ -119,7 +121,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
     interrupted by a restart resume the same way; legacy attempts with unknown outcomes are skipped or failed.
     This does not guarantee exactly-once delivery.
 - **GOWA Blast** — Personalize text, image, video, or document messages for consenting private recipients from a CSV. Start now or schedule once through the dashboard or the device-scoped REST API at `/send/blasts`. Check `results.blast_sends` in `GET /app/info` for availability.
-  A full preview validates the CSV locally and shows up to three messages. Pass its `results.sender_ref` back as `sender_ref` when creating a Blast to require the same sending account. Use a new `Idempotency-Key` for each Blast and keep it unchanged for retries. The server stores rendered messages and discards the source CSV. Run one active server per Blast database.
+  The CSV, Blast name and template must be UTF-8 without NUL bytes. A full preview validates the CSV locally and shows up to three messages. Pass its `results.sender_ref` back as `sender_ref` when creating a Blast to require the same sending account. Use a new `Idempotency-Key` for each Blast and keep it unchanged for retries. The server stores rendered messages and discards the source CSV. Run one active server per Blast database.
 - **Idempotent sends** — Add an `Idempotency-Key` header (1-255 printable ASCII characters) to an immediate REST
   send. GOWA derives the WhatsApp message id from the key and the sending account, so repeating the request with the
   same key returns the first send's `message_id` instead of sending again. GOWA remembers keys in memory for 24 hours and, with chat
@@ -303,7 +305,19 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 
 ## Configuration
 
-To store WhatsApp sessions and keys in managed PostgreSQL, follow the [Neon setup guide](./docs/neon.md).
+GOWA uses SQLite by default. On builds with `--chat-storage-uri`, set `DB_URI` to a direct
+`postgres://` or `postgresql://` connection to store sessions, keys, the device registry,
+chat history, Chatwoot mappings, schedules and Blast in one PostgreSQL database.
+MCP OAuth also uses this database when enabled. Leave `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI` blank for this layout.
+Run one GOWA server per database. Keep `storages/` and `statics/` mounted for media and
+queued attachments. See the [Neon setup guide](./docs/neon.md).
+
+Changing a URI does not copy existing data. If you already use PostgreSQL for sessions
+and have `storages/chatstorage.db`, GOWA requires an explicit `CHAT_STORAGE_URI` before
+starting with that volume. Set `CHAT_STORAGE_URI=file:storages/chatstorage.db` to keep the
+existing registry, history and queues. Set `MCP_OAUTH_DB_URI=file:storages/oauth.db` to
+keep existing local OAuth grants. [Back up the databases and volumes together](./docs/neon.md#existing-installations)
+before switching stores.
 
 Explicit flags take precedence over environment variables. The `.env` file fills
 variables missing from the process environment. Include units in durations,
@@ -345,10 +359,11 @@ To use environment variables:
 | `MCP_OAUTH_ENABLED`                     | Enable OAuth 2.1 authentication for MCP                       | `false`                                      | `MCP_OAUTH_ENABLED=true`                      |
 | `MCP_OAUTH_ISSUER_URL`                  | Public HTTPS OAuth issuer URL                                 | -                                            | `MCP_OAUTH_ISSUER_URL=https://gowa.example.com` |
 | `MCP_OAUTH_RESOURCE_URL`                | Optional canonical public MCP URL                             | Derived from issuer and base path            | `MCP_OAUTH_RESOURCE_URL=https://gowa.example.com/mcp` |
-| `MCP_OAUTH_DB_URI`                      | SQLite URI for OAuth clients, codes, and token hashes         | `file:storages/oauth.db`                     | `MCP_OAUTH_DB_URI=file:storages/oauth.db`     |
-| `DB_URI`                                | Database connection URI. A Postgres URI without `sslmode` (or `PGSSLMODE`) uses `verify-full` for remote hosts and `disable` for loopback targets (`localhost`, `127.0.0.1`, `::1`) or unix sockets; set `sslmode=require` to keep unverified TLS. | `file:storages/whatsapp.db` | `DB_URI=postgres://user:pass@host/db` |
+| `MCP_OAUTH_DB_URI`                      | Optional SQLite or PostgreSQL URI for OAuth clients, consents, codes and token hashes | PostgreSQL `DB_URI` or `file:storages/oauth.db` | `MCP_OAUTH_DB_URI=file:storages/oauth.db` |
+| `DB_URI`                                | WhatsApp session store. A PostgreSQL URI also supplies the default chat and OAuth stores. Without an effective TLS setting, remote hosts use `sslmode=verify-full` and loopback addresses and Unix sockets use `disable`. | `file:storages/whatsapp.db` | `DB_URI=postgres://user:pass@host/db?sslmode=verify-full` |
 | `DB_KEYS_URI`                           | Optional database URI for encryption/session key cache. Leave blank to use `DB_URI`; avoid in-memory storage in production because restarts can lose WhatsApp session state. A Postgres URI gets the same `sslmode` default as `DB_URI`. | - | `DB_KEYS_URI=file:storages/whatsapp-keys.db?_foreign_keys=on` |
-| `CHAT_STORAGE_MAX_OPEN_CONNS`           | Maximum concurrent SQLite connections for chat storage        | `5`                                          | `CHAT_STORAGE_MAX_OPEN_CONNS=10`              |
+| `CHAT_STORAGE_URI`                      | Optional SQLite or PostgreSQL URI for the registry, chat and message history, Chatwoot mappings, schedules and Blast. CLI flag `--chat-storage-uri`. | PostgreSQL `DB_URI` or `file:storages/chatstorage.db` | `CHAT_STORAGE_URI=file:storages/chatstorage.db` |
+| `CHAT_STORAGE_MAX_OPEN_CONNS`           | Maximum open connections in the chat storage pool             | `5`                                          | `CHAT_STORAGE_MAX_OPEN_CONNS=10`              |
 | `WHATSAPP_AUTO_REPLY`                   | Auto-reply message                                            | -                                            | `WHATSAPP_AUTO_REPLY="Auto reply message"`    |
 | `WHATSAPP_AUTO_MARK_READ`               | Auto-mark incoming messages as read                           | `false`                                      | `WHATSAPP_AUTO_MARK_READ=true`                |
 | `WHATSAPP_AUTO_DOWNLOAD_MEDIA`          | Auto-download media from incoming messages                    | `true`                                       | `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`          |

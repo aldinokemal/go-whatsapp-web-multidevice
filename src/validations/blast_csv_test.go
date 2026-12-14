@@ -6,6 +6,7 @@ import (
 	"mime/multipart"
 	"strings"
 	"testing"
+	"time"
 
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -326,5 +327,19 @@ func TestParseBlastCSVBoundsAggregateInBothModes(t *testing.T) {
 		require.ErrorAs(t, err, new(pkgError.ValidationError))
 		require.ErrorContains(t, err, "exceed 32 MiB in total")
 		assert.Empty(t, snapshot)
+	}
+}
+
+func TestBlastRejectsInvalidDatabaseText(t *testing.T) {
+	for _, bad := range []string{"\x00", "\xff"} {
+		file := blastCSVUpload(t, "phone,name\n15550100000,Alex\n")
+		_, err := ValidateBlast(t.Context(), domainSend.BlastRequest{Name: "test" + bad, MessageType: "text", CSV: file, Template: "hello"}, time.Now(), false)
+		require.Error(t, err)
+		for _, collect := range []bool{false, true} {
+			_, _, err = ParseBlastCSV(file, "hello"+bad, 2, false, collect)
+			require.Error(t, err)
+			_, _, err = ParseBlastCSV(blastCSVUpload(t, "phone,name\n15550100000,A"+bad+"lex\n"), "{{name}}", 2, false, collect)
+			require.Error(t, err)
+		}
 	}
 }
