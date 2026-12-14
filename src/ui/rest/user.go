@@ -137,10 +137,12 @@ func (controller *User) UserSubscribePresence(c fiber.Ctx) error {
 }
 
 func (controller *User) UserMyListGroups(c fiber.Ctx) error {
+	participants := optionalQueryBool(c, "participants")
 	response, err := controller.Service.MyListGroups(c.Context(), domainUser.MyListGroupsRequest{
-		Search: c.Query("search"),
-		Limit:  queryInt(c, "limit"),
-		Offset: queryInt(c, "offset"),
+		Search:       c.Query("search"),
+		Limit:        queryInt(c, "limit"),
+		Offset:       queryInt(c, "offset"),
+		Participants: participants != nil && *participants,
 	})
 	utils.PanicIfNeeded(err)
 

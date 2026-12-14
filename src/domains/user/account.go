@@ -4,6 +4,7 @@ import (
 	"mime/multipart"
 	"time"
 
+	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 
@@ -57,9 +58,10 @@ type MyPrivacySettingResponse struct {
 }
 
 type MyListGroupsRequest struct {
-	Search string `json:"search" query:"search"`
-	Limit  int    `json:"limit" query:"limit"`
-	Offset int    `json:"offset" query:"offset"`
+	Search       string `json:"search" query:"search"`
+	Limit        int    `json:"limit" query:"limit"`
+	Offset       int    `json:"offset" query:"offset"`
+	Participants bool   `json:"participants" query:"participants"`
 }
 
 type GroupSummary struct {
@@ -67,6 +69,10 @@ type GroupSummary struct {
 	Name             string    `json:"name"`
 	ParticipantCount int       `json:"participant_count"`
 	CreatedAt        time.Time `json:"created_at"`
+	// Participants is omitted unless the request asked for it, and empty for a
+	// group WhatsApp returned without members. Display names are left out:
+	// resolving them can cost a WhatsApp query per group.
+	Participants []domainGroup.GroupParticipant `json:"participants,omitzero"`
 }
 
 type MyListGroupsResponse = pagination.Page[GroupSummary]
