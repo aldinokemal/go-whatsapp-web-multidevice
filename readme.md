@@ -11,17 +11,24 @@
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-on%20GitHub-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/aldinokemal)
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
 
-## New in v10.3.0 · CSV Blast
+## What's new in GOWA v10
 
-Send personalized reminders to people who opted in. In [gowa-ui v1.17.0](https://github.com/aldinokemal/gowa-ui/releases/tag/v1.17.0)
-or later, choose **Messaging → Blast**, upload a CSV, preview the messages
-and verify the sending account. Send now or schedule a single start, then
-track each recipient and pause, resume or cancel pending work.
-
-[Follow the Blast guide](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
-or check `results.blast_sends` in `GET /app/info` before using the REST API.
-Existing SQLite installations keep their data. For a new deployment, you can
-also [use PostgreSQL for every table](docs/neon.md).
+- [CSV Blast](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast) `v10.3`\
+  Preview personalized messages for people who opted in. Send now or schedule a start time, track each recipient's status, and pause, resume or cancel pending sends.
+- [Full PostgreSQL support](docs/neon.md) `v10.3`\
+  New installations can store sessions, chat history, scheduled messages, Blast queues and MCP OAuth data in one database. Existing installations keep their SQLite data.
+- [Voice calls (experimental)](docs/voice-calls.md) `v10.2`\
+  Make and answer one-on-one calls from the dashboard or REST API. Calls are off by default.
+- [Basic Auth for stored files](#available-environment-variables) `v10.1`\
+  Set `APP_STATICS_REQUIRE_AUTH=true` to protect QR codes and media under `/statics`.
+- [Scoped MCP access](docs/mcp-oauth.md#permissions-and-devices) `v10.0`\
+  Use OAuth to choose which actions an agent can perform and which devices it can access.
+- [Multiple webhooks per device](docs/migrasi-v10.md#webhook-delivery-and-device-settings) `v10.0`\
+  Send events such as `device.paired` and `device.disconnected` to several URLs in parallel and set the retry limit.
+- [Device-scoped WebSockets](#v10) `v10.0`\
+  Connect to `/ws?device_id=<id>` to receive events only for the selected device.
+- [API pagination](docs/migrasi-v10.md#what-changes-for-v9-users) `v10.0`\
+  REST and MCP return list items in `data` and the number of matches in `pagination.total`.
 
 ## Upgrading to GOWA v10
 
@@ -130,6 +137,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
     interrupted by a restart resume the same way; legacy attempts with unknown outcomes are skipped or failed.
     This does not guarantee exactly-once delivery.
 - **GOWA Blast** — Personalize text, image, video, or document messages for consenting private recipients from a CSV. Start now or schedule once through the dashboard or the device-scoped REST API at `/send/blasts`. Check `results.blast_sends` in `GET /app/info` for availability.
+  To start a Blast in [gowa-ui v1.17.0](https://github.com/aldinokemal/gowa-ui/releases/tag/v1.17.0) or later, open **Messaging → Blast**, upload a CSV and verify the sending account.
   The CSV, Blast name and template must be UTF-8 without NUL bytes. A full preview validates the CSV locally and shows up to three messages. Check its `results.sender_ref` against `GET /devices/{device_id}` or `GET /devices?include_sender_ref=true`. Pass it back as `sender_ref` when creating a Blast to require the same sending account. Use a new `Idempotency-Key` for each Blast and keep it unchanged for retries. The server stores rendered messages and discards the source CSV. Run one active server per Blast database.
 - **Idempotent sends** — Add an `Idempotency-Key` header (1-255 printable ASCII characters) to an immediate REST
   send. GOWA derives the WhatsApp message id from the key and the sending account, so repeating the request with the
