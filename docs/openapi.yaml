@@ -1280,6 +1280,8 @@ paths:
           description: Case-insensitive substring of the group name or JID.
           schema:
             type: string
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
         - name: participants
           in: query
           description: |
@@ -1289,8 +1291,6 @@ paths:
           schema:
             type: boolean
             default: false
-        - $ref: '#/components/parameters/WholeListLimit'
-        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK

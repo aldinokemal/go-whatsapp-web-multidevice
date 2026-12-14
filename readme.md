@@ -968,8 +968,10 @@ You may also fork or modify the source code.
 - List My Groups returns every group summary by default; send `limit` (1-100) and `offset` to read it in
   pages. GOWA filters the groups returned by WhatsApp for the selected device. WhatsApp answers this query once and has
   capped it at 500 groups ([#553](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/553)), so
-  `pagination.total` counts what WhatsApp returned. Use the participant list for individual members
-  or the CSV export for the complete roster. [v10 migration guide](docs/migrasi-v10.md)
+  `pagination.total` counts what WhatsApp returned. On unreleased builds, set `participants=true`
+  (MCP `whatsapp_user`, action `my_groups`, `"participants": true`)
+  to include members of each returned group without extra WhatsApp requests. Use `/group/participants`
+  for display names or member pagination, or export one group as CSV. [v10 migration guide](docs/migrasi-v10.md)
 - `/health` is public and always registered at the root path, even when `APP_BASE_PATH` is set.
 - Chatwoot routes are registered only when `CHATWOOT_ENABLED=true`.
 

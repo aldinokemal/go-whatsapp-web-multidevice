@@ -3,6 +3,15 @@
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
 compatible SDK. The table below includes the Go patch for OpenAPI 10.3.0.
 
+## Joined groups (unreleased)
+
+The SDKs listed below predate the optional `participants` query on
+`GET /user/my/groups`. With clients generated from the updated contract,
+use `.Participants(true)` in Go or pass `true` after `offset` in Node and PHP.
+If you pass Axios options or the PHP content type positionally, move that
+argument to sixth place and pass `false` in fifth place for summaries only.
+Use the separate participant endpoint for display names.
+
 ## CSV Blast and storage
 
 OpenAPI 10.3.0 adds eight Blast operations to the send API.

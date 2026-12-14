@@ -51,13 +51,15 @@ For message history, use the same full chat JID on both transports (for example,
 
 | REST (GET) | MCP | Changes from v9 |
 |---|---|---|
-| `/user/my/groups` | `whatsapp_user`, action `my_groups` | Each entry in `data` contains only `jid`, `name`, `participant_count` and `created_at`. These replace `JID`, `Name`, `ParticipantCount` and `GroupCreated` respectively. |
+| `/user/my/groups` | `whatsapp_user`, action `my_groups` | By default, each entry in `data` contains `jid`, `name`, `participant_count` and `created_at`. These replace `JID`, `Name`, `ParticipantCount` and `GroupCreated` respectively. |
 | `/group/participants` | `whatsapp_group`, action `participants` | Read members from `data` (previously `participants`). The page still includes `group_id` and `name`. |
 | `/group/participant-requests` | `whatsapp_group`, action `join_requests` | The former array is now an object with `data` and `pagination`. |
 
 All three return every row if you omit `limit` or set it to `0`. Set `limit` to 1 through 100 to request a page. For groups, `search` matches part of a name or JID regardless of case. Keep the device and `search` unchanged across pages. For members and join requests, keep the same `group_id` and device.
 
-If your workflow read `Participants` from each group, use the group `jid` to request its members. For a group with 26 members, `GET /group/participants?group_id=120363000000000000@g.us` returns all 26. With `limit=25`, the first page contains 25 members and `limit=25&offset=25` returns the last one. The equivalent MCP request for page two uses these arguments.
+The [REST option](https://github.com/aldinokemal/go-whatsapp-web-multidevice/pull/1052) and its MCP equivalent are unreleased. Use `GET /user/my/groups?participants=true` or pass `{"action":"my_groups","participants":true}` to `whatsapp_user`. Each returned group includes a `participants` array without `display_name`. Pagination applies to groups, not members. An empty array means WhatsApp returned no members for that group.
+
+For earlier v10 builds, display names or member pagination, use the group `jid` to request its members. For a group with 26 members, `GET /group/participants?group_id=120363000000000000@g.us` returns all 26. With `limit=25`, the first page contains 25 members and `limit=25&offset=25` returns the last one. The equivalent MCP request for page two uses these arguments.
 
 ```json
 {"name":"whatsapp_group","arguments":{"action":"participants","group_id":"120363000000000000@g.us","limit":25,"offset":25}}
@@ -211,7 +213,7 @@ REST and MCP share the same DTO and use case for each operation. Given the same 
 - Start at offset 0. Apply access rules and filters before counting rows. Advance by the number of rows returned and stop on an empty page or when the next offset reaches the total. Use a unique ID to break sort ties. Changes between requests can affect later pages.
 - Pass the original cursor or valid ID marker with the same filters and device. Channel updates still require `after`. Follow the stopping rules for each [channel operation](#channel-directory-messages-and-updates). Totals appear only when the source supplies them.
 - Database lists and cursor-based channel queries default to 25 and accept 1 through 100, with a maximum of 50 for the directory. They reject zero. For the ten full collections, omitting `limit` or sending `limit=0` returns all rows. Positive sizes range from 1 to 100. An unlimited response sets `pagination.limit` to 0. Invalid types, negative sizes and values above the limit fail. Empty results use `data: []`.
-- At whatsmeow revision `f9f3b1a41006`, `Client.GetJoinedGroups` requests participants in the same group query. GOWA selects the page from that response and sends only group summaries to the client.
+- At whatsmeow revision `c9d56b97bb4c`, `Client.GetJoinedGroups` requests participants in the same group query. GOWA selects the page from that response and includes members only when requested.
 
 ## Implementation and acceptance criteria
 
@@ -245,7 +247,7 @@ Update DTOs, use cases, applicable adapters, OpenAPI and MCP schemas together in
 - Put 26 entries on device A and unrelated entries on B. With an explicit size of 25, both transports must return the same 25 rows followed by one row. Test equal timestamps and names at page boundaries. Compare types, values, field names, order and metadata, including JSON in the MCP fallback text when present. Without a size, expect 26 rows for full collections and 25 for paged lists.
 - Apply equivalent checks within each operation's scope for the four REST-only lists (call logs, blocklist, device registry and Chatwoot configurations). Check token masking and administrative access.
 - Test fields, search, empty results and offsets past the end. Try sizes 1, 25, 100 and 101, directory sizes 50 and 51, negative numbers and invalid types. Use fixed data to test cursor continuation and termination against the source contract.
-- Test 450 groups and members with identifiable test numbers. Measure REST and both MCP representations. Verify that group summaries exclude those numbers and that exports and clients reading all pages return complete results.
+- Test 450 groups and members with identifiable test numbers. Measure REST and both MCP representations. Verify that default group summaries exclude those numbers and that exports and clients reading all pages return complete results.
 - Run tests, vet and build from `src/`. Validate OpenAPI and MCP schemas and run the affected UI, n8n and SDK tests. Record which checks used fixtures and which used WhatsApp.
 
 ## Before upgrading the server
