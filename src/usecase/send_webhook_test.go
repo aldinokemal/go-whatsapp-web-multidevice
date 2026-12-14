@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
@@ -20,6 +22,78 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestOutgoingWebhookPolicyAtDispatch(t *testing.T) {
+	oldEnabled, oldURLs := config.WhatsappWebhookIncludeOutgoing, config.WhatsappWebhook
+	t.Cleanup(func() { config.WhatsappWebhookIncludeOutgoing, config.WhatsappWebhook = oldEnabled, oldURLs })
+	config.WhatsappWebhookIncludeOutgoing = true
+	var received atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		received.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	config.WhatsappWebhook = []string{server.URL + "/global"}
+	replacement, cleared, rotated := server.URL+"/new", "", "synthetic"
+	for _, tc := range []struct {
+		name  string
+		patch chatstorage.DeviceWebhookPatch
+		want  int32
+	}{
+		{"unchanged after logout", chatstorage.DeviceWebhookPatch{}, 1},
+		{"new destination", chatstorage.DeviceWebhookPatch{WebhookURL: &replacement}, 0},
+		{"removed destination", chatstorage.DeviceWebhookPatch{WebhookURL: &cleared}, 0},
+		{"rotated credentials", chatstorage.DeviceWebhookPatch{WebhookSecret: &rotated}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received.Store(0)
+			s, ctx, req := blastFixture(t, nil, 1)
+			repo := s.repo.(chatstorage.IChatStorageRepository)
+			s.manager = whatsapp.NewDeviceManager(nil, nil, repo)
+			slot := whatsapp.NewDeviceInstance("sales", whatsmeow.NewClient(whatsapp.ClientFromContext(ctx).Store, nil), repo)
+			require.NoError(t, s.manager.AddDevice(slot))
+			_, err := repo.PatchDeviceWebhookConfig(ctx, slot.ID(), chatstorage.DeviceWebhookPatch{WebhookURL: &server.URL})
+			require.NoError(t, err)
+			ctx = whatsapp.ContextWithDevice(ctx, slot)
+			account := slot.JID()
+			ready := make(chan struct{})
+			base := NewSendService(&gatedRESTMirrorStore{IChatStorageRepository: repo, ready: ready})
+			base.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
+			base.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+				return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: s.now()}, nil
+			}
+			s.base = base
+			s.online = func(*whatsmeow.Client) bool { return true }
+			t.Cleanup(base.Wait)
+			unblock := sync.OnceFunc(func() { close(ready) })
+			t.Cleanup(unblock)
+			job, err := s.Create(ctx, req)
+			require.NoError(t, err)
+			s.runDue(t.Context())
+			s.writes.Wait()
+			rows, err := s.Recipients(ctx, job.ID, send.BlastFilter{})
+			require.NoError(t, err)
+			require.Len(t, rows.Data, 1)
+			require.Equal(t, "sent", rows.Data[0].Status)
+			// Let logout and a policy change overtake the blocked history
+			// writer. A new account may already own the old slot.
+			slot.TriggerLoggedOut()
+			require.True(t, slot.GetClient() == nil)
+			if tc.patch.WebhookURL == &replacement {
+				slot.SetClient(whatsapp.ClientFromContext(scopeContext(scopeDeviceB)))
+				require.NotEqual(t, account, slot.JID())
+			}
+			_, err = repo.PatchDeviceWebhookConfig(ctx, slot.ID(), tc.patch)
+			require.NoError(t, err)
+			unblock()
+			base.Wait()
+			require.Equal(t, tc.want, received.Load())
+			msg, err := repo.GetMessageByIDAndDevice(account, rows.Data[0].MessageID)
+			require.NoError(t, err)
+			require.NotNil(t, msg)
+		})
+	}
+}
 
 func TestPurgeWaitsForBlastHistoryAndOutgoingWebhook(t *testing.T) {
 	enabled := config.WhatsappWebhookIncludeOutgoing

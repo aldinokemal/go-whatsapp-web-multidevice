@@ -494,6 +494,14 @@ func (s *ScheduleService) processJob(parent context.Context, job *domainChatStor
 // The identity and poll secret are stored together before dispatch. Every retry
 // reuses them, including after a crash, without claiming exactly-once delivery.
 func (s *ScheduleService) pinOccurrenceMessageID(ctx context.Context, job *domainChatStorage.ScheduledSend) (context.Context, error) {
+	// Use the same paired client for ID generation and dispatch. Remote
+	// logout can clear Store.ID while the slot is still being reset.
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	sender := slot.PairedSender()
+	if sender == nil {
+		return ctx, pkgError.ErrNotLoggedIn
+	}
+	ctx = whatsapp.ContextWithDevice(ctx, sender)
 	messageID, pollSecret := job.PendingMessageID, job.PendingPollSecret
 	if messageID == "" {
 		messageID = s.newMessageID(ctx)
@@ -522,12 +530,8 @@ var errScheduleLeaseLost = errors.New("scheduled send is no longer claimed by th
 
 // newScheduledMessageID returns a fresh WhatsApp message id for an occurrence.
 func newScheduledMessageID(ctx context.Context) string {
-	if client := whatsapp.ClientFromContext(ctx); client != nil {
-		return string(client.GenerateMessageID())
-	}
-	random := make([]byte, 9)
-	_, _ = rand.Read(random)
-	return "3EB0" + strings.ToUpper(hex.EncodeToString(random))
+	sender, _ := whatsapp.DeviceFromContext(ctx)
+	return sender.GenerateMessageID()
 }
 
 func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.ScheduledSend) error {

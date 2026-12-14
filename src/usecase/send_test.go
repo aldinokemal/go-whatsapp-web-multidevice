@@ -84,13 +84,28 @@ func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
 
 func testAVI(t *testing.T) []byte {
 	t.Helper()
+	return testVideoClip(t, "rawvideo", "avi")
+}
+
+func testVideoClip(t *testing.T, codec, container string) []byte {
+	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg is required to generate and prepare the video")
 	}
 	// A one-second clip has no frame at the one-second mark.
-	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", "rawvideo", "-f", "avi", "pipe:1").Output()
+	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", codec, "-f", container, "pipe:1").Output()
 	require.NoError(t, err)
 	return original
+}
+
+func TestResolveVideoMIME(t *testing.T) {
+	const ebml = "\x1a\x45\xdf\xa3"
+	require.Equal(t, "video/x-matroska", resolveVideoMIME([]byte(ebml+"\x8b\x42\x82\x88matroska")))
+	require.Equal(t, "video/x-matroska", resolveVideoMIME([]byte(ebml+"\x8c\x42\x82\x40\x08matroska")))
+	require.Equal(t, "video/webm", resolveVideoMIME([]byte(ebml+"\x87\x42\x82\x84webm\x42\x82\x88matroska")))
+	require.Equal(t, "video/webm", resolveVideoMIME([]byte(ebml+"\x42\x82\x01")))
+	require.Equal(t, "video/mp4", resolveVideoMIME([]byte("\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00")))
+	require.Equal(t, "video/avi", resolveVideoMIME([]byte("RIFF\x00\x00\x00\x00AVI ")))
 }
 
 func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
@@ -105,7 +120,7 @@ func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
 	video, err := prepareVideoForSend(context.Background(), domainSend.VideoRequest{Video: upload})
 	require.NoError(t, err)
 	require.Equal(t, original, video.data)
-	_, err = png.Decode(bytes.NewReader(video.thumbnail))
+	_, err = jpeg.Decode(bytes.NewReader(video.thumbnail))
 	require.NoError(t, err)
 	if _, err := exec.LookPath("ffprobe"); err == nil {
 		require.EqualValues(t, 48, video.metadata.Width)

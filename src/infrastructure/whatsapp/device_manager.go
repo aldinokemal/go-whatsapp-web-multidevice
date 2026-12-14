@@ -440,21 +440,13 @@ func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID strin
 	return m.keepSlotLogout(ctx, deviceID)
 }
 
-// keepSlotLogout is the shared "logout but keep the slot" cleanup used by both explicit
-// logout and the remote LoggedOut callbacks. It deletes the device's whatsmeow store
-// rows (by JID, resolved before the reset clears it) and resets the in-memory client +
-// persisted JID, keeping the slot (id + display name) for re-pairing. It does NOT call
-// cli.Logout — explicit logout handles the unlink before delegating here, and a remote
-// LoggedOut has already been unlinked on the phone.
+// keepSlotLogout resolves an ID for local cleanup. Remote logout callbacks
+// already know the slot and must not resolve their alias again.
 func (m *DeviceManager) keepSlotLogout(ctx context.Context, deviceID string) error {
 	inst, ok := m.GetDevice(deviceID)
 	if !ok || inst == nil {
-		// The remote-logout callback can hold a stale id: InitWaCLI keys its instance by
-		// the AD JID string, but loadFromRegistry may replace it with a registry slot
-		// keyed by uuid. Fall back to JID resolution — exact AD JID first so siblings on
-		// the same number stay distinct, then the bare number for legacy slots — so the
-		// cleanup still lands on the surviving slot instead of leaving a stale JID and
-		// an orphan keys-container row.
+		// Startup may have moved the client from its original AD JID to a named slot.
+		// Prefer an exact companion match, then an unambiguous legacy number.
 		if parsed, err := types.ParseJID(deviceID); err == nil && parsed.User != "" {
 			inst, ok = m.getDeviceByJID(parsed.String())
 			if !ok {
@@ -464,53 +456,60 @@ func (m *DeviceManager) keepSlotLogout(ctx context.Context, deviceID string) err
 		if !ok || inst == nil {
 			return pkgError.ErrDeviceNotFound
 		}
-		deviceID = inst.ID()
 	}
+	return m.clearDeviceSession(ctx, inst, inst.GetClient())
+}
 
+func (m *DeviceManager) clearDeviceSession(ctx context.Context, inst *DeviceInstance, client *whatsmeow.Client) error {
 	// Resolve the identity before resetDeviceKeepSlot clears it, so we can delete the
 	// stored whatsmeow rows even when no live client is attached (slot loaded from
 	// storage). Always delete (don't rely on cli.Logout having done it): an orphan row
 	// would otherwise get matched back on restart. Idempotent when the row is already gone.
 	jid := m.cleanupIdentity(inst)
-	newsletterLiveUpdates.stopDevice(deviceID)
+	newsletterLiveUpdates.stopDevice(inst.ID())
 
 	if err := m.deleteStoreRowsForJID(ctx, jid); err != nil {
 		// Keep the exact companion JID for retry, but never reconnect the surviving row.
 		m.mu.Lock()
-		inst.logoutPending = true
-		inst.SetClient(nil)
+		if inst.GetClient() == client {
+			inst.logoutPending = true
+			inst.SetClient(nil)
+		}
 		m.mu.Unlock()
 		return err
 	}
-	return m.resetDeviceKeepSlot(deviceID)
+	return m.resetDeviceKeepSlot(inst, client)
 }
 
 // resetDeviceKeepSlot detaches the in-memory client and clears the persisted session
 // identity (jid) while keeping the device slot (id + display name) in both the
 // in-memory registry and the persisted device registry. EnsureClient rebuilds a
 // fresh client on the next login, so the slot can be re-paired under the same id.
-func (m *DeviceManager) resetDeviceKeepSlot(deviceID string) error {
-	inst, ok := m.GetDevice(deviceID)
-	if !ok || inst == nil {
+func (m *DeviceManager) resetDeviceKeepSlot(inst *DeviceInstance, client *whatsmeow.Client) error {
+	deviceID := inst.ID()
+	m.mu.Lock()
+	if m.devices[deviceID] != inst || inst.GetClient() != client {
+		m.mu.Unlock()
 		return pkgError.ErrDeviceNotFound
 	}
-	m.mu.Lock()
 	inst.ResetClient()
-	inst.logoutPending = false
+	// A retained slot can be paired again as soon as the client goes away.
+	// Keep EnsureClient from attaching a new session until this write settles.
+	inst.logoutPending = true
 	m.mu.Unlock()
 
 	if m.storage != nil && strings.TrimSpace(deviceID) != "" {
-		if err := m.storage.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
+		if _, err := m.storage.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
 			DeviceID:    deviceID,
 			DisplayName: inst.DisplayName(),
-			JID:         "",
-			ADJID:       "",
 			CreatedAt:   inst.CreatedAt(),
-			UpdatedAt:   time.Now(),
 		}); err != nil {
 			return fmt.Errorf("persist logged-out device %s: %w", deviceID, err)
 		}
 	}
+	m.mu.Lock()
+	inst.logoutPending = false
+	m.mu.Unlock()
 	return nil
 }
 
@@ -703,14 +702,15 @@ func (m *DeviceManager) persistInstanceRecord(inst *DeviceInstance) error {
 // companion sessions (issue #760), and even a genuinely stale record is only skipped
 // here — deletion belongs to explicit remove/purge.
 func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceRecord) {
-	// Collect JIDs from manual devices (device_id doesn't contain @)
-	manualDeviceJIDs := make(map[string]bool)
+	// A named alias can contain '@'. Only an exact account or companion
+	// identifier could have been generated from this session by startup.
+	namedCompanions := make(map[string][]string)
 	for _, rec := range records {
 		if rec == nil || strings.TrimSpace(rec.DeviceID) == "" {
 			continue
 		}
-		if !strings.Contains(rec.DeviceID, "@") && rec.JID != "" {
-			manualDeviceJIDs[rec.JID] = true
+		if rec.JID != "" && rec.DeviceID != rec.JID && rec.DeviceID != rec.ADJID {
+			namedCompanions[rec.JID] = append(namedCompanions[rec.JID], rec.ADJID)
 		}
 	}
 
@@ -723,10 +723,11 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 			continue
 		}
 
-		// Skip auto-created devices if manual device with same JID exists
-		isAutoCreated := strings.Contains(rec.DeviceID, "@")
-		if isAutoCreated && manualDeviceJIDs[rec.DeviceID] {
-			logrus.Warnf("[DEVICE_MANAGER] skipping auto-created device %s: a named slot claims this number", rec.DeviceID)
+		// A different, known companion on this number still owns its own slot.
+		owners := namedCompanions[rec.JID]
+		if (rec.DeviceID == rec.JID || rec.DeviceID == rec.ADJID) && len(owners) != 0 &&
+			(rec.ADJID == "" || slices.Contains(owners, "") || slices.Contains(owners, rec.ADJID)) {
+			logrus.Warnf("[DEVICE_MANAGER] skipping auto-created device %s: a named slot claims this session", rec.DeviceID)
 			continue
 		}
 

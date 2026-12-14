@@ -284,6 +284,10 @@ enabled, or it will answer its own messages.
 With outgoing webhooks enabled, the sender reserves one of 64 slots before sending to WhatsApp.
 If all slots are busy, new sends wait for a slot or their request deadline. Delivery runs in
 the background after WhatsApp acknowledges the send. Incoming events use a separate pool.
+GOWA checks the sending slot's webhook configuration before sending and again before
+webhook delivery. If the configuration changed or cannot be verified, GOWA skips
+that callback and logs a warning. This keeps earlier messages from reaching a
+replacement destination. The WhatsApp send result remains unchanged.
 
 ### Text Message
 

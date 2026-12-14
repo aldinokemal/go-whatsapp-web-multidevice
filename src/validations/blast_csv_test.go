@@ -76,6 +76,18 @@ func TestParseBlastCSVQuotedBOMAndSinglePass(t *testing.T) {
 	assert.Contains(t, preview.Errors[0].Message, "column 3")
 }
 
+func TestParseBlastCSVMultilineHeaderFromBrowser(t *testing.T) {
+	file := blastCSVUpload(t, "phone,\"First\r\nName\"\r\n15550100000,Alex\r\n")
+	headers, _, err := ParseBlastCSV(file, "", 2, true, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"phone", "First\nName"}, headers.Variables)
+	// Browser FormData converts LF to CRLF, even inside an inserted tag.
+	preview, rows, err := ParseBlastCSV(file, "Hi\r\n{{First\r\nName}}!", 2, false, true)
+	require.NoError(t, err)
+	require.Equal(t, []domainSend.BlastSample{{Row: 3, Phone: "15550100000", Message: "Hi\r\nAlex!"}}, rows)
+	require.Equal(t, rows, preview.Previews)
+}
+
 func TestParseBlastCSVAllRowErrorsCount(t *testing.T) {
 	var csv strings.Builder
 	csv.WriteString("phone,name\n0812345678,Invalid at the beginning\n")
@@ -200,6 +212,20 @@ func TestParseBlastCSVBoundsEncodedRecords(t *testing.T) {
 		assert.Equal(t, 3, snapshot[1].Row)
 		assert.Equal(t, 5, snapshot[2].Row)
 	})
+	t.Run("blank lines outside a record do not count toward its limit", func(t *testing.T) {
+		file := blastCSVUpload(t, header+"\n\r\n"+exactRecord+"\n15550100001,\"a\n\nb\"\n")
+		preview, rows, err := ParseBlastCSV(file, "{{phone}}", 2, false, true)
+		require.NoError(t, err)
+		require.Equal(t, 2, preview.Valid)
+		require.Len(t, rows, 2)
+		require.Equal(t, 4, rows[0].Row)
+		require.Equal(t, 7, rows[1].Row)
+	})
+	t.Run("preserve physical line numbers on malformed input", func(t *testing.T) {
+		file := blastCSVUpload(t, header+"\n\r\n15550100000,\"unfinished\n")
+		_, _, err := ParseBlastCSV(file, "", 2, true, false)
+		require.ErrorContains(t, err, "invalid CSV structure at row 4")
+	})
 	t.Run("exact limit at EOF without newline", func(t *testing.T) {
 		file := blastCSVUpload(t, header+prefix+firstLine+lineBreak+secondLine+"bb\"")
 		preview, _, err := ParseBlastCSV(file, "", 2, true, false)
@@ -219,6 +245,7 @@ func TestParseBlastCSVBoundsEncodedRecords(t *testing.T) {
 		csv  string
 	}{
 		{name: "over limit multiline", csv: header + prefix + firstLine + lineBreak + secondLine + "b" + suffix},
+		{name: "over limit including a quoted blank line", csv: header + "\n" + prefix + firstLine + lineBreak + "\n" + secondLine + suffix},
 		{name: "over limit wide row", csv: header + "15550100000" + strings.Repeat(",", limit) + "\n"},
 		{name: "over limit header", csv: "phone," + strings.Repeat("a", limit) + "\n15550100000,abc\n"},
 	} {

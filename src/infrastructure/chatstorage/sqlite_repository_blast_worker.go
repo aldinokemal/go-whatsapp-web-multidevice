@@ -21,7 +21,7 @@ const eligibleBlast = `b.status IN ('queued','running') AND b.pending>0 AND b.sc
 	AND NOT EXISTS (SELECT 1 FROM blast_cooldowns recent WHERE recent.account=b.account AND recent.next_at>?)`
 
 func (r *SQLiteRepository) DueBlasts(now time.Time) ([]domain.Blast, error) {
-	if err := r.FlushBlastPauses(context.Background()); err != nil {
+	if err := r.FlushBlastPauses(context.Background()); err != nil && err != errBlastPausePending {
 		logrus.WithError(err).Warn("blast account pause pending, keeping affected claims blocked")
 	}
 	stamp := formatMessageTime(now)
@@ -37,7 +37,7 @@ func (r *SQLiteRepository) DueBlasts(now time.Time) ([]domain.Blast, error) {
 		if err := rows.Scan(&b.ID, &b.DeviceID, &b.Account); err != nil {
 			return nil, err
 		}
-		if _, blocked := r.blastPauses.Load(b.Account); !blocked {
+		if !r.blastPausePending(b.Account) {
 			jobs = append(jobs, b)
 		}
 	}
@@ -63,7 +63,7 @@ func (r *SQLiteRepository) ClaimBlastRecipient(deviceID, id, messageID string, n
 	if err != nil {
 		return nil, err
 	}
-	if _, blocked := r.blastPauses.Load(account); blocked {
+	if r.blastPausePending(account) {
 		return nil, nil
 	}
 	row, err := scanBlastRecipient(tx.QueryRow(`UPDATE blast_recipients SET status='sending',message_id=?

@@ -43,8 +43,8 @@ func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt 
 // webhooks as a "message" event with is_from_me and source "api", when
 // WHATSAPP_WEBHOOK_INCLUDE_OUTGOING is on. WhatsApp does not echo these sends back
 // as events. Chatwoot is skipped: it already mirrors API sends itself.
-func ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, resp whatsmeow.SendResponse) error {
-	if !config.WhatsappWebhookIncludeOutgoing || client == nil || client.Store == nil || msg == nil {
+func (hook *OutgoingWebhook) ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, resp whatsmeow.SendResponse) error {
+	if hook == nil || !config.WhatsappWebhookIncludeOutgoing || client == nil || client.Store == nil || msg == nil {
 		return nil
 	}
 	account, name := webhookAccount(ctx, client)
@@ -67,7 +67,7 @@ func ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient
 	}
 	webhookEvent := createWebhookEvent(ctx, client, evt)
 	webhookEvent.Payload["source"] = "api"
-	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, false)
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, hook)
 }
 
 // body wraps the event in the webhook envelope; timestamp sits at the top level

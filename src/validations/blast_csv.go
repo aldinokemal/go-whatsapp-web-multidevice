@@ -43,19 +43,33 @@ func ParseBlastCSV(file *multipart.FileHeader, template string, interval int, he
 	recordLimit := &io.LimitedReader{R: fileLimit, N: maxBlastCSVRecordBytes + 1}
 	input := bufio.NewReader(recordLimit)
 	const bom = "\xef\xbb\xbf"
-	var bomBytes int64
 	if prefix, _ := input.Peek(len(bom)); string(prefix) == bom {
 		_, _ = input.Discard(len(bom))
-		bomBytes = int64(len(bom))
 	}
 	reader := csv.NewReader(input)
 	reader.ReuseRecord = true
+	skippedLines := 0
 	readRecord := func() ([]string, error) {
+		// csv.Reader skips blank lines inside Read. Consume them from the shared
+		// buffer first so only the next record uses its budget, including quoted newlines.
+		recordLimit.N = fileLimit.N
+		for {
+			prefix, err := input.Peek(2)
+			if err != nil && err != io.EOF {
+				return nil, pkgError.ValidationError("could not read recipients_csv")
+			}
+			if len(prefix) > 0 && prefix[0] == '\n' {
+				_, _ = input.Discard(1)
+			} else if string(prefix) == "\r\n" {
+				_, _ = input.Discard(2)
+			} else {
+				break
+			}
+			skippedLines++
+		}
 		start := reader.InputOffset()
-		// Subtract bytes buffered ahead of the CSV offset from this record's budget.
 		// Permit one extra byte to distinguish a record at the limit from a longer one.
-		buffered := maxBlastCSVBytes + 1 - fileLimit.N - bomBytes - start
-		recordLimit.N = maxBlastCSVRecordBytes + 1 - buffered
+		recordLimit.N = maxBlastCSVRecordBytes + 1 - int64(input.Buffered())
 		record, err := reader.Read()
 		if fileLimit.N == 0 {
 			return nil, pkgError.ValidationError("recipients_csv exceeds 10 MiB")
@@ -64,7 +78,7 @@ func ParseBlastCSV(file *multipart.FileHeader, template string, interval int, he
 			return nil, pkgError.ValidationError("recipients_csv record exceeds 256 KiB")
 		}
 		if parseErr, ok := err.(*csv.ParseError); ok {
-			return nil, pkgError.ValidationError(fmt.Sprintf("invalid CSV structure at row %d", parseErr.StartLine))
+			return nil, pkgError.ValidationError(fmt.Sprintf("invalid CSV structure at row %d", parseErr.StartLine+skippedLines))
 		}
 		if err != nil && err != io.EOF {
 			return nil, pkgError.ValidationError("could not read recipients_csv")
@@ -112,6 +126,7 @@ func ParseBlastCSV(file *multipart.FileHeader, template string, interval int, he
 			return domainSend.BlastPreview{}, nil, pkgError.ValidationError("recipients_csv may contain at most 100,000 recipient rows")
 		}
 		row, _ := reader.FieldPos(0)
+		row += skippedLines
 		for _, value := range record {
 			if !utf8.ValidString(value) {
 				return domainSend.BlastPreview{}, nil, pkgError.ValidationError(fmt.Sprintf("recipients_csv must be UTF-8 (row %d)", row))
@@ -232,7 +247,8 @@ func compileBlastTemplate(template string, columns map[string]int) (blastTemplat
 		if key == "" || strings.ContainsAny(key, "{}") {
 			return blastTemplate{}, malformed
 		}
-		column, exists := columns[key]
+		// FormData sends CRLF, while encoding/csv normalizes quoted newlines to LF.
+		column, exists := columns[strings.ReplaceAll(key, "\r\n", "\n")]
 		if !exists {
 			return blastTemplate{}, pkgError.ValidationError("blast template references a column absent from the CSV header")
 		}

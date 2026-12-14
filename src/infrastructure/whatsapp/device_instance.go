@@ -13,6 +13,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 // DeviceInstance bundles a WhatsApp client with device metadata and scoped storage.
@@ -23,6 +24,7 @@ type DeviceInstance struct {
 	id              string
 	client          *whatsmeow.Client
 	contacts        chatContactInfoGetter
+	msgSecrets      store.MsgSecretStore
 	calls           *VoiceCalls // belongs to this exact client, including across startup adoption
 	chatStorageRepo domainChatStorage.IChatStorageRepository
 	state           domainDevice.DeviceState
@@ -196,6 +198,15 @@ func (d *DeviceInstance) ADJID() string {
 	return d.adJID
 }
 
+// PollSecretStore belongs to the paired sender even if remote logout
+// replaces the live client's stores while a keyed poll is being prepared.
+func (d *DeviceInstance) PollSecretStore() (store.MsgSecretStore, types.JID) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	id, _ := types.ParseJID(d.adJID)
+	return d.msgSecrets, id
+}
+
 func (d *DeviceInstance) CreatedAt() time.Time {
 	return d.createdAt
 }
@@ -216,9 +227,10 @@ func (d *DeviceInstance) setClient(client *whatsmeow.Client, calls *VoiceCalls) 
 		// The previous account is only a cleanup hint until the new client pairs.
 		d.registryOnly = true
 		d.contacts = nil
+		d.msgSecrets = nil
+		d.client = client
+		d.refreshIdentityLocked()
 	}
-	d.client = client
-	d.refreshIdentityLocked()
 	d.state = domainDevice.DeviceStateDisconnected
 }
 
@@ -233,6 +245,7 @@ func (d *DeviceInstance) ResetClient() {
 	d.calls = nil
 	d.client = nil
 	d.contacts = nil
+	d.msgSecrets = nil
 	d.registryOnly = false
 	d.jid = ""
 	d.adJID = ""
@@ -298,11 +311,13 @@ func (d *DeviceInstance) UpdateStateFromClient() domainDevice.DeviceState {
 	defer d.mu.Unlock()
 	if d.client == client {
 		d.state = state
-		d.refreshIdentityLocked()
 	}
 	return d.state
 }
 
+// Adopt a restored client or a confirmed pairing. During pairing whatsmeow
+// sets ID before Save initializes Contacts and can still roll back afterwards.
+// Polls and unrelated events must never infer a session from that provisional ID.
 func (d *DeviceInstance) refreshIdentityLocked() {
 	if d.client != nil && d.client.Store != nil {
 		// Pairing initializes the address book once per client. Device.Delete
@@ -313,6 +328,7 @@ func (d *DeviceInstance) refreshIdentityLocked() {
 				d.jid = jid.ToNonAD().String()
 				d.adJID = jid.String()
 				d.contacts = d.client.Store.Contacts
+				d.msgSecrets = d.client.Store.MsgSecrets
 			}
 		}
 		if !d.registryOnly && d.jid != "" {
@@ -325,12 +341,23 @@ func (d *DeviceInstance) refreshIdentityLocked() {
 // The owner can change after event admission. Snapshot the emitting client,
 // account and repository together before a handler starts any I/O.
 func (d *DeviceInstance) eventDevice(client *whatsmeow.Client) *DeviceInstance {
+	return d.snapshotForEvent(client, nil)
+}
+
+func (d *DeviceInstance) snapshotForEvent(client *whatsmeow.Client, evt any) *DeviceInstance {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.client != client {
 		return nil
 	}
-	d.refreshIdentityLocked()
+	switch evt.(type) {
+	case *events.PairSuccess, *events.Connected:
+		d.refreshIdentityLocked()
+	case *events.PushNameSetting, *events.AppStateSyncComplete:
+		if !d.registryOnly && d.jid != "" {
+			d.refreshIdentityLocked()
+		}
+	}
 	if scoped, ok := d.chatStorageRepo.(*deviceChatStorage); ok {
 		return scoped.device
 	}
@@ -340,7 +367,8 @@ func (d *DeviceInstance) eventDevice(client *whatsmeow.Client) *DeviceInstance {
 func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
 	return &DeviceInstance{
 		id: d.id, jid: d.jid, adJID: d.adJID, registryOnly: d.registryOnly, displayName: d.displayName,
-		client: d.client, contacts: d.contacts, chatStorageRepo: d.chatStorageRepo, sendOwner: cmp.Or(d.sendOwner, d),
+		client: d.client, contacts: d.contacts, msgSecrets: d.msgSecrets,
+		chatStorageRepo: d.chatStorageRepo, sendOwner: cmp.Or(d.sendOwner, d),
 	}
 }
 
@@ -459,7 +487,17 @@ func (d *DeviceInstance) SetOnLoggedOut(callback func(deviceID string)) {
 }
 
 func (d *DeviceInstance) TriggerLoggedOut() {
+	d.triggerLoggedOut(d.GetClient())
+}
+
+// A webhook lookup can outlive the emitting client. Read the callback and
+// check its owner together so a late event never runs its replacement's reset.
+func (d *DeviceInstance) triggerLoggedOut(client *whatsmeow.Client) bool {
 	d.mu.RLock()
+	if d.client != client {
+		d.mu.RUnlock()
+		return false
+	}
 	callback := d.onLoggedOut
 	deviceID := d.id
 	d.mu.RUnlock()
@@ -467,4 +505,5 @@ func (d *DeviceInstance) TriggerLoggedOut() {
 	if callback != nil {
 		callback(deviceID)
 	}
+	return true
 }

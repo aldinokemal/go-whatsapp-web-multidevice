@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -137,27 +138,9 @@ func restServer(_ *cobra.Command, _ []string) {
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := app.ShutdownWithContext(shutdownCtx); err != nil {
-		logrus.Warnf("HTTP server shutdown: %v", err)
+	if err := svc.shutdown(shutdownCtx, app.ShutdownWithContext, &workers); err != nil {
+		logrus.WithError(err).Warn("HTTP server or sender shutdown incomplete")
 		return // A handler could still be using storage or starting an async send.
-	}
-
-	// Wait for the boot reconnect before taking the final client snapshot.
-	// Keep storage open until already admitted events and deliveries finish.
-	drained := make(chan struct{})
-	go func() {
-		workers.Wait()
-		svc.dm.DisconnectAll()
-		if err := svc.drainSends(shutdownCtx); err != nil {
-			logrus.WithError(err).Error("failed to persist pending blast pauses on shutdown")
-		}
-		close(drained)
-	}()
-	select {
-	case <-drained:
-	case <-shutdownCtx.Done():
-		logrus.Warn("Timed out draining WhatsApp clients and workers before exit")
-		return
 	}
 	if err := chatwoot.CloseAllSyncServices(); err != nil {
 		logrus.Warnf("Chatwoot sync close: %v", err)
@@ -167,12 +150,55 @@ func restServer(_ *cobra.Command, _ []string) {
 	}
 }
 
-// A sender that outlived the initial grace period can still enqueue writes
-// and restrictions. Flush after the last producer, before closing SQLite.
-func (svc services) drainSends(ctx context.Context) error {
-	<-svc.sendWorkersDone
-	svc.waitSends()
-	return svc.repo.FlushBlastPauses(ctx)
+func (svc services) shutdown(ctx context.Context, stopHTTP func(context.Context) error, workers *sync.WaitGroup) error {
+	drained := make(chan error, 1)
+	go func() {
+		if err := stopHTTP(ctx); err != nil {
+			drained <- err
+			return
+		}
+		// Wait for the boot reconnect before taking the final client snapshot.
+		workers.Wait()
+		svc.dm.DisconnectAll()
+		<-svc.sendWorkersDone
+		svc.waitSends()
+		drained <- nil
+	}()
+
+	// The worker no longer ticks. Save restrictions before a slow handler or
+	// writer uses up the shutdown window, then catch late events on every exit.
+	_ = svc.flushShutdownPauses(ctx)
+	var err error
+	select {
+	case err = <-drained:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	return errors.Join(err, svc.flushShutdownPauses(context.Background()))
+}
+
+// A SQLite busy handler can outlive its context. Bound the wait as well as
+// the retries, and leave storage open if a writer is still using it at exit.
+func (svc services) flushShutdownPauses(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		for svc.repo.FlushBlastPauses(ctx) != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("persist blast pauses: %w", ctx.Err())
+	}
 }
 
 // buildApp mounts the production routes without listening or connecting devices.

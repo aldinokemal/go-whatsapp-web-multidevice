@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -77,7 +76,7 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 	// php://input behind nginx/FPM) deliver to the application as an empty body.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(postBody))
 	if err != nil {
-		return pkgError.WebhookError(fmt.Sprintf("error when create http object %v", err))
+		return pkgError.WebhookError("could not create webhook request")
 	}
 
 	secretKey := []byte(webhookSecret)
@@ -123,9 +122,9 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 				return nil
 			}
 			err = fmt.Errorf("webhook returned status %d", resp.StatusCode)
-		} else if requestErr, ok := err.(*url.Error); ok {
-			// The URL may contain a private receiver token.
-			err = requestErr.Err
+		} else {
+			// Transport and redirect errors can both contain a private URL.
+			err = pkgError.WebhookError("webhook transport failed")
 		}
 		lastErr = err
 		logrus.Warnf("Attempt %d to submit webhook failed: %v", attempt+1, err)

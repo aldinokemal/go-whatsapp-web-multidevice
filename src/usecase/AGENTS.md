@@ -23,6 +23,10 @@ to drain pending writes before shutdown.
 - `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
   Async persistence keeps the sending account and its slot's webhook policy.
+  Capture the outgoing policy before dispatch and skip the callback if the
+  policy later changes or cannot be confirmed. Do not log endpoint URLs.
+  Use the paired sender snapshot for idempotency, poll secrets and scheduled
+  IDs. Resolve unique mentions within the parent send deadline.
   After HTTP requests and the scheduler finish, drain the base sender with
   `Wait` before closing storage.
   `sendAndStore` also applies an `Idempotency-Key` from the context
@@ -65,8 +69,11 @@ to drain pending writes before shutdown.
   unknown. A Blast 463 pauses the account in the outcome transaction.
   Cancellation affects pending rows immediately and leaves the current attempt
   to settle. Preserve the account cooldown after every attempt across blasts.
-  Drain both workers and the base sender before the final account-pause
-  flush. Shutdown may retry a known outcome but must never resend it.
+  For private sends, the pinned client can fail while filling its LID cache
+  before assigning the response chat. Only release a proven pre-frame
+  disconnect. A disconnect after dispatch remains unknown.
+  Flush account pauses during shutdown and again on exit, including a drain
+  timeout. Shutdown may retry a known outcome but must never resend it.
 - `chat.go` owns history queries; `message.go` owns reactions, revokes, edits, and
   other message actions. Message actions read the calling device's own stored copy
   in the requested chat; a lookup by ID alone can return another device's row,

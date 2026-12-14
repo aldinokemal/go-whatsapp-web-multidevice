@@ -2,13 +2,16 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -17,6 +20,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -24,6 +28,14 @@ import (
 )
 
 func TestDrainPersistsLateBlastPauseBeforeRestart(t *testing.T) {
+	for _, mode := range []string{"normal", "http-timeout", "writer-timeout", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkShutdownPause(t, mode) })
+		})
+	}
+}
+
+func checkShutdownPause(t *testing.T, mode string) {
 	path := filepath.Join(t.TempDir(), "chat.db")
 	open := func() *sql.DB {
 		conn, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(path, true, true))
@@ -34,25 +46,62 @@ func TestDrainPersistsLateBlastPauseBeforeRestart(t *testing.T) {
 	conn := open()
 	repo := chatstorage.NewStorageRepository(conn)
 	require.NoError(t, repo.InitializeSchema())
-	b := db.Blast{ID: "queued", DeviceID: "sales", Account: "account", MessageType: "text", IntervalSeconds: 2}
-	require.NoError(t, repo.CreateBlast(&b, []db.BlastRecipient{{Row: 2, Phone: "12025550123"}}))
-	workers := make(chan struct{})
-	close(workers)
-	svc := services{repo: repo, sendWorkersDone: workers, waitSends: func() {
+	for _, account := range []string{"early", "late"} {
+		b := db.Blast{ID: account, DeviceID: account, Account: account, MessageType: "text", IntervalSeconds: 2}
+		require.NoError(t, repo.CreateBlast(&b, []db.BlastRecipient{{Row: 2, Phone: "12025550123"}}))
+	}
+	done := make(chan struct{})
+	close(done)
+	repo.QueueBlastPause("early", "active")
+	stopHTTP := func(ctx context.Context) error {
+		synctest.Wait() // The initial flush must complete while HTTP is still draining.
+		first, err := repo.GetBlast("early", "early")
+		if assert.NoError(t, err) && assert.NotNil(t, first) {
+			assert.Equal(t, "paused", first.Status)
+		}
+		if mode == "http-timeout" {
+			repo.QueueBlastPause("late", "active")
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+	release := make(chan struct{})
+	defer close(release)
+	svc := services{repo: repo, sendWorkersDone: done, waitSends: func() {
 		// A 463 arrived after the last tick and its first persistence failed.
-		_, err := conn.Exec("CREATE TRIGGER unavailable BEFORE UPDATE ON blasts BEGIN SELECT RAISE(ABORT, 'busy'); END")
-		require.NoError(t, err)
-		require.Error(t, repo.PauseBlastsByAccount(b.Account, "restricted"))
-		_, err = conn.Exec("DROP TRIGGER unavailable")
-		require.NoError(t, err)
+		_, err := conn.Exec("CREATE TRIGGER busy BEFORE UPDATE ON blasts BEGIN SELECT RAISE(ABORT,'busy'); END")
+		assert.NoError(t, err)
+		assert.Error(t, repo.PauseBlastsByAccount("late", "restricted"))
+		recoverDB := func() {
+			_, err := conn.Exec("DROP TRIGGER busy")
+			assert.NoError(t, err)
+		}
+		if mode == "retry" {
+			time.AfterFunc(250*time.Millisecond, recoverDB)
+			return
+		}
+		recoverDB()
+		if mode == "writer-timeout" {
+			<-release
+		}
 	}}
-	require.NoError(t, svc.drainSends(t.Context()))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	err := svc.shutdown(ctx, stopHTTP, &sync.WaitGroup{})
+	if mode == "normal" || mode == "retry" {
+		require.NoError(t, err)
+	} else {
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	}
 	require.NoError(t, conn.Close())
 	restarted := chatstorage.NewStorageRepository(open())
 	require.NoError(t, restarted.RecoverBlasts(time.Now()))
-	got, err := restarted.GetBlast(b.DeviceID, b.ID)
-	require.NoError(t, err)
-	require.Equal(t, "paused", got.Status)
+	for _, account := range []string{"early", "late"} {
+		got, err := restarted.GetBlast(account, account)
+		require.NoError(t, err)
+		require.Equal(t, "paused", got.Status)
+	}
 }
 
 func TestBlastRoutes(t *testing.T) {
@@ -131,10 +180,16 @@ func TestBlastRoutes(t *testing.T) {
 	fields["name"] = "Test"
 	fields["message_type"] = "text"
 	fields["template"] = "Hi {{name}}"
-	fields["scheduled_at"] = "9999-12-31T23:59:59-05:00"
 	fields["timezone"] = "America/New_York"
-	request("POST", base+"/preview", "sales", fields, 400)
-	request("POST", base, "sales", fields, 400)
+	for _, start := range []string{
+		"", "   ", "9999-12-31T23:59:59-05:00",
+		"2099-01-01T1:00:00Z", "2099-01-01T09:00:00,123Z",
+		"2099-01-01T09:00:00+24:00", "2099-01-01T09:00:00-05:60",
+	} {
+		fields["scheduled_at"] = start
+		request("POST", base+"/preview", "sales", fields, 400)
+		request("POST", base, "sales", fields, 400)
+	}
 	require.Empty(t, request("GET", base, "sales", nil, 200)["data"])
 	delete(fields, "scheduled_at")
 	delete(fields, "timezone")

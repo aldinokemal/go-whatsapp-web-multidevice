@@ -9,6 +9,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 type senderDisplayNameContactGetter struct {
@@ -35,7 +36,8 @@ func TestContactCallbacksDuringRemoteLogout(t *testing.T) {
 	device.Contacts = &senderDisplayNameContactGetter{contacts: map[types.JID]types.ContactInfo{
 		mentionPhone: {Found: true, FullName: "Saved name"},
 	}}
-	ctx := ContextWithDevice(t.Context(), slot.eventDevice(client))
+	require.Nil(t, slot.PairedSender())
+	ctx := ContextWithDevice(t.Context(), slot.snapshotForEvent(client, &events.PairSuccess{ID: mentionAccount}))
 	done := make(chan error, 1)
 	go func() { done <- device.Delete(ctx) }()
 	peer := mentionPhone.String()

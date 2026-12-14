@@ -2,6 +2,7 @@ package validations
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 	// Windows release binaries have no system zoneinfo to load timezones from.
@@ -23,9 +24,13 @@ type ScheduleSpec struct {
 	OccurrenceLimit int
 }
 
+// time.Parse alone accepts one-digit hours, decimal commas and offsets like +24:00 or +07:60.
+var scheduleClock = regexp.MustCompile(`T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+
 func parseScheduleTimestamp(field, value string) (time.Time, error) {
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(value))
-	if err != nil {
+	value = strings.TrimSpace(value)
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil || !scheduleClock.MatchString(value) {
 		return time.Time{}, pkgError.ValidationError(field + " must be an RFC3339 timestamp")
 	}
 	// Offsets can push a four-digit year outside the range used by JSON and SQLite ordering.

@@ -60,8 +60,12 @@ func TestBlastAttachmentDoesNotDependOnClientFilename(t *testing.T) {
 		{"image", "photo", "image/png", pngData.Bytes()},
 		{"image", strings.Repeat("a", 225) + ".png", "image/png", pngData.Bytes()},
 		{"file", strings.Repeat("b", 247) + ".txt", "text/plain", []byte("original")},
+		{"video", "clip", "video/x-matroska", nil},
 	} {
 		t.Run(tc.filename, func(t *testing.T) {
+			if tc.kind == "video" {
+				tc.data = testVideoClip(t, "mpeg4", "matroska")
+			}
 			s, ctx, req := blastFixture(t, nil, 1)
 			s.online = func(*whatsmeow.Client) bool { return true }
 			sender := NewSendService(s.repo.(db.IChatStorageRepository))
@@ -72,7 +76,7 @@ func TestBlastAttachmentDoesNotDependOnClientFilename(t *testing.T) {
 			var uploaded []byte
 			sender.uploadMediaFn = func(_ context.Context, _ *whatsmeow.Client, _ whatsmeow.MediaType, data []byte, _ types.JID) (whatsmeow.UploadResponse, error) {
 				uploaded = data
-				return whatsmeow.UploadResponse{}, nil
+				return whatsmeow.UploadResponse{DirectPath: "/media"}, nil
 			}
 			var sent *waE2E.Message
 			sender.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
@@ -91,11 +95,23 @@ func TestBlastAttachmentDoesNotDependOnClientFilename(t *testing.T) {
 			s.writes.Wait()
 			sender.Wait()
 			require.NotNil(t, sent)
-			if tc.kind == "file" {
+			switch tc.kind {
+			case "video":
+				video := sent.GetVideoMessage()
+				require.Equal(t, tc.data, uploaded)
+				require.Equal(t, tc.mime, video.GetMimetype())
+				require.Equal(t, p.Previews[0].Message, video.GetCaption())
+				require.Equal(t, "/media", video.GetDirectPath())
+				_, err = jpeg.Decode(bytes.NewReader(video.GetJPEGThumbnail()))
+				require.NoError(t, err)
+				require.Nil(t, video.ThumbnailDirectPath)
+				require.Nil(t, video.ThumbnailSHA256)
+				require.Nil(t, video.ThumbnailEncSHA256)
+			case "file":
 				require.Equal(t, tc.data, uploaded)
 				require.Equal(t, tc.filename, sent.GetDocumentMessage().GetFileName())
 				require.Equal(t, p.Previews[0].Message, sent.GetDocumentMessage().GetCaption())
-			} else {
+			case "image":
 				require.Equal(t, tc.mime, http.DetectContentType(uploaded))
 				require.Equal(t, p.Previews[0].Message, sent.GetImageMessage().GetCaption())
 			}

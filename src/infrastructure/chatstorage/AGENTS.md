@@ -37,7 +37,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   The internal `restricted` outcome fails the row and pauses the sending
   account in one transaction. For restrictions from other sends or events,
   block claims on that account until the pending pause write succeeds.
-  Flush queued pauses at the next scan and after senders drain on shutdown.
+  A writer owns only the pause it took. Keep any newer restriction queued
+  even if it arrives after SQL commit but before the writer returns. Flush
+  at the next scan and during shutdown, including HTTP or sender timeout.
   On startup, recover interrupted sends as unknown and never retry them.
 - `scheduled_sends.pending_message_id` is the WhatsApp id of the occurrence being
   attempted: set under the lease before the first attempt, kept across retries,
@@ -62,8 +64,12 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - `chatwoot_forward_queue` uniqueness is `(device_id, event_name, wa_message_id)`.
   Clean up related links and retry jobs only for the partitions being purged.
 - `CreateDeviceRecord` inserts a slot with proxy and webhook settings before
-  it can be selected. `SaveDeviceRecord` updates session metadata only. Keep
-  partial webhook updates atomic and clear credentials when URLs change.
+  it can be selected. Reserve `SaveDeviceRecord` upserts for startup adoption.
+  Connect and logout callbacks use `UpdateDeviceSession` with the slot's
+  original `created_at` so a delayed write cannot recreate a purged slot or
+  change its replacement. Keep that timestamp in `formatMessageTime` UTC
+  across SQLite drivers. Keep partial webhook updates atomic and clear
+  credentials when URLs change.
 - `PurgeDeviceData` deletes the slot, its `scheduled_sends`, blasts and recipients, Chatwoot config
   and unshared history in one transaction. Recheck persisted sibling slots
   before deleting account data. Capture the deleted Blast IDs and asset metadata

@@ -11,8 +11,8 @@ import (
 type SQLiteRepository struct {
 	db               *sql.DB
 	removeBlastAsset func(id, assetJSON string)
-	// Account -> nil while its pause is being written, or the reason to retry.
-	blastPauses sync.Map
+	blastPauseMu     sync.Mutex
+	blastPauses      map[string]*blastPause
 }
 
 // NewStorageRepository creates a repository without a managed upload directory.

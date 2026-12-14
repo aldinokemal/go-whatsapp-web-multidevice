@@ -92,7 +92,12 @@ func (m *DeviceManager) attachClientLocked(instance *DeviceInstance, client *wha
 			}
 			return
 		}
-		if err := m.keepSlotLogout(context.Background(), deviceID); err != nil {
+		// A queued logout belongs to this slot and client, not a later owner
+		// of the same alias. Never resolve it again after doing store I/O.
+		if current, _ := m.GetDevice(deviceID); current != instance || instance.GetClient() != client {
+			return
+		}
+		if err := m.clearDeviceSession(context.Background(), instance, client); err != nil {
 			logrus.WithError(err).Warnf("[REMOTE_LOGOUT] keep-slot cleanup failed for %s", deviceID)
 		}
 	})

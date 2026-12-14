@@ -16,12 +16,16 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   the worker skip a busy slot at claim. Use `PairedSender` to capture the
   confirmed identity before dispatch. `BeginSend` keeps the original slot
   alive through history and webhook work. Use the captured contact store
-  for deferred lookups. Purge and explicit logout drain that slot before
+  for deferred lookups. Adopt the session stores only on client restoration,
+  PairSuccess or Connected. Polling must not publish a provisional pairing.
+  Purge and explicit logout drain that slot before
   detaching it. Before deleting an account partition, also wait for admitted
   writers from remotely logged-out companions. Queue restriction events for
   confirmed accounts only and keep SQLite writes off the event handler.
 - Restore the registered creation time on startup and persist newly adopted
   slots. Blast retries and dashboard state use this time across restarts.
+  Session callbacks update only the existing slot generation. A named alias
+  may contain an @ character.
 - Voice calls are opt-in. Install the small ACK and stale-offer observer in
   `voice_adapter.go` before Connect and ahead of the normal event handler.
   Keep the original handlers and check the pinned nodeHandlers layout. Never

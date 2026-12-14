@@ -65,7 +65,12 @@ func blastRequest(c fiber.Ctx, create bool) send.BlastRequest {
 			panic(pkgError.ValidationError("duplicate blast field"))
 		}
 		switch name {
-		case "name", "message_type", "template", "scheduled_at", "timezone", "interval_seconds":
+		case "name", "message_type", "template", "timezone", "interval_seconds":
+		case "scheduled_at":
+			// Only an omitted timestamp selects immediate delivery.
+			if strings.TrimSpace(values[0]) == "" {
+				panic(pkgError.ValidationError("scheduled_at must be a future RFC3339 timestamp or omitted"))
+			}
 		case "sender_ref":
 			if !create || values[0] == "" {
 				panic(pkgError.ValidationError("sender_ref must be the value from a full preview"))

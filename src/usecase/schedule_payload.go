@@ -73,7 +73,8 @@ func scheduled[T any](
 			if attach != nil {
 				form, err := hydrateAsset(asset, job.MessageType)
 				if err != nil {
-					return domainSend.GenericResponse{}, fmt.Errorf("%w: %w", errScheduledPayload, err)
+					// This error is persisted in the public last_error field.
+					return domainSend.GenericResponse{}, fmt.Errorf("%w: attachment is missing or unreadable", errScheduledPayload)
 				}
 				if form != nil {
 					defer form.cleanup()

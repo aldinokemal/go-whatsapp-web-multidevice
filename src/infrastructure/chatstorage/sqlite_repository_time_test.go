@@ -28,6 +28,36 @@ func legacyMessageTimeRepository(t *testing.T) *SQLiteRepository {
 	return repo
 }
 
+func TestDeviceCreationTimeSurvivesDriverChange(t *testing.T) {
+	repo := legacyMessageTimeRepository(t)
+	// These are the actual pre-Blast encodings of the same instant. Binding
+	// time.Time through the current driver would miss the upgrade failure.
+	for id, raw := range map[string]string{
+		"modernc": "2026-11-18 17:00:00.123456789 +0700 WIB m=+0.123",
+		"mattn":   "2026-11-18 05:00:00.123456789-05:00",
+	} {
+		_, err := repo.db.Exec("INSERT INTO devices(device_id,created_at) VALUES (?,?)", id, raw)
+		require.NoError(t, err)
+	}
+	require.NoError(t, repo.InitializeSchema())
+	created := time.Date(2026, 11, 18, 17, 0, 0, 123456789, time.FixedZone("WIB", 7*3600))
+	require.NoError(t, repo.CreateDeviceRecord(t.Context(), "new", created, nil, ""))
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "adopted", CreatedAt: created}))
+	require.NoError(t, repo.InitializeSchema())
+	rows, err := repo.ListDeviceRecords()
+	require.NoError(t, err)
+	require.Len(t, rows, 4)
+	for _, row := range rows {
+		require.True(t, created.Equal(row.CreatedAt), row.DeviceID)
+		var raw string
+		require.NoError(t, repo.db.QueryRow("SELECT CAST(created_at AS TEXT) FROM devices WHERE device_id=?", row.DeviceID).Scan(&raw))
+		require.Equal(t, "2026-11-18 10:00:00.123456789+00:00", raw)
+		updated, err := repo.UpdateDeviceSession(row)
+		require.NoError(t, err)
+		require.True(t, updated)
+	}
+}
+
 func TestMixedOffsetMessageTimestamps(t *testing.T) {
 	repo := legacyMessageTimeRepository(t)
 	db := repo.db

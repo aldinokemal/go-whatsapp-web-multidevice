@@ -98,13 +98,11 @@ func TestImmediatePollRetryDecryptsVotesWithDeliveredSecret(t *testing.T) {
 	_, err := service.SendPoll(ctx, request)
 	require.ErrorIs(t, err, networkErr)
 	// An unreadable secret must stop the send and release the key for a retry.
-	secrets := sender.Store.MsgSecrets
 	readErr := errors.New("secret store unavailable")
-	sender.Store.MsgSecrets = &store.NoopStore{Error: readErr}
-	_, err = service.SendPoll(ctx, request)
+	unavailable := whatsmeow.NewClient(&store.Device{ID: &creator, MsgSecrets: &store.NoopStore{Error: readErr}}, nil)
+	_, err = service.SendPoll(whatsapp.ContextWithDevice(ctx, whatsapp.NewDeviceInstance("slot", unavailable, nil)), request)
 	require.ErrorIs(t, err, readErr)
 	require.Len(t, ids, 1)
-	sender.Store.MsgSecrets = secrets
 
 	response, err := service.SendPoll(ctx, request)
 	require.NoError(t, err)
@@ -115,4 +113,19 @@ func TestImmediatePollRetryDecryptsVotesWithDeliveredSecret(t *testing.T) {
 	decrypted, err := sender.DecryptPollVote(ctx, &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: scopeGroup, Sender: voter, IsGroup: true}, ID: "VOTE"}, Message: vote})
 	require.NoError(t, err)
 	require.Equal(t, whatsmeow.HashPollOptions([]string{"Sushi"}), decrypted.SelectedOptions)
+}
+
+func TestPollSecretUsesAdmittedSessionDuringLogout(t *testing.T) {
+	jid := types.NewADJID("12025550101", 0, 7)
+	readErr := errors.New("original store")
+	device := &store.Device{ID: &jid, Container: &store.NoopStore{}, MsgSecrets: &store.NoopStore{Error: readErr}}
+	sender := whatsapp.NewDeviceInstance("sales", whatsmeow.NewClient(device, nil), nil).PairedSender()
+	ctx := whatsapp.ContextWithSendMessageID(t.Context(), "poll")
+	done := make(chan error, 1)
+	go func() { done <- device.Delete(ctx) }()
+	err := pinPollSecret(ctx, sender, scopeGroup, &waE2E.Message{})
+	require.NoError(t, <-done)
+	require.ErrorIs(t, err, readErr)
+	_, got := sender.PollSecretStore()
+	require.Equal(t, jid, got)
 }

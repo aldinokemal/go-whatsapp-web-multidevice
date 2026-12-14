@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/sirupsen/logrus"
 )
 
 // setWebhookDeliveryConfig sets the delivery settings for one test.
@@ -138,6 +140,32 @@ func TestSubmitWebhookKeepsTransportErrorPrivate(t *testing.T) {
 	err := submitWebhook(t.Context(), nil, srv.URL+"/private-token", nil)
 	if err == nil || strings.Contains(err.Error(), "private-token") || strings.Contains(err.Error(), "<nil>") {
 		t.Fatalf("expected a transport failure without the private URL, got %v", err)
+	}
+	err = submitWebhook(t.Context(), nil, srv.URL+"/private-token/%zz", nil)
+	if err == nil || strings.Contains(err.Error(), "private-token") {
+		t.Fatal("invalid webhook URL should fail without disclosing the endpoint")
+	}
+}
+
+func TestWebhookFailureLogsOmitEndpoints(t *testing.T) {
+	setWebhookDeliveryConfig(t, 1, 0, nil)
+	fail, _ := startHeaderServer(t, http.StatusBadGateway)
+	ok, _ := startHeaderServer(t, http.StatusOK)
+	original := logrus.StandardLogger().Out
+	t.Cleanup(func() { logrus.SetOutput(original) })
+	var logs bytes.Buffer
+	logrus.SetOutput(&logs)
+	urls := []string{fail.URL + "/private-path?key=private-query", ok.URL}
+	if err := forwardToWebhooks(t.Context(), nil, "message", urls, nil); err != nil {
+		t.Fatalf("partial delivery: %v", err)
+	}
+	if err := forwardToWebhooks(t.Context(), nil, "message", urls[:1], nil); err == nil {
+		t.Fatal("expected failure when all endpoints failed")
+	}
+	for _, private := range []string{"private-path", "private-query", fail.URL} {
+		if strings.Contains(logs.String(), private) {
+			t.Fatal("delivery failure log contains private endpoint data")
+		}
 	}
 }
 

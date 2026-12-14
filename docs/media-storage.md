@@ -38,6 +38,17 @@ older `file-`, `image-` and `video-` filename prefixes. Startup skips symlinks a
 upload directories containing more than one entry. Restore the chat database and
 its matching uploads together before starting GOWA.
 
+Run only one GOWA server per chat database. Before downgrading to a version
+without Blast, let all Blasts finish or cancel them. Wait until every job
+reports `sending: 0`, then stop GOWA before starting the older version.
+Older versions leave Blast jobs in place even when you delete a device.
+Pending sends can resume on a later upgrade.
+
+To generate a PDF thumbnail, GOWA writes a copy of the document and the
+rendered page to a private directory under the system temporary directory.
+It removes the directory when processing finishes. If you override `TMPDIR`,
+keep it outside the public `statics/` directory.
+
 ## Preview and remove old media
 
 Choose a retention period that allows webhook consumers and Chatwoot to finish

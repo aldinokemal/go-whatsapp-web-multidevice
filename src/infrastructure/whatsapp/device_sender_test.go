@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 func TestPairedIdentityDuringRemoteLogout(t *testing.T) {
@@ -33,6 +34,7 @@ func TestPairedIdentityDuringRemoteLogout(t *testing.T) {
 }
 
 func TestPairedSenderRequiresConfirmedClient(t *testing.T) {
+	eventTestBroadcast(t)
 	slot := companionInstance("sales", "12025550101", 7)
 	original := slot.PairedSender()
 	require.NotNil(t, original)
@@ -43,11 +45,56 @@ func TestPairedSenderRequiresConfirmedClient(t *testing.T) {
 	paired := types.NewADJID("12025550102", 0, 2)
 	client.Store.ID = &paired
 	slot.UpdateStateFromClient()
+	require.Nil(t, slot.PairedSender(), "the store ID is provisional until pairing succeeds")
+	handler(t.Context(), slot, &events.PairSuccess{ID: paired})
 	next := slot.PairedSender()
 	require.NotNil(t, next)
 	require.Same(t, client, next.GetClient())
 	require.Equal(t, paired.ToNonAD().String(), next.JID())
 	require.NotEqual(t, original.JID(), next.JID())
+}
+
+func TestPairingPublishesIdentityOnlyAfterConfirmation(t *testing.T) {
+	for _, outcome := range []string{"success", "rollback"} {
+		t.Run(outcome, func(t *testing.T) {
+			eventTestBroadcast(t)
+			ctx := t.Context()
+			jid := types.NewADJID("12025550101", 0, 2)
+			device := newTestStoreDevice(newTestSQLStore(t), jid, "")
+			device.ID = nil
+			client := whatsmeow.NewClient(device, nil)
+			slot := NewDeviceInstance("sales", client, nil)
+
+			// whatsmeow writes the ID before Save initializes Contacts. A poll
+			// or unrelated event can run at any point before confirmation.
+			device.ID = &jid
+			done := make(chan error, 1)
+			go func() { done <- device.Save(ctx) }()
+			slot.UpdateStateFromClient()
+			event := slot.eventDevice(client)
+			require.NoError(t, <-done)
+			require.Nil(t, event.PairedSender())
+			require.Nil(t, slot.PairedSender())
+			account, phone, _ := slot.Identity()
+			require.Empty(t, account)
+			require.Empty(t, phone)
+
+			if outcome == "rollback" {
+				require.NoError(t, device.Delete(ctx))
+				handler(ctx, slot, &events.PairError{ID: jid})
+				require.Nil(t, slot.PairedSender())
+				return
+			}
+			peer := types.NewJID("12025550102", types.DefaultUserServer)
+			require.NoError(t, device.Contacts.PutContactName(ctx, peer, "Ada", "Ada Test"))
+			handler(ctx, slot, &events.PairSuccess{ID: jid})
+			sender := slot.PairedSender()
+			require.NotNil(t, sender)
+			require.Equal(t, jid.ToNonAD().String(), sender.JID())
+			ctx = ContextWithDevice(ctx, sender)
+			require.Equal(t, "Ada Test", NewChatDisplayNameResolver(ctx, client).PrivateChatName(ctx, peer, "", peer.User))
+		})
+	}
 }
 
 func TestLogoutRespectsBusyLoginGate(t *testing.T) {

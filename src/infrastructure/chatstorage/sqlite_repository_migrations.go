@@ -73,8 +73,8 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 		return err
 	}
 
-	if migration == updateMessageTimestamp {
-		err = normalizeMessageTimestamps(tx)
+	if migration == updateMessageTimestamp || migration == updateDeviceCreationTime {
+		err = normalizeTimestamps(tx, migration)
 	} else {
 		_, err = tx.Exec(migration)
 	}
@@ -455,5 +455,9 @@ func (r *SQLiteRepository) getMigrations() []string {
 			WHERE b.id=r.blast_id AND m.id=r.message_id AND m.is_from_me=1 LIMIT 1
 		), phone || '@s.whatsapp.net')
 		WHERE status IN ('sent','sending','unknown') AND blast_id IN (SELECT id FROM blasts WHERE pending>0)`,
+
+		// Migration 64: A slot's creation time is part of its Blast retry identity.
+		// Keep its exact instant even when the server switches SQLite drivers.
+		updateDeviceCreationTime,
 	}
 }

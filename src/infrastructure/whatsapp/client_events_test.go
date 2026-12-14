@@ -256,6 +256,8 @@ func TestClientEventsTransientRegistryAdoptionAndLogout(t *testing.T) {
 	ad := types.NewADJID("6281777000094", types.WhatsAppDomain, 28)
 	client.Store.ID = &ad
 	manager.eventHandler(client)(&events.PairPasskeyConfirmation{Code: "pairing"})
+	require.Nil(t, transient.PairedSender())
+	manager.eventHandler(client)(&events.PairSuccess{ID: ad})
 	manager.loadFromRegistry([]*domainChatStorage.DeviceRecord{{DeviceID: "named", JID: ad.ToNonAD().String(), ADJID: ad.String()}})
 	require.Nil(t, manager.transient)
 	require.Nil(t, transient.GetClient())

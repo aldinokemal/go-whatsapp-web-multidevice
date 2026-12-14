@@ -54,6 +54,25 @@ func TestParseScheduleOptionsValidatesRecurrence(t *testing.T) {
 	}
 }
 
+func TestParseScheduleOptionsRFC3339(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	options := domainSend.ScheduleOptions{
+		ScheduledAt: "2027-01-01T10:00:00.123456789+07:00",
+		Timezone:    "Asia/Jakarta",
+		EndAt:       "2027-01-02T12:00:00.000-05:30",
+	}
+	spec, err := ParseScheduleOptions(options, now)
+	require.NoError(t, err)
+	require.Equal(t, "2027-01-01T03:00:00.123456789Z", spec.ScheduledAt.UTC().Format(time.RFC3339Nano))
+	require.NotNil(t, spec.EndAt)
+	require.Equal(t, "2027-01-02T17:30:00Z", spec.EndAt.UTC().Format(time.RFC3339))
+	for _, end := range []string{"2027-01-03T01:00:00-24:00", "2027-01-03T01:00:00+07:60"} {
+		options.EndAt = end
+		_, err := ParseScheduleOptions(options, now)
+		require.ErrorContains(t, err, "end_at")
+	}
+}
+
 func TestNextScheduleOccurrenceClampsShortMonths(t *testing.T) {
 	location, err := time.LoadLocation("Asia/Jakarta")
 	require.NoError(t, err)

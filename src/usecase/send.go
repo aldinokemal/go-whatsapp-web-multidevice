@@ -9,6 +9,7 @@ import (
 	"image"
 	"io"
 	"math"
+	"math/bits"
 	"mime"
 	"net/http"
 	"os"
@@ -271,9 +272,8 @@ type serviceSend struct {
 
 func NewSendService(chatStorageRepo sendStore) *serviceSend {
 	service := &serviceSend{
-		validateRecipient: utils.ValidateJidWithLogin,
-		sendMessage:       (*whatsmeow.Client).SendMessage,
-		chatStorageRepo:   chatStorageRepo,
+		sendMessage:     (*whatsmeow.Client).SendMessage,
+		chatStorageRepo: chatStorageRepo,
 	}
 	if config.WhatsappWebhookIncludeOutgoing {
 		// Match the incoming pool's capacity without taking slots from device events.
@@ -358,7 +358,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 	}
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
-	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, client, recipient, msg.GetStickerMessage().GetIsAnimated())
+	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, sender.JID(), recipient, msg.GetStickerMessage().GetIsAnimated())
 	if err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
@@ -371,12 +371,13 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 	}()
 	if msg.GetPollCreationMessage() != nil && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
-		if err := pinPollSecret(ctx, client, recipient, msg); err != nil {
+		if err := pinPollSecret(ctx, sender, recipient, msg); err != nil {
 			return whatsmeow.SendResponse{}, err
 		}
 	}
 	// Reserve capacity before sending. A full pool must not strand an
 	// acknowledged message or leave an unbounded queue of waiting writers.
+	var hook *whatsapp.OutgoingWebhook
 	if service.webhookSlots != nil {
 		select {
 		case service.webhookSlots <- struct{}{}:
@@ -387,12 +388,24 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		case <-ctx.Done():
 			return whatsmeow.SendResponse{}, ctx.Err()
 		}
+		hook = whatsapp.PrepareOutgoingWebhook(ctx, sender)
+	}
+	if err := ctx.Err(); err != nil {
+		return whatsmeow.SendResponse{}, err
 	}
 	if attempt != nil {
 		attempt.dispatched = true
 	}
 	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
 	if err != nil {
+		// In the pinned whatsmeow SendMessage, a phone-to-LID lookup wraps
+		// its error after setting ID, before setting Chat/Sender or writing a
+		// message. A disconnect during retryFrame already has a Chat.
+		if attempt != nil && recipient.Server == types.DefaultUserServer &&
+			ts.ID != "" && ts.ID == whatsapp.SendMessageIDFromContext(ctx) &&
+			ts.Chat.IsEmpty() && ts.Sender.IsEmpty() && errors.Unwrap(err) != nil && offlineBeforeSend(err) {
+			attempt.dispatched = false
+		}
 		err = normalizeSendError(err)
 		// A 463 can arrive without a restriction event. Pause the account
 		// captured before SendMessage, even if the slot has since re-paired.
@@ -431,12 +444,12 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		if mirror != nil {
 			mirror()
 		}
-		if service.webhookSlots == nil {
+		if hook == nil {
 			return
 		}
 		webhookCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), whatsapp.MessageWebhookTimeout)
 		defer cancel()
-		if err := whatsapp.ForwardSentMessage(webhookCtx, client, recipient, msg, ts); err != nil {
+		if err := hook.ForwardSentMessage(webhookCtx, client, recipient, msg, ts); err != nil {
 			logrus.Warnf("Failed to forward sent message %s to webhook: %v", ts.ID, err)
 		}
 	})
@@ -576,7 +589,7 @@ func (service *serviceSend) SendText(ctx context.Context, request domainSend.Mes
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -617,7 +630,7 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -712,7 +725,7 @@ func (service *serviceSend) SendFile(ctx context.Context, request domainSend.Fil
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -793,7 +806,7 @@ func buildDocumentMessage(request domainSend.FileRequest, fileName string, fileB
 func generateDocumentThumbnail(fileBytes []byte, mimeType string) []byte {
 	switch {
 	case mimeType == "application/pdf":
-		return generatePDFThumbnail(fileBytes, fiberUtils.UUIDv4())
+		return generatePDFThumbnail(fileBytes)
 	case strings.HasPrefix(mimeType, "image/"):
 		return generateImageDocThumbnail(fileBytes)
 	default:
@@ -803,18 +816,15 @@ func generateDocumentThumbnail(fileBytes []byte, mimeType string) []byte {
 
 // generatePDFThumbnail renders the first page of a PDF as a JPEG thumbnail.
 // Tries pdftoppm first (from poppler-utils), falls back to ImageMagick convert.
-func generatePDFThumbnail(pdfBytes []byte, uuid string) []byte {
-	tempPDF := fmt.Sprintf("%s/thumb_%s.pdf", config.PathSendItems, uuid)
-	tempPNG := fmt.Sprintf("%s/thumb_%s.png", config.PathSendItems, uuid)
-
-	defer func() {
-		_ = utils.RemoveFile(0, tempPDF, tempPNG)
-		// pdftoppm outputs with suffix, clean that too
-		pdftoppmOut := fmt.Sprintf("%s/thumb_%s-1.png", config.PathSendItems, uuid)
-		_ = utils.RemoveFile(0, pdftoppmOut)
-	}()
-
-	if err := os.WriteFile(tempPDF, pdfBytes, 0644); err != nil {
+func generatePDFThumbnail(pdfBytes []byte) []byte {
+	// Keep the full PDF and any partial renderer output outside /statics.
+	dir, err := os.MkdirTemp("", "gowa-pdf-*")
+	if err != nil {
+		return nil
+	}
+	defer os.RemoveAll(dir)
+	tempPDF := filepath.Join(dir, "source.pdf")
+	if err := os.WriteFile(tempPDF, pdfBytes, 0600); err != nil {
 		return nil
 	}
 
@@ -826,22 +836,15 @@ func generatePDFThumbnail(pdfBytes []byte, uuid string) []byte {
 
 	// pdftoppm is pinned to the approved pixel size. A missing or failed
 	// pdfinfo measurement never reaches this command.
-	pngGenerated := false
-	pdftoppmOut := fmt.Sprintf("%s/thumb_%s", config.PathSendItems, uuid)
+	pdftoppmOut := filepath.Join(dir, "page")
+	tempPNG := pdftoppmOut + ".png"
 	cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := runExternal(cmdCtx, "pdftoppm", pdfPopplerArgs(tempPDF, pdftoppmOut, pxW, pxH)...); err == nil {
-		// pdftoppm with -singlefile outputs to {prefix}.png
-		actualOut := pdftoppmOut + ".png"
-		if _, statErr := os.Stat(actualOut); statErr == nil {
-			_ = os.Rename(actualOut, tempPNG)
-			pngGenerated = true
-		}
-	}
+	renderErr := runExternal(cmdCtx, "pdftoppm", pdfPopplerArgs(tempPDF, pdftoppmOut, pxW, pxH)...)
 
 	// Fallback to ImageMagick convert. Density and a shrink-only geometry keep
 	// the fallback from expanding a narrow page into a tall raster.
-	if !pngGenerated {
+	if _, err := os.Stat(tempPNG); renderErr != nil || err != nil {
 		if err := runExternal(cmdCtx, "convert", "-density", "72", "-limit", "width", "8192", "-limit", "height", "8192", tempPDF+"[0]", "-resize", "100x512>", "-quality", "85", tempPNG); err != nil {
 			return nil
 		}
@@ -1091,8 +1094,8 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 		}
 		return nil, pkgError.InternalServerError("failed to create video thumbnail")
 	}
-	var thumbnail bytes.Buffer
-	if err = imaging.Encode(&thumbnail, srcImage, imaging.PNG); err != nil {
+	thumbnail, err := encodeJPEGThumbnail(srcImage)
+	if err != nil {
 		return nil, pkgError.InternalServerError(fmt.Sprintf("failed to encode thumbnail %v", err))
 	}
 
@@ -1118,7 +1121,25 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return &preparedVideo{data: video, thumbnail: thumbnail.Bytes(), metadata: getVideoMetadata(ctx, videoPath)}, nil
+	return &preparedVideo{data: video, thumbnail: thumbnail, metadata: getVideoMetadata(ctx, videoPath)}, nil
+}
+
+func resolveVideoMIME(data []byte) string {
+	detected := http.DetectContentType(data)
+	if detected != "video/webm" {
+		return detected
+	}
+	// Go labels all EBML files as WebM. The DocType element (0x4282)
+	// precedes its value with a variable-width size in the final video.
+	_, doc, _ := bytes.Cut(data[:min(len(data), 512)], []byte{0x42, 0x82})
+	if len(doc) == 0 {
+		return detected
+	}
+	width := bits.LeadingZeros8(doc[0]) + 1
+	if width <= 8 && len(doc) >= width && bytes.HasPrefix(doc[width:], []byte("matroska")) {
+		return "video/x-matroska"
+	}
+	return detected
 }
 
 func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.VideoRequest) (response domainSend.GenericResponse, err error) {
@@ -1132,7 +1153,7 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1152,20 +1173,17 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	}
 
 	msg := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
-		URL:                 proto.String(uploaded.URL),
-		Mimetype:            proto.String(http.DetectContentType(video.data)),
-		Caption:             proto.String(request.Caption),
-		FileLength:          proto.Uint64(uploaded.FileLength),
-		FileSHA256:          uploaded.FileSHA256,
-		FileEncSHA256:       uploaded.FileEncSHA256,
-		MediaKey:            uploaded.MediaKey,
-		DirectPath:          proto.String(uploaded.DirectPath),
-		ViewOnce:            proto.Bool(request.ViewOnce),
-		GifPlayback:         proto.Bool(request.GifPlayback),
-		JPEGThumbnail:       video.thumbnail,
-		ThumbnailEncSHA256:  video.thumbnail,
-		ThumbnailSHA256:     video.thumbnail,
-		ThumbnailDirectPath: proto.String(uploaded.DirectPath),
+		URL:           proto.String(uploaded.URL),
+		Mimetype:      proto.String(resolveVideoMIME(video.data)),
+		Caption:       proto.String(request.Caption),
+		FileLength:    proto.Uint64(uploaded.FileLength),
+		FileSHA256:    uploaded.FileSHA256,
+		FileEncSHA256: uploaded.FileEncSHA256,
+		MediaKey:      uploaded.MediaKey,
+		DirectPath:    proto.String(uploaded.DirectPath),
+		ViewOnce:      proto.Bool(request.ViewOnce),
+		GifPlayback:   proto.Bool(request.GifPlayback),
+		JPEGThumbnail: video.thumbnail,
 	}}
 	if video.metadata.Width > 0 {
 		msg.VideoMessage.Width = proto.Uint32(video.metadata.Width)
@@ -1204,7 +1222,7 @@ func (service *serviceSend) SendContact(ctx context.Context, request domainSend.
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1246,7 +1264,7 @@ func (service *serviceSend) SendLink(ctx context.Context, request domainSend.Lin
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1342,7 +1360,7 @@ func (service *serviceSend) SendLocation(ctx context.Context, request domainSend
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1382,7 +1400,7 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1487,19 +1505,19 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 
 // whatsmeow stores the first secret before delivery and ignores later inserts.
 // Reuse it under the send lock, even after a failed send or a process restart.
-func pinPollSecret(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message) error {
+func pinPollSecret(ctx context.Context, device *whatsapp.DeviceInstance, recipient types.JID, msg *waE2E.Message) error {
 	id := whatsapp.SendMessageIDFromContext(ctx)
-	if id == "" || client == nil || client.Store == nil || client.Store.MsgSecrets == nil {
+	secrets, sender := device.PollSecretStore()
+	if id == "" || sender.IsEmpty() || secrets == nil {
 		return errors.New("cannot pin poll secret without a message ID and secret store")
 	}
-	sender := client.Store.GetJID()
-	secret, _, err := client.Store.MsgSecrets.GetMessageSecret(ctx, recipient, sender, id)
+	secret, _, err := secrets.GetMessageSecret(ctx, recipient, sender, id)
 	if err != nil {
 		return fmt.Errorf("load poll secret: %w", err)
 	}
 	if secret != nil {
 		msg.MessageContextInfo.MessageSecret = secret
-	} else if err := client.Store.MsgSecrets.PutMessageSecret(ctx, recipient, sender, id, msg.GetMessageContextInfo().GetMessageSecret()); err != nil {
+	} else if err := secrets.PutMessageSecret(ctx, recipient, sender, id, msg.GetMessageContextInfo().GetMessageSecret()); err != nil {
 		return fmt.Errorf("store poll secret: %w", err)
 	}
 	return nil
@@ -1526,7 +1544,7 @@ func (service *serviceSend) SendPoll(ctx context.Context, request domainSend.Pol
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.BaseRequest.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.BaseRequest.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1658,41 +1676,31 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 	return response, nil
 }
 
-func (service *serviceSend) getMentionFromText(ctx context.Context, messages string) (result []string) {
-	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return result
+func (service *serviceSend) resolveRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {
+	if err := ctx.Err(); err != nil {
+		return types.EmptyJID, err
 	}
-
-	mentions := utils.ContainsMention(messages)
-	for _, mention := range mentions {
-		// Get JID from phone number
-		if dataWaRecipient, err := service.validateRecipient(client, mention); err == nil {
-			result = append(result, dataWaRecipient.String())
-		}
+	if service.validateRecipient != nil {
+		return service.validateRecipient(client, phone)
 	}
-	return result
+	return utils.ValidateJidWithLoginContext(ctx, client, phone)
 }
 
-// resolveMentions combines @phone mentions parsed from text with explicit (ghost)
-// mentions, deduplicated so the same person is not mentioned twice.
+// Deduplicate before lookup and again after resolving different spellings to the same JID.
 func (service *serviceSend) resolveMentions(ctx context.Context, text string, mentions []string, recipientJID types.JID) []string {
-	result := service.getMentionFromText(ctx, text)
-	if len(mentions) > 0 {
-		result = utils.UniqueStrings(append(result, service.getMentionsFromList(ctx, mentions, recipientJID)...))
+	input := append(utils.ContainsMention(text), mentions...)
+	if len(input) == 0 {
+		return nil
 	}
-	return result
-}
-
-// getMentionsFromList converts a list of phone numbers to JIDs for ghost mentions
-// Special keyword "@everyone" will fetch all group participants
-func (service *serviceSend) getMentionsFromList(ctx context.Context, mentions []string, recipientJID types.JID) (result []string) {
 	client := whatsapp.ClientFromContext(ctx)
 	if client == nil {
-		return result
+		return nil
 	}
-
-	for _, mention := range mentions {
+	var result []string
+	for _, mention := range utils.UniqueStrings(input) {
+		if ctx.Err() != nil {
+			break
+		}
 		// Handle @everyone keyword - fetch all group participants
 		if mention == "@everyone" {
 			if recipientJID.Server == types.GroupServer {
@@ -1707,11 +1715,11 @@ func (service *serviceSend) getMentionsFromList(ctx context.Context, mentions []
 		}
 
 		// Validate phone number/JID with WhatsApp check
-		if dataWaRecipient, err := service.validateRecipient(client, mention); err == nil {
+		if dataWaRecipient, err := service.resolveRecipient(ctx, client, mention); err == nil {
 			result = append(result, dataWaRecipient.String())
 		}
 	}
-	return result
+	return utils.UniqueStrings(result)
 }
 
 const animatedStickerContent = "🎨 Animated Sticker"
@@ -1728,7 +1736,7 @@ func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(client, request.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.Phone)
 	if err != nil {
 		return response, err
 	}

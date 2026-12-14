@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	db "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -33,6 +34,7 @@ func TestBlastSendBoundary(t *testing.T) {
 		{"upload timeout", "failed", nil, 0},
 		{"missing own JID", "pending", whatsmeow.ErrNotLoggedIn, 1},
 		{"disconnected after dispatch", "unknown", whatsmeow.ErrNotConnected, 1},
+		{"wrapped disconnect with assigned chat", "unknown", fmt.Errorf("send: %w", whatsmeow.ErrNotConnected), 1},
 		{"disconnect awaiting ack", "unknown", &whatsmeow.DisconnectedError{Action: "message send"}, 1},
 		{"write after disconnect", "unknown", fmt.Errorf("write: %w", net.ErrClosed), 1},
 		{"retry frame", "unknown", socket.ErrSocketClosed, 1},
@@ -69,7 +71,11 @@ func TestBlastSendBoundary(t *testing.T) {
 			var ids []string
 			base.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 				ids = append(ids, extra[0].ID)
-				return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: scheduleTestNow.Add(-time.Minute)}, tc.sendErr
+				resp := whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: scheduleTestNow.Add(-time.Minute)}
+				if tc.name == "wrapped disconnect with assigned chat" {
+					resp.Chat = scopeMember
+				}
+				return resp, tc.sendErr
 			}
 			ctx = whatsapp.ContextWithIdempotencyKey(ctx, "create-only")
 			job, err := s.Create(ctx, req)
@@ -94,6 +100,89 @@ func TestBlastSendBoundary(t *testing.T) {
 			} else {
 				require.Nil(t, row.SentAt)
 			}
+		})
+	}
+}
+
+func TestBlastDisconnectDuringLIDLookup(t *testing.T) {
+	s, ctx, req := blastFixture(t, nil, 1)
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	slot.SetClient(scheduledPollClient(t, types.NewADJID("15550000000", 0, 1)))
+	s.online = func(*whatsmeow.Client) bool { return true }
+	base := NewSendService(s.repo.(db.IChatStorageRepository))
+	s.base = base
+	base.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) {
+		return utils.ParseJID(phone)
+	}
+	// The client loses connectivity after the phone lookup. Exercise real
+	// SendMessage with an empty LID cache and no socket.
+	var response whatsmeow.SendResponse
+	var sendErr error
+	base.sendMessage = func(c *whatsmeow.Client, ctx context.Context, to types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		response, sendErr = c.SendMessage(ctx, to, msg, extra...)
+		return response, sendErr
+	}
+	job, err := s.Create(ctx, req)
+	require.NoError(t, err)
+	s.runDue(ctx)
+	s.writes.Wait()
+	require.ErrorIs(t, sendErr, whatsmeow.ErrNotConnected)
+	require.ErrorContains(t, sendErr, "to fill LID cache")
+	require.NotEmpty(t, response.ID)
+	require.True(t, response.Chat.IsEmpty())
+	rows, err := s.Recipients(ctx, job.ID, send.BlastFilter{})
+	require.NoError(t, err)
+	require.Equal(t, "pending", rows.Data[0].Status)
+	require.Empty(t, rows.Data[0].MessageID)
+}
+
+func TestBlastMentionLookupBudget(t *testing.T) {
+	for _, distinct := range []bool{false, true} {
+		t.Run(fmt.Sprintf("distinct=%t", distinct), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, ctx, req := blastFixture(t, nil, 1)
+				s.online = func(*whatsmeow.Client) bool { return true }
+				base := NewSendService(s.repo.(db.IChatStorageRepository))
+				s.base = base
+				req.Template = strings.Repeat("@20000 ", 15)
+				if distinct {
+					req.Template = ""
+					for i := range 15 {
+						req.Template += fmt.Sprintf("@%d ", 20000+i)
+					}
+				}
+				lookups, sends := 0, 0
+				base.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) {
+					if strings.HasPrefix(phone, "2") {
+						lookups++
+						time.Sleep(10 * time.Second)
+					}
+					return utils.ParseJID(phone)
+				}
+				var mentions []string
+				base.sendMessage = func(_ *whatsmeow.Client, ctx context.Context, _ types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+					sends++
+					mentions = msg.GetExtendedTextMessage().GetContextInfo().GetMentionedJID()
+					return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: s.now()}, ctx.Err()
+				}
+				job, err := s.Create(ctx, req)
+				require.NoError(t, err)
+				s.runDue(ctx)
+				s.writes.Wait()
+				base.Wait()
+				got, err := s.Get(ctx, job.ID)
+				require.NoError(t, err)
+				if distinct {
+					require.Less(t, lookups, 15)
+					require.Zero(t, sends)
+					require.Equal(t, 1, got.Failed)
+				} else {
+					require.Equal(t, 1, lookups)
+					require.Equal(t, []string{"20000@s.whatsapp.net"}, mentions)
+					require.Equal(t, 1, sends)
+					require.Equal(t, 1, got.Sent)
+				}
+			})
 		})
 	}
 }

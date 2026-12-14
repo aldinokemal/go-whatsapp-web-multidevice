@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -120,7 +121,7 @@ func TestGeneratePDFThumbnailDoesNotRenderOversizedPage(t *testing.T) {
 		runExternalOutput = origOut
 	})
 
-	got := generatePDFThumbnail(pdfWithMediaBox(200000, 200000), "huge")
+	got := generatePDFThumbnail(pdfWithMediaBox(200000, 200000))
 	require.Nil(t, got)
 	require.NotContains(t, rendered, "pdftoppm")
 	require.NotContains(t, rendered, "convert")
@@ -143,7 +144,7 @@ func TestGeneratePDFThumbnailRejectsWhenPDFInfoDisagrees(t *testing.T) {
 		runExternalOutput = origOut
 	})
 
-	got := generatePDFThumbnail(pdfWithMediaBox(612, 792), "lie")
+	got := generatePDFThumbnail(pdfWithMediaBox(612, 792))
 	require.Nil(t, got)
 	require.NotContains(t, rendered, "pdftoppm")
 	require.NotContains(t, rendered, "convert")
@@ -169,7 +170,7 @@ func TestGeneratePDFThumbnailAttemptsRenderForLetterPage(t *testing.T) {
 
 	// Only page 1 is measured, so a later oversized page does not block it.
 	pdf := append(pdfWithMediaBox(612, 792), "4 0 obj<</Type/Page/MediaBox[0 0 14400 14400]>>endobj\n"...)
-	got := generatePDFThumbnail(pdf, "letter")
+	got := generatePDFThumbnail(pdf)
 	require.Nil(t, got)
 	require.Contains(t, rendered, "pdftoppm")
 	require.Contains(t, rendered, "-cropbox")
@@ -182,6 +183,7 @@ func TestGeneratePDFThumbnailAttemptsRenderForLetterPage(t *testing.T) {
 
 func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 	withSendItemsDir(t)
+	var dir string
 	var rendered []string
 	origRun := runExternal
 	origOut := runExternalOutput
@@ -190,6 +192,18 @@ func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 		return nil
 	}
 	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		path := args[len(args)-1]
+		dir = filepath.Dir(path)
+		require.NotEqual(t, config.PathSendItems, dir)
+		require.Equal(t, filepath.Clean(os.TempDir()), filepath.Dir(dir))
+		if runtime.GOOS != "windows" {
+			f, err := os.Stat(path)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0600), f.Mode().Perm())
+			d, err := os.Stat(dir)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0700), d.Mode().Perm())
+		}
 		return nil, fmt.Errorf("pdfinfo failed")
 	}
 	t.Cleanup(func() {
@@ -198,8 +212,10 @@ func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 	})
 
 	// A decoy small MediaBox must not authorize pdftoppm when pdfinfo errors.
-	got := generatePDFThumbnail(pdfWithMediaBox(612, 792), "decoy")
+	got := generatePDFThumbnail(pdfWithMediaBox(612, 792))
 	require.Nil(t, got)
+	require.NotEmpty(t, dir)
+	require.NoDirExists(t, dir)
 	require.NotContains(t, rendered, "pdftoppm")
 	require.NotContains(t, rendered, "convert")
 }

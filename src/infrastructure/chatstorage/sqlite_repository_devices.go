@@ -96,7 +96,8 @@ func (r *SQLiteRepository) PurgeDeviceData(deviceID string, partitions ...string
 	return nil
 }
 
-// SaveDeviceRecord upserts a device registration for persistence across restarts.
+// SaveDeviceRecord registers sessions discovered during startup reconciliation.
+// Callbacks must use UpdateDeviceSession so they cannot recreate a purged slot.
 func (r *SQLiteRepository) SaveDeviceRecord(record *domainChatStorage.DeviceRecord) error {
 	if record == nil || strings.TrimSpace(record.DeviceID) == "" {
 		return fmt.Errorf("device record with id is required")
@@ -114,8 +115,22 @@ func (r *SQLiteRepository) SaveDeviceRecord(record *domainChatStorage.DeviceReco
 		ON CONFLICT(device_id) DO UPDATE SET
 			display_name = excluded.display_name, jid = excluded.jid,
 			ad_jid = excluded.ad_jid, updated_at = excluded.updated_at
-	`, record.DeviceID, record.DisplayName, record.JID, record.ADJID, record.CreatedAt, record.UpdatedAt)
+	`, record.DeviceID, record.DisplayName, record.JID, record.ADJID, formatMessageTime(record.CreatedAt), formatMessageTime(record.UpdatedAt))
 	return err
+}
+
+func (r *SQLiteRepository) UpdateDeviceSession(record *domainChatStorage.DeviceRecord) (bool, error) {
+	if record == nil || record.DeviceID == "" || record.CreatedAt.IsZero() {
+		return false, fmt.Errorf("device id and creation time are required")
+	}
+	result, err := r.db.Exec(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?
+		WHERE device_id=? AND created_at=?`, record.DisplayName, record.JID, record.ADJID,
+		formatMessageTime(time.Now()), record.DeviceID, formatMessageTime(record.CreatedAt))
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // ListDeviceRecords returns all registered devices.
@@ -135,6 +150,9 @@ func (r *SQLiteRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecor
 		var rec domainChatStorage.DeviceRecord
 		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
 			return nil, err
+		}
+		if rec.CreatedAt.IsZero() {
+			return nil, fmt.Errorf("device %s has no valid creation time", rec.DeviceID)
 		}
 		records = append(records, &rec)
 	}
@@ -215,12 +233,13 @@ func (r *SQLiteRepository) CreateDeviceRecord(ctx context.Context, id string, cr
 	if err != nil {
 		return err
 	}
+	stamp := formatMessageTime(createdAt)
 	result, err := r.db.ExecContext(ctx, `
 		INSERT INTO devices (device_id, display_name, jid, created_at, updated_at, proxy_url,
 			webhook_url, webhook_secret, webhook_events, webhook_insecure_skip_verify, webhook_headers)
 		VALUES (?, '', '', ?, ?, ?, NULLIF(?, ''), ?, ?, ?, COALESCE(?, ''))
 		ON CONFLICT(device_id) DO NOTHING`,
-		id, createdAt, createdAt, proxyURL, webhook.WebhookURL, webhook.WebhookSecret,
+		id, stamp, stamp, proxyURL, webhook.WebhookURL, webhook.WebhookSecret,
 		webhook.WebhookEvents, webhook.WebhookInsecureSkipVerify, headers)
 	if err != nil {
 		return err

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -166,39 +168,85 @@ func (r *SQLiteRepository) ChangeBlastStatus(deviceID, id, action string) (bool,
 const pauseAccountBlasts = `UPDATE blasts SET status='paused',last_error=?,updated_at=?
 	WHERE account=? AND status IN ('queued','running')`
 
+var errBlastPausePending = errors.New("blast pause write still pending")
+
+type blastPause struct {
+	reason  string // next restriction, including arrivals during a write
+	writing bool
+}
+
+func (r *SQLiteRepository) blastPausePending(account string) bool {
+	r.blastPauseMu.Lock()
+	defer r.blastPauseMu.Unlock()
+	return r.blastPauses[account] != nil
+}
+
 // WhatsApp events must not wait on a SQLite writer. The claim checks this
 // same map, including candidates that were selected before the event.
 func (r *SQLiteRepository) QueueBlastPause(account, reason string) {
-	r.blastPauses.LoadOrStore(account, reason)
+	r.blastPauseMu.Lock()
+	defer r.blastPauseMu.Unlock()
+	if r.blastPauses == nil {
+		r.blastPauses = make(map[string]*blastPause)
+	}
+	if p := r.blastPauses[account]; p == nil {
+		r.blastPauses[account] = &blastPause{reason: reason}
+	} else if p.reason == "" {
+		p.reason = reason
+	}
 }
 
 func (r *SQLiteRepository) PauseBlastsByAccount(account, reason string) error {
-	if prior, loaded := r.blastPauses.Swap(account, nil); loaded && prior == nil {
-		return nil
-	}
-	return r.writeBlastPause(context.Background(), account, reason)
+	r.QueueBlastPause(account, reason)
+	return r.writeBlastPause(context.Background(), account)
 }
 
-func (r *SQLiteRepository) writeBlastPause(ctx context.Context, account, reason string) error {
+func (r *SQLiteRepository) writeBlastPause(ctx context.Context, account string) error {
+	r.blastPauseMu.Lock()
+	p := r.blastPauses[account]
+	if p == nil || p.writing {
+		r.blastPauseMu.Unlock()
+		return nil
+	}
+	reason := p.reason
+	p.writing, p.reason = true, ""
+	r.blastPauseMu.Unlock()
+
 	_, err := r.db.ExecContext(ctx, pauseAccountBlasts, reason, formatMessageTime(time.Now()), account)
+
+	// A resume and another restriction may both have happened after commit
+	// but before ExecContext returned. Never drop that second request.
+	r.blastPauseMu.Lock()
+	defer r.blastPauseMu.Unlock()
+	p.writing = false
 	if err != nil {
-		r.blastPauses.Store(account, reason)
-	} else {
-		r.blastPauses.Delete(account)
+		p.reason = reason
+	} else if p.reason == "" {
+		delete(r.blastPauses, account)
 	}
 	return err
 }
 
-// The worker flushes queued pauses on each tick and REST flushes once more
-// after producers drain. Claim each write once so a retry cannot undo resume.
+// Snapshot only keys. Each write claims the current request under the mutex,
+// so a stale scan cannot replay a completed pause after a manual resume.
 func (r *SQLiteRepository) FlushBlastPauses(ctx context.Context) error {
+	r.blastPauseMu.Lock()
+	accounts := slices.Collect(maps.Keys(r.blastPauses))
+	r.blastPauseMu.Unlock()
 	var result error
-	r.blastPauses.Range(func(account, reason any) bool {
-		if reason != nil && r.blastPauses.CompareAndSwap(account, reason, nil) {
-			result = errors.Join(result, r.writeBlastPause(ctx, account.(string), reason.(string)))
+	for _, account := range accounts {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(result, err)
 		}
-		return ctx.Err() == nil
-	})
+		result = errors.Join(result, r.writeBlastPause(ctx, account))
+	}
+	// During shutdown a writer can still own an account, or a new request
+	// can have arrived during the flush. Let the final drain retry both.
+	r.blastPauseMu.Lock()
+	defer r.blastPauseMu.Unlock()
+	if result == nil && len(r.blastPauses) != 0 {
+		return errBlastPausePending
+	}
 	return result
 }
 

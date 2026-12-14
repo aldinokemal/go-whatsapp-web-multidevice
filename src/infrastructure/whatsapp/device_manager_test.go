@@ -48,6 +48,32 @@ func TestApplyKeyCacheStorePreservesPrivacyTokens(t *testing.T) {
 	}
 }
 
+func TestNamedSlotWithAtSignSurvivesRestart(t *testing.T) {
+	ctx := t.Context()
+	container, repo := newTestSQLStore(t), eventTestStore(t)
+	manager := NewDeviceManager(container, nil, repo)
+	const alias = "ops@example.test"
+	slot, err := manager.CreateDevice(ctx, domainDevice.AddRequest{DeviceID: alias})
+	require.NoError(t, err)
+	jid := types.NewADJID("12025550107", types.WhatsAppDomain, 8)
+	device := newTestStoreDevice(container, jid, "")
+	require.NoError(t, device.Save(ctx))
+	slot.SetClient(whatsmeow.NewClient(device, nil))
+	handleConnectionEvents(ctx, slot.GetClient(), slot)
+
+	// InitWaCLI adopts the startup session by its companion ID first.
+	first, err := container.GetFirstDevice(ctx)
+	require.NoError(t, err)
+	reloaded := NewDeviceManager(container, nil, repo)
+	reloaded.EnsureDefault(NewDeviceInstance(first.ID.String(), whatsmeow.NewClient(first, nil), repo))
+	require.NoError(t, reloaded.LoadExistingDevices(ctx))
+	require.Len(t, reloaded.ListDevices(), 1)
+	restored, ok := reloaded.GetDevice(alias)
+	require.True(t, ok)
+	require.True(t, restored.CreatedAt().Equal(slot.CreatedAt()))
+	require.Equal(t, jid, restored.GetClient().Store.GetJID())
+}
+
 func TestListDevices_SortsByCreatedAtAscending(t *testing.T) {
 	manager := &DeviceManager{
 		devices: make(map[string]*DeviceInstance),
