@@ -8,10 +8,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -87,8 +87,7 @@ func TestS3MediaThroughStoredStatic(t *testing.T) {
 		case r.URL.Path == uploaded.Load():
 			w.Header().Set("Last-Modified", modified)
 			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-			_, _ = w.Write(body)
+			http.ServeContent(w, r, "fixture.png", time.Time{}, bytes.NewReader(body))
 		case r.URL.Path == prefix+"missing":
 			w.WriteHeader(404)
 			_, _ = io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")

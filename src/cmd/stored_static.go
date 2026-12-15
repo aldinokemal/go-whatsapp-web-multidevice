@@ -47,8 +47,12 @@ func serveStoredStatic(c fiber.Ctx) error {
 	if !ok {
 		return c.SendStatus(fiber.StatusNotFound)
 	}
-	file, err := mediastore.Open(c.Context(), storedStaticRoot, rel)
+	file, err := mediastore.OpenStatic(c.Context(), storedStaticRoot, rel)
 	if err != nil {
+		if errors.Is(err, mediastore.ErrPublicReadLimit) {
+			c.Set(fiber.HeaderRetryAfter, "1")
+			return c.SendStatus(fiber.StatusTooManyRequests)
+		}
 		if _, local := errors.AsType[*fs.PathError](err); local || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrInvalid) {
 			return c.SendStatus(fiber.StatusNotFound)
 		}

@@ -130,7 +130,7 @@ func localStaticResponse(req *http.Request) (*http.Response, bool) {
 	if !ok || req.Method != http.MethodGet {
 		return nil, false
 	}
-	file, err := mediastore.Open(req.Context(), "statics", rel)
+	file, err := mediastore.OpenStatic(req.Context(), "statics", rel)
 	if err != nil {
 		return nil, false
 	}

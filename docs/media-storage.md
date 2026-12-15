@@ -40,6 +40,12 @@ from the bucket. Clients never need S3 credentials. For example,
 with the default prefix. In S3 mode, `file_path` can name a file that exists
 only in the bucket.
 
+Each public lookup that misses on disk can cost a bucket request. With
+`APP_STATICS_REQUIRE_AUTH=false`, each GOWA process allows 32 such lookups
+per second with a burst of 64. Excess requests to `/statics/media/` return
+`429` with `Retry-After: 1`. Local reads, authenticated static routes, MCP
+inline downloads and Chatwoot attachments do not share this limit.
+
 - **Scope.** Webhook downloads, message and newsletter downloads, and media
   recovered from a phone use the selected backend. GOWA verifies downloads in
   temporary files before upload. Keep enough local temporary space for active

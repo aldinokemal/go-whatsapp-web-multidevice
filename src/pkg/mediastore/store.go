@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,16 +22,20 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"golang.org/x/time/rate"
 )
 
 // Remote is set once at startup, before any clients or workers start.
 // Its zero value keeps the local-only behavior.
 var Remote *S3
 
+var ErrPublicReadLimit = errors.New("public S3 download limit reached")
+
 type S3 struct {
-	client *s3.Client
-	bucket string
-	prefix string
+	client      *s3.Client
+	bucket      string
+	prefix      string
+	publicReads *rate.Limiter
 }
 
 type S3Config struct {
@@ -58,6 +63,11 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if region == "" {
 		region = "us-east-1"
 	}
+	// Bound connection setup and time to first response, not the time a
+	// client needs to stream a large verified file.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	transport.ResponseHeaderTimeout = 10 * time.Second
 	opts := s3.Options{
 		Region:       region,
 		Credentials:  credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, cfg.SessionToken),
@@ -66,7 +76,7 @@ func NewS3(cfg S3Config) (*S3, error) {
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 		HTTPClient: &http.Client{
-			Timeout:       2 * time.Minute,
+			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -78,7 +88,10 @@ func NewS3(cfg S3Config) (*S3, error) {
 		}
 		opts.BaseEndpoint = aws.String(strings.TrimRight(endpoint, "/"))
 	}
-	return &S3{client: s3.New(opts), bucket: bucket, prefix: prefix + "/media/"}, nil
+	return &S3{
+		client: s3.New(opts), bucket: bucket, prefix: prefix + "/media/",
+		publicReads: rate.NewLimiter(32, 64),
+	}, nil
 }
 
 func validPath(rel string) bool {
@@ -110,6 +123,8 @@ func (s *S3) Put(ctx context.Context, name string, body io.ReadSeeker, size int6
 	if err != nil || !strings.Contains(mediaType, "/") {
 		mediaType = "application/octet-stream"
 	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:        &s.bucket,
 		Key:           aws.String(s.prefix + rel),
@@ -127,9 +142,23 @@ type File struct {
 	ModTime time.Time
 }
 
-// Open checks the original local path first so previously issued URLs and
+// OpenStatic also serves GOWA's shortcut for public static URLs.
+func OpenStatic(ctx context.Context, root, rel string) (*File, error) {
+	return open(ctx, root, rel, !config.AppStaticsRequireAuth)
+}
+
+// OpenMedia confines inline downloads to the media tree.
+func OpenMedia(ctx context.Context, name string) (*File, error) {
+	rel, ok := relative(name)
+	if !ok {
+		return nil, fs.ErrInvalid
+	}
+	return open(ctx, config.PathMedia, rel, false)
+}
+
+// open checks the original local path first so previously issued URLs and
 // queued attachments continue to work after switching to S3.
-func Open(ctx context.Context, root, rel string) (*File, error) {
+func open(ctx context.Context, root, rel string, public bool) (*File, error) {
 	if !validPath(filepath.ToSlash(rel)) {
 		return nil, fs.ErrInvalid
 	}
@@ -148,6 +177,11 @@ func Open(ctx context.Context, root, rel string) (*File, error) {
 	key, ok := relative(filepath.Join(root, rel))
 	if !ok {
 		return nil, err
+	}
+	// Even a missing object incurs a signed request. Only public lookups
+	// share this budget. Local files, MCP and Chatwoot never consume it.
+	if public && !Remote.publicReads.Allow() {
+		return nil, ErrPublicReadLimit
 	}
 	obj, err := Remote.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: &Remote.bucket,
@@ -170,7 +204,7 @@ func Open(ctx context.Context, root, rel string) (*File, error) {
 // OpenAttachment also accepts private Chatwoot staging and history files.
 func OpenAttachment(ctx context.Context, name string) (io.ReadCloser, error) {
 	if rel, ok := relative(name); ok {
-		return Open(ctx, config.PathMedia, rel)
+		return open(ctx, config.PathMedia, rel, false)
 	}
 	return os.Open(name)
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
@@ -204,7 +205,7 @@ func TestS3InlineMedia(t *testing.T) {
 	data := []byte("\x89PNG\r\n\x1a\nimage")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/bucket/gowa/media/123/photo.png", r.URL.Path)
-		_, _ = w.Write(data)
+		http.ServeContent(w, r, "photo.png", time.Time{}, bytes.NewReader(data))
 	}))
 	defer server.Close()
 	remote, err := mediastore.NewS3(mediastore.S3Config{

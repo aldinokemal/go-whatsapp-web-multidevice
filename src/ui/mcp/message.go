@@ -8,10 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strings"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -149,11 +147,7 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 
 func inlineMediaResult(ctx context.Context, media domainMessage.DownloadMediaResponse) *mcpg.CallToolResult {
 	const limit = utils.InlineMediaMaxBytes
-	rel, err := filepath.Rel(config.PathMedia, media.FilePath)
-	if err != nil {
-		return mcpg.NewToolResultError("Invalid downloaded media path")
-	}
-	file, err := mediastore.Open(ctx, config.PathMedia, rel)
+	file, err := mediastore.OpenMedia(ctx, media.FilePath)
 	if err != nil {
 		return mcpg.NewToolResultError(fmt.Sprintf("Cannot open downloaded media: %v", utils.MediaErrorForLog(err)))
 	}
