@@ -74,7 +74,6 @@ var (
 	WhatsappWebhookIncludeOutgoing    = false                    // Forward messages sent through the API as message events with source "api"
 	WhatsappWebhookDeviceMergeGlobal  = false                    // Per-device webhook adds to the global WHATSAPP_WEBHOOK targets instead of replacing them
 	WhatsappWebhookMaxAttempts        = 5                        // Delivery attempts per webhook URL, including the first
-	WhatsappWebhookRetryDelay         = 1 * time.Second          // Wait before the second attempt; doubles after each failure, capped at one minute
 	WhatsappWebhookTimeout            = 10 * time.Second         // HTTP timeout of one delivery attempt
 	WhatsappWebhookHeaders            map[string]string          // Extra headers sent to the global WHATSAPP_WEBHOOK URLs only
 	WhatsappAutoRejectCall                               = false // Auto-reject incoming calls

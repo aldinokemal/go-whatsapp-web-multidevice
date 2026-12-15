@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"time"
@@ -20,29 +21,26 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// maxWebhookRetryDelay caps the doubling wait between attempts.
-const maxWebhookRetryDelay = time.Minute
+// webhookRetryLimit doubles the upper bound from 1s to 60s. The first
+// retry is index zero. Six doublings already exceed the cap.
+func webhookRetryLimit(retry int) time.Duration {
+	return min(time.Second<<min(retry, 6), time.Minute)
+}
 
-// webhookRetryDelays returns the wait before each retry: the configured first
-// delay, doubling, capped at maxWebhookRetryDelay.
-func webhookRetryDelays() []time.Duration {
-	attempts := max(config.WhatsappWebhookMaxAttempts, 1)
-	delays := make([]time.Duration, 0, attempts-1)
-	delay := config.WhatsappWebhookRetryDelay
-	for range attempts - 1 {
-		delays = append(delays, min(delay, maxWebhookRetryDelay))
-		delay = min(delay*2, maxWebhookRetryDelay) // doubling a long delay must not overflow
-	}
-	return delays
+// Equal jitter keeps half the wait fixed and randomizes the other half.
+func webhookRetryDelay(retry int) time.Duration {
+	half := webhookRetryLimit(retry) / 2
+	return half + rand.N(half)
 }
 
 // webhookDeliveryBudget covers every attempt and retry wait for one URL.
-// The default is 65s: five 10s timeouts plus waits of 1s, 2s, 4s and 8s.
+// The default is 65s: five 10s timeouts plus maximum waits of 1s, 2s, 4s and 8s.
 // Delivery has its own deadline, independent of payload preparation.
 func webhookDeliveryBudget() time.Duration {
-	budget := time.Duration(max(config.WhatsappWebhookMaxAttempts, 1)) * config.WhatsappWebhookTimeout
-	for _, delay := range webhookRetryDelays() {
-		budget += delay
+	attempts := max(config.WhatsappWebhookMaxAttempts, 1)
+	budget := time.Duration(attempts) * config.WhatsappWebhookTimeout
+	for retry := range attempts - 1 {
+		budget += webhookRetryLimit(retry)
 	}
 	return budget
 }
@@ -94,8 +92,7 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 	// delivery it already processed.
 	req.Header.Set("X-Webhook-Request-Id", uuid.NewString())
 
-	delays := webhookRetryDelays()
-	maxAttempts := len(delays) + 1
+	maxAttempts := max(config.WhatsappWebhookMaxAttempts, 1)
 	var lastErr error
 
 	for attempt := range maxAttempts {
@@ -135,7 +132,7 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 			case <-ctx.Done():
 				metrics.Inc(metrics.WebhookDeliveries, "result", "failure")
 				return pkgError.WebhookError(fmt.Sprintf("error when submit webhook after %d attempts: %v", attempt+1, ctx.Err()))
-			case <-time.After(delays[attempt]):
+			case <-time.After(webhookRetryDelay(attempt)):
 			}
 		}
 	}
