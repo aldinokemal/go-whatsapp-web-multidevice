@@ -3,11 +3,12 @@ package whatsapp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand/v2"
+	"math/big"
 	"net/http"
 	"strconv"
 	"time"
@@ -30,7 +31,11 @@ func webhookRetryLimit(retry int) time.Duration {
 // Equal jitter keeps half the wait fixed and randomizes the other half.
 func webhookRetryDelay(retry int) time.Duration {
 	half := webhookRetryLimit(retry) / 2
-	return half + rand.N(half)
+	jitter, err := rand.Int(rand.Reader, big.NewInt(int64(half)))
+	if err != nil {
+		return half
+	}
+	return half + time.Duration(jitter.Int64())
 }
 
 // webhookDeliveryBudget covers every attempt and retry wait for one URL.

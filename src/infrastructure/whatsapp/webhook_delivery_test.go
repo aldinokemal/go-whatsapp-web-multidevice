@@ -125,10 +125,16 @@ func TestWebhookRetryEqualJitter(t *testing.T) {
 		if got := webhookRetryLimit(retry); got != limit {
 			t.Fatalf("retry %d limit = %v, want %v", retry, got, limit)
 		}
-		for range 100 {
-			if got := webhookRetryDelay(retry); got < limit/2 || got >= limit {
+		seen := make(map[time.Duration]bool)
+		for range 10 {
+			got := webhookRetryDelay(retry)
+			if got < limit/2 || got >= limit {
 				t.Fatalf("retry %d delay = %v, want [%v, %v)", retry, got, limit/2, limit)
 			}
+			seen[got] = true
+		}
+		if len(seen) == 1 {
+			t.Fatalf("retry %d returned a constant delay", retry)
 		}
 	}
 }
