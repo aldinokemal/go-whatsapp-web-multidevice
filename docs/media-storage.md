@@ -1,8 +1,61 @@
 # Media storage and cleanup
 
-GOWA currently has no age-based retention setting or cleanup endpoint for received
-media. Operators can remove old downloaded files manually without deleting the
-WhatsApp session or chat databases.
+GOWA saves downloaded media on disk by default. Set `MEDIA_STORAGE=s3` to
+save new downloads in a private S3-compatible bucket. Both backends serve the
+same `/statics/media/` URLs. Database settings are independent of this choice.
+
+## S3-compatible storage
+
+Check that `whatsapp rest --help` lists `--media-storage`. Create a private
+bucket and give GOWA `s3:PutObject` and `s3:GetObject` on a dedicated prefix
+such as `gowa/media/*`. GOWA never creates a bucket, lists it or changes its ACL.
+Keep unrelated objects outside this prefix. Anyone who knows a GOWA file URL
+can fetch it by default, even when the bucket is private.
+
+For example, to use MinIO on the same Docker network, set the following
+variables and inject `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` as secrets.
+Use HTTPS for remote endpoints.
+
+```dotenv
+MEDIA_STORAGE=s3
+S3_BUCKET=whatsapp-media
+S3_ENDPOINT=http://minio:9000
+S3_REGION=us-east-1
+S3_FORCE_PATH_STYLE=true
+S3_PREFIX=gowa
+```
+
+For AWS S3, leave `S3_ENDPOINT` blank, set the bucket's region and keep
+`S3_FORCE_PATH_STYLE=false`. For other providers, use their service URL,
+signing region and addressing style. With temporary credentials, also set
+`S3_SESSION_TOKEN` and restart with fresh credentials before they expire.
+`--media-storage` overrides `MEDIA_STORAGE`. Restart the service or recreate
+the Compose container after changes.
+
+Set `APP_BASIC_AUTH` and `APP_STATICS_REQUIRE_AUTH=true` to protect downloads.
+Use the REST `file_url` or resolve a webhook or MCP `statics/media/…` path
+against the GOWA base URL, including `APP_BASE_PATH`. GOWA streams the file
+from the bucket. Clients never need S3 credentials. For example,
+`statics/media/123/2026-01-01/photo.jpg` maps to `gowa/media/123/2026-01-01/photo.jpg`
+with the default prefix. In S3 mode, `file_path` can name a file that exists
+only in the bucket.
+
+- **Scope.** Webhook downloads, message and newsletter downloads, and media
+  recovered from a phone use the selected backend. GOWA verifies downloads in
+  temporary files before upload. Keep enough local temporary space for active
+  downloads. QR codes, send preparation, private broadcast and status images,
+  Chatwoot staging, scheduled uploads and Blast attachments stay local.
+- **Switching backends.** Existing local files remain readable and take priority.
+  GOWA does not copy or delete them. Changing the bucket or prefix, or switching
+  back to local storage, makes objects in the previous location unavailable
+  until you restore the settings or copy those files to their matching paths.
+- **Verification.** Startup validates the settings. To check bucket access,
+  download a message and fetch its `file_url`. A failed upload returns an error
+  for explicit downloads. Automatic downloads omit the failed attachment and
+  log the error. Neither case silently saves a local copy.
+- **Retention.** Use a bucket lifecycle rule on the media prefix. Allow time
+  for webhook consumers and Chatwoot retries before expiration. The disk metrics
+  and cleanup commands below cover local files only.
 
 ## Storage locations
 
@@ -13,7 +66,7 @@ project root into `/app/storages` and `/app/statics`.
 
 | Path | Contents |
 | --- | --- |
-| `statics/media/` | Media downloaded for webhook payloads; REST/MCP downloads also use subdirectories by chat and message date. |
+| `statics/media/` | Local webhook downloads and explicit downloads, including chat and date subdirectories. |
 | `storages/<timestamp>-<uuid>-<name>` | Private status and broadcast images, plus any older image copies. |
 | `storages/whatsapp.db` | Default SQLite store for WhatsApp sessions and keys. |
 | `storages/chatstorage.db` | Default SQLite store for the device registry, chat history, schedules, Blast and other application records. |
@@ -25,12 +78,12 @@ project root into `/app/storages` and `/app/statics`.
 
 On a fresh volume, a PostgreSQL `DB_URI` covers every table by default.
 Upgrades retain each existing default SQLite chat or OAuth store. Explicit
-`DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI` settings take precedence. Media and queued
-attachments stay on disk. Preserve both volumes and all configured databases.
+`DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI` settings take precedence.
+Preserve both volumes, all configured databases and any S3 media.
 [Check the existing stores](neon.md#existing-installations) before switching databases.
 Startup cleanup can remove uploads that have no matching job in the selected store.
 
-GOWA v10 stores ordinary incoming images once in `statics/media/` and processes
+GOWA v10 stores ordinary incoming images once in the media backend and processes
 history sync directly into the database. Review any old dumps separately because
 they can contain private conversations. Upgrading leaves existing files in place.
 Never delete the whole `storages/` directory to reclaim media space. Keep database files,

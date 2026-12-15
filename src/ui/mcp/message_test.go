@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -192,6 +195,38 @@ func TestHandleMessageDispatch(t *testing.T) {
 		require.True(t, result.IsError)
 		require.Nil(t, svc.pinned)
 	})
+}
+
+func TestS3InlineMedia(t *testing.T) {
+	t.Chdir(t.TempDir())
+	previous := mediastore.Remote
+	t.Cleanup(func() { mediastore.Remote = previous })
+	data := []byte("\x89PNG\r\n\x1a\nimage")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/bucket/gowa/media/123/photo.png", r.URL.Path)
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	remote, err := mediastore.NewS3(mediastore.S3Config{
+		Endpoint: server.URL, Bucket: "bucket", AccessKeyID: "id", SecretAccessKey: "secret", ForcePathStyle: true,
+	})
+	require.NoError(t, err)
+	mediastore.Remote = remote
+	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{
+		MediaType: "image", Filename: "photo.png", FilePath: "statics/media/123/photo.png",
+	}}
+	h := InitMcpMessage(svc, &stubResolver{})
+	ctx := context.WithValue(deviceCtx(), inlineMediaAuthKey{}, true)
+	res, err := h.handleMessage(ctx, callReq(map[string]any{
+		"action": "download_media", "phone": "628", "message_id": "M1", "return": "content",
+	}))
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(t, res))
+	wire, err := json.Marshal(res)
+	require.NoError(t, err)
+	require.Contains(t, string(wire), base64.StdEncoding.EncodeToString(data))
+	require.NotContains(t, string(wire), "statics/")
+	require.NotContains(t, string(wire), server.URL)
 }
 
 func TestDownloadMediaResult(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
@@ -199,6 +200,36 @@ func loadDeviceName(cmd *cobra.Command, name string) {
 	config.DeviceName = name
 }
 
+func loadMediaStorage() error {
+	switch strings.ToLower(strings.TrimSpace(config.MediaStorage)) {
+	case "local":
+		mediastore.Remote = nil
+		return nil
+	case "s3":
+		var pathStyle bool
+		var err error
+		if raw := viper.GetString("s3_force_path_style"); raw != "" {
+			pathStyle, err = strconv.ParseBool(strings.TrimSpace(raw))
+			if err != nil {
+				return fmt.Errorf("S3_FORCE_PATH_STYLE must be true or false")
+			}
+		}
+		mediastore.Remote, err = mediastore.NewS3(mediastore.S3Config{
+			Bucket:          viper.GetString("s3_bucket"),
+			Region:          viper.GetString("s3_region"),
+			Endpoint:        viper.GetString("s3_endpoint"),
+			Prefix:          viper.GetString("s3_prefix"),
+			AccessKeyID:     viper.GetString("s3_access_key_id"),
+			SecretAccessKey: viper.GetString("s3_secret_access_key"),
+			SessionToken:    viper.GetString("s3_session_token"),
+			ForcePathStyle:  pathStyle,
+		})
+		return err
+	default:
+		return fmt.Errorf("MEDIA_STORAGE or --media-storage must be local or s3")
+	}
+}
+
 // initEnvConfig applies env and .env values only when Cobra did not set the flag.
 func initEnvConfig() {
 	utils.LoadConfig(".")
@@ -266,6 +297,10 @@ func initEnvConfig() {
 	envString("db-uri", "db_uri", &config.DBURI)
 	envString("db-keys-uri", "db_keys_uri", &config.DBKeysURI)
 	envString("chat-storage-uri", "chat_storage_uri", &config.ChatStorageURI)
+	envString("media-storage", "media_storage", &config.MediaStorage)
+	if err := loadMediaStorage(); err != nil {
+		logrus.Fatal(err)
+	}
 
 	envString("autoreply", "whatsapp_auto_reply", &config.WhatsappAutoReplyMessage)
 	envBool("auto-mark-read", "whatsapp_auto_mark_read", &config.WhatsappAutoMarkRead)
@@ -391,6 +426,8 @@ func initFlags() {
 		&config.AppStaticsRequireAuth, "statics-require-auth", config.AppStaticsRequireAuth,
 		"require the API's Basic Auth credentials for QR codes and files under /statics",
 	)
+	rootCmd.PersistentFlags().StringVar(&config.MediaStorage, "media-storage", config.MediaStorage,
+		"storage for downloaded media (local or s3)")
 	rootCmd.PersistentFlags().StringVarP(
 		&config.AppBasePath,
 		"base-path", "",

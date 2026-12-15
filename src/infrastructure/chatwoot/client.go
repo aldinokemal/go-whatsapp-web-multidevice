@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
 )
@@ -973,8 +973,8 @@ type MessageOptions struct {
 	Private           bool
 }
 
-// MessageAttachment pairs a local file to upload with the display filename
-// Chatwoot should show for it. FileName is optional; when empty, the local
+// MessageAttachment pairs a stored file to upload with the display filename
+// Chatwoot should show for it. FileName is optional; when empty, the
 // Path's basename is used instead (see createMessageWithAttachments).
 type MessageAttachment struct {
 	Path             string
@@ -1210,9 +1210,9 @@ func (c *Client) createMessageWithAttachments(ctx context.Context, endpoint, con
 
 	for _, att := range attachments {
 		filePath := att.Path
-		file, err := os.Open(filePath)
+		file, err := mediastore.OpenAttachment(ctx, filePath)
 		if err != nil {
-			return 0, fmt.Errorf("open attachment %s: %w", filePath, err)
+			return 0, fmt.Errorf("open attachment: %w", err)
 		}
 
 		// Prefer the caller-supplied display name (e.g. the WhatsApp
@@ -1248,14 +1248,14 @@ func (c *Client) createMessageWithAttachments(ctx context.Context, endpoint, con
 		part, err := writer.CreatePart(h)
 		if err != nil {
 			file.Close()
-			return 0, fmt.Errorf("create attachment part %s: %w", filePath, err)
+			return 0, fmt.Errorf("create attachment part: %w", err)
 		}
 		if _, err := io.Copy(part, file); err != nil {
 			file.Close()
-			return 0, fmt.Errorf("copy attachment %s: %w", filePath, err)
+			return 0, fmt.Errorf("copy attachment: %w", err)
 		}
 		if err := file.Close(); err != nil {
-			return 0, fmt.Errorf("close attachment %s: %w", filePath, err)
+			return 0, fmt.Errorf("close attachment: %w", err)
 		}
 	}
 

@@ -42,6 +42,10 @@ enabled; both transports share the same device manager and usecases.
 - Device lifecycle, events, JIDs, and presence: [WhatsApp infrastructure](src/infrastructure/whatsapp/AGENTS.md).
   For webhook payload changes, consult [the payload contract](docs/webhook-payload.md).
 - SQL queries, migrations, and cleanup: [chat storage](src/infrastructure/chatstorage/AGENTS.md).
+- [Downloaded media](docs/media-storage.md) under `statics/media/` uses
+  `src/pkg/mediastore`. Preserve relative paths, local reads of older files and
+  `/statics` authentication with either backend. Leave private staging, QR codes,
+  scheduled uploads and Blast on disk. Test S3 with synthetic files.
 - Chatwoot routing, live sync, and history: [Chatwoot infrastructure](src/infrastructure/chatwoot/AGENTS.md).
   Setup or routing-mode changes: [configuration](docs/chatwoot.md).
   Direct Postgres changes: [scoped guide](src/infrastructure/chatwoot/pgimport/AGENTS.md).

@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"golang.org/x/net/idna"
 )
 
@@ -124,26 +123,15 @@ func doUntrusted(client *http.Client, req *http.Request) (*http.Response, error)
 	return client.Do(req)
 }
 
-// localStaticResponse answers a GET for a gowa /statics URL from the stored
-// file. os.Root keeps the lookup inside the statics directory, whatever
-// separators or symlinks the path holds.
+// localStaticResponse answers a GET for a public GOWA /statics URL using
+// the same storage as the HTTP handler.
 func localStaticResponse(req *http.Request) (*http.Response, bool) {
 	rel, ok := strings.CutPrefix(req.URL.Path, config.AppBasePath+"/statics/")
 	if !ok || req.Method != http.MethodGet {
 		return nil, false
 	}
-	root, err := os.OpenRoot("statics")
+	file, err := mediastore.Open(req.Context(), "statics", rel)
 	if err != nil {
-		return nil, false
-	}
-	defer root.Close()
-	file, err := root.Open(filepath.FromSlash(path.Clean(rel)))
-	if err != nil {
-		return nil, false
-	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		_ = file.Close()
 		return nil, false
 	}
 	header := http.Header{}
@@ -158,7 +146,7 @@ func localStaticResponse(req *http.Request) (*http.Response, bool) {
 		ProtoMinor:    1,
 		Header:        header,
 		Body:          file,
-		ContentLength: info.Size(),
+		ContentLength: file.Size,
 		Request:       req,
 	}, true
 }

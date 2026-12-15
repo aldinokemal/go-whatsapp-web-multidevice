@@ -31,6 +31,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"go.mau.fi/whatsmeow"
 )
 
@@ -959,6 +960,7 @@ func FormatJID(jid string) types.JID {
 // ExtractedMedia represents extracted media information
 type ExtractedMedia struct {
 	MediaPath string `json:"media_path"`
+	FileSize  int64  `json:"-"`
 	MimeType  string `json:"mime_type"`
 	Caption   string `json:"caption"`
 }
@@ -1204,39 +1206,55 @@ func DownloadMediaToFile(ctx context.Context, client *whatsmeow.Client, mediaFil
 }
 
 // ExtractMedia stores a verified download under a unique, sanitized name.
-func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (extractedMedia ExtractedMedia, err error) {
+func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (ExtractedMedia, error) {
 	if mediaFile == nil {
 		logrus.Info("Skip download because data is nil")
-		return extractedMedia, nil
+		return ExtractedMedia{}, nil
 	}
+	return storeDownloadedMedia(ctx, storageLocation, mediaFile, func(file *os.File) error {
+		return DownloadMediaToFile(ctx, client, mediaFile, file)
+	})
+}
 
-	file, err := os.CreateTemp(storageLocation, ".download-*")
+func storeDownloadedMedia(ctx context.Context, dir string, media whatsmeow.DownloadableMessage, download func(*os.File) error) (extracted ExtractedMedia, err error) {
+	// whatsmeow decrypts and verifies in place. Keep S3 staging outside
+	// /statics and delete it even when the upload fails.
+	remote := mediastore.IsRemoteDir(dir)
+	tempDir := dir
+	if remote {
+		tempDir = ""
+	}
+	file, err := os.CreateTemp(tempDir, ".download-*")
 	if err != nil {
-		return extractedMedia, err
+		return extracted, err
 	}
 	defer func() {
-		if err != nil {
+		if remote || err != nil {
+			_ = file.Close()
 			_ = os.Remove(file.Name())
 		}
 	}()
-	err = DownloadMediaToFile(ctx, client, mediaFile, file)
-	head := make([]byte, mediaSniffLength)
-	var n int
-	if err == nil {
-		n, err = file.ReadAt(head, 0)
-		if errors.Is(err, io.EOF) {
-			err = nil
-		}
+	if err = download(file); err != nil {
+		return extracted, err
 	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
+	info, err := file.Stat()
 	if err != nil {
-		return extractedMedia, err
+		return extracted, err
 	}
-	extractedMedia = describeExtractedMedia(storageLocation, mediaFile, head[:n])
-	err = os.Rename(file.Name(), extractedMedia.MediaPath)
-	return extractedMedia, err
+	head := make([]byte, min(info.Size(), mediaSniffLength))
+	if _, err := file.ReadAt(head, 0); err != nil {
+		return extracted, err
+	}
+	extracted = describeExtractedMedia(dir, media, head)
+	extracted.FileSize = info.Size()
+	if remote {
+		body := io.NewSectionReader(file, 0, info.Size())
+		return extracted, mediastore.Remote.Put(ctx, extracted.MediaPath, body, info.Size(), extracted.MimeType)
+	}
+	if err := file.Close(); err != nil {
+		return extracted, err
+	}
+	return extracted, os.Rename(file.Name(), extracted.MediaPath)
 }
 
 // mediaSniffLength is enough of a file for describeExtractedMedia's audio
@@ -1298,20 +1316,25 @@ func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
 	return n, err
 }
 
-func storeExtractedMedia(storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
-	// Validate file size before writing to disk
+func storeExtractedMedia(ctx context.Context, storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
+	// Validate file size before persisting a re-upload.
 	maxFileSize := config.WhatsappSettingMaxDownloadSize
 	if int64(len(data)) > maxFileSize {
 		return extractedMedia, fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
 	}
 
-	return StoreMediaBytes(storageLocation, mediaFile, data)
+	return StoreMediaBytes(ctx, storageLocation, mediaFile, data)
 }
 
 // StoreMediaBytes stores already validated plaintext using the same private file
 // permissions and unique, sanitized name as a downloaded WhatsApp attachment.
-func StoreMediaBytes(storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
+func StoreMediaBytes(ctx context.Context, storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
 	extractedMedia = describeExtractedMedia(storageLocation, mediaFile, data)
+	extractedMedia.FileSize = int64(len(data))
+	if mediastore.IsRemoteDir(storageLocation) {
+		err = mediastore.Remote.Put(ctx, extractedMedia.MediaPath, bytes.NewReader(data), extractedMedia.FileSize, extractedMedia.MimeType)
+		return extractedMedia, err
+	}
 	err = os.WriteFile(extractedMedia.MediaPath, data, 0600)
 	if err != nil {
 		_ = os.Remove(extractedMedia.MediaPath)

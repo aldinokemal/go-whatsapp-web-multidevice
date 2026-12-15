@@ -153,7 +153,7 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 	if doc != nil {
 		// Stage before returning to REST. Neither a slow POST nor a queued
 		// delivery should retain the request's uploaded bytes.
-		stored, err := utils.StoreMediaBytes(config.PathStorages, doc, file)
+		stored, err := utils.StoreMediaBytes(ctx, config.PathStorages, doc, file)
 		if err != nil {
 			logrus.Errorf("Chatwoot: cannot stage sent document %s: %v", data["id"], utils.MediaErrorForLog(err))
 			return nil

@@ -1449,9 +1449,10 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 
 ## Media Messages
 
-Media paths stay the same when `APP_STATICS_REQUIRE_AUTH=true`. Use the API's
-Basic Auth credentials when fetching a file from GOWA over HTTPS. By default,
-anyone with the file URL can download it.
+Resolve `statics/media/…` paths against your GOWA base URL. The payload is
+the same for [local and S3 storage](media-storage.md). With
+`APP_STATICS_REQUIRE_AUTH=true`, use the API's Basic Auth credentials when
+fetching a file over HTTPS. By default, anyone with the file URL can download it.
 
 ### Image Message
 
@@ -2512,9 +2513,8 @@ WHATSAPP_WEBHOOK_TIMEOUT=15s
     - Return response quickly, process in background
 
 4. **Missing media files**:
-    - Check media storage path configuration
-    - Ensure sufficient disk space
-    - Verify file permissions
+    - Check `MEDIA_STORAGE`, temporary disk space and local file permissions.
+    - For S3, check the bucket, prefix, endpoint, region and read/write permissions.
 
 ### Debug Logging
 

@@ -3450,7 +3450,7 @@ paths:
                         example: audio.ogg
                       file_path:
                         type: string
-                        description: Local server file path where the media was saved
+                        description: Relative GOWA path under statics/media for local or S3 storage. Use file_url to fetch the file.
                         example: statics/media/6289685028129/2026-06-09/audio.ogg
                       file_url:
                         type: string
@@ -5451,7 +5451,7 @@ paths:
       summary: Download media from a newsletter message
       description: |
         Fetches one newsletter message directly from WhatsApp by server ID,
-        downloads its media to the server's statics directory, and returns the
+        saves its media to the configured local or S3 storage, and returns the
         saved file metadata and download URL. Supported media types are images,
         videos, video notes, audio, documents, and stickers.
       parameters:
@@ -7773,7 +7773,7 @@ components:
               example: image.jpg
             file_path:
               type: string
-              description: Local server path where the downloaded media was saved
+              description: Relative GOWA path under statics/media for local or S3 storage. Use file_url to fetch the file.
               example: statics/media/120363024512399999/2026-08-28/image.jpg
             file_url:
               type: string
