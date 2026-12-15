@@ -1,12 +1,18 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. The table below includes the Go patch for OpenAPI 10.3.0.
+compatible SDK. For GOWA v10.4.0, use the packages for OpenAPI 10.4.0.
 
-## Joined groups (unreleased)
+| SDK | Install for OpenAPI 10.4.0 |
+| --- | --- |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.4.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.4.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.4.0` |
 
-The SDKs listed below predate the optional `participants` query on
-`GET /user/my/groups`. With clients generated from the updated contract,
+## Joined groups
+
+OpenAPI 10.4.0 adds the optional `participants` query to
+`GET /user/my/groups`. To include members in the same request,
 use `.Participants(true)` in Go or pass `true` after `offset` in Node and PHP.
 If you pass Axios options or the PHP content type positionally, move that
 argument to sixth place and pass `false` in fifth place for summaries only.
@@ -24,10 +30,10 @@ that contract. The 10.2.0 packages predate Blast.
 | Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.3.0` |
 | PHP | `composer require aldinokemal/gowa-sdk-php:10.3.0` |
 
-Use [Go SDK v10.3.1](https://github.com/aldinokemal/gowa-sdk-go/tree/v10.3.1)
-for Blast images and videos. The original Go v10.3.0 client sends those files
-as `application/octet-stream`, which GOWA rejects. This fix only requires a
-Go client update. The server and OpenAPI version remain at 10.3.0.
+For Blast images and videos, use [Go SDK v10.3.1](https://github.com/aldinokemal/gowa-sdk-go/tree/v10.3.1)
+or later, even after upgrading the server to v10.4.0. Go SDK v10.3.0 sends
+these files as `application/octet-stream`. Both GOWA v10.3.0 and v10.4.0
+reject that content type for Blast images and videos.
 
 See the [REST examples](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
 and [OpenAPI specification](../openapi.yaml) for the CSV and media fields.
@@ -63,8 +69,9 @@ skips versions already covered by its SDK. Go publishes a module tag, Node
 publishes to npm, and PHP publishes a tag for Composer. Configure automatic
 Packagist updates in the PHP repository.
 
-Go SDK v10.3.1 already covers OpenAPI 10.3.0. When changing the API,
-choose an unused OpenAPI version above 10.3.1 to avoid a Go tag collision.
+Before changing the API, check all three SDK registries for an unused version.
+An SDK patch can have a higher version than its contract. For example,
+Go SDK v10.3.1 covers OpenAPI 10.3.0.
 
 During the transition, pin new packages explicitly if their OpenAPI version
 sorts below the legacy SDK version `9.11.0`. Node puts those releases on

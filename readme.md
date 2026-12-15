@@ -13,6 +13,10 @@
 
 ## What's new in GOWA v10
 
+- [S3-compatible media storage](docs/media-storage.md#s3-compatible-storage) `v10.4`\
+  Set `MEDIA_STORAGE=s3` to save new downloads in a private bucket. GOWA keeps the same URLs and reads existing local files first. Local storage remains the default.
+- [Group members in one request](docs/migrasi-v10.md#groups-members-and-join-requests) `v10.4`\
+  Use `GET /user/my/groups?participants=true` or set `"participants": true` on the MCP `my_groups` action to include members with each group.
 - [CSV Blast](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast) `v10.3`\
   Preview personalized messages for people who opted in. Send now or schedule a start time, track each recipient's status, and pause, resume or cancel pending sends.
 - [Full PostgreSQL support](docs/neon.md) `v10.3`\
@@ -98,7 +102,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 ## Breaking Changes
 
-### v10.4.0 (planned)
+### v10.4.0
 
 - **Webhook retries** — Remove `--webhook-retry-delay` before upgrading. The server rejects this flag and ignores `WHATSAPP_WEBHOOK_RETRY_DELAY`. [Equal jitter](docs/webhook-payload.md#error-handling) spreads retries across time.
 
@@ -984,7 +988,7 @@ You may also fork or modify the source code.
 - List My Groups returns every group summary by default; send `limit` (1-100) and `offset` to read it in
   pages. GOWA filters the groups returned by WhatsApp for the selected device. WhatsApp answers this query once and has
   capped it at 500 groups ([#553](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/553)), so
-  `pagination.total` counts what WhatsApp returned. On unreleased builds, set `participants=true`
+  `pagination.total` counts what WhatsApp returned. Starting in v10.4.0, set `participants=true`
   (MCP `whatsapp_user`, action `my_groups`, `"participants": true`)
   to include members of each returned group without extra WhatsApp requests. Use `/group/participants`
   for display names or member pagination, or export one group as CSV. [v10 migration guide](docs/migrasi-v10.md)

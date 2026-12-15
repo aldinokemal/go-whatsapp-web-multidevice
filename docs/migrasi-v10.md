@@ -57,7 +57,7 @@ For message history, use the same full chat JID on both transports (for example,
 
 All three return every row if you omit `limit` or set it to `0`. Set `limit` to 1 through 100 to request a page. For groups, `search` matches part of a name or JID regardless of case. Keep the device and `search` unchanged across pages. For members and join requests, keep the same `group_id` and device.
 
-The [REST option](https://github.com/aldinokemal/go-whatsapp-web-multidevice/pull/1052) and its MCP equivalent are unreleased. Use `GET /user/my/groups?participants=true` or pass `{"action":"my_groups","participants":true}` to `whatsapp_user`. Each returned group includes a `participants` array without `display_name`. Pagination applies to groups, not members. An empty array means WhatsApp returned no members for that group.
+Starting in v10.4.0, use `GET /user/my/groups?participants=true` or pass `{"action":"my_groups","participants":true}` to `whatsapp_user`. Each returned group includes a `participants` array without `display_name`. Pagination applies to groups, not members. An empty array means WhatsApp returned no members for that group. See the [SDK upgrade guide](sdk/readme.md#joined-groups) if you pass optional arguments by position.
 
 For earlier v10 builds, display names or member pagination, use the group `jid` to request its members. For a group with 26 members, `GET /group/participants?group_id=120363000000000000@g.us` returns all 26. With `limit=25`, the first page contains 25 members and `limit=25&offset=25` returns the last one. The equivalent MCP request for page two uses these arguments.
 
@@ -183,7 +183,7 @@ When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Cli
 
 - A device `webhook_url` (`POST /devices` or `PATCH /devices/{device_id}/webhook`) accepts one or more comma-separated `http` or `https` URLs. Other values return `VALIDATION_ERROR`. GOWA sends `webhook_headers` only to device URLs and `WHATSAPP_WEBHOOK_HEADERS` only to global URLs. Responses expose only `webhook_secret_set` and `webhook_headers_set` for credentials. `PATCH` preserves omitted fields unless the URL list changes. When it changes, GOWA clears the old credentials, so resend any you need. To clear a setting, send `"webhook_secret":""` or `"webhook_headers":{}`.
 - GOWA delivers to each URL in parallel. `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` and `WHATSAPP_WEBHOOK_TIMEOUT` replace the old 30-second cutoff. The defaults allow five attempts of ten seconds each. Retries use exponential backoff with equal jitter, starting at 0.5–1 second and doubling up to 30–60 seconds. Receivers get `X-Webhook-Request-Id`, `X-Webhook-Attempt`, `X-Webhook-Timestamp` and `X-Webhook-Signature-256` alongside the unchanged `X-Hub-Signature-256`.
-- **v10.4.0 (planned)** — Remove `--webhook-retry-delay` from startup commands before upgrading. GOWA rejects this flag and ignores the old `WHATSAPP_WEBHOOK_RETRY_DELAY` environment variable.
+- **v10.4.0** — Remove `--webhook-retry-delay` from startup commands before upgrading. GOWA rejects this flag and ignores the old `WHATSAPP_WEBHOOK_RETRY_DELAY` environment variable.
 - A device proxy (`PUT /devices/{device_id}/proxy`) overrides `WHATSAPP_PROXY`. After a downgrade to v9, the device uses `WHATSAPP_PROXY` again.
 - The `Idempotency-Key` header prevents duplicate sends on REST retries. For scheduled sends, reusing the same key on the same slot returns the original schedule. Wait until the server runs v10 before relying on this header because v9 ignores it.
 
