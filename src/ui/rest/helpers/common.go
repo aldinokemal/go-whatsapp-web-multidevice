@@ -10,7 +10,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Restore paired sessions once. whatsmeow owns reconnects after startup.
+// Retry failed startup connections. whatsmeow handles later reconnects.
 func SetAutoConnectAfterBooting(ctx context.Context, service domainApp.IAppUsecase) {
 	select {
 	case <-ctx.Done():

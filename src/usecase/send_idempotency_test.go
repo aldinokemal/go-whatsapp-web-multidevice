@@ -36,6 +36,50 @@ func TestIdempotentMessageIDShape(t *testing.T) {
 	}
 }
 
+func TestIdempotencyUsesPairedAccountDuringRemoteLogout(t *testing.T) {
+	account := types.NewADJID("12025550101", 0, 7)
+	device := &store.Device{ID: &account, Container: &store.NoopStore{}}
+	client := whatsmeow.NewClient(device, nil)
+	slot := whatsapp.NewDeviceInstance("sales", client, nil)
+	ctx := whatsapp.ContextWithIdempotencyKey(whatsapp.ContextWithDevice(t.Context(), slot), t.Name())
+	service := NewSendService(nil)
+	want := idempotentMessageID(account.ToNonAD().String(), t.Name())
+	offline := errors.New("disconnected")
+	var dispatched bool
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		dispatched = true
+		require.Len(t, extra, 1)
+		require.Equal(t, want, extra[0].ID)
+		return whatsmeow.SendResponse{}, offline
+	}
+	checkSend := func() {
+		t.Helper()
+		dispatched = false
+		_, err := service.wrapSendMessage(ctx, client, scopeMember, &waE2E.Message{}, "test")
+		if dispatched {
+			require.ErrorIs(t, err, offline)
+		} else {
+			require.ErrorIs(t, err, pkgError.ErrNotLoggedIn)
+		}
+	}
+
+	// The library can clear its store before the slot receives LoggedOut.
+	done := make(chan error, 1)
+	go func() { done <- device.Delete(ctx) }()
+	checkSend()
+	require.NoError(t, <-done)
+	checkSend()
+}
+
+func TestIdempotentMediaLookupRejectsReplacedClient(t *testing.T) {
+	ctx := whatsapp.ContextWithIdempotencyKey(scopeContext(scopeDeviceA), t.Name())
+	old := whatsapp.ClientFromContext(ctx)
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	slot.SetClient(whatsapp.ClientFromContext(scopeContext(scopeDeviceB)))
+	_, err := NewSendService(nil).completedSend(ctx, old, scopeMember)
+	require.ErrorIs(t, err, pkgError.ErrNotLoggedIn)
+}
+
 func TestSendAndStoreIdempotencyKeySendsOnce(t *testing.T) {
 	sendIdempotency.mu.Lock()
 	sendIdempotency.sent = map[string]sentRecord{}

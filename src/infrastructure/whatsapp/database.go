@@ -66,7 +66,7 @@ func initDatabase(ctx context.Context, dbLog waLog.Logger, DBURI string) (*sqlst
 		// applyPostgresTLSDefault preserves a non-empty sslmode. Otherwise the
 		// host lib/pq will dial selects sslmode=disable or sslmode=verify-full.
 		// Set sslmode in DB_URI or DB_KEYS_URI to override.
-		secured, err := applyPostgresTLSDefault(DBURI)
+		secured, err := PostgresDSN(DBURI)
 		if err != nil {
 			return nil, err
 		}
@@ -74,6 +74,11 @@ func initDatabase(ctx context.Context, dbLog waLog.Logger, DBURI string) (*sqlst
 	}
 
 	return nil, errors.New("unknown database type: expected file:, postgres:// or postgresql://")
+}
+
+// PostgresDSN applies the same TLS defaults and URI validation to every GOWA store.
+func PostgresDSN(uri string) (string, error) {
+	return applyPostgresTLSDefault(strings.Trim(uri, `"'`))
 }
 
 func IsPostgresURI(uri string) bool {

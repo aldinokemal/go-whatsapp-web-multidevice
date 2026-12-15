@@ -15,6 +15,7 @@ import (
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/sirupsen/logrus"
@@ -763,6 +764,16 @@ func (service serviceMessage) PinMessage(ctx context.Context, request domainMess
 	return response, nil
 }
 
+func mediaDownloadDir(jid string, timestamp time.Time) (string, error) {
+	dir := filepath.Join(config.PathMedia, utils.ExtractPhoneNumber(jid), timestamp.Format("2006-01-02"))
+	if mediastore.Remote == nil {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return "", fmt.Errorf("failed to create media directory: %w", err)
+		}
+	}
+	return dir, nil
+}
+
 // DownloadMedia implements message.IMessageService.
 func (service serviceMessage) DownloadMedia(ctx context.Context, request domainMessage.DownloadMediaRequest) (response domainMessage.DownloadMediaResponse, err error) {
 	if err = validations.ValidateDownloadMedia(ctx, request); err != nil {
@@ -808,13 +819,9 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 		ctx = utils.WithInlineMediaLimit(ctx, message.MediaType)
 	}
 
-	// Create directory structure for organized storage
-	chatDir := filepath.Join(config.PathMedia, utils.ExtractPhoneNumber(message.ChatJID))
-	dateDir := filepath.Join(chatDir, message.Timestamp.Format("2006-01-02"))
-
-	err = os.MkdirAll(dateDir, 0755)
+	dateDir, err := mediaDownloadDir(message.ChatJID, message.Timestamp)
 	if err != nil {
-		return response, fmt.Errorf("failed to create directory: %v", err)
+		return response, err
 	}
 
 	downloadableMsg, err := utils.BuildStoredDownloadableMessage(message, directPath)
@@ -831,12 +838,6 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 		return response, fmt.Errorf("failed to download media: %w", err)
 	}
 
-	// Get file size
-	fileInfo, err := os.Stat(extractedMedia.MediaPath)
-	if err != nil {
-		logrus.Warnf("Could not get file size for %s: %v", extractedMedia.MediaPath, err)
-	}
-
 	// Build response
 	response.MessageID = request.MessageID
 	response.Status = fmt.Sprintf("Media downloaded successfully to %s", extractedMedia.MediaPath)
@@ -844,9 +845,7 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 	response.MIMEType = extractedMedia.MimeType
 	response.Filename = filepath.Base(extractedMedia.MediaPath)
 	response.FilePath = extractedMedia.MediaPath
-	if fileInfo != nil {
-		response.FileSize = fileInfo.Size()
-	}
+	response.FileSize = extractedMedia.FileSize
 
 	logrus.Info(map[string]any{
 		"message_id": request.MessageID,

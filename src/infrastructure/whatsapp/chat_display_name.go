@@ -36,12 +36,25 @@ type ChatDisplayNameResolver struct {
 // NewChatDisplayNameResolver builds a resolver scoped to one response. Contact
 // store failures are deliberately non-fatal: callers still receive the existing
 // deterministic JID-derived fallback instead of failing the chat API.
-func NewChatDisplayNameResolver(_ context.Context, client *whatsmeow.Client) *ChatDisplayNameResolver {
-	var contacts chatContactInfoGetter
-	if client != nil && client.Store != nil {
-		contacts = client.Store.Contacts
+func NewChatDisplayNameResolver(ctx context.Context, client *whatsmeow.Client) *ChatDisplayNameResolver {
+	return newChatDisplayNameResolver(sessionContacts(ctx, client), client)
+}
+
+// A delayed write or callback keeps its original session's address book,
+// even when whatsmeow swaps the live store out during remote logout.
+func sessionContacts(ctx context.Context, client *whatsmeow.Client) chatContactInfoGetter {
+	if device, _ := DeviceFromContext(ctx); device != nil {
+		device.mu.RLock()
+		defer device.mu.RUnlock()
+		if device.client != client {
+			return nil
+		}
+		return device.contacts
 	}
-	return newChatDisplayNameResolver(contacts, client)
+	if client != nil && client.Store != nil {
+		return client.Store.Contacts
+	}
+	return nil
 }
 
 func newChatDisplayNameResolver(contacts chatContactInfoGetter, client *whatsmeow.Client) *ChatDisplayNameResolver {

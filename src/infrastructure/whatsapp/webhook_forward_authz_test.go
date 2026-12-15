@@ -629,6 +629,28 @@ func TestIsGroupAdminMatchesLIDOrPhone(t *testing.T) {
 	}
 }
 
+func TestChatwootAuthorizationKeepsExactSlotFallback(t *testing.T) {
+	enabled := config.ChatwootEnabled
+	t.Cleanup(func() {
+		config.ChatwootEnabled = enabled
+		ForgetMessageAuthorizationsForTest("sales")
+		ForgetMessageAuthorizationsForTest(" sales")
+	})
+	config.ChatwootEnabled = true
+	const chat = "628123@s.whatsapp.net"
+	NoteMessageEventAuthorization(" sales", "event", true)
+	NoteMessageRevokeAuthorization(" sales", chat, "message", true)
+	for _, alias := range []string{"sales", " sales"} {
+		want := alias == " sales"
+		if allowed, ok := MessageEventAuthorized(alias, "event"); allowed != want || ok != want {
+			t.Errorf("event authorization for %q = %v, %v", alias, allowed, ok)
+		}
+		if allowed, ok := MessageRevokeAuthorized(alias, chat, "message"); allowed != want || ok != want {
+			t.Errorf("revoke authorization for %q = %v, %v", alias, allowed, ok)
+		}
+	}
+}
+
 func TestAuthNotesNeedChatwootAndExpiredOnesAreSwept(t *testing.T) {
 	origEnabled := config.ChatwootEnabled
 	t.Cleanup(func() {

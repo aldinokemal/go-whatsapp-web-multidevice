@@ -75,6 +75,10 @@ func canonicalRequestPath(path, base string) string {
 		path = "/"
 	}
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	// Fiber prepends a slash to relative group prefixes.
+	if base != "" && base[0] != '/' {
+		base = "/" + base
+	}
 	if base != "" && len(path) >= len(base) && strings.EqualFold(path[:len(base)], base) {
 		rest := path[len(base):]
 		if rest == "" || strings.HasPrefix(rest, "/") {

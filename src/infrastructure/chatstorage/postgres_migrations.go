@@ -1,0 +1,48 @@
+package chatstorage
+
+import (
+	_ "embed"
+	"fmt"
+)
+
+// PostgreSQL starts at the application schema introduced with SQLite migration
+// 64. Append new PostgreSQL migrations without rewriting the initial schema.
+//
+//go:embed postgres_schema.sql
+var postgresSchema string
+
+func (r *SQLRepository) initializePostgres() error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Serialize first boot too, before the version table exists. Keep the
+	// version marker and every schema change in the same transaction.
+	if _, err = tx.Exec(`
+        SELECT pg_advisory_xact_lock(hashtextextended('gowa:migrations:' || current_schema(), 0));
+        CREATE TABLE IF NOT EXISTS gowa_schema (
+            version INTEGER PRIMARY KEY,
+            applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )`); err != nil {
+		return fmt.Errorf("initialize PostgreSQL migration history: %w", err)
+	}
+	var version int
+	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM gowa_schema").Scan(&version); err != nil {
+		return err
+	}
+	migrations := []string{postgresSchema}
+	if version < 0 || version > len(migrations) {
+		return fmt.Errorf("unsupported GOWA PostgreSQL schema version %d", version)
+	}
+	for i := version; i < len(migrations); i++ {
+		if _, err := tx.Exec(migrations[i]); err != nil {
+			return fmt.Errorf("apply GOWA PostgreSQL migration %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec("INSERT INTO gowa_schema (version) VALUES ($1)", i+1); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

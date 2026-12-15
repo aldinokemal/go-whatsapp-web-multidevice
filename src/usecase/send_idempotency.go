@@ -111,23 +111,19 @@ func (g *idempotencyGuard) remember(id string, rec sentRecord, now time.Time) {
 	g.sent[id] = rec
 }
 
-func keyedMessage(ctx context.Context, client *whatsmeow.Client) (string, types.MessageID) {
-	key := whatsapp.IdempotencyKeyFromContext(ctx)
-	if key == "" || client == nil || client.Store == nil || client.Store.ID == nil {
-		return "", ""
-	}
-	account := client.Store.ID.ToNonAD().String()
-	return account, idempotentMessageID(account, key)
-}
-
 // Check for completed sends before preparing media. A concurrent send may
 // finish during preparation, so beginIdempotentSend checks again under the lock.
 func (service *serviceSend) completedSend(ctx context.Context, client *whatsmeow.Client, recipient types.JID) (*sentRecord, error) {
-	account, id := keyedMessage(ctx, client)
-	if id == "" {
+	key := whatsapp.IdempotencyKeyFromContext(ctx)
+	if key == "" {
 		return nil, nil
 	}
-	return priorIdempotentSend(service.chatStorageRepo, account, id, recipient)
+	sender := sentMessageDevice(ctx, client)
+	if sender == nil {
+		return nil, pkgError.ErrNotLoggedIn
+	}
+	account := sender.JID()
+	return priorIdempotentSend(service.chatStorageRepo, account, idempotentMessageID(account, key), recipient)
 }
 
 func priorIdempotentSend(repo messageLookup, account string, id types.MessageID, recipient types.JID) (*sentRecord, error) {
@@ -157,11 +153,12 @@ func priorIdempotentSend(repo messageLookup, account string, id types.MessageID,
 // send with the same key already succeeded it returns that result and
 // replayed=true; otherwise it returns ctx pinned to the derived id and a
 // finish func the caller must call with the send's outcome.
-func beginIdempotentSend(ctx context.Context, repo messageLookup, client *whatsmeow.Client, recipient types.JID, animatedSticker bool) (context.Context, whatsmeow.SendResponse, bool, func(*whatsmeow.SendResponse), error) {
-	account, id := keyedMessage(ctx, client)
-	if id == "" {
+func beginIdempotentSend(ctx context.Context, repo messageLookup, account string, recipient types.JID, animatedSticker bool) (context.Context, whatsmeow.SendResponse, bool, func(*whatsmeow.SendResponse), error) {
+	key := whatsapp.IdempotencyKeyFromContext(ctx)
+	if key == "" {
 		return ctx, whatsmeow.SendResponse{}, false, func(*whatsmeow.SendResponse) {}, nil
 	}
+	id := idempotentMessageID(account, key)
 	guardKey := account + "/" + string(id)
 
 	release, err := sendIdempotency.acquire(ctx, guardKey)
