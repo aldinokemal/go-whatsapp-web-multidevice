@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,11 +70,37 @@ func getContactMutex(phone string) *sync.Mutex {
 // forwardPayloadToConfiguredWebhooks attempts to deliver the provided payload to every configured webhook URL.
 // It returns a policy lookup error or a delivery error when every attempted webhook fails.
 func forwardPayloadToConfiguredWebhooks(ctx context.Context, payload map[string]any, eventName string) error {
-	return forwardPayload(ctx, payload, eventName, true)
+	return forwardPayload(ctx, payload, eventName, nil)
 }
 
-// forwardPayload delivers to the webhooks and, when toChatwoot is set, to Chatwoot.
-func forwardPayload(ctx context.Context, payload map[string]any, eventName string, toChatwoot bool) error {
+// OutgoingWebhook binds a send to the slot's policy without retaining its
+// credentials. Global webhook settings are immutable for the server lifetime.
+type OutgoingWebhook [sha256.Size]byte
+
+func webhookPolicy(cfg *domainChatStorage.DeviceWebhookConfig) (OutgoingWebhook, error) {
+	data, err := json.Marshal(cfg)
+	return sha256.Sum256(data), err
+}
+
+// PrepareOutgoingWebhook runs before SendMessage. An unverifiable policy
+// suppresses the webhook, without affecting the WhatsApp send itself.
+func PrepareOutgoingWebhook(ctx context.Context, sender *DeviceInstance) *OutgoingWebhook {
+	cfg, err := slotWebhookConfig(ctx, sender.GetChatStorage(), sender.ID(), true)
+	if err != nil {
+		logrus.Warn("Skipping outgoing webhook: could not read the sending slot's policy")
+		return nil
+	}
+	policy, err := webhookPolicy(cfg)
+	if err != nil {
+		logrus.Warn("Skipping outgoing webhook: could not fingerprint the sending slot's policy")
+		return nil
+	}
+	return &policy
+}
+
+// API sends already have their own Chatwoot mirror and must still match
+// the policy captured before dispatch, even if a lookup needed a retry.
+func forwardPayload(ctx context.Context, payload map[string]any, eventName string, outgoing *OutgoingWebhook) error {
 	deviceJID, _ := payload["device_jid"].(string)
 	// Capture the emitting identities once: logout or re-pairing may change them during backoff.
 	device := webhookDeviceIdentity{payloadID: deviceJID}
@@ -82,7 +109,13 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		device.slotID, device.ad, device.bare, device.repo = inst.id, inst.adJID, inst.jid, inst.chatStorageRepo
 		inst.mu.RUnlock()
 	}
-	webhookConfig, err := device.webhookConfig(ctx, false)
+	lookup := func(ctx context.Context, retry bool) (*domainChatStorage.DeviceWebhookConfig, error) {
+		if outgoing != nil && device.repo != nil {
+			return slotWebhookConfig(ctx, device.repo, device.slotID, true)
+		}
+		return device.webhookConfig(ctx, retry)
+	}
+	webhookConfig, err := lookup(ctx, false)
 	ambiguous := errors.Is(err, errAmbiguousWebhookDevice)
 
 	// Finish enriching the shared map before Chatwoot or either webhook leg can read it.
@@ -93,7 +126,7 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	addWebhookDeviceID(payload)
 	// Chatwoot has its own policy. An exact emitting slot is enough to route it
 	// even if the webhook registry lost the companion record.
-	if toChatwoot && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
+	if outgoing == nil && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
 		// The parent already holds a webhook slot. Use a separate pool so
 		// Chatwoot can finish after webhook delivery releases its context.
 		startChatwootForward(ctx, func(forwardCtx context.Context) {
@@ -110,10 +143,16 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	}
 	if err != nil {
 		webhookConfig, err = retryWebhookConfig(ctx, err, func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
-			return device.webhookConfig(ctx, true)
+			return lookup(ctx, true)
 		})
 		if err != nil {
 			return err
+		}
+	}
+	if outgoing != nil {
+		current, err := webhookPolicy(webhookConfig)
+		if err != nil || current != *outgoing {
+			return errors.New("outgoing webhook skipped because the sending slot's policy changed")
 		}
 	}
 	return forwardPayloadWithWebhookConfig(ctx, payload, eventName, webhookConfig)
@@ -447,19 +486,17 @@ func forwardToWebhooks(ctx context.Context, payload map[string]any, eventName st
 	}
 	wg.Wait()
 
-	var failed []string
 	successes := 0
 	for i, err := range errs {
 		if err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", webhookURLs[i], err))
-			logrus.Warnf("Failed forwarding %s to %s: %v", eventName, webhookURLs[i], err)
+			logrus.Warnf("Failed forwarding %s to webhook %d of %d", eventName, i+1, total)
 			continue
 		}
 		successes++
 	}
 
-	if len(failed) > 0 {
-		logrus.Warnf("Some webhook URLs failed for %s (succeeded: %d/%d): %s", eventName, successes, total, strings.Join(failed, "; "))
+	if successes < total {
+		logrus.Warnf("Webhook deliveries for %s succeeded: %d/%d", eventName, successes, total)
 		// Return error only if ALL webhooks failed
 		if successes == 0 {
 			return fmt.Errorf("all %d webhook(s) failed for %s", total, eventName)
@@ -597,8 +634,8 @@ func chatwootIdentifierForJID(jid string) string {
 // is available or the contact is unknown, letting callers fall back to the live
 // event pushname / phone number.
 func lookupContactDisplayName(ctx context.Context, jid string) string {
-	client := ClientFromContext(ctx)
-	if client == nil || client.Store == nil || client.Store.Contacts == nil {
+	contacts := sessionContacts(ctx, ClientFromContext(ctx))
+	if contacts == nil {
 		return ""
 	}
 	parsed, err := types.ParseJID(jid)
@@ -607,7 +644,7 @@ func lookupContactDisplayName(ctx context.Context, jid string) string {
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	contact, err := client.Store.Contacts.GetContact(lookupCtx, parsed)
+	contact, err := contacts.GetContact(lookupCtx, parsed)
 	if err != nil || !contact.Found {
 		return ""
 	}
@@ -623,7 +660,7 @@ func lookupContactDisplayName(ctx context.Context, jid string) string {
 	}
 }
 
-// extractMediaPath returns the on-disk path for a media field in the
+// extractMediaPath returns the stored path for a media field in the
 // webhook payload, handling both shapes that buildAutoDownloadPayload can
 // emit: a bare string (no caption) or a map with a "path" key (when a
 // caption rode along). Returns "" when neither shape applies — including
@@ -1386,9 +1423,8 @@ func revokeAuthKey(deviceID, chatJID, messageID string) string {
 // already recorded for this message: the forwarder may not have read it yet.
 // Only Chatwoot forwarding reads it, so nothing is kept while Chatwoot is off.
 func NoteMessageRevokeAuthorization(deviceID, chatJID, messageID string, authorized bool) {
-	deviceID = strings.TrimSpace(deviceID)
 	messageID = strings.TrimSpace(messageID)
-	if !config.ChatwootEnabled || deviceID == "" || messageID == "" {
+	if !config.ChatwootEnabled || strings.TrimSpace(deviceID) == "" || messageID == "" {
 		return
 	}
 	if !authorized {
@@ -1414,9 +1450,8 @@ func messageEventAuthKey(deviceID, eventID string) string {
 // so an unauthorized edit or revoke can be skipped without erasing an earlier
 // authorization of the same target message.
 func NoteMessageEventAuthorization(deviceID, eventID string, authorized bool) {
-	deviceID = strings.TrimSpace(deviceID)
 	eventID = strings.TrimSpace(eventID)
-	if !config.ChatwootEnabled || deviceID == "" || eventID == "" {
+	if !config.ChatwootEnabled || strings.TrimSpace(deviceID) == "" || eventID == "" {
 		return
 	}
 	sweepAuthNotes()
@@ -1428,7 +1463,7 @@ func NoteMessageEventAuthorization(deviceID, eventID string, authorized bool) {
 
 // MessageEventAuthorized reports the decision recorded for one protocol event.
 func MessageEventAuthorized(deviceID, eventID string) (authorized bool, ok bool) {
-	key := messageEventAuthKey(strings.TrimSpace(deviceID), strings.TrimSpace(eventID))
+	key := messageEventAuthKey(deviceID, strings.TrimSpace(eventID))
 	v, found := messageEventAuthNotes.Load(key)
 	if !found {
 		return false, false
@@ -1457,7 +1492,7 @@ func chatwootEventDenied(deviceID string, data map[string]any) bool {
 
 // MessageRevokeAuthorized reports a previously recorded revoke decision.
 func MessageRevokeAuthorized(deviceID, chatJID, messageID string) (authorized bool, ok bool) {
-	key := revokeAuthKey(strings.TrimSpace(deviceID), chatJID, strings.TrimSpace(messageID))
+	key := revokeAuthKey(deviceID, chatJID, strings.TrimSpace(messageID))
 	v, found := revokeAuthNotes.Load(key)
 	if !found {
 		return false, false

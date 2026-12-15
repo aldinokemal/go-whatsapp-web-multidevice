@@ -25,10 +25,11 @@ func TestStartupEventsFollowRegistryOwner(t *testing.T) {
 	storage := &registryStubStorage{records: []*domainChatStorage.DeviceRecord{
 		{DeviceID: "slot-a", DisplayName: "Sales", JID: ad.ToNonAD().String(), ADJID: ad.String()},
 	}}
-	storage.IChatStorageRepository = &scopeRepo{rows: []*domainChatStorage.Message{
+	scope := &scopeRepo{rows: []*domainChatStorage.Message{
 		{ID: "startup-message", DeviceID: "other"},
 		{ID: "startup-message", DeviceID: ad.ToNonAD().String()},
 	}}
+	storage.IChatStorageRepository = scope
 	globalStateMu.Lock()
 	oldManager := deviceManager
 	deviceManager = nil
@@ -78,6 +79,7 @@ func TestStartupEventsFollowRegistryOwner(t *testing.T) {
 	require.False(t, trusted, "the phone's identity must be stored in the key database")
 	require.NoError(t, newTestStoreDevice(container, types.NewADJID(ad.User, types.WhatsAppDomain, 32), "sibling").Save(context.Background()))
 	dispatch(&events.TemporaryBan{})
+	require.Equal(t, ad.ToNonAD().String(), scope.pausedAccount)
 	require.Equal(t, "slot-a", recvWebhook(t, got).body["device_id"])
 	require.Equal(t, "slot-a", (<-websocket.Broadcast).Result.(map[string]any)["device_id"])
 	dispatch(&events.LoggedOut{})
@@ -254,6 +256,8 @@ func TestClientEventsTransientRegistryAdoptionAndLogout(t *testing.T) {
 	ad := types.NewADJID("6281777000094", types.WhatsAppDomain, 28)
 	client.Store.ID = &ad
 	manager.eventHandler(client)(&events.PairPasskeyConfirmation{Code: "pairing"})
+	require.Nil(t, transient.PairedSender())
+	manager.eventHandler(client)(&events.PairSuccess{ID: ad})
 	manager.loadFromRegistry([]*domainChatStorage.DeviceRecord{{DeviceID: "named", JID: ad.ToNonAD().String(), ADJID: ad.String()}})
 	require.Nil(t, manager.transient)
 	require.Nil(t, transient.GetClient())

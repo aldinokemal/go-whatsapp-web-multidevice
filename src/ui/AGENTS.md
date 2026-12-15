@@ -14,6 +14,26 @@ usecases. REST and MCP share the `rest` process and device manager.
   Only exact, nonempty slot matches receive device events. Startup injects
   `whatsapp.NotifyDeviceEvent` for bounded notifications. Never log event
   bodies or pairing credentials. `FETCH_DEVICES` replies only to the requester.
+- Blast is REST-only under `/send/blasts`, behind device middleware. Accept one
+  `recipients_csv` file and at most one matching media upload. CSV-only preview
+  discovers columns. A paired full preview returns an opaque `sender_ref`.
+  Only create accepts this optional precondition. The dashboard compares it
+  with the selected device's registry reference before consent, then echoes
+  it on create. Keep `blast_sends` and OpenAPI in sync. Percent-decode the
+  device header while preserving literal plus signs and whitespace. Reject
+  empty or repeated Idempotency-Key headers on Blast. On earlier REST routes
+  a raw plus still represents a space. Use `%20` and `%2B` across both.
+  Preserve the default list response for strict v10.2 clients. Include sender
+  references only on `GET /devices?include_sender_ref=true` and device detail.
+- Use the runtime `voip` status in `/app/info` for voice availability. Older
+  clients still use the `voice_calls` and `call_media` booleans. Native reject
+  and logs remain independent of the worker.
+- Voice calls use the same trusted-origin and authentication checks as `/ws`.
+  `CALL_INCOMING` prompts a status refresh. Keep `/call/audio` separate from
+  the event hub, require an exact slot, and accept the single-use token only
+  in the first text frame. Use the separate `X-Call-Token` header for media
+  commands and WAV downloads. Never log tokens or media. See
+  [voice calls](../../docs/voice-calls.md).
 - Use `webhookFields` for device registration and webhook responses. Never return
   signing secrets or custom headers. Omission in a PATCH preserves credentials
   only while the destination stays the same. Prefer a JSON body for pairing
@@ -21,6 +41,11 @@ usecases. REST and MCP share the `rest` process and device manager.
 - Route/auth order lives in `buildApp` in `../cmd/rest.go`. Use Fiber's `app.Test`
   with injected services for route-order tests. Disable UI updates, point OAuth
   storage at a temporary file, and call `app.Shutdown()` during cleanup.
+- Keep `/statics` public by default. With `APP_STATICS_REQUIRE_AUTH`, apply Basic
+  Auth after CORS and before serving files. Keep `results.statics_require_auth`
+  in `/app/info` in sync and disable the file shortcut in `pkg/utils/safe_http.go`.
+  Read downloaded media through `mediastore.OpenStatic` or `mediastore.OpenMedia`.
+  Preserve MIME sniffing and attachment handling regardless of object metadata.
 - Chatwoot webhooks are mounted before
   Basic Auth and reject calls when the effective secret is empty, unless
   `CHATWOOT_WEBHOOK_ALLOW_UNSIGNED` is set. A device config's own

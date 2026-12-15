@@ -166,7 +166,12 @@ func addSenderDisplayName(ctx context.Context, client *whatsmeow.Client, payload
 		return
 	}
 
-	resolver := NewSenderDisplayNameResolver(client, "")
+	account, name := webhookAccount(ctx, client)
+	var contacts contactInfoGetter
+	if !isFromMe {
+		contacts = sessionContacts(ctx, client)
+	}
+	resolver := newSenderDisplayNameResolver(contacts, client, account, name)
 	payload["sender_display_name"] = resolver.Resolve(ctx, senderJID, isFromMe, livePushName)
 }
 

@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"strings"
+	"bytes"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -16,29 +16,40 @@ const maxIdempotencyKeyLength = 255
 // result instead of sending again.
 func IdempotencyKey() fiber.Handler {
 	return func(c fiber.Ctx) error {
-		key := c.Get("Idempotency-Key")
-		if key == "" {
+		keys := c.Request().Header.PeekAll("Idempotency-Key")
+		if len(keys) == 0 {
 			return c.Next()
 		}
-		if !validIdempotencyKey(key) {
+		if !validIdempotencyKeys(keys, isBlastRequest(c)) {
 			return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 				Status:  400,
 				Code:    "INVALID_IDEMPOTENCY_KEY",
-				Message: "Idempotency-Key must be 1-255 printable ASCII characters",
+				Message: "Provide a single Idempotency-Key of 1-255 printable ASCII characters",
 			})
 		}
 		// Fiber reuses header buffers after the request; keep an owned copy.
-		c.SetContext(whatsapp.ContextWithIdempotencyKey(c.Context(), strings.Clone(key)))
+		c.SetContext(whatsapp.ContextWithIdempotencyKey(c.Context(), string(keys[0])))
 		return c.Next()
 	}
 }
 
-func validIdempotencyKey(key string) bool {
+func validIdempotencyKeys(keys [][]byte, blast bool) bool {
+	key := keys[0]
+	// Legacy REST and MCP clients can leave the optional key empty or
+	// repeat the same value. Never choose between conflicting retry keys.
+	if len(key) == 0 {
+		return !blast && len(keys) == 1
+	}
 	if len(key) > maxIdempotencyKeyLength {
 		return false
 	}
-	for i := 0; i < len(key); i++ {
-		if key[i] < 0x20 || key[i] > 0x7e {
+	for _, other := range keys[1:] {
+		if blast || !bytes.Equal(key, other) {
+			return false
+		}
+	}
+	for _, b := range key {
+		if b < 0x20 || b > 0x7e {
 			return false
 		}
 	}

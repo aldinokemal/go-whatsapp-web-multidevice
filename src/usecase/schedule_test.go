@@ -41,10 +41,14 @@ func TestPersistAssetRejectsExistingFile(t *testing.T) {
 	file, cleanup, err := utils.NewMultipartFile("file", "report.bin", "text/plain", bytes.NewBufferString("replacement"))
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
-	path := filepath.Join(dir, "file-report.bin")
+	path := filepath.Join(dir, "attachment")
 	require.NoError(t, os.WriteFile(path, []byte("original"), 0600))
 	_, err = persistAsset(dir, "file", file)
-	require.ErrorIs(t, err, os.ErrExist)
+	require.ErrorAs(t, err, new(pkgError.InternalServerError))
+	require.NotContains(t, err.Error(), dir)
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(content))
 }
 
 func TestScheduledDocumentPreservesExplicitMIME(t *testing.T) {
@@ -86,6 +90,33 @@ func TestScheduledDocumentPreservesExplicitMIME(t *testing.T) {
 	require.Equal(t, "report.bin", dispatched.File.Filename)
 	_, err = utils.ReadMultipartFile(dispatched.File)
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestScheduledMediaReadFailureKeepsPathPrivate(t *testing.T) {
+	scheduler, repo := newScheduleTestService(t, nil)
+	ctx := scheduleTestContext()
+	file, cleanup, err := utils.NewMultipartFile("file", "report.txt", "text/plain", bytes.NewBufferString("private"))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	req := domainSend.FileRequest{BaseRequest: domainSend.BaseRequest{Phone: "12025550101"}, File: file}
+	options := domainSend.ScheduleOptions{ScheduledAt: scheduleTestNow.Add(time.Hour).Format(time.RFC3339), Timezone: "UTC"}
+	receipt, err := scheduler.Create(ctx, "file", req.Phone, "report", options, req, file)
+	require.NoError(t, err)
+	job := reclaimScheduleTestJob(t, repo, "lease")
+	scheduler.cleanupAssets(job)
+
+	failure := scheduler.deliver(ctx, job)
+	require.ErrorIs(t, failure, errScheduledPayload)
+	require.ErrorContains(t, failure, "attachment")
+	require.NotContains(t, failure.Error(), scheduler.mediaRoot)
+	stored, err := scheduler.Get(ctx, receipt.ScheduleID)
+	require.NoError(t, err)
+	require.Equal(t, scheduleStatusFailed, stored.Status)
+	require.Equal(t, failure.Error(), stored.LastError)
+	page, err := scheduler.List(ctx, domainSend.ScheduleFilter{})
+	require.NoError(t, err)
+	require.Len(t, page.Data, 1)
+	require.Equal(t, failure.Error(), page.Data[0].LastError)
 }
 
 func TestScheduledSendStoresUserFacingDeviceID(t *testing.T) {
@@ -256,7 +287,8 @@ func claimScheduleTestJob(t *testing.T, service *ScheduleService, repo scheduleS
 }
 
 func scheduleTestContext() context.Context {
-	return whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("device-a", nil, nil))
+	client := whatsapp.ClientFromContext(scopeContext(scopeDeviceA))
+	return whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("device-a", client, nil))
 }
 
 func TestScheduleDeliverClassifiesFailures(t *testing.T) {
@@ -339,7 +371,7 @@ func TestScheduleDeliverClassifiesFailures(t *testing.T) {
 			job.Attempts = tt.attempts
 			claimed := claimScheduleTestJob(t, service, repo, job)
 
-			require.Error(t, service.deliver(context.Background(), claimed))
+			require.Error(t, service.deliver(scheduleTestContext(), claimed))
 
 			stored, err := repo.GetScheduledSend("device-a", "job")
 			require.NoError(t, err)

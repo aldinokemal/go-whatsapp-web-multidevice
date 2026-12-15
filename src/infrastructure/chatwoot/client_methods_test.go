@@ -1,6 +1,7 @@
 package chatwoot
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,8 +14,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
+	"github.com/stretchr/testify/require"
 )
 
 // newTestClient builds a Client pointed at the given test server. Every
@@ -1062,6 +1066,41 @@ func TestUpdateLastSeen_UsesInboxIdentifierAndContactSource(t *testing.T) {
 }
 
 // --- createMessageWithAttachments (via CreateMessage with attachments) -----
+
+func TestCreateMessageBoundsS3PreparationBeforePost(t *testing.T) {
+	t.Chdir(t.TempDir())
+	previous := mediastore.Remote
+	t.Cleanup(func() { mediastore.Remote = previous })
+	var posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			writeJSON(t, w, http.StatusOK, map[string]int{"id": 7})
+			return
+		}
+		w.Header().Set("Content-Length", "8")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer server.Close()
+	store, err := mediastore.NewS3(mediastore.S3Config{
+		Bucket: "test", Endpoint: server.URL, ForcePathStyle: true, AccessKeyID: "id", SecretAccessKey: "secret",
+	})
+	require.NoError(t, err)
+	mediastore.Remote = store
+	client := newTestClient(t, server.URL)
+	client.HTTPClient = &http.Client{Timeout: 200 * time.Millisecond}
+	_, err = client.CreateMessage(1, "caption", "incoming", []MessageAttachment{{Path: "statics/media/slow.pdf"}}, MessageOptions{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, Retryable(err))
+	require.Zero(t, posts.Load(), "a partial attachment must not be posted")
+	id, err := client.CreateMessage(1, "next", "incoming", nil, MessageOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 7, id)
+}
 
 func TestCreateMessage_WithAttachmentUploadsMultipart(t *testing.T) {
 	// With attachments, the request becomes multipart/form-data. We assert

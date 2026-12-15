@@ -77,7 +77,7 @@ func (c *fakeMediaCDN) install(service *serviceMessage) {
 
 func writeFakeMedia(storageLocation string) (utils.ExtractedMedia, error) {
 	path := filepath.Join(storageLocation, "image.jpg")
-	return utils.ExtractedMedia{MediaPath: path, MimeType: "image/jpeg"}, os.WriteFile(path, []byte("jpeg"), 0o600)
+	return utils.ExtractedMedia{MediaPath: path, MimeType: "image/jpeg", FileSize: 4}, os.WriteFile(path, []byte("jpeg"), 0o600)
 }
 
 const expiredImageURL = "https://mmg.whatsapp.net/v/t62.7118-24/expired.enc?oh=old"
@@ -137,6 +137,7 @@ func TestDownloadMediaRecoversChangedCopyAndReusesItOnNextDownload(t *testing.T)
 	first, err := downloadExpiredImage(f)
 	require.NoError(t, err)
 	require.NotEmpty(t, first.FilePath)
+	require.EqualValues(t, 4, first.FileSize)
 	require.Equal(t, 1, cdn.reuploadCalls)
 	require.Equal(t, 1, cdn.fetchCalls, "the re-uploaded file is downloaded once")
 

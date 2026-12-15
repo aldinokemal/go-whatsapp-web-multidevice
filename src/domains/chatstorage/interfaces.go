@@ -79,6 +79,7 @@ type MediaUpdater interface {
 }
 
 type IChatStorageRepository interface {
+	BlastRepository
 	ScheduledSendRepository
 	MessageEventStore
 	SentMessageStore
@@ -169,6 +170,8 @@ type IChatStorageRepository interface {
 
 	// Device registry operations
 	SaveDeviceRecord(record *DeviceRecord) error
+	// UpdateDeviceSession returns false if a callback's slot was purged or replaced.
+	UpdateDeviceSession(record *DeviceRecord) (bool, error)
 	ListDeviceRecords() ([]*DeviceRecord, error)
 	// GetDeviceRecordByJID fetches a device record by its JID. A full AD JID resolves
 	// the exact slot; a bare-number JID resolves only while unambiguous — when several

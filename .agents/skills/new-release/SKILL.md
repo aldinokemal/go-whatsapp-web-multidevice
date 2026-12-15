@@ -1,6 +1,6 @@
 ---
 name: new-release
-description: Publish a stable GOWA release. Use only for an explicit $new-release vX.Y.Z invocation.
+description: Publish a stable GOWA server release and its structured English release notes. Use only for an explicit $new-release vX.Y.Z invocation.
 ---
 
 # New release
@@ -8,7 +8,9 @@ description: Publish a stable GOWA release. Use only for an explicit $new-releas
 Publish from a clean, current `main` checkout of
 `aldinokemal/go-whatsapp-web-multidevice`: update only `AppVersion`, validate, commit,
 push `main`, push the matching tag, and verify the release created by `release.yml`.
-Release-note editing is a separate task; do not run `gh release create`.
+After successful publication, apply [update-release-note](../update-release-note/SKILL.md)
+automatically. It controls the GOWA format and uses Humanizer for prose. Never
+run `gh release create`.
 
 ## Input and boundaries
 
@@ -16,10 +18,12 @@ Release-note editing is a separate task; do not run `gh release create`.
   Reject missing/extra arguments, surrounding whitespace, prereleases, and build
   metadata without normalizing them. Ask for a corrected `$new-release vX.Y.Z` invocation.
 - Keep the explicit release gate: no source edits, commits, or pushes before the
-  user replies exactly `yes` to the confirmation below. A confirmation already
-  received for this same checked release remains valid; do not ask again.
+  user replies exactly `yes` to the confirmation below. Reuse confirmation for
+  the same checked release and scope. It covers the notes for this tag only.
+  Respect explicit exclusions and any narrower prior authorization.
 - Run Git/GitHub commands from `git rev-parse --show-toplevel`; run Go from `src/`.
-  Never force, move, overwrite, reuse, or delete branches, tags, or releases.
+  Never force-push or replace existing refs or releases. The notes step edits
+  only the body of the release created by this run.
 - Authentication, permission, network, or parsing failures do not prove absence.
   Stop on failed checks; do not repair repository state or retry failed publishing mutations.
 
@@ -45,15 +49,21 @@ Release-note editing is a separate task; do not run `gh release create`.
    `gowaSource.openapiVersion`, the tagged Go `GOWA-SOURCE.txt`, or the tagged
    PHP commit's `GOWA-OpenAPI-Version` trailer. Stop if an occupied version
    lacks matching provenance, or any lookup cannot be verified.
-5. Show the repository, requested/current versions, full `base_sha`, and subject. Ask:
-   `Update AppVersion to <version>, commit, push main, and tag the release? [yes/no]`
+5. Check branch protection and applicable rules for `main` and the proposed tag.
+   If a direct push would require an unauthorized bypass, stop before editing
+   and report the required review or release path. Prior releases grant no bypass.
+6. Show the repository, requested/current versions, full `base_sha` and subject.
+   Explain that the tag triggers the repository's release workflows, including
+   Docker and configured SDK dispatch. Include only the agreed actions in the
+   confirmation. By default ask
+   `Update AppVersion to <version>, commit, push main and tag <version>, then publish its English GOWA release notes with Humanizer after the release succeeds? [yes/no]`
 
 ## Publish after confirmation
 
 Recheck preflight facts immediately before editing: URLs/repository/auth, clean
 `main`, fresh `origin/main == HEAD == base_sha`, unchanged `current_version`, and
-exact tag/release absence. Repeat the SDK version preflight. If any check fails,
-stop and report the failed check.
+exact tag/release absence. Recheck branch and tag rules and repeat the SDK
+version preflight. If any check fails, stop and report the failed check.
 
 1. Replace only the quoted `AppVersion` value. Require `git diff --check` and verify
    that the entire diff is that one replacement in `src/config/settings.go`.
@@ -68,17 +78,34 @@ stop and report the failed check.
    create `git tag <version> <release_sha>` and push only
    `origin refs/tags/<version>:refs/tags/<version>`.
 
-## Completion and failure
+## Verify the release and publish its notes
 
 After the tag push, allow up to two minutes for `gh run list --workflow release.yml
 --branch <version> --json databaseId,event,headSha,status,conclusion,url --limit 20`
 to show a `push` run with `headSha == release_sha`. This deadline is for run
-appearance, not build completion. Follow the matching run to a terminal result
-and require success; report its URL and any failed jobs.
+appearance, not build completion. Follow the matching run to a terminal result.
+Check both `build-linux-windows` and `build-macos` in the run's jobs. Require
+success for the run and both jobs. Report the URL and any failed or skipped builds.
 
-Read `gh release view <version> --json tagName,isDraft,isPrerelease,url,publishedAt,targetCommitish`.
-Require the exact tag, a published non-draft/non-prerelease release, and
-`targetCommitish == release_sha` before reporting the release URL as complete.
+Check `git ls-remote --refs origin refs/tags/<version>` against `release_sha`
+for the lightweight tag created above. Read
+`gh release view <version> --repo aldinokemal/go-whatsapp-web-multidevice --json tagName,isDraft,isPrerelease,url,publishedAt,targetCommitish`.
+Require the exact tag, a publication date and both draft and prerelease flags
+set to false. GitHub may report `main` as `targetCommitish`. Verify the remote tag and workflow SHA independently
+of that label. Stop if a reported commit SHA conflicts with `release_sha`.
+
+Once the matching run and both GoReleaser builds succeed, use
+[update-release-note](../update-release-note/SKILL.md) for this repository and tag.
+Pass the confirmed scope and verified release SHA. Publish the notes under that
+confirmation unless excluded. Use the preceding stable tag on the same line
+and the verified release commit, even if `main` has advanced. Return the release URL, workflow
+result and notes verification separately. Do not dispatch a site refresh here.
+
+## Failure
+
+If only the notes fail, report the published release URL and whether drafting,
+submission or readback failed. Keep the published release intact. Never restart
+publication to fix an editorial issue.
 
 On failure, report the failed check and completed mutations. After a commit/main
 push, include local and freshly read remote SHA/status evidence. After a tag-push

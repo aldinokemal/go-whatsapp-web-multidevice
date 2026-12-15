@@ -80,11 +80,13 @@ func TestNewWithCustomValidatorPreservesExistingGrant(t *testing.T) {
 }
 
 func TestRestartRevokesRemovedAccountGrants(t *testing.T) {
+	checkRestartRevokesRemovedAccountGrants(t, "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db")))
+}
+
+func checkRestartRevokesRemovedAccountGrants(t *testing.T, uri string) {
+	t.Helper()
 	ctx := t.Context()
-	cfg := Config{
-		IssuerURL: testIssuer, ResourceURL: testResource,
-		StorageURI: "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db")),
-	}
+	cfg := Config{IssuerURL: testIssuer, ResourceURL: testResource, StorageURI: uri}
 	open := func(usernames ...string) *Server {
 		t.Helper()
 		cfg.Usernames = usernames

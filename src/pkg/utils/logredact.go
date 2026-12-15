@@ -22,6 +22,7 @@ var sensitiveKeySubstrings = []string{
 	"secret",
 	"token",
 	"api_key",
+	"access_key",
 	"apikey",
 	"authorization",
 	"header",

@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"regexp"
+	"slices"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -42,27 +43,31 @@ func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt 
 // webhooks as a "message" event with is_from_me and source "api", when
 // WHATSAPP_WEBHOOK_INCLUDE_OUTGOING is on. WhatsApp does not echo these sends back
 // as events. Chatwoot is skipped: it already mirrors API sends itself.
-func ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, resp whatsmeow.SendResponse) error {
-	if !config.WhatsappWebhookIncludeOutgoing || client == nil || client.Store == nil || client.Store.ID == nil || msg == nil {
+func (hook *OutgoingWebhook) ForwardSentMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, resp whatsmeow.SendResponse) error {
+	if hook == nil || !config.WhatsappWebhookIncludeOutgoing || client == nil || client.Store == nil || msg == nil {
+		return nil
+	}
+	account, name := webhookAccount(ctx, client)
+	if account.IsEmpty() {
 		return nil
 	}
 	evt := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{
 				Chat:     recipient.ToNonAD(),
-				Sender:   client.Store.ID.ToNonAD(),
+				Sender:   account,
 				IsFromMe: true,
 				IsGroup:  recipient.Server == types.GroupServer,
 			},
 			ID:        resp.ID,
 			Timestamp: resp.Timestamp,
-			PushName:  client.Store.PushName,
+			PushName:  name,
 		},
 		Message: msg,
 	}
 	webhookEvent := createWebhookEvent(ctx, client, evt)
 	webhookEvent.Payload["source"] = "api"
-	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, false)
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, hook)
 }
 
 // body wraps the event in the webhook envelope; timestamp sits at the top level
@@ -84,12 +89,24 @@ func isReactionMessage(evt *events.Message) bool {
 	return utils.UnwrapMessage(evt.Message).GetReactionMessage() != nil
 }
 
-func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) *WebhookEvent {
-	event := &WebhookEvent{}
-	if client != nil && client.Store != nil && client.Store.ID != nil {
-		deviceJID := NormalizeJIDFromLID(ctx, client.Store.ID.ToNonAD(), client)
-		event.DeviceJID = deviceJID.ToNonAD().String()
+// An acknowledged message can reach its webhook after a remote logout has
+// cleared the client's identity and contact store. Keep the admitted sender.
+func webhookAccount(ctx context.Context, client *whatsmeow.Client) (types.JID, string) {
+	if slot, _ := DeviceFromContext(ctx); slot != nil {
+		if sender := slot.PairedSender(); sender != nil && sender.GetClient() == client {
+			return sender.accountJID(), sender.DisplayName()
+		}
+		return types.EmptyJID, ""
 	}
+	if client == nil || client.Store == nil {
+		return types.EmptyJID, ""
+	}
+	return client.Store.GetJID().ToNonAD(), client.Store.PushName
+}
+
+func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) *WebhookEvent {
+	account, _ := webhookAccount(ctx, client)
+	event := &WebhookEvent{DeviceJID: NormalizeJIDFromLID(ctx, account, client).ToNonAD().String()}
 	event.Event, event.Payload = buildEventPayload(ctx, client, evt, preparedPoll...)
 	return event
 }
@@ -308,6 +325,8 @@ func addJIDField(ctx context.Context, client *whatsmeow.Client, payload map[stri
 // as sent, mirroring from/from_lid. Duplicates are dropped and order is kept;
 // both keys are omitted when nothing is mentioned. "mentions_everyone" is true
 // when the message mentions the whole group, and omitted otherwise.
+//
+// "group_mentions" lists the community groups a message @mentions.
 func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {
 	var mentions, lids []string
 	seen := make(map[string]bool)
@@ -336,6 +355,20 @@ func buildMentionFields(ctx context.Context, client *whatsmeow.Client, evt *even
 	}
 	if utils.MentionsEveryone(evt.Message) {
 		payload["mentions_everyone"] = true
+	}
+	var groups []string
+	for _, group := range utils.ExtractContextInfo(utils.UnwrapMessage(evt.Message)).GetGroupMentions() {
+		raw := group.GetGroupJID()
+		jid, err := types.ParseJID(raw)
+		if err != nil || jid.Server != types.GroupServer || jid.User == "" || jid.ToNonAD().String() != raw {
+			continue
+		}
+		if !slices.Contains(groups, raw) {
+			groups = append(groups, raw)
+		}
+	}
+	if len(groups) > 0 {
+		payload["group_mentions"] = groups
 	}
 }
 

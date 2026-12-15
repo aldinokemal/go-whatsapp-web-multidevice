@@ -1,0 +1,133 @@
+package usecase
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	db "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+)
+
+func TestBlastRejectsUnusableSharedMedia(t *testing.T) {
+	for _, tc := range []struct{ kind, mime string }{{"image", "image/png"}, {"video", "video/mp4"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			s, ctx, req := blastFixture(t, nil, 3)
+			f, cleanup, err := utils.NewMultipartFile(tc.kind, "sample", tc.mime, strings.NewReader("corrupt"))
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			req.MessageType, req.Media = tc.kind, f
+			_, err = s.Preview(ctx, req)
+			if _, ffmpegErr := exec.LookPath("ffmpeg"); tc.kind == "video" && ffmpegErr != nil {
+				require.ErrorContains(t, err, "ffmpeg not installed")
+			} else {
+				require.ErrorAs(t, err, new(pkgError.ValidationError))
+			}
+			_, err = s.Create(ctx, req)
+			require.Error(t, err)
+			page, err := s.List(ctx, send.BlastFilter{})
+			require.NoError(t, err)
+			require.Empty(t, page.Data)
+			require.NoDirExists(t, s.root)
+		})
+	}
+}
+
+func TestBlastAttachmentDoesNotDependOnClientFilename(t *testing.T) {
+	withSendItemsDir(t)
+	var jpg, pngData bytes.Buffer
+	src := image.NewRGBA(image.Rect(0, 0, 4, 3))
+	require.NoError(t, jpeg.Encode(&jpg, src, nil))
+	require.NoError(t, png.Encode(&pngData, src))
+	for _, tc := range []struct {
+		kind, filename, mime string
+		data                 []byte
+	}{
+		{"image", "photo.jfif", "image/jpeg", jpg.Bytes()},
+		{"image", "photo", "image/png", pngData.Bytes()},
+		{"image", strings.Repeat("a", 225) + ".png", "image/png", pngData.Bytes()},
+		{"file", strings.Repeat("b", 247) + ".txt", "text/plain", []byte("original")},
+		{"video", "clip", "video/x-matroska", nil},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			if tc.kind == "video" {
+				tc.data = testVideoClip(t, "mpeg4", "matroska")
+			}
+			s, ctx, req := blastFixture(t, nil, 1)
+			s.online = func(*whatsmeow.Client) bool { return true }
+			sender := NewSendService(s.repo.(db.IChatStorageRepository))
+			s.base = sender
+			sender.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) {
+				return utils.ParseJID(phone)
+			}
+			var uploaded []byte
+			sender.uploadMediaFn = func(_ context.Context, _ *whatsmeow.Client, _ whatsmeow.MediaType, data []byte, _ types.JID) (whatsmeow.UploadResponse, error) {
+				uploaded = data
+				return whatsmeow.UploadResponse{DirectPath: "/media"}, nil
+			}
+			var sent *waE2E.Message
+			sender.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+				sent = msg
+				return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: scheduleTestNow}, nil
+			}
+			file, cleanup, err := utils.NewMultipartFile(tc.kind, tc.filename, tc.mime, bytes.NewReader(tc.data))
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			req.MessageType, req.Media = tc.kind, file
+			p, err := s.Preview(ctx, req)
+			require.NoError(t, err)
+			_, err = s.Create(ctx, req)
+			require.NoError(t, err)
+			s.runDue(t.Context())
+			s.writes.Wait()
+			sender.Wait()
+			require.NotNil(t, sent)
+			switch tc.kind {
+			case "video":
+				video := sent.GetVideoMessage()
+				require.Equal(t, tc.data, uploaded)
+				require.Equal(t, tc.mime, video.GetMimetype())
+				require.Equal(t, p.Previews[0].Message, video.GetCaption())
+				require.Equal(t, "/media", video.GetDirectPath())
+				_, err = jpeg.Decode(bytes.NewReader(video.GetJPEGThumbnail()))
+				require.NoError(t, err)
+				require.Nil(t, video.ThumbnailDirectPath)
+				require.Nil(t, video.ThumbnailSHA256)
+				require.Nil(t, video.ThumbnailEncSHA256)
+			case "file":
+				require.Equal(t, tc.data, uploaded)
+				require.Equal(t, tc.filename, sent.GetDocumentMessage().GetFileName())
+				require.Equal(t, p.Previews[0].Message, sent.GetDocumentMessage().GetCaption())
+			case "image":
+				require.Equal(t, tc.mime, http.DetectContentType(uploaded))
+				require.Equal(t, p.Previews[0].Message, sent.GetImageMessage().GetCaption())
+			}
+		})
+	}
+}
+
+func TestBlastStorageFailureOmitsPrivatePaths(t *testing.T) {
+	s, ctx, req := blastFixture(t, nil, 1)
+	require.NoError(t, os.WriteFile(s.root, nil, 0600))
+	file, cleanup, err := utils.NewMultipartFile("file", "private.txt", "text/plain", strings.NewReader("contents"))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	req.MessageType, req.Media = "file", file
+	_, err = s.Create(ctx, req)
+	require.ErrorAs(t, err, new(pkgError.InternalServerError))
+	require.NotContains(t, err.Error(), s.root)
+	require.NotContains(t, err.Error(), file.Filename)
+}

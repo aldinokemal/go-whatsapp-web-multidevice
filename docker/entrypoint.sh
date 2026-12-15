@@ -8,4 +8,6 @@ for d in /app/storages /app/statics /app/statics/qrcode /app/statics/senditems /
 	chown -R gowauser:gowa "$d" 2>/dev/null || true
 done
 
+# An empty Compose env_file value must not hide the bundled executable.
+export WHATSAPP_VOIP_PLUGIN_PATH="${WHATSAPP_VOIP_PLUGIN_PATH:-/opt/gowa-voip/worker}"
 exec su-exec gowauser /app/whatsapp "$@"

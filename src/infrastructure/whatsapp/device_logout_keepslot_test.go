@@ -11,9 +11,11 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 // keepSlotStubStorage is a minimal IChatStorageRepository that records the device
@@ -42,6 +44,11 @@ func (s *keepSlotStubStorage) SaveDeviceRecord(rec *domainChatStorage.DeviceReco
 	return s.saveErr
 }
 
+func (s *keepSlotStubStorage) UpdateDeviceSession(rec *domainChatStorage.DeviceRecord) (bool, error) {
+	err := s.SaveDeviceRecord(rec)
+	return err == nil, err
+}
+
 func (s *keepSlotStubStorage) PurgeDeviceData(deviceID string, partitions ...string) error {
 	if s.listRecordsErr != nil {
 		return s.listRecordsErr
@@ -56,6 +63,81 @@ func (s *keepSlotStubStorage) PurgeDeviceData(deviceID string, partitions ...str
 
 func (s *keepSlotStubStorage) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
 	return s.deviceRecords, s.listRecordsErr
+}
+
+type delayedLogoutRegistry struct {
+	domainChatStorage.IChatStorageRepository
+	entered, resume chan struct{}
+}
+
+func (r *delayedLogoutRegistry) UpdateDeviceSession(record *domainChatStorage.DeviceRecord) (bool, error) {
+	close(r.entered)
+	<-r.resume
+	return r.IChatStorageRepository.UpdateDeviceSession(record)
+}
+
+func TestLateLogoutCannotRestoreOrClearPurgedSlot(t *testing.T) {
+	for _, recreate := range []bool{false, true} {
+		repo := &delayedLogoutRegistry{eventTestStore(t), make(chan struct{}), make(chan struct{})}
+		container := newTestSQLStore(t)
+		manager := NewDeviceManager(container, nil, repo)
+		const alias = "sales"
+		jid := types.NewADJID("12025550101", 0, 8)
+		old := NewDeviceInstance(alias, whatsmeow.NewClient(newTestStoreDevice(container, jid, ""), nil), repo)
+		require.NoError(t, manager.AddDevice(old))
+		done := make(chan struct{})
+		go func() { defer close(done); old.TriggerLoggedOut() }()
+		select {
+		case <-repo.entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("logout did not reach registry update")
+		}
+		_, err := manager.EnsureClient(t.Context(), alias)
+		require.ErrorIs(t, err, errLogoutPending)
+		require.NoError(t, manager.PurgeDevice(t.Context(), alias))
+		if recreate {
+			require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
+				DeviceID: alias, JID: "12025550107@s.whatsapp.net", CreatedAt: old.CreatedAt().Add(time.Second),
+			}))
+		}
+		close(repo.resume)
+		<-done
+		rows, err := repo.ListDeviceRecords()
+		require.NoError(t, err)
+		if recreate {
+			require.Len(t, rows, 1)
+			require.Equal(t, "12025550107@s.whatsapp.net", rows[0].JID)
+		} else {
+			require.Empty(t, rows)
+		}
+	}
+}
+
+type reconnectDuringLogout struct {
+	domainChatStorage.IChatStorageRepository
+	reconnect func()
+}
+
+func (r reconnectDuringLogout) GetDeviceWebhookConfig(context.Context, string) (*domainChatStorage.DeviceWebhookConfig, error) {
+	r.reconnect()
+	return nil, nil
+}
+
+func TestLateLogoutCannotResetNewClientDuringWebhookLookup(t *testing.T) {
+	eventTestBroadcast(t)
+	container := newTestSQLStore(t)
+	first := whatsmeow.NewClient(newTestStoreDevice(container, types.NewADJID("12025550101", 0, 1), ""), nil)
+	next := whatsmeow.NewClient(newTestStoreDevice(container, types.NewADJID("12025550102", 0, 2), ""), nil)
+	manager := NewDeviceManager(container, nil, nil)
+	slot := NewDeviceInstance("sales", first, nil)
+	require.NoError(t, manager.AddDevice(slot))
+	slot.SetChatStorage(reconnectDuringLogout{reconnect: func() {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		manager.attachClientLocked(slot, next)
+	}})
+	manager.eventHandler(first)(&events.LoggedOut{})
+	require.Same(t, next, slot.GetClient())
 }
 
 // assertStoreLacksJID fails if any device row in the container still matches the given
@@ -174,7 +256,7 @@ func TestResetDeviceKeepSlot_PropagatesSaveError(t *testing.T) {
 	const slotID = "slot-persist-err"
 	manager.devices[slotID] = &DeviceInstance{id: slotID, jid: "6281999999993@s.whatsapp.net", createdAt: time.Now()}
 
-	if err := manager.resetDeviceKeepSlot(slotID); err == nil || !strings.Contains(err.Error(), "disk full") {
+	if err := manager.resetDeviceKeepSlot(manager.devices[slotID], nil); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("expected resetDeviceKeepSlot to propagate save error, got %v", err)
 	}
 

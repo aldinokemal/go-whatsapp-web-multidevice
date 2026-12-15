@@ -52,6 +52,13 @@ func SendMessageIDFromContext(ctx context.Context) string {
 
 type idempotencyKeyContextKey struct{}
 
+// ContextForQueuedSend keeps worker metadata but clears request-only send policy.
+func ContextForQueuedSend(ctx context.Context, sender *DeviceInstance) context.Context {
+	ctx = context.WithValue(ctx, idempotencyKeyContextKey{}, "")
+	ctx = context.WithValue(ctx, restSendMirrorKey{}, (*DeviceInstance)(nil))
+	return ContextWithDevice(ctx, sender)
+}
+
 // ContextWithIdempotencyKey carries a client's Idempotency-Key to the send
 // path, which turns it into a stable message id. Empty leaves ctx unchanged.
 func ContextWithIdempotencyKey(ctx context.Context, key string) context.Context {

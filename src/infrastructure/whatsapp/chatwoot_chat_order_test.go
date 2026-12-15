@@ -267,7 +267,7 @@ func TestChatwootForwardWithoutASlotIsQueuedForRetry(t *testing.T) {
 					ctx = contextWithChatwootTurn(ctx, turns.reserve("slot", "chat"))
 				}
 				payload := map[string]any{"device_id": "slot", "payload": map[string]any{"id": "LATE", "body": "hello"}}
-				require.NoError(t, forwardPayload(ctx, payload, EventTypeMessage, true))
+				require.NoError(t, forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeMessage))
 				if tc.waiting {
 					earlier.finish()
 					time.Sleep(MessageWebhookTimeout + time.Second)

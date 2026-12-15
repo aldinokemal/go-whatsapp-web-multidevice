@@ -403,5 +403,10 @@ func TestUntrustedFetchServesOwnStaticsFromDisk(t *testing.T) {
 		_, _, err = utils.DownloadFileFromURL(context.Background(), target)
 		require.ErrorContains(t, err, "non-public address", target)
 	}
+	oldRequire := config.AppStaticsRequireAuth
+	t.Cleanup(func() { config.AppStaticsRequireAuth = oldRequire })
+	config.AppStaticsRequireAuth = true
+	_, _, err = utils.DownloadFileFromURL(t.Context(), "http://gowa:3000/statics/media/a%20b.pdf")
+	require.ErrorContains(t, err, "non-public address")
 	require.Zero(t, dialed.Load())
 }

@@ -12,7 +12,12 @@ import (
 
 type scopeRepo struct {
 	domainChatStorage.IChatStorageRepository
-	rows []*domainChatStorage.Message
+	rows          []*domainChatStorage.Message
+	pausedAccount string
+}
+
+func (r *scopeRepo) QueueBlastPause(account, _ string) {
+	r.pausedAccount = account
 }
 
 func (r *scopeRepo) GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error) {

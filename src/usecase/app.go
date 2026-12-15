@@ -2,7 +2,6 @@ package usecase
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -56,17 +55,34 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	}
 
 	// Disconnect first to ensure QR flow starts cleanly.
+	instance.VoiceCalls(client).Disconnect()
 	client.Disconnect()
 	instance.ClearPasskeyState()
 
 	// Start every QR login on a fresh client. Disconnect emits no event, so the QR
 	// channel of a previous login stays registered on the client and, once its context
 	// expires, disconnects the next session right after its QR code is shown (#851).
-	if client.Store.ID == nil {
+	sender := instance.PairedSender()
+	if sender == nil {
 		instance.SetClient(nil)
 		if instance, client, err = service.ensureClient(ctx, deviceID); err != nil {
 			return response, err
 		}
+		sender = instance.PairedSender()
+	}
+
+	// A saved session needs a reconnect, not a QR channel. Store.ID is
+	// already populated during pairing, before the session is confirmed.
+	if sender != nil {
+		if sender.GetClient() != client {
+			return response, pkgError.ErrNotLoggedIn
+		}
+		_ = client.Connect()
+		instance.UpdateStateFromClient()
+		if client.IsLoggedIn() {
+			return response, pkgError.ErrAlreadyLoggedIn
+		}
+		return response, pkgError.ErrSessionSaved
 	}
 
 	// Use a detached context for the QR channel so the pairing session
@@ -80,14 +96,6 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	if err != nil {
 		qrCancel()
 		logrus.Errorf("[LOGIN][%s] GetQRChannel failed: %v", deviceID, err)
-		if errors.Is(err, whatsmeow.ErrQRStoreContainsID) {
-			_ = client.Connect()
-			instance.UpdateStateFromClient()
-			if client.IsLoggedIn() {
-				return response, pkgError.ErrAlreadyLoggedIn
-			}
-			return response, pkgError.ErrSessionSaved
-		}
 		return response, pkgError.ErrQrChannel
 	}
 
@@ -320,10 +328,11 @@ func (service *serviceApp) Reconnect(ctx context.Context, deviceID string) (err 
 		return err
 	}
 
-	if client.Store == nil || client.Store.ID == nil {
+	if sender := instance.PairedSender(); sender == nil || sender.GetClient() != client {
 		return pkgError.ErrNotLoggedIn
 	}
 
+	instance.VoiceCalls(client).Disconnect()
 	client.Disconnect()
 	err = client.Connect()
 	instance.UpdateStateFromClient()
@@ -344,16 +353,11 @@ func (service *serviceApp) Status(_ context.Context, deviceID string) (bool, boo
 	}
 
 	instance.UpdateStateFromClient()
-	client := instance.GetClient()
-	if client == nil {
+	sender := instance.PairedSender()
+	if sender == nil {
 		return false, false, nil
 	}
-
-	if client.Store == nil || client.Store.ID == nil {
-		return false, false, nil
-	}
-
-	return client.IsConnected(), client.IsLoggedIn(), nil
+	return sender.IsConnected(), sender.IsLoggedIn(), nil
 }
 
 // FetchDevices supplies the complete inventory for startup reconnects.
