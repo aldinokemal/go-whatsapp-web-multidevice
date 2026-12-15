@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
@@ -19,6 +21,35 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestS3PublicURLKeepsFetchDeadline(t *testing.T) {
+	t.Chdir(t.TempDir())
+	old, auth := mediastore.Remote, config.AppStaticsRequireAuth
+	t.Cleanup(func() { mediastore.Remote, config.AppStaticsRequireAuth = old, auth })
+	config.AppStaticsRequireAuth = false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "8")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer server.Close()
+	store, err := mediastore.NewS3(mediastore.S3Config{
+		Bucket: "test", Endpoint: server.URL, ForcePathStyle: true, AccessKeyID: "id", SecretAccessKey: "secret",
+	})
+	require.NoError(t, err)
+	mediastore.Remote = store
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1/statics/media/photo.jpg", nil)
+	require.NoError(t, err)
+	resp, err := doUntrusted(newUntrustedHTTPClient(200*time.Millisecond), req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	_, err = io.ReadAll(resp.Body)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, req.Context().Err(), "the caller's context must remain usable")
+}
 
 func TestS3VerifiedMedia(t *testing.T) {
 	t.Chdir(t.TempDir())

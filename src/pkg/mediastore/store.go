@@ -76,7 +76,7 @@ func NewS3(cfg S3Config) (*S3, error) {
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 		HTTPClient: &http.Client{
-			Transport:     transport,
+			Transport:     &s3Transport{Transport: transport, readTimeout: 30 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -92,6 +92,51 @@ func NewS3(cfg S3Config) (*S3, error) {
 		client: s3.New(opts), bucket: bucket, prefix: prefix + "/media/",
 		publicReads: rate.NewLimiter(32, 64),
 	}, nil
+}
+
+// Wrap the HTTP response before the SDK reads it, including error bodies.
+// A deadline on the connection would also affect other HTTP/2 streams.
+type s3Transport struct {
+	*http.Transport
+	readTimeout time.Duration
+}
+
+func (t *s3Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(req.Context())
+	resp, err := t.Transport.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &s3Body{ReadCloser: resp.Body, cancel: cancel, timeout: t.readTimeout}
+	return resp, nil
+}
+
+type s3Body struct {
+	io.ReadCloser
+	cancel  context.CancelFunc
+	timeout time.Duration
+	timer   *time.Timer
+}
+
+func (b *s3Body) Read(p []byte) (int, error) {
+	// Only time a blocked read. The downstream client may take longer
+	// than this to consume a chunk, even when S3 is healthy.
+	if b.timer == nil {
+		b.timer = time.AfterFunc(b.timeout, b.cancel)
+	} else {
+		b.timer.Reset(b.timeout)
+	}
+	n, err := b.ReadCloser.Read(p)
+	if !b.timer.Stop() {
+		return n, context.DeadlineExceeded
+	}
+	return n, err
+}
+
+func (b *s3Body) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
 }
 
 func validPath(rel string) bool {

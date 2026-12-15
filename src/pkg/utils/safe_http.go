@@ -114,8 +114,14 @@ func doUntrusted(client *http.Client, req *http.Request) (*http.Response, error)
 		// Local media URLs often use a private host. Only public files can
 		// be read directly, since that skips the HTTP auth check.
 		if !config.AppStaticsRequireAuth && errors.Is(err, errNonPublicAddress) {
-			if resp, ok := localStaticResponse(req); ok {
+			// Preserve the caller's timeout until the response body closes.
+			local := http.Client{Transport: staticTransport{}, Timeout: client.Timeout}
+			if resp, openErr := local.Do(req); openErr == nil {
 				return resp, nil
+			} else if errors.Is(openErr, context.DeadlineExceeded) {
+				return nil, context.DeadlineExceeded
+			} else if errors.Is(openErr, context.Canceled) {
+				return nil, context.Canceled
 			}
 		}
 		return nil, err
@@ -123,16 +129,17 @@ func doUntrusted(client *http.Client, req *http.Request) (*http.Response, error)
 	return client.Do(req)
 }
 
-// localStaticResponse answers a GET for a public GOWA /statics URL using
-// the same storage as the HTTP handler.
-func localStaticResponse(req *http.Request) (*http.Response, bool) {
+// staticTransport reads public GOWA files without contacting the URL's host.
+type staticTransport struct{}
+
+func (staticTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	rel, ok := strings.CutPrefix(req.URL.Path, config.AppBasePath+"/statics/")
 	if !ok || req.Method != http.MethodGet {
-		return nil, false
+		return nil, errNonPublicAddress
 	}
 	file, err := mediastore.OpenStatic(req.Context(), "statics", rel)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	header := http.Header{}
 	if contentType := mime.TypeByExtension(filepath.Ext(rel)); contentType != "" {
@@ -148,7 +155,7 @@ func localStaticResponse(req *http.Request) (*http.Response, bool) {
 		Body:          file,
 		ContentLength: file.Size,
 		Request:       req,
-	}, true
+	}, nil
 }
 
 func untrustedCheckRedirect(req *http.Request, via []*http.Request) error {

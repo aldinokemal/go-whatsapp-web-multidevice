@@ -51,6 +51,12 @@ inline downloads and Chatwoot attachments do not share this limit.
   temporary files before upload. Keep enough local temporary space for active
   downloads. QR codes, send preparation, private broadcast and status images,
   Chatwoot staging, scheduled uploads and Blast attachments stay local.
+- **Upgrading.** Keep `MEDIA_STORAGE=local` while upgrading. Drain and stop
+  the old server before starting its replacement on the same store. Enable
+  S3 only after every process serving these URLs or replaying Chatwoot
+  attachments supports it and uses the same bucket and prefix. Older builds
+  return `404` for files that exist only in S3. Before downgrading, copy any
+  objects you still need back to the corresponding `statics/media/` paths.
 - **Switching backends.** Existing local files remain readable and take priority.
   GOWA does not copy or delete them. Changing the bucket or prefix, or switching
   back to local storage, makes objects in the previous location unavailable

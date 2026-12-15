@@ -143,7 +143,7 @@ func TestS3MediaThroughStoredStatic(t *testing.T) {
 
 	doc := &waE2E.DocumentMessage{FileName: proto.String("résumé.png"), Mimetype: proto.String("image/png")}
 	dir := "statics/media/123/2026-01-01"
-	stored, err := utils.StoreMediaBytes(t.Context(), dir, doc, body)
+	stored, err := utils.StoreMediaBytes(dir, doc, body)
 	require.NoError(t, err)
 	require.EqualValues(t, len(body), stored.FileSize)
 	require.NoDirExists(t, dir)

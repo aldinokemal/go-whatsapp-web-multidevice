@@ -264,12 +264,14 @@ func perDeviceChatwootURLAllowed(baseURL string) bool {
 	return chatwootHostAllowlisted(u.Hostname())
 }
 
+const defaultHTTPTimeout = 30 * time.Second
+
 func newChatwootClient(baseURL, apiToken string, accountID, inboxID int, ssrfGuard bool) *Client {
 	canonical, err := CanonicalizeChatwootURL(baseURL)
 	if err != nil {
 		canonical = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	}
-	httpClient := &http.Client{Timeout: 30 * time.Second}
+	httpClient := &http.Client{Timeout: defaultHTTPTimeout}
 	if ssrfGuard {
 		httpClient.Transport = cappedBodyTransport{ssrfGuardedTransport()}
 		httpClient.CheckRedirect = chatwootCheckRedirect
@@ -1208,9 +1210,17 @@ func (c *Client) createMessageWithAttachments(ctx context.Context, endpoint, con
 		}
 	}
 
+	// The POST timeout starts only after the multipart body is ready.
+	// Give all attachment reads one shared budget, separate from the POST.
+	timeout := c.HTTPClient.Timeout
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
+	prepareCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	for _, att := range attachments {
 		filePath := att.Path
-		file, err := mediastore.OpenAttachment(ctx, filePath)
+		file, err := mediastore.OpenAttachment(prepareCtx, filePath)
 		if err != nil {
 			return 0, fmt.Errorf("open attachment: %w", err)
 		}

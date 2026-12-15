@@ -1323,12 +1323,16 @@ func storeExtractedMedia(ctx context.Context, storageLocation string, mediaFile 
 		return extractedMedia, fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
 	}
 
-	return StoreMediaBytes(ctx, storageLocation, mediaFile, data)
+	return StoreMediaBytesWithContext(ctx, storageLocation, mediaFile, data)
 }
 
-// StoreMediaBytes stores already validated plaintext using the same private file
-// permissions and unique, sanitized name as a downloaded WhatsApp attachment.
-func StoreMediaBytes(ctx context.Context, storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
+// StoreMediaBytes stores validated plaintext for callers without a request context.
+func StoreMediaBytes(storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (ExtractedMedia, error) {
+	return StoreMediaBytesWithContext(context.Background(), storageLocation, mediaFile, data)
+}
+
+// StoreMediaBytesWithContext lets the caller cancel an S3 upload.
+func StoreMediaBytesWithContext(ctx context.Context, storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
 	extractedMedia = describeExtractedMedia(storageLocation, mediaFile, data)
 	extractedMedia.FileSize = int64(len(data))
 	if mediastore.IsRemoteDir(storageLocation) {
