@@ -51,16 +51,21 @@ inline downloads and Chatwoot attachments do not share this limit.
   temporary files before upload. Keep enough local temporary space for active
   downloads. QR codes, send preparation, private broadcast and status images,
   Chatwoot staging, scheduled uploads and Blast attachments stay local.
-- **Upgrading.** Keep `MEDIA_STORAGE=local` while upgrading. Drain and stop
-  the old server before starting its replacement on the same store. Enable
-  S3 only after every process serving these URLs or replaying Chatwoot
-  attachments supports it and uses the same bucket and prefix. Older builds
-  return `404` for files that exist only in S3. Before downgrading, copy any
-  objects you still need back to the corresponding `statics/media/` paths.
+- **First switch from local storage.** When upgrading from a build without S3
+  support, keep `MEDIA_STORAGE=local` until every process serving media URLs or
+  replaying Chatwoot attachments supports S3. Drain and stop the old server
+  before starting its replacement on the same store. Then enable S3 with the
+  same bucket and prefix for all readers. Older builds return `404` for files
+  stored only in S3.
+- **Already using S3.** Keep `MEDIA_STORAGE=s3`, the existing bucket and prefix,
+  and access to the same endpoint throughout the upgrade. Switching to local
+  mode would break links and Chatwoot retries for S3-only files.
 - **Switching backends.** Existing local files remain readable and take priority.
   GOWA does not copy or delete them. Changing the bucket or prefix, or switching
   back to local storage, makes objects in the previous location unavailable
   until you restore the settings or copy those files to their matching paths.
+  Before downgrading to a build without S3 support, copy the objects you need
+  back to the corresponding `statics/media/` paths.
 - **Verification.** Startup validates the settings. To check bucket access,
   download a message and fetch its `file_url`. A failed upload returns an error
   for explicit downloads. Automatic downloads omit the failed attachment and
