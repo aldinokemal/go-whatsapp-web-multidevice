@@ -3,19 +3,16 @@ package usecase
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
-	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -377,20 +374,14 @@ func (service serviceNewsletter) DownloadMedia(ctx context.Context, request doma
 		return response, fmt.Errorf("newsletter message %d does not contain downloadable media", request.ServerID)
 	}
 
-	newsletterDir := utils.ExtractPhoneNumber(JID.String())
-	dateDir := filepath.Join(config.PathMedia, newsletterDir, message.Timestamp.Format("2006-01-02"))
-	if err = os.MkdirAll(dateDir, 0755); err != nil {
-		return response, fmt.Errorf("failed to create media directory: %w", err)
+	dateDir, err := mediaDownloadDir(JID.String(), message.Timestamp)
+	if err != nil {
+		return response, err
 	}
 
 	extractedMedia, err := utils.ExtractMedia(ctx, client, dateDir, downloadable)
 	if err != nil {
 		return response, fmt.Errorf("failed to download newsletter media: %w", err)
-	}
-
-	fileInfo, statErr := os.Stat(extractedMedia.MediaPath)
-	if statErr != nil {
-		logrus.Warnf("Could not get file size for %s: %v", extractedMedia.MediaPath, statErr)
 	}
 
 	response.ServerID = request.ServerID
@@ -400,9 +391,7 @@ func (service serviceNewsletter) DownloadMedia(ctx context.Context, request doma
 	response.MimeType = extractedMedia.MimeType
 	response.Filename = filepath.Base(extractedMedia.MediaPath)
 	response.FilePath = extractedMedia.MediaPath
-	if fileInfo != nil {
-		response.FileSize = fileInfo.Size()
-	}
+	response.FileSize = extractedMedia.FileSize
 
 	return response, nil
 }

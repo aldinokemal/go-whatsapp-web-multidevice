@@ -52,6 +52,7 @@ var (
 	PathQrCode    = "statics/qrcode"
 	PathSendItems = "statics/senditems"
 	PathMedia     = "statics/media"
+	MediaStorage  = "local"
 	PathStorages  = "storages"
 	PathUICache   = "storages/ui"
 

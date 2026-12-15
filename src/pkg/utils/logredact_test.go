@@ -31,6 +31,9 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 		"chatwoot_webhook_secret":              "cw-wh-secret",
 		"chatwoot_webhook_signature_tolerance": "5m",
 		"API_KEY":                              "plain-api-key",
+		"S3_ACCESS_KEY_ID":                     "fixture-access",
+		"S3_SECRET_ACCESS_KEY":                 "fixture-secret",
+		"S3_SESSION_TOKEN":                     "fixture-token",
 		"service_password":                     "hunter2",
 	}
 	originalBasic := in["app_basic_auth"]
@@ -85,6 +88,9 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 		"chatwoot_import_db_uri",
 		"chatwoot_webhook_secret",
 		"API_KEY",
+		"S3_ACCESS_KEY_ID",
+		"S3_SECRET_ACCESS_KEY",
+		"S3_SESSION_TOKEN",
 		"service_password",
 	} {
 		if got[key] != redactedSecret {

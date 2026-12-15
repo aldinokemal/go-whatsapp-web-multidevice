@@ -44,6 +44,8 @@ usecases. REST and MCP share the `rest` process and device manager.
 - Keep `/statics` public by default. With `APP_STATICS_REQUIRE_AUTH`, apply Basic
   Auth after CORS and before serving files. Keep `results.statics_require_auth`
   in `/app/info` in sync and disable the file shortcut in `pkg/utils/safe_http.go`.
+  Read downloaded media through `mediastore.OpenStatic` or `mediastore.OpenMedia`.
+  Preserve MIME sniffing and attachment handling regardless of object metadata.
 - Chatwoot webhooks are mounted before
   Basic Auth and reject calls when the effective secret is empty, unless
   `CHATWOOT_WEBHOOK_ALLOW_UNSIGNED` is set. A device config's own

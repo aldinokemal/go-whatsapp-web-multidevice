@@ -657,7 +657,7 @@ func lookupContactDisplayName(ctx context.Context, jid string) string {
 	}
 }
 
-// extractMediaPath returns the on-disk path for a media field in the
+// extractMediaPath returns the stored path for a media field in the
 // webhook payload, handling both shapes that buildAutoDownloadPayload can
 // emit: a bare string (no caption) or a map with a "path" key (when a
 // caption rode along). Returns "" when neither shape applies — including

@@ -89,8 +89,8 @@ blank to use Neon for every table. Explicit flags override the environment. Chec
 `--db-keys-uri`, `--chat-storage-uri` and `--mcp-oauth-db-uri` in the startup command.
 
 Keep both volumes mounted. GOWA stores scheduled and Blast attachments under
-`storages/scheduled/` and `storages/blasts/`. Downloaded media, uploads and QR
-images also use local files. See [Media storage and cleanup](media-storage.md).
+`storages/scheduled/` and `storages/blasts/`. QR images and temporary uploads
+stay local. Downloaded media can use [local or S3 storage](media-storage.md).
 
 ## Start GOWA with Docker Compose
 

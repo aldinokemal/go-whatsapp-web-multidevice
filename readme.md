@@ -191,7 +191,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   - `--auto-mark-read=true`
 - Automatically download media from incoming messages:
   - `--auto-download-media=false` disables automatic media downloads (default: `true`).
-  - See [Media storage and cleanup](./docs/media-storage.md) for storage locations and manual retention commands.
+  - Use `MEDIA_STORAGE=s3` for a private [S3-compatible bucket](./docs/media-storage.md#s3-compatible-storage). Webhook paths and download URLs stay the same.
 - Ignore downloading status media:
   - `--ignore-status-media=true` disables downloading status media (default: `false`).
 - Automatically reject incoming calls:
@@ -385,6 +385,14 @@ To use environment variables:
 | `DB_KEYS_URI`                           | Optional database URI for encryption/session key cache. Leave blank to use `DB_URI`; avoid in-memory storage in production because restarts can lose WhatsApp session state. A Postgres URI gets the same `sslmode` default as `DB_URI`. | - | `DB_KEYS_URI=file:storages/whatsapp-keys.db?_foreign_keys=on` |
 | `CHAT_STORAGE_URI`                      | Optional SQLite or PostgreSQL URI for the registry, chat and message history, Chatwoot mappings, schedules and Blast. CLI flag `--chat-storage-uri`. | PostgreSQL `DB_URI` or `file:storages/chatstorage.db` | `CHAT_STORAGE_URI=file:storages/chatstorage.db` |
 | `CHAT_STORAGE_MAX_OPEN_CONNS`           | Maximum open connections in the chat storage pool             | `5`                                          | `CHAT_STORAGE_MAX_OPEN_CONNS=10`              |
+| `MEDIA_STORAGE` | Backend for downloaded media under `/statics/media` (`--media-storage`). See [setup and retention](./docs/media-storage.md). | `local` | `MEDIA_STORAGE=s3` |
+| `S3_BUCKET` | Existing private bucket for S3 media | Required in S3 mode | `S3_BUCKET=whatsapp-media` |
+| `S3_REGION` | Signing region | `us-east-1` | `S3_REGION=eu-west-1` |
+| `S3_ENDPOINT` | Service URL without the bucket. Leave blank for AWS S3. | Empty | `S3_ENDPOINT=http://minio:9000` |
+| `S3_FORCE_PATH_STYLE` | Put the bucket name in the URL path for services such as MinIO | `false` | `S3_FORCE_PATH_STYLE=true` |
+| `S3_PREFIX` | Deployment prefix. Reserve `<prefix>/media/` for GOWA. | `gowa` | `S3_PREFIX=production/gowa` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Credentials with read and write access to the media prefix | Required in S3 mode | Supply as secrets |
+| `S3_SESSION_TOKEN` | Session token for temporary credentials | Empty | Supply as a secret |
 | `WHATSAPP_AUTO_REPLY`                   | Auto-reply message                                            | -                                            | `WHATSAPP_AUTO_REPLY="Auto reply message"`    |
 | `WHATSAPP_AUTO_MARK_READ`               | Auto-mark incoming messages as read                           | `false`                                      | `WHATSAPP_AUTO_MARK_READ=true`                |
 | `WHATSAPP_AUTO_DOWNLOAD_MEDIA`          | Auto-download media from incoming messages                    | `true`                                       | `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`          |
@@ -577,7 +585,7 @@ For `whatsapp_message` actions `pin` and `unpin`, supply the chat’s `phone` an
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
 
-For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives the server-local path.
+For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives a path under `statics/media/`. Fetch it from the GOWA base URL for either local or S3 storage.
 Remote clients can set `return: "content"` to receive media from the specified chat and message on the selected device.
 Content mode requires GOWA's built-in Basic Auth or MCP OAuth. Both use accounts configured in `APP_BASIC_AUTH`.
 The result's `content` array contains a text summary followed by an image, audio, or embedded binary resource block
