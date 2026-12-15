@@ -1,7 +1,52 @@
 # Official GOWA SDKs
 
-New SDK packages follow `info.version` in the OpenAPI document shipped with
-your GOWA release. Check that version and select its matching SDK package.
+Use the OpenAPI `info.version` shipped with your GOWA release to select a
+compatible SDK. For GOWA v10.4.0, use the packages for OpenAPI 10.4.0.
+
+| SDK | Install for OpenAPI 10.4.0 |
+| --- | --- |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.4.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.4.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.4.0` |
+
+## Joined groups
+
+OpenAPI 10.4.0 adds the optional `participants` query to
+`GET /user/my/groups`. To include members in the same request,
+use `.Participants(true)` in Go or pass `true` after `offset` in Node and PHP.
+If you pass Axios options or the PHP content type positionally, move that
+argument to sixth place and pass `false` in fifth place for summaries only.
+Use the separate participant endpoint for display names.
+
+## CSV Blast and storage
+
+OpenAPI 10.3.0 adds eight Blast operations to the send API.
+Check `GET /app/info` for `results.blast_sends` and use a client generated from
+that contract. The 10.2.0 packages predate Blast.
+
+| SDK | Install for OpenAPI 10.3.0 |
+| --- | --- |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.3.1` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.3.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.3.0` |
+
+For Blast images and videos, use [Go SDK v10.3.1](https://github.com/aldinokemal/gowa-sdk-go/tree/v10.3.1)
+or later, even after upgrading the server to v10.4.0. Go SDK v10.3.0 sends
+these files as `application/octet-stream`. Both GOWA v10.3.0 and v10.4.0
+reject that content type for Blast images and videos.
+
+See the [REST examples](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
+and [OpenAPI specification](../openapi.yaml) for the CSV and media fields.
+
+Use the same device for preview and creation. Compare the preview's
+`sender_ref` with `GET /devices/{device_id}`. The default device list omits
+this field for compatibility with older clients. Include that value and a unique
+`Idempotency-Key` when creating the campaign. Reuse the key only for an
+unchanged retry. Keep database URIs on the server. Changing chat storage to
+[PostgreSQL](../neon.md) requires no SDK configuration.
+
+## Legacy SDKs
+
 The legacy SDKs published for GOWA v9.11.0 contain OpenAPI 9.7.0 and use the
 following install commands:
 
@@ -23,6 +68,10 @@ that exact `docs/openapi.yaml` when the OpenAPI version increases. Each workflow
 skips versions already covered by its SDK. Go publishes a module tag, Node
 publishes to npm, and PHP publishes a tag for Composer. Configure automatic
 Packagist updates in the PHP repository.
+
+Before changing the API, check all three SDK registries for an unused version.
+An SDK patch can have a higher version than its contract. For example,
+Go SDK v10.3.1 covers OpenAPI 10.3.0.
 
 During the transition, pin new packages explicitly if their OpenAPI version
 sorts below the legacy SDK version `9.11.0`. Node puts those releases on

@@ -13,7 +13,7 @@ import (
 
 const chatwootDeviceConfigColumns = `id, device_id, device_jid, chatwoot_url, account_id, inbox_id, api_token, enabled, created_at, updated_at, webhook_secret, sign_msg, sign_delimiter`
 
-func (r *SQLiteRepository) scanChatwootDeviceConfig(scanner interface{ Scan(...any) error }) (*domainChatStorage.ChatwootDeviceConfig, error) {
+func (r *SQLRepository) scanChatwootDeviceConfig(scanner interface{ Scan(...any) error }) (*domainChatStorage.ChatwootDeviceConfig, error) {
 	cfg := &domainChatStorage.ChatwootDeviceConfig{}
 	err := scanner.Scan(
 		&cfg.ID, &cfg.DeviceID, &cfg.DeviceJID, &cfg.ChatwootURL,
@@ -28,7 +28,7 @@ func (r *SQLiteRepository) scanChatwootDeviceConfig(scanner interface{ Scan(...a
 // device_id and populates cfg.ID. Callers are responsible for canonicalizing
 // and validating cfg.ChatwootURL before saving (the unique index on
 // (chatwoot_url, account_id, inbox_id) assumes a canonical URL).
-func (r *SQLiteRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.ChatwootDeviceConfig) error {
+func (r *SQLRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.ChatwootDeviceConfig) error {
 	if cfg == nil || strings.TrimSpace(cfg.DeviceID) == "" {
 		return fmt.Errorf("chatwoot device config requires a device id")
 	}
@@ -39,7 +39,7 @@ func (r *SQLiteRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatw
 	}
 	cfg.UpdatedAt = now
 
-	return r.db.QueryRow(`
+	return r.bind(`
 		INSERT INTO chatwoot_device_configs (
 			device_id, device_jid, chatwoot_url, account_id, inbox_id,
 			api_token, enabled, webhook_secret, sign_msg, sign_delimiter, created_at, updated_at
@@ -51,24 +51,23 @@ func (r *SQLiteRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatw
 			webhook_secret = excluded.webhook_secret, sign_msg = excluded.sign_msg,
 			sign_delimiter = excluded.sign_delimiter, updated_at = excluded.updated_at
 		RETURNING id
-	`, cfg.DeviceID, cfg.DeviceJID, cfg.ChatwootURL, cfg.AccountID, cfg.InboxID,
+	`).row(r.db, cfg.DeviceID, cfg.DeviceJID, cfg.ChatwootURL, cfg.AccountID, cfg.InboxID,
 		cfg.APIToken, cfg.Enabled, cfg.WebhookSecret, cfg.SignMsg, cfg.SignDelimiter, cfg.CreatedAt, cfg.UpdatedAt).Scan(&cfg.ID)
 }
 
 // UpdateChatwootDeviceConfigJID stamps the current WhatsApp JID onto the
 // device's config row. No-op (false, nil) when the device has no config or the
 // stored JID is already current.
-func (r *SQLiteRepository) UpdateChatwootDeviceConfigJID(deviceID, deviceJID string) (bool, error) {
-	deviceID = strings.TrimSpace(deviceID)
+func (r *SQLRepository) UpdateChatwootDeviceConfigJID(deviceID, deviceJID string) (bool, error) {
 	deviceJID = strings.TrimSpace(deviceJID)
-	if deviceID == "" || deviceJID == "" {
+	if strings.TrimSpace(deviceID) == "" || deviceJID == "" {
 		return false, nil
 	}
-	result, err := r.db.Exec(`
+	result, err := r.bind(`
 		UPDATE chatwoot_device_configs
 		SET device_jid = ?, updated_at = ?
 		WHERE device_id = ? AND device_jid <> ?
-	`, deviceJID, time.Now(), deviceID, deviceJID)
+	`).exec(r.db, deviceJID, time.Now(), deviceID, deviceJID)
 	if err != nil {
 		return false, err
 	}
@@ -79,9 +78,8 @@ func (r *SQLiteRepository) UpdateChatwootDeviceConfigJID(deviceID, deviceJID str
 	return n > 0, nil
 }
 
-func (r *SQLiteRepository) GetChatwootDeviceConfig(deviceID string) (*domainChatStorage.ChatwootDeviceConfig, error) {
-	cfg, err := r.scanChatwootDeviceConfig(r.db.QueryRow(
-		"SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE device_id = ? LIMIT 1", deviceID))
+func (r *SQLRepository) GetChatwootDeviceConfig(deviceID string) (*domainChatStorage.ChatwootDeviceConfig, error) {
+	cfg, err := r.scanChatwootDeviceConfig(r.bind("SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE device_id = ? LIMIT 1").row(r.db, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -93,50 +91,39 @@ func (r *SQLiteRepository) GetChatwootDeviceConfig(deviceID string) (*domainChat
 // (which key on JID) and the REST/reverse paths (which key on device id) both
 // resolve the same client.
 //
-// The two keys are resolved separately: device ids are arbitrary user-supplied
-// strings, so one row's device_id can collide with another row's device_jid
-// (each column is only unique on its own). A single OR query with LIMIT 1
-// would then pick a query-plan-dependent winner and misroute — instead the
-// collision is surfaced as an explicit error so the operator renames the
-// device rather than silently sending through the wrong Chatwoot account.
-func (r *SQLiteRepository) GetChatwootDeviceConfigByIdentifier(identifier string) (*domainChatStorage.ChatwootDeviceConfig, error) {
-	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
+// One row's device_id can collide with another's device_jid. Read up to
+// two matching rows in one snapshot so both keys resolve consistently.
+func (r *SQLRepository) GetChatwootDeviceConfigByIdentifier(identifier string) (*domainChatStorage.ChatwootDeviceConfig, error) {
+	if strings.TrimSpace(identifier) == "" {
 		return nil, nil
 	}
 
-	byID, err := r.scanChatwootDeviceConfig(r.db.QueryRow(
-		"SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE device_id = ? LIMIT 1", identifier))
-	if err == sql.ErrNoRows {
-		byID = nil
-	} else if err != nil {
+	rows, err := r.bind("SELECT "+chatwootDeviceConfigColumns+`
+		FROM chatwoot_device_configs
+		WHERE device_id = ? OR (device_jid <> '' AND device_jid = ?) LIMIT 2`).query(r.db, identifier, identifier)
+	if err != nil {
 		return nil, err
 	}
-
-	byJID, err := r.scanChatwootDeviceConfig(r.db.QueryRow(
-		"SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE device_jid <> '' AND device_jid = ? LIMIT 1", identifier))
-	if err == sql.ErrNoRows {
-		byJID = nil
-	} else if err != nil {
+	configs, err := r.scanChatwootDeviceConfigs(rows)
+	if err != nil || len(configs) == 0 {
 		return nil, err
 	}
-
-	if byID != nil && byJID != nil && byID.ID != byJID.ID {
+	if len(configs) > 1 {
+		byID, byJID := configs[0], configs[1]
+		if byID.DeviceID != identifier {
+			byID, byJID = byJID, byID
+		}
 		return nil, fmt.Errorf("chatwoot device config identifier %q is ambiguous: matches device_id of %q and device_jid of %q; rename one device", identifier, byID.DeviceID, byJID.DeviceID)
 	}
-	if byID != nil {
-		return byID, nil
-	}
-	return byJID, nil
+	return configs[0], nil
 }
 
 // GetChatwootDeviceConfigByInbox resolves the device config bound to a Chatwoot
 // (account, inbox). It returns nil when the match is ambiguous (two configs on
 // different Chatwoot URLs sharing the same account+inbox) so the caller
 // fails-fast instead of routing an agent reply to the wrong WhatsApp account.
-func (r *SQLiteRepository) GetChatwootDeviceConfigByInbox(accountID, inboxID int) (*domainChatStorage.ChatwootDeviceConfig, error) {
-	rows, err := r.db.Query(
-		"SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE account_id = ? AND inbox_id = ? LIMIT 2",
+func (r *SQLRepository) GetChatwootDeviceConfigByInbox(accountID, inboxID int) (*domainChatStorage.ChatwootDeviceConfig, error) {
+	rows, err := r.bind("SELECT "+chatwootDeviceConfigColumns+" FROM chatwoot_device_configs WHERE account_id = ? AND inbox_id = ? LIMIT 2").query(r.db,
 		accountID, inboxID)
 	if err != nil {
 		return nil, err
@@ -158,21 +145,19 @@ func (r *SQLiteRepository) GetChatwootDeviceConfigByInbox(accountID, inboxID int
 	return match, rows.Err()
 }
 
-const listChatwootConfigsSQL = `SELECT ` + chatwootDeviceConfigColumns + `
- FROM chatwoot_device_configs ORDER BY device_id LIMIT ? OFFSET ?`
+const listChatwootConfigsSQL = "SELECT " + chatwootDeviceConfigColumns + " FROM chatwoot_device_configs ORDER BY device_id"
 const countChatwootConfigsSQL = "SELECT COUNT(*) FROM chatwoot_device_configs"
 
-func (r *SQLiteRepository) ListChatwootDeviceConfigs() ([]*domainChatStorage.ChatwootDeviceConfig, error) {
-	rows, err := r.db.Query(listChatwootConfigsSQL, -1, 0)
+func (r *SQLRepository) ListChatwootDeviceConfigs() ([]*domainChatStorage.ChatwootDeviceConfig, error) {
+	rows, err := r.db.Query(listChatwootConfigsSQL)
 	if err != nil {
 		return nil, err
 	}
 	return r.scanChatwootDeviceConfigs(rows)
 }
 
-func (r *SQLiteRepository) ListChatwootDeviceConfigsPage(ctx context.Context, request pagination.Request) (page pagination.Page[*domainChatStorage.ChatwootDeviceConfig], err error) {
-	// Read the total and the rows from the same SQLite snapshot.
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+func (r *SQLRepository) ListChatwootDeviceConfigsPage(ctx context.Context, request pagination.Request) (page pagination.Page[*domainChatStorage.ChatwootDeviceConfig], err error) {
+	tx, err := r.readSnapshot(ctx)
 	if err != nil {
 		return page, err
 	}
@@ -184,9 +169,9 @@ func (r *SQLiteRepository) ListChatwootDeviceConfigsPage(ctx context.Context, re
 	}
 	limit := request.Limit
 	if limit == 0 {
-		limit = -1 // SQLite: no row limit
+		limit = page.Pagination.Total
 	}
-	rows, err := tx.QueryContext(ctx, listChatwootConfigsSQL, limit, request.Offset)
+	rows, err := r.bind(listChatwootConfigsSQL+" LIMIT ? OFFSET ?").queryContext(ctx, tx, limit, request.Offset)
 	if err != nil {
 		return page, err
 	}
@@ -197,7 +182,7 @@ func (r *SQLiteRepository) ListChatwootDeviceConfigsPage(ctx context.Context, re
 	return page, tx.Commit()
 }
 
-func (r *SQLiteRepository) scanChatwootDeviceConfigs(rows *sql.Rows) ([]*domainChatStorage.ChatwootDeviceConfig, error) {
+func (r *SQLRepository) scanChatwootDeviceConfigs(rows *sql.Rows) ([]*domainChatStorage.ChatwootDeviceConfig, error) {
 	defer rows.Close()
 	configs := []*domainChatStorage.ChatwootDeviceConfig{}
 	for rows.Next() {
@@ -210,7 +195,7 @@ func (r *SQLiteRepository) scanChatwootDeviceConfigs(rows *sql.Rows) ([]*domainC
 	return configs, rows.Err()
 }
 
-func (r *SQLiteRepository) DeleteChatwootDeviceConfig(deviceID string) error {
+func (r *SQLRepository) DeleteChatwootDeviceConfig(deviceID string) error {
 	if strings.TrimSpace(deviceID) == "" {
 		return fmt.Errorf("device id is required")
 	}
@@ -219,22 +204,28 @@ func (r *SQLiteRepository) DeleteChatwootDeviceConfig(deviceID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := deleteChatwootDeviceConfig(tx, deviceID); err != nil {
+	if err := r.deleteChatwootDeviceConfig(tx, deviceID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func deleteChatwootDeviceConfig(tx *sql.Tx, deviceID string) error {
-	if _, err := tx.Exec(`DELETE FROM chatwoot_message_links
-		WHERE chatwoot_config_id = (SELECT id FROM chatwoot_device_configs WHERE device_id = ? AND id <> 0)`, deviceID); err != nil {
+func (r *SQLRepository) deleteChatwootDeviceConfig(tx *sql.Tx, deviceID string) error {
+	// Capture the exact owner generation in the delete. A concurrent rebind
+	// of this alias must never cause another configuration's links to be lost.
+	var id int64
+	err := r.bind("DELETE FROM chatwoot_device_configs WHERE device_id = ? RETURNING id").row(tx, deviceID).Scan(&id)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil || id == 0 {
 		return err
 	}
-	_, err := tx.Exec("DELETE FROM chatwoot_device_configs WHERE device_id = ?", deviceID)
+	_, err = r.bind("DELETE FROM chatwoot_message_links WHERE chatwoot_config_id = ?").exec(tx, id)
 	return err
 }
 
-func (r *SQLiteRepository) CountChatwootDeviceConfigs() (int, error) {
+func (r *SQLRepository) CountChatwootDeviceConfigs() (int, error) {
 	var count int
 	err := r.db.QueryRow(countChatwootConfigsSQL).Scan(&count)
 	return count, err

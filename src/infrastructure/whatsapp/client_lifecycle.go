@@ -37,9 +37,12 @@ func (m *DeviceManager) DisconnectAll() {
 	m.mu.RLock()
 	clients := make([]*whatsmeow.Client, 0, len(m.devices)+1)
 	for _, inst := range m.devices {
-		clients = append(clients, inst.GetClient())
+		client := inst.GetClient()
+		inst.VoiceCalls(client).close()
+		clients = append(clients, client)
 	}
 	if m.transient != nil {
+		m.transient.VoiceCalls(m.transient.GetClient()).close()
 		clients = append(clients, m.transient.GetClient())
 	}
 	m.mu.RUnlock()

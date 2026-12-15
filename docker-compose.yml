@@ -14,6 +14,7 @@ services:
     env_file:
       - src/.env
     volumes:
-      # Persist WhatsApp + chat DBs; entrypoint chowns for gowauser (uid 20001, gid 20000) on start.
+      # Keep both volumes for media and queued attachments even with PostgreSQL.
+      # The entrypoint sets ownership for gowauser (uid 20001, gid 20000).
       - ./storages:/app/storages
       - ./statics:/app/statics

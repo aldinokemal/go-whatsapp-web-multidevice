@@ -284,6 +284,10 @@ enabled, or it will answer its own messages.
 With outgoing webhooks enabled, the sender reserves one of 64 slots before sending to WhatsApp.
 If all slots are busy, new sends wait for a slot or their request deadline. Delivery runs in
 the background after WhatsApp acknowledges the send. Incoming events use a separate pool.
+GOWA checks the sending slot's webhook configuration before sending and again before
+webhook delivery. If the configuration changed or cannot be verified, GOWA skips
+that callback and logs a warning. This keeps earlier messages from reaching a
+replacement destination. The WhatsApp send result remains unchanged.
 
 ### Text Message
 
@@ -360,6 +364,8 @@ the background after WhatsApp acknowledges the send. Incoming events use a separ
   when nothing is mentioned.
 - `mentions_everyone` is `true` when the message mentions the whole group (`ContextInfo.nonJIDMentions`). Omitted
   otherwise, also when `body` only contains the same text typed by hand.
+- `group_mentions` lists the community groups the message @mentions (`ContextInfo.groupMentions`), in order, without
+  duplicates. Omitted when there are none. Like the other mention fields, it applies to `message` events only.
 - Mentions in a media caption are rewritten from `@<lid>` to `@<phone>` in `body`, as they already are in text.
 
 ### Reaction Message
@@ -384,7 +390,7 @@ the background after WhatsApp acknowledges the send. Incoming events use a separ
 ```
 
 For a removal, `reaction` is an empty string. The optional `removed_reaction`
-contains the removed emoji when it was available in local chat storage. It is
+contains the removed emoji when it was available in GOWA's chat storage. It is
 omitted when the original reaction is unknown.
 
 ### Poll Messages
@@ -1443,6 +1449,11 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 
 ## Media Messages
 
+Resolve `statics/media/…` paths against your GOWA base URL. The payload is
+the same for [local and S3 storage](media-storage.md). With
+`APP_STATICS_REQUIRE_AUTH=true`, use the API's Basic Auth credentials when
+fetching a file over HTTPS. By default, anyone with the file URL can download it.
+
 ### Image Message
 
 When `WHATSAPP_AUTO_DOWNLOAD_MEDIA` is enabled, media is downloaded and `image` contains the file path.
@@ -2417,17 +2428,19 @@ app.listen(3001, () => {
 
 ### Error Handling
 
-A delivery that fails (network error or a non-2xx status) is retried with exponential backoff:
+GOWA sends the first request immediately. Starting in v10.4.0, retries after network
+errors or non-2xx responses use exponential backoff with equal jitter. Each URL independently picks a random
+wait between half the current limit and the full limit. The limit starts at 1 second
+and doubles after each failure up to 60 seconds. Set the attempt count to 1 to disable retries.
 
 | Setting | Default | Environment / flag |
 |---------|---------|--------------------|
 | Attempts per URL, the first included (1-20) | `5` | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` / `--webhook-max-attempts` |
-| Wait before the first retry (0 to 1 minute); doubles after each failure, capped at 1 minute | `1s` | `WHATSAPP_WEBHOOK_RETRY_DELAY` / `--webhook-retry-delay` |
 | HTTP timeout of one attempt (at most 2 minutes) | `10s` | `WHATSAPP_WEBHOOK_TIMEOUT` / `--webhook-timeout` |
 
-If each attempt fails immediately, the default attempts start at 0, 1, 3, 7 and 15 seconds.
+The four default retry waits are 0.5–1, 1–2, 2–4 and 4–8 seconds after each failure.
 If every attempt times out, delivery can take up to **65 seconds per URL** (five 10-second attempts
-plus waits of 1, 2, 4 and 8 seconds). Payload preparation has a separate deadline. GOWA delivers to
+plus up to 15 seconds of waiting). Payload preparation has a separate deadline. GOWA delivers to
 all URLs in parallel and keeps retries in memory. Pending retries are lost when the process exits.
 
 Ensure your webhook endpoint:
@@ -2454,7 +2467,6 @@ WHATSAPP_WEBHOOK_SECRET=your-super-secret-key
 # Extra headers for the global URLs, and retry settings
 WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"
 WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8
-WHATSAPP_WEBHOOK_RETRY_DELAY=5s
 WHATSAPP_WEBHOOK_TIMEOUT=15s
 ```
 
@@ -2501,9 +2513,8 @@ WHATSAPP_WEBHOOK_TIMEOUT=15s
     - Return response quickly, process in background
 
 4. **Missing media files**:
-    - Check media storage path configuration
-    - Ensure sufficient disk space
-    - Verify file permissions
+    - Check `MEDIA_STORAGE`, temporary disk space and local file permissions.
+    - For S3, check the bucket, prefix, endpoint, region and read/write permissions.
 
 ### Debug Logging
 

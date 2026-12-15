@@ -209,7 +209,8 @@ func convertInstance(inst *whatsapp.DeviceInstance) domainDevice.Device {
 		DisplayName: name,
 		State:       state,
 		JID:         jid,
-		CreatedAt:   inst.CreatedAt(),
+		SenderRef:   blastSenderRef(inst, jid),
+		CreatedAt:   inst.CreatedAt().UTC(),
 	}
 }
 

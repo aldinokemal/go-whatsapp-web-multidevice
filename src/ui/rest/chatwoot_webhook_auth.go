@@ -201,8 +201,7 @@ func (h *ChatwootHandler) chatwootRouteConfig(route chatwootWebhookRoute) (*doma
 	}
 	tried := make(map[string]struct{}, len(identifiers))
 	for _, identifier := range identifiers {
-		identifier = strings.TrimSpace(identifier)
-		if _, done := tried[identifier]; done || identifier == "" {
+		if _, done := tried[identifier]; done || strings.TrimSpace(identifier) == "" {
 			continue
 		}
 		tried[identifier] = struct{}{}

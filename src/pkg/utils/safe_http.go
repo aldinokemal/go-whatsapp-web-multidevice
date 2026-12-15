@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"golang.org/x/net/idna"
 )
 
@@ -112,13 +111,17 @@ func newUntrustedHTTPClient(timeout time.Duration) *http.Client {
 
 func doUntrusted(client *http.Client, req *http.Request) (*http.Response, error) {
 	if err := validateUntrustedURL(req.Context(), req.URL.String()); err != nil {
-		// gowa's own file URLs (from /message/:id/download or webhook media
-		// paths) point at a loopback or private address in default deployments.
-		// Serve those from disk; /statics is already public, so nothing new is
-		// exposed.
-		if errors.Is(err, errNonPublicAddress) {
-			if resp, ok := localStaticResponse(req); ok {
+		// Local media URLs often use a private host. Only public files can
+		// be read directly, since that skips the HTTP auth check.
+		if !config.AppStaticsRequireAuth && errors.Is(err, errNonPublicAddress) {
+			// Preserve the caller's timeout until the response body closes.
+			local := http.Client{Transport: staticTransport{}, Timeout: client.Timeout}
+			if resp, openErr := local.Do(req); openErr == nil {
 				return resp, nil
+			} else if errors.Is(openErr, context.DeadlineExceeded) {
+				return nil, context.DeadlineExceeded
+			} else if errors.Is(openErr, context.Canceled) {
+				return nil, context.Canceled
 			}
 		}
 		return nil, err
@@ -126,27 +129,17 @@ func doUntrusted(client *http.Client, req *http.Request) (*http.Response, error)
 	return client.Do(req)
 }
 
-// localStaticResponse answers a GET for a gowa /statics URL from the stored
-// file. os.Root keeps the lookup inside the statics directory, whatever
-// separators or symlinks the path holds.
-func localStaticResponse(req *http.Request) (*http.Response, bool) {
+// staticTransport reads public GOWA files without contacting the URL's host.
+type staticTransport struct{}
+
+func (staticTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	rel, ok := strings.CutPrefix(req.URL.Path, config.AppBasePath+"/statics/")
 	if !ok || req.Method != http.MethodGet {
-		return nil, false
+		return nil, errNonPublicAddress
 	}
-	root, err := os.OpenRoot("statics")
+	file, err := mediastore.OpenStatic(req.Context(), "statics", rel)
 	if err != nil {
-		return nil, false
-	}
-	defer root.Close()
-	file, err := root.Open(filepath.FromSlash(path.Clean(rel)))
-	if err != nil {
-		return nil, false
-	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		_ = file.Close()
-		return nil, false
+		return nil, err
 	}
 	header := http.Header{}
 	if contentType := mime.TypeByExtension(filepath.Ext(rel)); contentType != "" {
@@ -160,9 +153,9 @@ func localStaticResponse(req *http.Request) (*http.Response, bool) {
 		ProtoMinor:    1,
 		Header:        header,
 		Body:          file,
-		ContentLength: info.Size(),
+		ContentLength: file.Size,
 		Request:       req,
-	}, true
+	}, nil
 }
 
 func untrustedCheckRedirect(req *http.Request, via []*http.Request) error {

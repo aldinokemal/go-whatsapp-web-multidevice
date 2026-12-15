@@ -94,10 +94,19 @@ func reachoutTimelockPayload(evt *events.NotifyAccountReachoutTimelock) map[stri
 	return payload
 }
 
+// A restored slot can retain its previous JID solely as a routing hint.
+func queueRestrictedBlasts(instance *DeviceInstance, reason string) {
+	account, _, _ := instance.Identity()
+	if repo := instance.GetChatStorage(); repo != nil && account != "" {
+		repo.QueueBlastPause(account, reason)
+	}
+}
+
 func handleTemporaryBan(ctx context.Context, instance *DeviceInstance, evt *events.TemporaryBan) {
 	logrus.Warnf("[TEMPORARY_BAN] Device %s: %s", instance.ID(), evt)
 
 	payload := temporaryBanPayload(evt, time.Now())
+	queueRestrictedBlasts(instance, "WhatsApp temporarily banned the account. Check the account before resuming.")
 	forwardDeviceEvent(ctx, EventTypeDeviceTemporaryBan, instance, payload)
 	broadcastDeviceEvent("DEVICE_TEMPORARY_BAN", evt.String(), instance.ID(), payload)
 }
@@ -107,6 +116,7 @@ func handleReachoutTimelock(ctx context.Context, instance *DeviceInstance, evt *
 
 	message := "Reach-out timelock lifted"
 	if evt.IsActive {
+		queueRestrictedBlasts(instance, "WhatsApp restricted the account. Check the account before resuming.")
 		message = "Reach-out timelock active: WhatsApp is restricting this account from starting new chats"
 		if endsAt, ok := payload["ends_at"]; ok {
 			message = fmt.Sprintf("%s until %s", message, endsAt)

@@ -9,7 +9,11 @@ import (
 // _____________________________________________________________________________________________________________________
 
 // initializeSchema creates or migrates the database schema
-func (r *SQLiteRepository) InitializeSchema() error {
+func (r *SQLRepository) InitializeSchema() error {
+	if r.postgres {
+		return r.initializePostgres()
+	}
+
 	// Get current schema version
 	version, err := r.getSchemaVersion()
 	if err != nil {
@@ -26,11 +30,35 @@ func (r *SQLiteRepository) InitializeSchema() error {
 		}
 	}
 
+	// A rollback to a pre-Blast binary can add slots using driver-native
+	// timestamps without changing schema_info. Repair only those rows before
+	// loading the registry so UpdateDeviceSession can match the exact generation.
+	if version >= 64 {
+		var legacy bool
+		if err := r.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM devices
+			WHERE created_at NOT GLOB '????-??-?? ??:??:??*+00:00')`).Scan(&legacy); err != nil || !legacy {
+			return err
+		}
+		tx, err := r.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		// Reserve the SQLite writer without changing rows. Concurrent initializers
+		// must not both read a legacy value and try to upgrade stale WAL snapshots.
+		if _, err := tx.Exec("UPDATE devices SET created_at = created_at WHERE 0"); err != nil {
+			return err
+		}
+		if err := normalizeTimestamps(tx, updateDeviceCreationTime); err != nil {
+			return fmt.Errorf("normalize device creation times: %w", err)
+		}
+		return tx.Commit()
+	}
 	return nil
 }
 
 // getSchemaVersion returns the current schema version
-func (r *SQLiteRepository) getSchemaVersion() (int, error) {
+func (r *SQLRepository) getSchemaVersion() (int, error) {
 	// Create schema_info table if it doesn't exist
 	_, err := r.db.Exec(`
 		CREATE TABLE IF NOT EXISTS schema_info (
@@ -53,7 +81,7 @@ func (r *SQLiteRepository) getSchemaVersion() (int, error) {
 }
 
 // runMigration executes a migration
-func (r *SQLiteRepository) runMigration(migration string, version int) error {
+func (r *SQLRepository) runMigration(migration string, version int) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
@@ -73,8 +101,8 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 		return err
 	}
 
-	if migration == updateMessageTimestamp {
-		err = normalizeMessageTimestamps(tx)
+	if migration == updateMessageTimestamp || migration == updateDeviceCreationTime {
+		err = normalizeTimestamps(tx, migration)
 	} else {
 		_, err = tx.Exec(migration)
 	}
@@ -85,9 +113,8 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 	return tx.Commit()
 }
 
-// getMigrations returns all database migrations
-// Compatible with SQLite, MySQL, and PostgreSQL
-func (r *SQLiteRepository) getMigrations() []string {
+// getMigrations returns the append-only SQLite migration history.
+func (r *SQLRepository) getMigrations() []string {
 	return []string{
 		// Migration 1: Create chats table
 		`CREATE TABLE IF NOT EXISTS chats (
@@ -399,10 +426,71 @@ func (r *SQLiteRepository) getMigrations() []string {
 		`CREATE INDEX IF NOT EXISTS idx_messages_device_calls
 			ON messages(device_id, timestamp DESC, id DESC, chat_jid) WHERE media_type = 'call'`,
 
-		// Migration 62: Per-device agent signature (NULL inherits CHATWOOT_SIGN_MSG)
+		// Migration 62: Keep blast summaries and per-row send outcomes together.
+		`CREATE TABLE blasts (
+			id TEXT PRIMARY KEY NOT NULL,
+			device_id TEXT NOT NULL,
+			account TEXT NOT NULL,
+			name TEXT NOT NULL,
+			message_type TEXT NOT NULL,
+			asset_json TEXT NOT NULL,
+			request_hash TEXT NOT NULL,
+			interval_seconds INTEGER NOT NULL CHECK(interval_seconds BETWEEN 2 AND 60),
+			scheduled_at TIMESTAMP NOT NULL,
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			status TEXT NOT NULL DEFAULT 'queued',
+			last_error TEXT NOT NULL DEFAULT '',
+			pending INTEGER NOT NULL,
+			sending INTEGER NOT NULL DEFAULT 0,
+			sent INTEGER NOT NULL DEFAULT 0,
+			failed INTEGER NOT NULL DEFAULT 0,
+			unknown INTEGER NOT NULL DEFAULT 0,
+			cancelled INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX idx_blasts_device ON blasts(device_id, created_at DESC, id);
+		CREATE INDEX idx_blasts_queue ON blasts(device_id, (sending+sent+failed+unknown>0) DESC, scheduled_at, created_at, id)
+			WHERE status IN ('queued','running','paused');
+		CREATE INDEX idx_blasts_due ON blasts(scheduled_at, created_at, id)
+			WHERE status IN ('queued','running');
+		CREATE UNIQUE INDEX idx_blasts_sending ON blasts(account) WHERE sending = 1;
+		CREATE TABLE blast_cooldowns (account TEXT PRIMARY KEY NOT NULL, next_at TIMESTAMP NOT NULL);
+		CREATE TABLE blast_recipients (
+			blast_id TEXT NOT NULL REFERENCES blasts(id) ON DELETE CASCADE,
+			row_num INTEGER NOT NULL,
+			phone TEXT NOT NULL,
+			message TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'pending',
+			message_id TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			sent_at TIMESTAMP,
+			PRIMARY KEY (blast_id, row_num)
+		);
+		CREATE INDEX idx_blast_recipients_status ON blast_recipients(blast_id, status, row_num);
+		CREATE UNIQUE INDEX idx_blast_recipients_message ON blast_recipients(blast_id, message_id)
+			WHERE message_id <> ''`,
+
+		// Migration 63: Distinct CSV numbers can resolve to the same recipient.
+		// Recover prior destinations from outgoing history when available. If
+		// aliases already exist, only one reservation per destination is needed.
+		// Prefer the message ID index over scanning a whole account per row.
+		`ALTER TABLE blast_recipients ADD COLUMN resolved_jid TEXT;
+		CREATE UNIQUE INDEX idx_blast_recipients_resolved ON blast_recipients(blast_id, resolved_jid)
+			WHERE resolved_jid IS NOT NULL;
+		UPDATE OR IGNORE blast_recipients AS r SET resolved_jid = COALESCE((
+			SELECT m.chat_jid FROM messages m JOIN blasts b ON likely(b.account=m.device_id)
+			WHERE b.id=r.blast_id AND m.id=r.message_id AND m.is_from_me=1 LIMIT 1
+		), phone || '@s.whatsapp.net')
+		WHERE status IN ('sent','sending','unknown') AND blast_id IN (SELECT id FROM blasts WHERE pending>0)`,
+
+		// Migration 64: A slot's creation time is part of its Blast retry identity.
+		// Keep its exact instant even when the server switches SQLite drivers.
+		updateDeviceCreationTime,
+
+		// Migration 65: Per-device agent signature (NULL inherits CHATWOOT_SIGN_MSG)
 		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_msg BOOLEAN DEFAULT NULL`,
 
-		// Migration 63: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
+		// Migration 66: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
 		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_delimiter TEXT DEFAULT NULL`,
 	}
 }

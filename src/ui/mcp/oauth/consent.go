@@ -31,7 +31,7 @@ func (s *store) issueConsent(ctx context.Context, ticket consentTicket, now time
 	if err != nil {
 		return "", err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.db)
 	if err != nil {
 		return "", err
 	}
@@ -41,7 +41,7 @@ func (s *store) issueConsent(ctx context.Context, ticket consentTicket, now time
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO oauth_consents (consent_hash, client_id, subject, redirect_uri, code_challenge, resource, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)`,
+VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		hashSecret(token), ticket.ClientID, ticket.Subject, ticket.RedirectURI,
 		ticket.CodeChallenge, ticket.Resource, now.Add(consentTTL).Unix()); err != nil {
 		return "", fmt.Errorf("store consent: %w", err)
@@ -54,7 +54,7 @@ func (s *store) consent(ctx context.Context, token string, now time.Time) (conse
 	var ticket consentTicket
 	err := s.db.QueryRowContext(ctx, `
 SELECT client_id, subject, redirect_uri, code_challenge, resource
-FROM oauth_consents WHERE consent_hash = ? AND expires_at > ?`, hashSecret(token), now.Unix()).Scan(
+FROM oauth_consents WHERE consent_hash = $1 AND expires_at > $2`, hashSecret(token), now.Unix()).Scan(
 		&ticket.ClientID, &ticket.Subject, &ticket.RedirectURI, &ticket.CodeChallenge, &ticket.Resource)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !s.allowsSubject(ticket.Subject)) {
 		return consentTicket{}, ErrInvalidGrant

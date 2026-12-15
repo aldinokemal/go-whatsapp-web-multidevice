@@ -8,12 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -139,7 +137,7 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 			return mcpg.NewToolResultError(utils.MediaErrorForLog(err).Error()), nil
 		}
 		if mode == "content" {
-			return inlineMediaResult(resp), nil
+			return inlineMediaResult(ctx, resp), nil
 		}
 		return mcpg.NewToolResultStructured(resp, fmt.Sprintf("Media saved to %s (%s)", resp.FilePath, resp.MediaType)), nil
 	default:
@@ -147,23 +145,15 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 	}
 }
 
-func inlineMediaResult(media domainMessage.DownloadMediaResponse) *mcpg.CallToolResult {
+func inlineMediaResult(ctx context.Context, media domainMessage.DownloadMediaResponse) *mcpg.CallToolResult {
 	const limit = utils.InlineMediaMaxBytes
-	rel, err := filepath.Rel(config.PathMedia, media.FilePath)
-	if err != nil {
-		return mcpg.NewToolResultError("Invalid downloaded media path")
-	}
-	file, err := os.OpenInRoot(config.PathMedia, rel)
+	file, err := mediastore.OpenMedia(ctx, media.FilePath)
 	if err != nil {
 		return mcpg.NewToolResultError(fmt.Sprintf("Cannot open downloaded media: %v", utils.MediaErrorForLog(err)))
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return mcpg.NewToolResultError("Cannot read downloaded media as a regular file")
-	}
-	if info.Size() > limit {
-		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(info.Size()), false).Error())
+	if file.Size > limit {
+		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(file.Size), false).Error())
 	}
 
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))

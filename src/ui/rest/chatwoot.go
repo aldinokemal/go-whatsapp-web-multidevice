@@ -176,23 +176,9 @@ type chatwootWebhookRoute struct {
 	Unroutable bool
 }
 
-func chatwootContactAttrString(attrs map[string]any, key string) string {
-	if attrs == nil {
-		return ""
-	}
-	val, ok := attrs[key]
-	if !ok {
-		return ""
-	}
-	strVal, ok := val.(string)
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(strVal)
-}
-
 func chatwootContactDestination(contact chatwoot.Contact) string {
-	if jid := chatwootContactAttrString(contact.CustomAttributes, "gowa_whatsapp_jid"); jid != "" {
+	raw, _ := contact.CustomAttributes["gowa_whatsapp_jid"].(string)
+	if jid := strings.TrimSpace(raw); jid != "" {
 		return jid
 	}
 	if contact.PhoneNumber != "" {
@@ -266,7 +252,7 @@ func (h *ChatwootHandler) resolveChatwootWebhookRoute(payload chatwoot.WebhookPa
 			logrus.Errorf("Chatwoot Webhook: Failed to lookup conversation route %d: %v", payload.Conversation.ID, err)
 		} else if chatwoot.LinkMatchesRoute(link, scopeConfigID, payload.Account.ID) &&
 			strings.TrimSpace(link.DeviceID) != "" && strings.TrimSpace(link.WhatsAppChatJID) != "" {
-			route.DeviceID = strings.TrimSpace(link.DeviceID)
+			route.DeviceID = link.DeviceID
 			route.Destination = strings.TrimSpace(link.WhatsAppChatJID)
 			if !legacy {
 				route.ConfigID = link.ChatwootConfigID
@@ -288,7 +274,7 @@ func (h *ChatwootHandler) resolveChatwootWebhookRoute(payload chatwoot.WebhookPa
 	// bound to the payload's own account+inbox: contact attributes are editable
 	// by any agent of that Chatwoot account, so an unchecked override would let
 	// account A send from a device belonging to account B.
-	if deviceID := chatwootContactAttrString(contact.CustomAttributes, "gowa_device_id"); deviceID != "" {
+	if deviceID, _ := contact.CustomAttributes["gowa_device_id"].(string); strings.TrimSpace(deviceID) != "" {
 		if legacy {
 			route.DeviceID = deviceID
 			return route

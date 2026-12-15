@@ -66,3 +66,35 @@ func TestMyListGroupsRejectsInvalidPageBeforeFetch(t *testing.T) {
 	require.ErrorIs(t, err, failure)
 	require.Equal(t, 1, fetches)
 }
+
+func TestMyListGroupsAddsParticipantsOnRequest(t *testing.T) {
+	phone := types.NewJID("621919191", types.DefaultUserServer)
+	lid := types.NewJID("99887766", types.HiddenUserServer)
+	svc := serviceUser{getJoinedGroups: func(context.Context) ([]*types.GroupInfo, error) {
+		return []*types.GroupInfo{
+			{JID: types.NewJID("002", types.GroupServer), GroupName: types.GroupName{Name: "B"}},
+			{
+				JID: types.NewJID("001", types.GroupServer), GroupName: types.GroupName{Name: "A"},
+				Participants: []types.GroupParticipant{{JID: lid, LID: lid, PhoneNumber: phone, IsAdmin: true}, {JID: phone}},
+			},
+		}, nil
+	}}
+	list := func(request domainUser.MyListGroupsRequest) string {
+		t.Helper()
+		page, err := svc.MyListGroups(t.Context(), request)
+		require.NoError(t, err)
+		require.Equal(t, 2, page.Pagination.Total)
+		encoded, err := json.Marshal(page.Data)
+		require.NoError(t, err)
+		return string(encoded)
+	}
+	const a = `{"jid":"001@g.us","name":"A","participant_count":2,"created_at":"0001-01-01T00:00:00Z","participants":[
+		{"jid":"99887766@lid","phone_number":"621919191","lid":"99887766@lid","is_admin":true,"is_super_admin":false},
+		{"jid":"621919191@s.whatsapp.net","phone_number":"621919191","is_admin":false,"is_super_admin":false}]}`
+	// A group without members is told apart from a list that was not requested.
+	const b = `{"jid":"002@g.us","name":"B","participant_count":0,"created_at":"0001-01-01T00:00:00Z","participants":[]}`
+	require.JSONEq(t, "["+a+","+b+"]", list(domainUser.MyListGroupsRequest{Participants: true}))
+	require.JSONEq(t, "["+a+"]", list(domainUser.MyListGroupsRequest{Participants: true, Limit: 1}))
+	require.JSONEq(t, "["+b+"]", list(domainUser.MyListGroupsRequest{Participants: true, Limit: 1, Offset: 1}))
+	require.NotContains(t, list(domainUser.MyListGroupsRequest{}), "participants\"")
+}

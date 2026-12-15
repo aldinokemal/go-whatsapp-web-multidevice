@@ -104,7 +104,7 @@ func TestStickerGIFToolsIgnorePATH(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("checks the Linux package defaults")
 	}
-	for _, binary := range []string{stickerFFmpeg, stickerWebPMux} {
+	for _, binary := range []string{defaultFFmpeg, stickerWebPMux} {
 		if _, err := os.Stat(binary); os.IsNotExist(err) {
 			t.Skipf("package binary %s is not installed", binary)
 		}

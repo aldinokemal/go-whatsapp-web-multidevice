@@ -7,7 +7,7 @@ OAuth is **disabled by default**. When it is enabled:
 - `/mcp` accepts either `Authorization: Bearer <token>` or the existing Basic Auth credentials.
 - Both authentication methods use the REST browser origin checks and pass validated `Idempotency-Key` headers to send operations.
 - The browser authorization page authenticates against the same `APP_BASIC_AUTH` accounts used by the REST API; there is no second user database.
-- OAuth clients, authorization codes, and token hashes are persisted in `storages/oauth.db` by default.
+- GOWA keeps an existing `storages/oauth.db` on upgrade. A new OAuth store defaults to the PostgreSQL `DB_URI` or to `storages/oauth.db` in SQLite mode.
 - Existing REST/UI authentication is unchanged.
 
 ## Configuration
@@ -24,6 +24,10 @@ MCP_OAUTH_RESOURCE_URL=https://gowa.example.com/mcp
 ```
 
 `MCP_OAUTH_ISSUER_URL` and the canonical MCP resource must be public HTTPS URLs. OAuth-enabled startup fails if `APP_BASIC_AUTH` is empty or the public URL configuration is invalid.
+
+Leave `MCP_OAUTH_DB_URI` empty to use the default. Set it to a separate PostgreSQL URI or a SQLite file URI to override the selection. PostgreSQL uses the same TLS defaults as `DB_URI`. OAuth creates its `oauth_*` tables when first enabled.
+
+Changing stores does not copy existing registrations or grants. Existing default OAuth files stay in use automatically. Point `MCP_OAUTH_DB_URI` at a different store only if you intend to switch. An empty store requires clients to register and authorize again. Before reusing an old store, reconcile it with the current account list as described under [Security model](#security-model).
 
 The equivalent CLI flags are:
 
@@ -46,7 +50,7 @@ Claude can dynamically register itself with GOWA and start the authorization-cod
 
 GOWA implements RFC 7591 Dynamic Client Registration for compatibility with clients such as Claude. DCR is retained by the current MCP specification for backwards compatibility; GOWA does not advertise Client ID Metadata Document support until that mechanism is implemented.
 
-Because registration is unauthenticated, GOWA limits registration documents to 16 KiB, each redirect URI to 2 KiB, new registrations to 40 per hour, and stored dynamic clients to 1,000. Before accepting new clients, GOWA prunes registrations at least 24 hours old that have no active consent ticket, authorization code, or token. These durable global limits protect the OAuth SQLite database across restarts. If a deployment still reaches the client cap, remove obsolete rows from `oauth_clients` during a maintenance window or replace the OAuth database to start with a new authorization-server state; deleting clients also invalidates their grants and tokens.
+Because registration is unauthenticated, GOWA limits registration documents to 16 KiB, each redirect URI to 2 KiB, new registrations to 40 per hour, and stored dynamic clients to 1,000. Before accepting new clients, GOWA prunes registrations at least 24 hours old that have no active consent ticket, authorization code, or token. These limits persist across restarts. If a deployment still reaches the client cap, remove obsolete rows from `oauth_clients` during a maintenance window. Deleting a client also invalidates its grants and tokens.
 
 ## `APP_BASE_PATH`
 
@@ -122,7 +126,7 @@ For a token with limited scopes:
 
 Basic Auth on `/mcp` keeps full access to every tool and device. Grants issued before permission scopes existed carried the all-access `mcp` scope; GOWA revokes them when the OAuth store opens, so those clients must authorize again.
 
-GOWA v9 ignores these scopes and treats any valid token as full access. Before downgrading a v10 server to v9, revoke the OAuth grants (stop GOWA and delete the OAuth database, `storages/oauth.db` by default) so a restricted v10 token cannot reach every tool and device on v9.
+GOWA v9 ignores these scopes and treats any valid token as full access. Before downgrading a v10 server to v9, stop GOWA and revoke the grants in every OAuth store that v9 will use. When PostgreSQL shares a database with other GOWA features, clear only OAuth grants. Deleting the database would also remove WhatsApp sessions and application data.
 
 ## Revoking a grant
 

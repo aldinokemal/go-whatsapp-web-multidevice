@@ -30,6 +30,13 @@ func (s nameContactsSpy) GetAllContacts(_ context.Context) (map[types.JID]types.
 	return s.contacts, nil
 }
 
+func historyNameTestDevice(t *testing.T, peer types.JID, contact types.ContactInfo) (*whatsmeow.Client, context.Context) {
+	account := types.NewJID("15551230000", types.DefaultUserServer)
+	contacts := nameContactsSpy{contacts: map[types.JID]types.ContactInfo{peer: contact}}
+	client := &whatsmeow.Client{Store: &store.Device{ID: &account, Contacts: contacts}}
+	return client, ContextWithDevice(t.Context(), NewDeviceInstance("sales", client, nil))
+}
+
 func TestConversationChatNamePrefersContactOverDisplayName(t *testing.T) {
 	jid := types.NewJID("5491137991166", types.DefaultUserServer)
 	spy := nameContactsSpy{contacts: map[types.JID]types.ContactInfo{
@@ -68,9 +75,8 @@ func TestPushNameSyncKeepsSavedContactName(t *testing.T) {
 	originalLog := log
 	log = waLog.Noop
 	t.Cleanup(func() { log = originalLog })
-	client, ctx := groupNameTestDevice(t, "15551230000")
 	peer := types.NewJID("15551230001", types.DefaultUserServer)
-	client.Store.Contacts = nameContactsSpy{contacts: map[types.JID]types.ContactInfo{peer: {FullName: "Jane Doe"}}}
+	client, ctx := historyNameTestDevice(t, peer, types.ContactInfo{FullName: "Jane Doe"})
 	repo := &historyMessageBatchRepoSpy{existingChat: &domainChatStorage.Chat{JID: peer.String(), Name: "Jane Doe"}}
 	data := &waHistorySync.HistorySync{Pushnames: []*waHistorySync.Pushname{{ID: proto.String(peer.String()), Pushname: proto.String("janed")}}}
 	if err := processPushNames(ctx, data, repo, client); err != nil {
@@ -107,7 +113,6 @@ func TestHistorySyncPrivateChatNamePriority(t *testing.T) {
 	originalLog := log
 	log = waLog.Noop
 	t.Cleanup(func() { log = originalLog })
-	client, ctx := groupNameTestDevice(t, "15551230000")
 	peer := types.NewJID("15551230001", types.DefaultUserServer)
 	data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, peer.String(), &waE2E.Message{Conversation: proto.String("hello")})
 	data.Conversations[0].Name = proto.String("Not a private chat label")
@@ -123,7 +128,7 @@ func TestHistorySyncPrivateChatNamePriority(t *testing.T) {
 		{"conversation label as last resort", "", types.ContactInfo{}, "Account Owner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client.Store.Contacts = nameContactsSpy{contacts: map[types.JID]types.ContactInfo{peer: tc.contact}}
+			client, ctx := historyNameTestDevice(t, peer, tc.contact)
 			repo := &historyChatNameRepoSpy{historyMessageBatchRepoSpy: &historyMessageBatchRepoSpy{}, storedName: tc.stored}
 			if err := processConversationMessages(ctx, data, repo, client); err != nil {
 				t.Fatal(err)

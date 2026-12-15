@@ -34,7 +34,7 @@ type restSendMirrorKey struct{}
 func ContextForChatwootRESTSend(ctx context.Context) context.Context {
 	device, _ := DeviceFromContext(ctx)
 	if config.ChatwootForwardRESTSends && config.ChatwootEnabled && device != nil && ChatwootReceivesMessages() {
-		if sender := device.eventDevice(device.GetClient()); sender != nil && sender.JID() != "" {
+		if sender := device.PairedSender(); sender != nil {
 			return context.WithValue(ContextWithDevice(ctx, sender), restSendMirrorKey{}, sender)
 		}
 	}
@@ -153,7 +153,7 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 	if doc != nil {
 		// Stage before returning to REST. Neither a slow POST nor a queued
 		// delivery should retain the request's uploaded bytes.
-		stored, err := utils.StoreMediaBytes(config.PathStorages, doc, file)
+		stored, err := utils.StoreMediaBytesWithContext(ctx, config.PathStorages, doc, file)
 		if err != nil {
 			logrus.Errorf("Chatwoot: cannot stage sent document %s: %v", data["id"], utils.MediaErrorForLog(err))
 			return nil

@@ -5,17 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // Use the same text for both drivers. A UTC suffix (+00:00) sorts before the
 // fractional digits, so whole seconds and trimmed fractions order correctly.
+const storageTimeLayout = "2006-01-02 15:04:05.999999999-07:00"
+
 func formatMessageTime(t time.Time) string {
-	return t.UTC().Format("2006-01-02 15:04:05.999999999-07:00")
+	return t.UTC().Format(storageTimeLayout)
 }
 
 const updateMessageTimestamp = "UPDATE messages SET timestamp = ? WHERE rowid = ?"
+const updateDeviceCreationTime = "UPDATE devices SET created_at = ? WHERE rowid = ?"
 
 // Both legacy drivers can write through an already-open connection. Keep the
 // conversion in SQLite so those connections need no application-defined function.
@@ -45,8 +49,16 @@ const legacyMessageTimestampTriggers = `CREATE TRIGGER IF NOT EXISTS messages_le
 	// Repair legacy writes made after migration 55 and before these triggers existed.
 	`UPDATE messages SET timestamp = timestamp WHERE ltrim(substr(timestamp, 20), '.0123456789') <> '+00:00'`
 
-func normalizeMessageTimestamps(tx *sql.Tx) error {
-	update, err := tx.Prepare(updateMessageTimestamp)
+func normalizeTimestamps(tx *sql.Tx, migration string) error {
+	kind := "message"
+	query := `SELECT rowid, CAST(timestamp AS TEXT), timestamp FROM messages
+		WHERE rowid >= ? ORDER BY rowid LIMIT ?`
+	if migration == updateDeviceCreationTime {
+		kind = "device"
+		query = `SELECT rowid, CAST(created_at AS TEXT), created_at FROM devices
+			WHERE rowid >= ? ORDER BY rowid LIMIT ?`
+	}
+	update, err := tx.Prepare(migration)
 	if err != nil {
 		return err
 	}
@@ -61,8 +73,7 @@ func normalizeMessageTimestamps(tx *sql.Tx) error {
 	}
 	var changes []change
 	for first := int64(math.MinInt64); ; {
-		rows, err := tx.Query(`SELECT rowid, CAST(timestamp AS TEXT), timestamp
-			FROM messages WHERE rowid >= ? ORDER BY rowid LIMIT ?`, first, batchSize)
+		rows, err := tx.Query(query, first, batchSize)
 		if err != nil {
 			return err
 		}
@@ -76,10 +87,10 @@ func normalizeMessageTimestamps(tx *sql.Tx) error {
 				rows.Close()
 				return err
 			}
-			stamp, err := legacyMessageTime(raw, decoded)
+			stamp, err := legacyTimestamp(raw, decoded)
 			if err != nil {
 				rows.Close()
-				return fmt.Errorf("message rowid %d: %w", last, err)
+				return fmt.Errorf("%s rowid %d: %w", kind, last, err)
 			}
 			if value := formatMessageTime(stamp); value != raw {
 				changes = append(changes, change{last, value})
@@ -102,9 +113,16 @@ func normalizeMessageTimestamps(tx *sql.Tx) error {
 	}
 }
 
-func legacyMessageTime(raw string, decoded any) (time.Time, error) {
+func legacyTimestamp(raw string, decoded any) (time.Time, error) {
 	if t, ok := decoded.(time.Time); ok && !t.IsZero() {
 		return t, nil
+	}
+	// A text projection also bypasses SQLite's seconds/milliseconds decoding.
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if n > 1e12 || n < -1e12 {
+			return time.UnixMilli(n).UTC(), nil
+		}
+		return time.Unix(n, 0).UTC(), nil
 	}
 	// modernc historically wrote time.Time.String(), including a zone name
 	// and possibly a monotonic suffix. mattn cannot decode those databases.
@@ -122,5 +140,5 @@ func legacyMessageTime(raw string, decoded any) (time.Time, error) {
 			return t, nil
 		}
 	}
-	return time.Time{}, errors.New("unrecognized stored message timestamp")
+	return time.Time{}, errors.New("unrecognized stored timestamp")
 }

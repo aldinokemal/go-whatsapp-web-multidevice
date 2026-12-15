@@ -19,6 +19,14 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestQueuedSendDoesNotInheritRESTMirror(t *testing.T) {
+	device := &DeviceInstance{}
+	request := context.WithValue(t.Context(), restSendMirrorKey{}, device)
+	queued := ContextForQueuedSend(request, device)
+	require.Nil(t, queued.Value(restSendMirrorKey{}))
+	require.Same(t, device, request.Value(restSendMirrorKey{}))
+}
+
 func TestRESTFileMirrorQueuesWhenUploadsAreBusy(t *testing.T) {
 	oldDir, oldResolve := config.PathStorages, getChatwootClientFn
 	t.Cleanup(func() { config.PathStorages, getChatwootClientFn = oldDir, oldResolve })
