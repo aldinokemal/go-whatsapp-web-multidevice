@@ -30,10 +30,10 @@ that contract. The 10.2.0 packages predate Blast.
 | Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.3.0` |
 | PHP | `composer require aldinokemal/gowa-sdk-php:10.3.0` |
 
-Use [Go SDK v10.3.1](https://github.com/aldinokemal/gowa-sdk-go/tree/v10.3.1) or later
-for Blast images and videos. The original Go v10.3.0 client sends those files
-as `application/octet-stream`, which GOWA rejects. This fix only requires a
-Go client update if you run GOWA v10.3.0.
+For Blast images and videos, use [Go SDK v10.3.1](https://github.com/aldinokemal/gowa-sdk-go/tree/v10.3.1)
+or later, even after upgrading the server to v10.4.0. Go SDK v10.3.0 sends
+these files as `application/octet-stream`. Both GOWA v10.3.0 and v10.4.0
+reject that content type for Blast images and videos.
 
 See the [REST examples](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast)
 and [OpenAPI specification](../openapi.yaml) for the CSV and media fields.
