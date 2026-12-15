@@ -60,12 +60,10 @@ inline downloads and Chatwoot attachments do not share this limit.
 - **Already using S3.** Keep `MEDIA_STORAGE=s3`, the existing bucket and prefix,
   and access to the same endpoint throughout the upgrade. Switching to local
   mode would break links and Chatwoot retries for S3-only files.
-- **Switching backends.** Existing local files remain readable and take priority.
-  GOWA does not copy or delete them. Changing the bucket or prefix, or switching
-  back to local storage, makes objects in the previous location unavailable
-  until you restore the settings or copy those files to their matching paths.
-  Before downgrading to a build without S3 support, copy the objects you need
-  back to the corresponding `statics/media/` paths.
+- **Switching backends.** GOWA reads local files first. It does not migrate
+  files automatically. Before changing the bucket or prefix, switching back to
+  local storage or downgrading to a build without S3 support, follow the steps
+  below.
 - **Verification.** Startup validates the settings. To check bucket access,
   download a message and fetch its `file_url`. A failed upload returns an error
   for explicit downloads. Automatic downloads omit the failed attachment and
@@ -73,6 +71,19 @@ inline downloads and Chatwoot attachments do not share this limit.
 - **Retention.** Use a bucket lifecycle rule on the media prefix. Allow time
   for webhook consumers and Chatwoot retries before expiration. The disk metrics
   and cleanup commands below cover local files only.
+
+### Moving or restoring S3 media
+
+1. Drain active downloads, stop GOWA and pause any other writers before
+   copying files. Keep the source bucket intact.
+2. Copy the objects you need, including pending Chatwoot attachments, from
+   `<prefix>/media/` to `statics/media/` for local storage or to the new
+   bucket's media prefix. Preserve the relative paths. Check conflicts before
+   overwriting any existing files.
+3. Verify the copied files and read permissions before restarting. Update the
+   storage settings and remove `--media-storage` if the older build does not
+   support it. Start the server and check a previously issued media URL
+   before resuming traffic.
 
 ## Storage locations
 
