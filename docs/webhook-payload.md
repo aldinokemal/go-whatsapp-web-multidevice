@@ -2427,17 +2427,19 @@ app.listen(3001, () => {
 
 ### Error Handling
 
-A delivery that fails (network error or a non-2xx status) is retried with exponential backoff:
+GOWA sends the first request immediately. After a network error or a non-2xx response,
+GOWA uses exponential backoff with equal jitter (planned for v10.4.0). Each URL independently picks a random
+wait between half the current limit and the full limit. The limit starts at 1 second
+and doubles after each failure up to 60 seconds. Set the attempt count to 1 to disable retries.
 
 | Setting | Default | Environment / flag |
 |---------|---------|--------------------|
 | Attempts per URL, the first included (1-20) | `5` | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` / `--webhook-max-attempts` |
-| Wait before the first retry (0 to 1 minute); doubles after each failure, capped at 1 minute | `1s` | `WHATSAPP_WEBHOOK_RETRY_DELAY` / `--webhook-retry-delay` |
 | HTTP timeout of one attempt (at most 2 minutes) | `10s` | `WHATSAPP_WEBHOOK_TIMEOUT` / `--webhook-timeout` |
 
-If each attempt fails immediately, the default attempts start at 0, 1, 3, 7 and 15 seconds.
+The four default retry waits are 0.5–1, 1–2, 2–4 and 4–8 seconds after each failure.
 If every attempt times out, delivery can take up to **65 seconds per URL** (five 10-second attempts
-plus waits of 1, 2, 4 and 8 seconds). Payload preparation has a separate deadline. GOWA delivers to
+plus up to 15 seconds of waiting). Payload preparation has a separate deadline. GOWA delivers to
 all URLs in parallel and keeps retries in memory. Pending retries are lost when the process exits.
 
 Ensure your webhook endpoint:
@@ -2464,7 +2466,6 @@ WHATSAPP_WEBHOOK_SECRET=your-super-secret-key
 # Extra headers for the global URLs, and retry settings
 WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"
 WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8
-WHATSAPP_WEBHOOK_RETRY_DELAY=5s
 WHATSAPP_WEBHOOK_TIMEOUT=15s
 ```
 

@@ -20,13 +20,13 @@ import (
 )
 
 // setWebhookDeliveryConfig sets the delivery settings for one test.
-func setWebhookDeliveryConfig(t *testing.T, attempts int, delay time.Duration, headers map[string]string) {
+func setWebhookDeliveryConfig(t *testing.T, attempts int, headers map[string]string) {
 	t.Helper()
-	oldAttempts, oldDelay, oldHeaders, oldSecret := config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookRetryDelay, config.WhatsappWebhookHeaders, config.WhatsappWebhookSecret
-	config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookRetryDelay, config.WhatsappWebhookHeaders = attempts, delay, headers
+	oldAttempts, oldHeaders, oldSecret := config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookHeaders, config.WhatsappWebhookSecret
+	config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookHeaders = attempts, headers
 	config.WhatsappWebhookSecret = "global-secret"
 	t.Cleanup(func() {
-		config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookRetryDelay, config.WhatsappWebhookHeaders = oldAttempts, oldDelay, oldHeaders
+		config.WhatsappWebhookMaxAttempts, config.WhatsappWebhookHeaders = oldAttempts, oldHeaders
 		config.WhatsappWebhookSecret = oldSecret
 	})
 }
@@ -64,7 +64,7 @@ func hmacHex(secret, msg string) string {
 }
 
 func TestSubmitWebhookDeliveryHeaders(t *testing.T) {
-	setWebhookDeliveryConfig(t, 3, time.Millisecond, map[string]string{"Authorization": "Bearer global"})
+	setWebhookDeliveryConfig(t, 3, map[string]string{"Authorization": "Bearer global"})
 	srv, capture := startHeaderServer(t, http.StatusBadGateway, http.StatusOK)
 
 	if err := submitWebhook(context.Background(), map[string]any{"event": "message"}, srv.URL, nil); err != nil {
@@ -93,7 +93,7 @@ func TestSubmitWebhookDeliveryHeaders(t *testing.T) {
 }
 
 func TestSubmitWebhookDeviceHeadersReplaceGlobal(t *testing.T) {
-	setWebhookDeliveryConfig(t, 1, time.Millisecond, map[string]string{"Authorization": "Bearer global"})
+	setWebhookDeliveryConfig(t, 1, map[string]string{"Authorization": "Bearer global"})
 	srv, capture := startHeaderServer(t, http.StatusOK)
 
 	device := &chatstorage.DeviceWebhookConfig{WebhookHeaders: map[string]string{"X-Tenant": "a"}}
@@ -107,7 +107,7 @@ func TestSubmitWebhookDeviceHeadersReplaceGlobal(t *testing.T) {
 }
 
 func TestSubmitWebhookHonoursMaxAttempts(t *testing.T) {
-	setWebhookDeliveryConfig(t, 2, time.Millisecond, nil)
+	setWebhookDeliveryConfig(t, 2, nil)
 	srv, capture := startHeaderServer(t, http.StatusBadGateway, http.StatusServiceUnavailable)
 
 	err := submitWebhook(t.Context(), map[string]any{"event": "message"}, srv.URL, nil)
@@ -119,22 +119,42 @@ func TestSubmitWebhookHonoursMaxAttempts(t *testing.T) {
 	}
 }
 
-func TestWebhookRetryDelaysDoubleAndCap(t *testing.T) {
-	setWebhookDeliveryConfig(t, 5, 40*time.Second, nil)
-	got := webhookRetryDelays()
-	want := []time.Duration{40 * time.Second, time.Minute, time.Minute, time.Minute}
-	if len(got) != len(want) {
-		t.Fatalf("delays = %v, want %v", got, want)
+func TestWebhookRetryEqualJitter(t *testing.T) {
+	for retry, seconds := range []int{1, 2, 4, 8, 16, 32, 60, 60} {
+		limit := time.Duration(seconds) * time.Second
+		if got := webhookRetryLimit(retry); got != limit {
+			t.Fatalf("retry %d limit = %v, want %v", retry, got, limit)
+		}
+		seen := make(map[time.Duration]bool)
+		for range 10 {
+			got := webhookRetryDelay(retry)
+			if got < limit/2 || got >= limit {
+				t.Fatalf("retry %d delay = %v, want [%v, %v)", retry, got, limit/2, limit)
+			}
+			seen[got] = true
+		}
+		if len(seen) == 1 {
+			t.Fatalf("retry %d returned a constant delay", retry)
+		}
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("delays = %v, want %v", got, want)
+}
+
+func TestWebhookDeliveryBudgetUsesMaximumWaits(t *testing.T) {
+	oldTimeout := config.WhatsappWebhookTimeout
+	t.Cleanup(func() { config.WhatsappWebhookTimeout = oldTimeout })
+	config.WhatsappWebhookTimeout = 10 * time.Second
+	for _, tc := range []struct{ attempts, seconds int }{
+		{1, 10}, {5, 65}, {20, 20*10 + 63 + 13*60},
+	} {
+		setWebhookDeliveryConfig(t, tc.attempts, nil)
+		if got := webhookDeliveryBudget(); got != time.Duration(tc.seconds)*time.Second {
+			t.Fatalf("%d attempts: budget = %v, want %ds", tc.attempts, got, tc.seconds)
 		}
 	}
 }
 
 func TestSubmitWebhookKeepsTransportErrorPrivate(t *testing.T) {
-	setWebhookDeliveryConfig(t, 1, 0, nil)
+	setWebhookDeliveryConfig(t, 1, nil)
 	srv, _ := startHeaderServer(t, http.StatusOK)
 	srv.Close()
 	err := submitWebhook(t.Context(), nil, srv.URL+"/private-token", nil)
@@ -148,7 +168,7 @@ func TestSubmitWebhookKeepsTransportErrorPrivate(t *testing.T) {
 }
 
 func TestWebhookFailureLogsOmitEndpoints(t *testing.T) {
-	setWebhookDeliveryConfig(t, 1, 0, nil)
+	setWebhookDeliveryConfig(t, 1, nil)
 	fail, _ := startHeaderServer(t, http.StatusBadGateway)
 	ok, _ := startHeaderServer(t, http.StatusOK)
 	original := logrus.StandardLogger().Out
@@ -182,7 +202,7 @@ func TestGetWebhookURLsFromConfigSplitsList(t *testing.T) {
 }
 
 func TestForwardToWebhooksDeliversInParallel(t *testing.T) {
-	setWebhookDeliveryConfig(t, 1, time.Millisecond, nil)
+	setWebhookDeliveryConfig(t, 1, nil)
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
@@ -212,15 +232,6 @@ func TestForwardToWebhooksDeliversInParallel(t *testing.T) {
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatalf("forwardToWebhooks: %v", err)
-	}
-}
-
-func TestWebhookRetryDelaysDoNotOverflow(t *testing.T) {
-	setWebhookDeliveryConfig(t, 20, 24*time.Hour, nil)
-	for i, delay := range webhookRetryDelays() {
-		if delay != time.Minute {
-			t.Fatalf("delay %d = %v, want the 1m cap", i, delay)
-		}
 	}
 }
 

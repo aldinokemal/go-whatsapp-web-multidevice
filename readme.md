@@ -98,6 +98,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 ## Breaking Changes
 
+### v10.4.0 (planned)
+
+- **Webhook retries** — Remove `--webhook-retry-delay` before upgrading. The server rejects this flag and ignores `WHATSAPP_WEBHOOK_RETRY_DELAY`. [Equal jitter](docs/webhook-payload.md#error-handling) spreads retries across time.
+
 ### v10
 
 - **Lists** — List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. See the [v10 migration guide](docs/migrasi-v10.md).
@@ -231,8 +235,8 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
     device webhook an addition instead of a replacement: the global `--webhook` URLs still receive the
     device's events (signed with the global secret, filtered by `WHATSAPP_WEBHOOK_EVENTS`) while the
     device URL keeps its own secret and event filter.
-- **Webhook delivery** — Each URL is delivered in parallel and retried with exponential backoff
-  (`WHATSAPP_WEBHOOK_MAX_ATTEMPTS`, `WHATSAPP_WEBHOOK_RETRY_DELAY`, `WHATSAPP_WEBHOOK_TIMEOUT`). Requests carry
+- **Webhook delivery** — Each URL is delivered in parallel and retried with [exponential backoff and equal jitter](docs/webhook-payload.md#error-handling)
+  (`WHATSAPP_WEBHOOK_MAX_ATTEMPTS`, `WHATSAPP_WEBHOOK_TIMEOUT`). Requests carry
   `X-Webhook-Request-Id` (stable across retries), `X-Webhook-Attempt`, and a timestamped
   `X-Webhook-Signature-256` next to `X-Hub-Signature-256`. `WHATSAPP_WEBHOOK_HEADERS` adds headers to the global URLs.
   See [Webhook Payload Documentation](./docs/webhook-payload.md#delivery-headers).
@@ -398,7 +402,6 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`  | Per-device webhook adds to the global URLs instead of replacing them | `false`                               | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL=true`   |
 | `WHATSAPP_WEBHOOK_HEADERS`              | Extra headers for the global webhook URLs (`Name: value`, comma-separated) | -                                       | `WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"` |
 | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`         | Delivery attempts per webhook URL, the first included (1-20)  | `5`                                          | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8`             |
-| `WHATSAPP_WEBHOOK_RETRY_DELAY`          | Wait before the first retry (0-1m); doubles after each failure, capped at 1m | `1s`                                 | `WHATSAPP_WEBHOOK_RETRY_DELAY=5s`             |
 | `WHATSAPP_WEBHOOK_TIMEOUT`              | HTTP timeout of one webhook attempt (at most 2m)              | `10s`                                        | `WHATSAPP_WEBHOOK_TIMEOUT=15s`                |
 | `WHATSAPP_ACCOUNT_VALIDATION`           | Enable account validation                                     | `true`                                       | `WHATSAPP_ACCOUNT_VALIDATION=false`           |
 | `WHATSAPP_PRESENCE_ON_CONNECT`          | Presence on connect: `available`, `unavailable`, or `none`    | `unavailable`                                | `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`    |

@@ -151,9 +151,6 @@ func loadWebhookDeliveryConfig(cmd *cobra.Command) error {
 		}
 		config.WhatsappWebhookMaxAttempts = n
 	}
-	if err := loadDuration(cmd, "whatsapp_webhook_retry_delay", "webhook-retry-delay", &config.WhatsappWebhookRetryDelay); err != nil {
-		return err
-	}
 	if err := loadDuration(cmd, "whatsapp_webhook_timeout", "webhook-timeout", &config.WhatsappWebhookTimeout); err != nil {
 		return err
 	}
@@ -162,9 +159,6 @@ func loadWebhookDeliveryConfig(cmd *cobra.Command) error {
 	}
 	// Bounded so one event cannot hold a delivery for hours: at most 20 attempts
 	// of 2m each plus capped waits.
-	if config.WhatsappWebhookRetryDelay < 0 || config.WhatsappWebhookRetryDelay > time.Minute {
-		return fmt.Errorf("webhook retry delay must be between 0 and 1m, got %s", config.WhatsappWebhookRetryDelay)
-	}
 	if config.WhatsappWebhookTimeout <= 0 || config.WhatsappWebhookTimeout > 2*time.Minute {
 		return fmt.Errorf("webhook timeout must be greater than zero and at most 2m, got %s", config.WhatsappWebhookTimeout)
 	}
@@ -545,12 +539,6 @@ func initFlags() {
 		"webhook-max-attempts", "",
 		config.WhatsappWebhookMaxAttempts,
 		`delivery attempts per webhook URL, the first included (1-20) --webhook-max-attempts <int> | example: --webhook-max-attempts=8`,
-	)
-	rootCmd.PersistentFlags().DurationVarP(
-		&config.WhatsappWebhookRetryDelay,
-		"webhook-retry-delay", "",
-		config.WhatsappWebhookRetryDelay,
-		`wait before the first webhook retry; doubles after each failure, capped at 1m --webhook-retry-delay <duration> | example: --webhook-retry-delay=5s`,
 	)
 	rootCmd.PersistentFlags().DurationVarP(
 		&config.WhatsappWebhookTimeout,
