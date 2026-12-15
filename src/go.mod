@@ -1,6 +1,8 @@
 module github.com/aldinokemal/go-whatsapp-web-multidevice
 
-go 1.27.5
+go 1.27.0
+
+toolchain go1.27.5
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
