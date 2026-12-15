@@ -2428,8 +2428,8 @@ app.listen(3001, () => {
 
 ### Error Handling
 
-GOWA sends the first request immediately. After a network error or a non-2xx response,
-GOWA uses exponential backoff with equal jitter (planned for v10.4.0). Each URL independently picks a random
+GOWA sends the first request immediately. Starting in v10.4.0, retries after network
+errors or non-2xx responses use exponential backoff with equal jitter. Each URL independently picks a random
 wait between half the current limit and the full limit. The limit starts at 1 second
 and doubles after each failure up to 60 seconds. Set the attempt count to 1 to disable retries.
 
