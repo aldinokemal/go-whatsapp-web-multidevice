@@ -149,7 +149,7 @@ func (r *SQLRepository) UpdateMessageMedia(deviceID, chatJID, messageID string, 
 	return nil
 }
 
-func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message) error {
+func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message, polls ...*domainChatStorage.PollDefinition) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -159,6 +159,14 @@ func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
+
+	// A concurrent chat deletion must see both the message and its options,
+	// or neither. Older imports can otherwise look like orphaned poll data.
+	for _, poll := range polls {
+		if err := r.upsertPollDefinition(tx, poll); err != nil {
+			return fmt.Errorf("failed to store history poll: %w", err)
+		}
+	}
 
 	if r.postgres {
 		if err := r.storePostgresMessageBatch(tx, messages); err != nil {

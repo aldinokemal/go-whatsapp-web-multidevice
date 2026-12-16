@@ -252,27 +252,36 @@ func (r *SQLRepository) DeleteChatByDevice(deviceID string, through, storedBefor
 	if !r.postgres {
 		cutoff = formatMessageTime(storedBefore)
 	}
-	storedBy := func(column sqlTemplate) sqlTemplate {
-		stamp := column
-		if !r.postgres {
-			stamp = "(WITH stamp(seconds, tail) AS (SELECT substr(" + column +
-				", 1, 19), substr(" + column + ", 20)), " + stampToUTC + ")"
+	instant := func(column sqlTemplate) sqlTemplate {
+		if r.postgres {
+			return column
 		}
-		return "(" + column + " IS NULL OR " + stamp + " <= ?3)"
+		return "(WITH stamp(seconds, tail) AS (SELECT substr(" + column +
+			", 1, 19), substr(" + column + ", 20)), " + stampToUTC + ")"
+	}
+	storedBy := func(column sqlTemplate) sqlTemplate {
+		return "(" + column + " IS NULL OR " + instant(column) + " <= ?3)"
 	}
 	target := scope + " AND timestamp <= ?4 AND " + storedBy("created_at") +
 		" AND (media_type IS NULL OR media_type != 'call')"
-	if _, err := r.bind(withAliases+"DELETE FROM messages WHERE "+target).exec(tx, string(aliases), deviceID, cutoff, formatMessageTime(through)); err != nil {
-		return err
-	}
-
-	// Older incoming polls can lack a message row. Remove pre-request metadata
-	// only when no surviving message under either chat alias still needs it.
 	const orphan = " NOT IN (SELECT id FROM messages WHERE " + scope + ")"
+
+	// Linked polls follow the message range, even when options were appended
+	// later. A standalone catalogue can be a newer live poll awaiting its row.
+	polls := scope + " AND " + storedBy("created_at") +
+		" AND (poll_message_id IN (SELECT id FROM messages WHERE " + target + ")" +
+		" OR (" + instant("updated_at") + " <= ?4 AND poll_message_id" + orphan + "))"
+	for _, query := range []sqlTemplate{
+		"DELETE FROM poll_definitions WHERE " + polls,
+		"DELETE FROM messages WHERE " + target,
+	} {
+		if _, err := r.bind(withAliases+query).exec(tx, string(aliases), deviceID, cutoff, formatMessageTime(through)); err != nil {
+			return err
+		}
+	}
 	for _, query := range []sqlTemplate{
 		"DELETE FROM message_reactions WHERE " + scope + " AND " + storedBy("updated_at") + " AND message_id" + orphan,
 		"DELETE FROM message_edits WHERE " + scope + " AND " + storedBy("created_at") + " AND original_message_id" + orphan,
-		"DELETE FROM poll_definitions WHERE " + scope + " AND " + storedBy("created_at") + " AND poll_message_id" + orphan,
 		"DELETE FROM chats WHERE device_id = ?2 AND jid IN (SELECT jid FROM aliases) AND " + storedBy("updated_at") +
 			` AND NOT EXISTS (SELECT 1 FROM messages WHERE device_id = ?2 AND chat_jid = chats.jid
 				AND (media_type IS NULL OR media_type != 'call'))`,

@@ -501,6 +501,20 @@ func checkDeleteChat(t *testing.T, repo *SQLRepository) {
 	require.NoError(t, err)
 	require.Nil(t, gone)
 
+	// A failed import must not expose a partial catalogue to cleanup.
+	history := []*domainChatStorage.Message{{DeviceID: "a", ChatJID: chat, ID: "history", Content: "Lunch?", Timestamp: at}}
+	poll := &domainChatStorage.PollDefinition{DeviceID: "a", ChatJID: chat, PollMessageID: "history", Question: "Lunch?", UpdatedAt: at}
+	require.Error(t, repo.StoreMessagesBatch(history, poll, nil))
+	partial, err := repo.GetPollDefinition("a", chat, "history")
+	require.NoError(t, err)
+	require.Nil(t, partial)
+	require.NoError(t, repo.StoreMessagesBatch(history, poll))
+	require.NoError(t, repo.DeleteChatByDevice("a", at.Add(-time.Second), time.Now(), chat))
+	keptPoll, err := repo.GetPollDefinition("a", chat, "history")
+	require.NoError(t, err)
+	require.NotNil(t, keptPoll)
+	require.NoError(t, repo.DeleteChatByDevice("a", at, time.Now(), chat))
+
 	// Before v10.5 an incoming poll could have metadata but no message row.
 	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
 		DeviceID: "a", ChatJID: chat, PollMessageID: "legacy", Question: "Old poll", UpdatedAt: at,
@@ -511,6 +525,18 @@ func checkDeleteChat(t *testing.T, repo *SQLRepository) {
 	require.NoError(t, err)
 	require.Nil(t, legacy)
 	require.Equal(t, 1, countMessageReactions(t, repo))
+
+	// A poll newer than the acknowledged range can arrive before the delete
+	// starts, with its message still waiting to be stored.
+	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+		DeviceID: "a", ChatJID: chat, PollMessageID: "incoming", Question: "Dinner?", UpdatedAt: at.Add(time.Second),
+	}))
+	require.NoError(t, repo.DeleteChatByDevice("a", at, time.Now(), chat))
+	seedChatMessage(t, repo, "a", chat, "incoming", "Dinner?", at.Add(time.Second))
+	incoming, err := repo.GetPollDefinition("a", chat, "incoming")
+	require.NoError(t, err)
+	require.NotNil(t, incoming)
+	require.NoError(t, repo.DeleteChatByDevice("a", at.Add(time.Second), time.Now(), chat))
 
 	// Live events save the poll catalogue and chat before their message row.
 	// An acknowledgement can arrive in between the three writes.

@@ -120,6 +120,18 @@ func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 	}
 }
 
+// Simulate a deletion after reading the history poll but before writing its batch.
+type deleteDuringHistory struct {
+	domainChatStorage.IChatStorageRepository
+}
+
+func (r deleteDuringHistory) StoreChat(chat *domainChatStorage.Chat) error {
+	if err := r.DeleteChatByDevice(chat.DeviceID, chat.LastMessageTime, time.Now(), chat.JID); err != nil {
+		return err
+	}
+	return r.IChatStorageRepository.StoreChat(chat)
+}
+
 func TestProcessConversationMessagesPersistsPollDefinitionWithoutText(t *testing.T) {
 	originalLog := log
 	log = waLog.Noop
@@ -127,7 +139,7 @@ func TestProcessConversationMessagesPersistsPollDefinitionWithoutText(t *testing
 
 	deviceID := "device-a@s.whatsapp.net"
 	chatJID := "628123456789@s.whatsapp.net"
-	repo := eventTestStore(t)
+	repo := deleteDuringHistory{eventTestStore(t)}
 	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, nil, nil))
 	syncType := waHistorySync.HistorySync_RECENT
 	timestamp := uint64(time.Date(2026, time.August, 26, 8, 2, 0, 0, time.UTC).Unix())
@@ -348,7 +360,7 @@ func (r *historyMessageBatchRepoSpy) GetChatByDevice(_, _ string) (*domainChatSt
 	return r.existingChat, nil
 }
 
-func (r *historyMessageBatchRepoSpy) StoreMessagesBatch(messages []*domainChatStorage.Message) error {
+func (r *historyMessageBatchRepoSpy) StoreMessagesBatch(messages []*domainChatStorage.Message, _ ...*domainChatStorage.PollDefinition) error {
 	r.storeMessagesBatchCalls++
 	r.lastBatch = messages
 	return nil
