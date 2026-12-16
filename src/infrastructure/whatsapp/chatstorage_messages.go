@@ -52,7 +52,7 @@ func chatNameFallback(existing *domainChatStorage.Chat, jid types.JID, senderUse
 // Store the chat once per event. An edit can create a missing chat but
 // must not bump an existing chat's timestamp or change its settings.
 func storeEventChat(ctx context.Context, repo domainChatStorage.ChatEventStore, chat *domainChatStorage.Chat, jid types.JID, senderUser, pushName string, edit bool) error {
-	existing, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
+	existing, err := repo.GetChatByDeviceContext(ctx, chat.DeviceID, chat.JID)
 	if err != nil {
 		return fmt.Errorf("failed to get existing chat: %w", err)
 	}

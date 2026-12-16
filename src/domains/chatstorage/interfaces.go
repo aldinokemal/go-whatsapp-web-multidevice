@@ -50,6 +50,8 @@ type ScheduledSendRepository interface {
 type ChatEventStore interface {
 	StoreChat(chat *Chat) error
 	GetChatByDevice(deviceID, jid string) (*Chat, error)
+	StoreChatContext(ctx context.Context, chat *Chat) error
+	GetChatByDeviceContext(ctx context.Context, deviceID, jid string) (*Chat, error)
 	GetChats(filter *ChatFilter) ([]*Chat, error)
 	// UpdateGroupSubject renames an existing group for one device and reports whether the row exists.
 	UpdateGroupSubject(deviceID, groupJID, subject string) (bool, error)

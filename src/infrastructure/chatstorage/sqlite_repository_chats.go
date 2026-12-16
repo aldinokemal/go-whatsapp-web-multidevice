@@ -12,8 +12,12 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
-// StoreChat creates or updates a chat
 func (r *SQLRepository) StoreChat(chat *domainChatStorage.Chat) error {
+	return r.StoreChatContext(context.Background(), chat)
+}
+
+// StoreChatContext keeps the chat refresh within the caller's storage deadline.
+func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatStorage.Chat) error {
 	now := time.Now()
 	chat.UpdatedAt = now
 
@@ -51,7 +55,7 @@ func (r *SQLRepository) StoreChat(chat *domainChatStorage.Chat) error {
 			updated_at = excluded.updated_at,
 			archived = excluded.archived
 	`
-	_, err := r.bind(upsertChat).exec(r.db, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
+	_, err := r.bind(upsertChat).execContext(ctx, r.db, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
 		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp)
 	return err
 }
@@ -92,9 +96,13 @@ func (r *SQLRepository) chatProjection() sqlTemplate {
 
 // GetChatByDevice retrieves a chat by JID for a specific device
 func (r *SQLRepository) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
+	return r.GetChatByDeviceContext(context.Background(), deviceID, jid)
+}
+
+func (r *SQLRepository) GetChatByDeviceContext(ctx context.Context, deviceID, jid string) (*domainChatStorage.Chat, error) {
 	query := r.chatProjection() + " WHERE c.jid = ? AND c.device_id = ?"
 
-	chat, err := r.scanChat(r.bind(query).row(r.db, jid, deviceID))
+	chat, err := r.scanChat(r.bind(query).rowContext(ctx, r.db, jid, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -238,7 +246,13 @@ func (r *SQLRepository) DeleteChatByDevice(deviceID string, through, storedBefor
 	if err != nil {
 		return err
 	}
-	tx, err := r.db.Begin()
+	// A concurrent history commit must be visible to all cleanup statements
+	// or to none of them. PostgreSQL defaults to a new snapshot per statement.
+	var options sql.TxOptions
+	if r.postgres {
+		options.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := r.db.BeginTx(context.Background(), &options)
 	if err != nil {
 		return err
 	}

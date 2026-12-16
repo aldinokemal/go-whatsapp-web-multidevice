@@ -291,7 +291,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 				Name:            name,
 				LastMessageTime: time.Time{}, // Use zero time so it doesn't bubble up in chat list
 			}
-			if err := chatStorageRepo.StoreChat(newChat); err != nil {
+			if err := chatStorageRepo.StoreChatContext(ctx, newChat); err != nil {
 				log.Warnf("Failed to create chat for %s during pushname sync: %v", jidStr, err)
 			} else {
 				log.Debugf("Created new chat entry from history sync")
@@ -302,7 +302,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 		// Update chat name if it's different
 		if existingChat.Name != name {
 			existingChat.Name = name
-			if err := chatStorageRepo.StoreChat(existingChat); err != nil {
+			if err := chatStorageRepo.StoreChatContext(ctx, existingChat); err != nil {
 				log.Warnf("Failed to update chat name for %s: %v", jidStr, err)
 			} else {
 				log.Debugf("Updated chat name from history sync")

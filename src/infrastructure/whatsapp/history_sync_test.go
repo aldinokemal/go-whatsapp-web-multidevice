@@ -125,11 +125,11 @@ type deleteBeforePollWrite struct {
 	domainChatStorage.IChatStorageRepository
 }
 
-func (r deleteBeforePollWrite) StoreChat(chat *domainChatStorage.Chat) error {
+func (r deleteBeforePollWrite) StoreChatContext(ctx context.Context, chat *domainChatStorage.Chat) error {
 	if err := r.DeleteChatByDevice(chat.DeviceID, chat.LastMessageTime, time.Now(), chat.JID); err != nil {
 		return err
 	}
-	return r.IChatStorageRepository.StoreChat(chat)
+	return r.IChatStorageRepository.StoreChatContext(ctx, chat)
 }
 
 func TestProcessConversationMessagesPersistsPollDefinitionWithoutText(t *testing.T) {
@@ -351,7 +351,7 @@ type historyMessageBatchRepoSpy struct {
 	lastStoredChat          *domainChatStorage.Chat
 }
 
-func (r *historyMessageBatchRepoSpy) StoreChat(chat *domainChatStorage.Chat) error {
+func (r *historyMessageBatchRepoSpy) StoreChatContext(_ context.Context, chat *domainChatStorage.Chat) error {
 	r.lastStoredChat = chat
 	return nil
 }

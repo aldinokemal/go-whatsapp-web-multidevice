@@ -8,8 +8,10 @@ import (
 	"time"
 
 	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 )
 
 func TestPostgresPollReplayAndConcurrentAppends(t *testing.T) {
@@ -50,29 +52,49 @@ func TestPostgresPollReplayAndConcurrentAppends(t *testing.T) {
 }
 
 func TestPostgresSentPollHonorsStorageDeadline(t *testing.T) {
-	r := newPostgresTestRepository(t)
-	tx, err := r.db.Begin()
-	require.NoError(t, err)
-	defer tx.Rollback()
-	_, err = tx.Exec("LOCK TABLE poll_definitions IN SHARE MODE")
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- r.StoreSentMessage(ctx, &domain.Message{
-			ID: "poll", DeviceID: "a", ChatJID: "chat", Content: "Lunch?", Timestamp: time.Now(),
-			Poll: &domain.PollDefinition{DeviceID: "a", ChatJID: "chat", PollMessageID: "poll"},
+	for _, tc := range []struct {
+		name      string
+		lock      string
+		committed bool
+	}{
+		{"catalogue", "LOCK TABLE poll_definitions IN SHARE MODE", false},
+		{"chat read", "LOCK TABLE chats IN ACCESS EXCLUSIVE MODE", true},
+		{"chat update", "UPDATE chats SET name = 'Locked'", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPostgresTestRepository(t)
+			const device, peer = "123@s.whatsapp.net", "456@s.whatsapp.net"
+			require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: device, JID: peer, Name: "Peer", LastMessageTime: time.Now()}))
+			tx, err := r.db.Begin()
+			require.NoError(t, err)
+			defer tx.Rollback()
+			_, err = tx.Exec(tc.lock)
+			require.NoError(t, err)
+			ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance(device, nil, r))
+			ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			defer cancel()
+			msg := (&whatsmeow.Client{}).BuildPollCreation("Lunch?", []string{"Pizza", "Sushi"}, 1)
+			done := make(chan error, 1)
+			go func() {
+				done <- whatsapp.StoreSentMessage(ctx, r, "poll", device, peer, "Lunch?", time.Now(), msg)
+			}()
+			select {
+			case err := <-done:
+				require.Error(t, err)
+				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+				if tc.committed {
+					require.NotErrorIs(t, err, whatsapp.ErrStoreSentMessage)
+				}
+			case <-time.After(3 * time.Second):
+				_ = tx.Rollback()
+				<-done
+				t.Fatal("poll storage did not honor its deadline")
+			}
+			require.NoError(t, tx.Rollback())
+			poll, err := r.GetPollDefinition(device, peer, "poll")
+			require.NoError(t, err)
+			require.Equal(t, tc.committed, poll != nil, "chat refresh must not undo a committed poll")
 		})
-	}()
-	select {
-	case err := <-done:
-		require.Error(t, err)
-		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
-	case <-time.After(2 * time.Second):
-		_ = tx.Rollback()
-		<-done
-		t.Fatal("poll write remained blocked past the storage deadline")
 	}
 }
 
@@ -97,4 +119,44 @@ func TestPostgresPollCataloguePrecedesAllMessageChunks(t *testing.T) {
 	}
 	batch[200].Poll = &domain.PollDefinition{DeviceID: "a", ChatJID: "chat", PollMessageID: "200"}
 	require.NoError(t, r.StoreMessagesBatch(batch))
+}
+
+func TestPostgresChatDeletionUsesOneSnapshot(t *testing.T) {
+	r := newPostgresTestRepository(t)
+	ctx := t.Context()
+	at := time.Now().Add(-time.Minute)
+	const device, chat = "a", "group@g.us"
+	require.NoError(t, r.UpsertPollDefinition(&domain.PollDefinition{
+		DeviceID: device, ChatJID: chat, PollMessageID: "old", UpdatedAt: at,
+	}))
+
+	// Hold cleanup at its first DELETE while a history batch is uncommitted.
+	tx, err := r.db.Begin()
+	require.NoError(t, err)
+	defer tx.Rollback()
+	var pid int
+	require.NoError(t, tx.QueryRow("SELECT pg_backend_pid() FROM poll_definitions WHERE poll_message_id = 'old' FOR UPDATE").Scan(&pid))
+	poll := &domain.PollDefinition{DeviceID: device, ChatJID: chat, PollMessageID: "incoming", Question: "Lunch?", UpdatedAt: at}
+	require.NoError(t, r.upsertPollDefinition(ctx, tx, poll))
+	message := &domain.Message{DeviceID: device, ChatJID: chat, ID: "incoming", Content: "Lunch?", Timestamp: at}
+	require.NoError(t, r.storePostgresMessageBatch(ctx, tx, []*domain.Message{message}, false, poll.CreatedAt))
+	done := make(chan error, 1)
+	go func() { done <- r.DeleteChatByDevice(device, at, time.Now(), chat) }()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := r.db.QueryRow("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))", pid).Scan(&waiting)
+		return err == nil && waiting
+	}, 3*time.Second, 10*time.Millisecond)
+	require.NoError(t, tx.Commit())
+	require.NoError(t, <-done)
+
+	old, err := r.GetPollDefinition(device, chat, "old")
+	require.NoError(t, err)
+	require.Nil(t, old)
+	saved, err := r.GetPollDefinition(device, chat, "incoming")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	got, err := r.GetMessageByIDChatAndDevice(device, chat, "incoming")
+	require.NoError(t, err)
+	require.NotNil(t, got, "cleanup must not see just the message side of the concurrent commit")
 }

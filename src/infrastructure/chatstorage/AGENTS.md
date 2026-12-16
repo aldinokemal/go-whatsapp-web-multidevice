@@ -22,6 +22,8 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   the account, chat name and permissions before passing domain records to storage.
   `ApplyMessageEdit` checks authorship against the locked row and commits the
   content and edit history together. `StoreSentMessage` preserves earlier edits.
+  Use the caller’s context for both chat lookups and writes after a send. Poll
+  deletion needs the same PostgreSQL snapshot for all cleanup statements.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `blasts` also uses the slot alias. Its `account` binds the original sender and
