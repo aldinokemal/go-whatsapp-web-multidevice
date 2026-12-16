@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/lib/pq"
 )
 
 func (r *SQLRepository) StoreChat(chat *domainChatStorage.Chat) error {
@@ -246,6 +248,16 @@ func (r *SQLRepository) DeleteChatByDevice(deviceID string, through, storedBefor
 	if err != nil {
 		return err
 	}
+	err = r.deleteChatHistory(deviceID, string(aliases), through, storedBefore)
+	// PostgreSQL rolled the entire transaction back. Retry local cleanup once
+	// with the original cutoffs, without issuing another WhatsApp delete.
+	if pg, ok := errors.AsType[*pq.Error](err); ok && pg.Code == "40001" {
+		return r.deleteChatHistory(deviceID, string(aliases), through, storedBefore)
+	}
+	return err
+}
+
+func (r *SQLRepository) deleteChatHistory(deviceID, aliases string, through, storedBefore time.Time) error {
 	// A concurrent history commit must be visible to all cleanup statements
 	// or to none of them. PostgreSQL defaults to a new snapshot per statement.
 	var options sql.TxOptions
@@ -289,7 +301,7 @@ func (r *SQLRepository) DeleteChatByDevice(deviceID string, through, storedBefor
 		"DELETE FROM poll_definitions WHERE " + polls,
 		"DELETE FROM messages WHERE " + target,
 	} {
-		if _, err := r.bind(withAliases+query).exec(tx, string(aliases), deviceID, cutoff, formatMessageTime(through)); err != nil {
+		if _, err := r.bind(withAliases+query).exec(tx, aliases, deviceID, cutoff, formatMessageTime(through)); err != nil {
 			return err
 		}
 	}
@@ -300,7 +312,7 @@ func (r *SQLRepository) DeleteChatByDevice(deviceID string, through, storedBefor
 			` AND NOT EXISTS (SELECT 1 FROM messages WHERE device_id = ?2 AND chat_jid = chats.jid
 				AND (media_type IS NULL OR media_type != 'call'))`,
 	} {
-		if _, err := r.bind(withAliases+query).exec(tx, string(aliases), deviceID, cutoff); err != nil {
+		if _, err := r.bind(withAliases+query).exec(tx, aliases, deviceID, cutoff); err != nil {
 			return err
 		}
 	}

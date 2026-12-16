@@ -122,6 +122,11 @@ func TestPostgresPollCataloguePrecedesAllMessageChunks(t *testing.T) {
 }
 
 func TestPostgresChatDeletionUsesOneSnapshot(t *testing.T) {
+	t.Run("history commit", func(t *testing.T) { checkConcurrentChatDelete(t, false) })
+	t.Run("concurrent option update", func(t *testing.T) { checkConcurrentChatDelete(t, true) })
+}
+
+func checkConcurrentChatDelete(t *testing.T, update bool) {
 	r := newPostgresTestRepository(t)
 	ctx := t.Context()
 	at := time.Now().Add(-time.Minute)
@@ -130,18 +135,30 @@ func TestPostgresChatDeletionUsesOneSnapshot(t *testing.T) {
 		DeviceID: device, ChatJID: chat, PollMessageID: "old", UpdatedAt: at,
 	}))
 
+	seedChatMessage(t, r, device, chat, "old", "Lunch?", at)
+
 	// Hold cleanup at its first DELETE while a history batch is uncommitted.
 	tx, err := r.db.Begin()
 	require.NoError(t, err)
 	defer tx.Rollback()
 	var pid int
 	require.NoError(t, tx.QueryRow("SELECT pg_backend_pid() FROM poll_definitions WHERE poll_message_id = 'old' FOR UPDATE").Scan(&pid))
+	cutoff := time.Now()
+	if update {
+		// Like AppendPollOption, change the locked row before the waiting
+		// delete can proceed. The new message must survive a local retry.
+		_, err = tx.Exec("UPDATE poll_definitions SET options_json = '[{}]', updated_at = $1 WHERE poll_message_id = 'old'", formatMessageTime(cutoff))
+		require.NoError(t, err)
+	}
 	poll := &domain.PollDefinition{DeviceID: device, ChatJID: chat, PollMessageID: "incoming", Question: "Lunch?", UpdatedAt: at}
 	require.NoError(t, r.upsertPollDefinition(ctx, tx, poll))
 	message := &domain.Message{DeviceID: device, ChatJID: chat, ID: "incoming", Content: "Lunch?", Timestamp: at}
 	require.NoError(t, r.storePostgresMessageBatch(ctx, tx, []*domain.Message{message}, false, poll.CreatedAt))
+	if !update {
+		cutoff = time.Now()
+	}
 	done := make(chan error, 1)
-	go func() { done <- r.DeleteChatByDevice(device, at, time.Now(), chat) }()
+	go func() { done <- r.DeleteChatByDevice(device, at, cutoff, chat) }()
 	require.Eventually(t, func() bool {
 		var waiting bool
 		err := r.db.QueryRow("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))", pid).Scan(&waiting)
@@ -153,6 +170,9 @@ func TestPostgresChatDeletionUsesOneSnapshot(t *testing.T) {
 	old, err := r.GetPollDefinition(device, chat, "old")
 	require.NoError(t, err)
 	require.Nil(t, old)
+	removed, err := r.GetMessageByIDChatAndDevice(device, chat, "old")
+	require.NoError(t, err)
+	require.Nil(t, removed)
 	saved, err := r.GetPollDefinition(device, chat, "incoming")
 	require.NoError(t, err)
 	require.NotNil(t, saved)
