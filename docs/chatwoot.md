@@ -343,6 +343,40 @@ GOWA checks the account and inbox against the device named in the path.
 The config API omits credentials, query parameters and fragments from the displayed URL.
 Configure the API channel's signing secret separately.
 
+### Creating the inbox automatically
+
+Send `"auto_create": true` and leave out `inbox_id` to let GOWA set up the device's inbox:
+
+```bash
+curl -X PUT http://your-api:3000/devices/<device_id>/chatwoot/config \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "chatwoot_url": "https://app.chatwoot.com",
+    "account_id": 12345,
+    "api_token": "administrator-token",
+    "auto_create": true,
+    "inbox_name": "WhatsApp Sales"
+  }'
+```
+
+GOWA lists the account's inboxes and reuses the API-channel inbox whose webhook already points
+at this device's `webhook_url`, so a repeated save never creates a second inbox. Otherwise it
+creates an API-channel inbox with that webhook. `inbox_name` is optional and defaults to
+`WhatsApp <number>` (or `WhatsApp <device_id>` before the device pairs). The resolved
+`inbox_id` and the inbox's signing secret are stored on the config, so replies are signed and
+verified without copying the secret; an explicit `webhook_secret` in the request wins. The
+response adds `inbox_created` (`true` when a new inbox was made).
+
+- It needs `CHATWOOT_WEBHOOK_URL`, the public URL Chatwoot calls (for example
+  `https://your-gowa.example.com/chatwoot/webhook`); without it the save is refused with
+  `WEBHOOK_URL_REQUIRED`.
+- Only an administrator may create inboxes or read their secrets. Another token is refused
+  with `CHATWOOT_UNAUTHORIZED`; if Chatwoot cannot be reached the answer is
+  `CHATWOOT_UNAVAILABLE` (502). Nothing is saved in either case.
+- Saving again on the same Chatwoot server and account with `auto_create` and no `inbox_id`
+  keeps the bound inbox and does not call Chatwoot.
+- The rebind rule below applies before any inbox is created.
+
 ### Behavior & safety notes
 
 - **api_token** is stored as-is in GOWA's configured database and is masked (last 4 chars) in all API

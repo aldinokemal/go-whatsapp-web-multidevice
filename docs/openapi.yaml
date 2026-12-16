@@ -5773,6 +5773,9 @@ paths:
         keeps the stored token. Changing the routing identity (url/account/inbox) is
         rejected with 409 once the config has linked conversations; delete and
         recreate the config to rebind.
+        With `auto_create` and no `inbox_id`, GOWA reuses the API-channel inbox whose
+        webhook points at this device's webhook URL or creates one, then stores its id
+        and signing secret. This needs CHATWOOT_WEBHOOK_URL and an administrator token.
       parameters:
         - $ref: '#/components/parameters/ChatwootConfigDeviceId'
       requestBody:
@@ -5784,7 +5787,6 @@ paths:
               required:
                 - chatwoot_url
                 - account_id
-                - inbox_id
               properties:
                 chatwoot_url:
                   type: string
@@ -5794,10 +5796,21 @@ paths:
                   example: 1
                 inbox_id:
                   type: integer
+                  description: Required unless `auto_create` is true.
                   example: 5
+                auto_create:
+                  type: boolean
+                  default: false
+                  description: |
+                    Find or create this device's API-channel inbox when `inbox_id` is omitted.
+                    A config already bound on the same server and account keeps its inbox.
+                inbox_name:
+                  type: string
+                  description: Name for an inbox created by `auto_create`. Defaults to `WhatsApp <number>`.
+                  example: 'WhatsApp Sales'
                 api_token:
                   type: string
-                  description: Chatwoot agent/bot API token. Required on create; empty (or the masked value) keeps the stored token on update.
+                  description: Chatwoot agent/bot API token. Required on create; empty (or the masked value) keeps the stored token on update. `auto_create` needs an administrator token.
                 webhook_secret:
                   type: string
                   description: |
@@ -5826,7 +5839,7 @@ paths:
                   results:
                     $ref: '#/components/schemas/ChatwootDeviceConfig'
         '400':
-          description: Invalid request (INVALID_REQUEST) or rejected URL (INVALID_CHATWOOT_URL)
+          description: Invalid request (INVALID_REQUEST), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
           content:
             application/json:
               schema:
@@ -5839,6 +5852,12 @@ paths:
                 $ref: '#/components/schemas/ErrorBadRequest'
         '409':
           description: Routing identity change rejected while linked conversations exist (CONFIG_HAS_LINKED_CONVERSATIONS)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '502':
+          description: Chatwoot could not be reached to create the inbox (CHATWOOT_UNAVAILABLE)
           content:
             application/json:
               schema:
@@ -6190,6 +6209,10 @@ components:
         webhook_secret_set:
           type: boolean
           description: Whether this device has its own webhook secret (the secret itself is never returned)
+          example: true
+        inbox_created:
+          type: boolean
+          description: Only on a PUT with `auto_create` that resolved the inbox; true when a new inbox was created
           example: true
         created_at:
           type: string

@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 
@@ -27,6 +28,14 @@ type chatwootConfigRequest struct {
 	// Omitted keeps the stored value; an empty string clears it (the global
 	// CHATWOOT_WEBHOOK_SECRET then applies).
 	WebhookSecret *string `json:"webhook_secret"`
+	// AutoCreate lets inbox_id be omitted: GOWA then finds this device's API
+	// inbox (the one whose webhook points at the device's webhook URL) or
+	// creates it, and stores its id and webhook secret. It needs an
+	// administrator's api_token and a public CHATWOOT_WEBHOOK_URL.
+	AutoCreate bool `json:"auto_create"`
+	// InboxName names an inbox created by auto_create. Defaults to
+	// "WhatsApp <number>", or "WhatsApp <device id>" before login.
+	InboxName string `json:"inbox_name"`
 }
 
 // maskAPIToken redacts a stored token for read responses, revealing only the
@@ -139,8 +148,8 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_CHATWOOT_URL", Message: err.Error()})
 	}
 	canonicalURL, _ := chatwoot.CanonicalizeChatwootURL(req.ChatwootURL)
-	if req.AccountID <= 0 || req.InboxID <= 0 {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive"})
+	if req.AccountID <= 0 || req.InboxID < 0 || (req.InboxID == 0 && !req.AutoCreate) {
+		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)"})
 	}
 
 	existing, err := h.ChatStorageRepo.GetChatwootDeviceConfig(deviceID)
@@ -162,11 +171,25 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		apiToken = existing.APIToken
 	}
 
+	// With auto_create and no inbox_id, a config already bound on the same
+	// Chatwoot server and account keeps its inbox: saving again never
+	// provisions. Otherwise the inbox is provisioned below, after the rebind
+	// guard, so a refused save creates nothing in Chatwoot.
+	inboxID := req.InboxID
+	provision := false
+	if inboxID == 0 {
+		if existing != nil && existing.InboxID > 0 && existing.ChatwootURL == canonicalURL && existing.AccountID == req.AccountID {
+			inboxID = existing.InboxID
+		} else {
+			provision = true
+		}
+	}
+
 	// Guard against silently repointing historical conversations: changing the
 	// routing identity (url/account/inbox) of a config that already has links is
 	// rejected — create a new device config instead.
 	if existing != nil {
-		routingChanged := existing.ChatwootURL != canonicalURL || existing.AccountID != req.AccountID || existing.InboxID != req.InboxID
+		routingChanged := existing.ChatwootURL != canonicalURL || existing.AccountID != req.AccountID || existing.InboxID != inboxID
 		if routingChanged {
 			n, cErr := h.ChatStorageRepo.CountChatwootMessageLinksByConfig(existing.ID)
 			if cErr != nil {
@@ -189,10 +212,23 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		enabled = existing.Enabled
 	}
 
+	var provisioned *chatwoot.Inbox
+	inboxCreated := false
+	if provision {
+		inbox, created, refusal := h.provisionDeviceInbox(deviceID, canonicalURL, apiToken, req)
+		if refusal != nil {
+			return c.Status(refusal.Status).JSON(*refusal)
+		}
+		provisioned, inboxCreated, inboxID = &inbox, created, inbox.ID
+	}
+
 	webhookSecret := ""
-	if req.WebhookSecret != nil {
+	switch {
+	case req.WebhookSecret != nil:
 		webhookSecret = strings.TrimSpace(*req.WebhookSecret)
-	} else if existing != nil {
+	case provisioned != nil && strings.TrimSpace(provisioned.Secret) != "":
+		webhookSecret = strings.TrimSpace(provisioned.Secret)
+	case existing != nil:
 		webhookSecret = existing.WebhookSecret
 	}
 
@@ -201,7 +237,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		DeviceJID:     h.deviceJID(deviceID),
 		ChatwootURL:   canonicalURL,
 		AccountID:     req.AccountID,
-		InboxID:       req.InboxID,
+		InboxID:       inboxID,
 		APIToken:      apiToken,
 		Enabled:       enabled,
 		WebhookSecret: webhookSecret,
@@ -218,7 +254,59 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		reg.Invalidate(deviceID)
 	}
 
-	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device config saved", Results: chatwootConfigView(cfg)})
+	view := chatwootConfigView(cfg)
+	if provision {
+		view["inbox_created"] = inboxCreated
+	}
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device config saved", Results: view})
+}
+
+// provisionDeviceInbox finds or creates the device's API inbox for an
+// auto_create save. A non-nil refusal is the response to send instead of
+// saving: the config is not stored when its inbox could not be resolved.
+func (h *ChatwootHandler) provisionDeviceInbox(deviceID, chatwootURL, apiToken string, req chatwootConfigRequest) (inbox chatwoot.Inbox, created bool, refusal *utils.ResponseData) {
+	fail := func(status int, code, message string) (chatwoot.Inbox, bool, *utils.ResponseData) {
+		return chatwoot.Inbox{}, false, &utils.ResponseData{Status: status, Code: code, Message: message}
+	}
+	webhookURL := perDeviceWebhookURL(deviceID)
+	if !strings.HasPrefix(webhookURL, "https://") && !strings.HasPrefix(webhookURL, "http://") {
+		return fail(fiber.StatusBadRequest, "WEBHOOK_URL_REQUIRED",
+			"auto_create needs CHATWOOT_WEBHOOK_URL, the public URL Chatwoot calls for agent replies")
+	}
+	client := chatwoot.NewClientFromConfig(chatwootURL, apiToken, req.AccountID, 0)
+	if client == nil {
+		return fail(fiber.StatusBadRequest, "INVALID_CHATWOOT_URL", "chatwoot url host is not in the allowed hosts list")
+	}
+	name := strings.TrimSpace(req.InboxName)
+	if name == "" {
+		name = "WhatsApp " + deviceInboxLabel(deviceID, h.deviceJID(deviceID))
+	}
+	inbox, created, err := chatwoot.EnsureDeviceInbox(client, name, webhookURL)
+	if err != nil {
+		var status *chatwoot.HTTPStatusError
+		if errors.As(err, &status) && (status.StatusCode == fiber.StatusUnauthorized || status.StatusCode == fiber.StatusForbidden) {
+			return fail(fiber.StatusBadRequest, "CHATWOOT_UNAUTHORIZED",
+				"Chatwoot refused to create the inbox: use an administrator's access token for this account")
+		}
+		logrus.WithError(err).Errorf("Chatwoot: auto-create inbox for device %s failed", deviceID)
+		return fail(fiber.StatusBadGateway, "CHATWOOT_UNAVAILABLE", "Chatwoot could not be reached to create the inbox")
+	}
+	if created {
+		logrus.Infof("Chatwoot: created API inbox %d for device %s", inbox.ID, deviceID)
+	}
+	return inbox, created, nil
+}
+
+// deviceInboxLabel names a device in its default inbox name: the phone
+// number from its JID once logged in, otherwise the device id.
+func deviceInboxLabel(deviceID, jid string) string {
+	user, _, _ := strings.Cut(jid, "@")
+	user, _, _ = strings.Cut(user, ":")
+	user, _, _ = strings.Cut(user, ".")
+	if user = strings.TrimSpace(user); user != "" {
+		return user
+	}
+	return deviceID
 }
 
 // DeleteChatwootConfig removes a device's Chatwoot config, along with the

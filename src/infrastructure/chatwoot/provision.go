@@ -1,6 +1,7 @@
 package chatwoot
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -81,4 +82,42 @@ func applyResolvedInbox(client *Client, inbox Inbox) {
 	if inbox.InboxIdentifier != "" {
 		client.setInboxIdentifier(inbox.InboxIdentifier)
 	}
+}
+
+// EnsureDeviceInbox finds or creates the API-channel inbox for one device's
+// per-device config. The inbox whose webhook already points at webhookURL is
+// that device's inbox, so it is reused and a retried save never creates a
+// second one; names are not unique in Chatwoot and are not matched. Otherwise
+// a new API inbox called name is created with webhookURL as its reply webhook.
+// created reports which happened. Creating an inbox needs an administrator's
+// token; Chatwoot refuses other tokens with 401.
+func EnsureDeviceInbox(client *Client, name, webhookURL string) (inbox Inbox, created bool, err error) {
+	if client == nil {
+		return Inbox{}, false, errors.New("chatwoot client is not configured")
+	}
+	if strings.TrimSpace(webhookURL) == "" {
+		return Inbox{}, false, errors.New("chatwoot device inbox needs a webhook url")
+	}
+	inboxes, err := client.ListInboxes()
+	if err != nil {
+		return Inbox{}, false, fmt.Errorf("list inboxes: %w", err)
+	}
+	for _, existing := range inboxes {
+		if strings.EqualFold(existing.ChannelType, "Channel::Api") && sameWebhookURL(existing.WebhookURL, webhookURL) {
+			return existing, false, nil
+		}
+	}
+	made, err := client.CreateInbox(name, webhookURL)
+	if err != nil {
+		return Inbox{}, false, fmt.Errorf("create inbox: %w", err)
+	}
+	return *made, true, nil
+}
+
+// sameWebhookURL compares two webhook URLs, ignoring surrounding space and a
+// trailing slash that Chatwoot or an operator may have added.
+func sameWebhookURL(a, b string) bool {
+	a = strings.TrimRight(strings.TrimSpace(a), "/")
+	b = strings.TrimRight(strings.TrimSpace(b), "/")
+	return a != "" && a == b
 }
