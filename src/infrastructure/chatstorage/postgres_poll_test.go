@@ -1,6 +1,8 @@
 package chatstorage
 
 import (
+	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -45,4 +47,54 @@ func TestPostgresPollReplayAndConcurrentAppends(t *testing.T) {
 	require.NotNil(t, got)
 	require.Equal(t, "Edited", got.Question)
 	require.ElementsMatch(t, []domain.PollOption{a, b}, got.Options)
+}
+
+func TestPostgresSentPollHonorsStorageDeadline(t *testing.T) {
+	r := newPostgresTestRepository(t)
+	tx, err := r.db.Begin()
+	require.NoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.Exec("LOCK TABLE poll_definitions IN SHARE MODE")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- r.StoreSentMessage(ctx, &domain.Message{
+			ID: "poll", DeviceID: "a", ChatJID: "chat", Content: "Lunch?", Timestamp: time.Now(),
+			Poll: &domain.PollDefinition{DeviceID: "a", ChatJID: "chat", PollMessageID: "poll"},
+		})
+	}()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+	case <-time.After(2 * time.Second):
+		_ = tx.Rollback()
+		<-done
+		t.Fatal("poll write remained blocked past the storage deadline")
+	}
+}
+
+func TestPostgresPollCataloguePrecedesAllMessageChunks(t *testing.T) {
+	r := newPostgresTestRepository(t)
+	// Deletion locks catalogues before messages. Detect the opposite order
+	// deterministically by observing the first chunk inside the transaction.
+	_, err := r.db.Exec(`
+		CREATE FUNCTION check_poll_order() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF EXISTS (SELECT FROM messages WHERE id = '000') THEN
+				RAISE EXCEPTION 'message chunk written before poll catalogue';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER check_poll_order BEFORE INSERT ON poll_definitions
+		FOR EACH ROW EXECUTE FUNCTION check_poll_order()`)
+	require.NoError(t, err)
+	var batch []*domain.Message
+	for i := range 201 {
+		batch = append(batch, &domain.Message{DeviceID: "a", ChatJID: "chat", ID: fmt.Sprintf("%03d", i), Content: "event", Timestamp: time.Now()})
+	}
+	batch[200].Poll = &domain.PollDefinition{DeviceID: "a", ChatJID: "chat", PollMessageID: "200"}
+	require.NoError(t, r.StoreMessagesBatch(batch))
 }

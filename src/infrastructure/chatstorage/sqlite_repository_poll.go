@@ -1,6 +1,7 @@
 package chatstorage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 // decrypted vote hashes back to human-readable names.
 func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error {
 	if r.postgres {
-		return r.upsertPollDefinition(r.db, definition)
+		return r.upsertPollDefinition(context.Background(), r.db, definition)
 	}
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -22,13 +23,13 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 	}
 	defer tx.Rollback()
 
-	if err := r.upsertPollDefinition(tx, definition); err != nil {
+	if err := r.upsertPollDefinition(context.Background(), tx, definition); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (r *SQLRepository) upsertPollDefinition(db sqlRunner, definition *domainChatStorage.PollDefinition) error {
+func (r *SQLRepository) upsertPollDefinition(ctx context.Context, db sqlRunner, definition *domainChatStorage.PollDefinition) error {
 	if definition == nil {
 		return fmt.Errorf("poll definition is required")
 	}
@@ -64,13 +65,13 @@ func (r *SQLRepository) upsertPollDefinition(db sqlRunner, definition *domainCha
 			question = excluded.question, options_json = excluded.options_json,
 			selectable_option_count = excluded.selectable_option_count,
 			version = excluded.version, updated_at = excluded.updated_at
-			WHERE excluded.updated_at > poll_definitions.updated_at`).exec(db, args...)
+			WHERE excluded.updated_at > poll_definitions.updated_at`).execContext(ctx, db, args...)
 		return err
 	}
 
 	// Take the writer lock before reading. Upgrading a stale WAL snapshot
 	// after another writer commits would otherwise fail with SQLITE_BUSY_SNAPSHOT.
-	res, err := r.bind(insertPoll+"DO NOTHING").exec(db, args...)
+	res, err := r.bind(insertPoll+"DO NOTHING").execContext(ctx, db, args...)
 	if err != nil {
 		return err
 	}
@@ -82,7 +83,7 @@ func (r *SQLRepository) upsertPollDefinition(db sqlRunner, definition *domainCha
 
 	// Compare decoded timestamps to preserve offsets and nanoseconds from both drivers.
 	var existingUpdatedAt time.Time
-	err = db.QueryRow(`
+	err = db.QueryRowContext(ctx, `
 		SELECT CAST(updated_at AS TEXT) FROM poll_definitions
 		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
 	`, definition.DeviceID, definition.ChatJID, definition.PollMessageID).Scan(scanTime(&existingUpdatedAt))
@@ -90,7 +91,7 @@ func (r *SQLRepository) upsertPollDefinition(db sqlRunner, definition *domainCha
 		return err
 	}
 	if definition.UpdatedAt.After(existingUpdatedAt) {
-		_, err = db.Exec(`
+		_, err = db.ExecContext(ctx, `
 			UPDATE poll_definitions
 			SET question = ?, options_json = ?, selectable_option_count = ?, version = ?, updated_at = ?
 			WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?

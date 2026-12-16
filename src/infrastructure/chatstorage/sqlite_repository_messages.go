@@ -163,36 +163,49 @@ func (r *SQLRepository) storeMessages(ctx context.Context, messages []*domainCha
 		return nil
 	}
 
+	if r.postgres {
+		// Lock overlapping batches in the same order without mutating the input.
+		messages = slices.DeleteFunc(slices.Clone(messages), func(m *domainChatStorage.Message) bool {
+			return m.Content == "" && m.MediaType == ""
+		})
+		slices.SortStableFunc(messages, compareMessageKey)
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
 
+	// Deletion also locks catalogues before messages. Acquire every poll
+	// first, even for batches spanning multiple PostgreSQL inserts.
+	now := time.Now()
+	for _, m := range messages {
+		if m.Poll == nil || (m.Content == "" && m.MediaType == "") {
+			continue
+		}
+		poll := *m.Poll
+		poll.CreatedAt = now
+		if err := r.upsertPollDefinition(ctx, tx, &poll); err != nil {
+			return err
+		}
+	}
 	if r.postgres {
-		if err := r.storePostgresMessageBatch(tx, messages, preserveEdits); err != nil {
+		if err := r.storePostgresMessageBatch(ctx, tx, messages, preserveEdits, now); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
 
-	stmt, err := r.messageUpsertSQL(1, preserveEdits).prepare(tx)
+	stmt, err := r.messageUpsertSQL(1, preserveEdits).prepare(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("failed to prepare message upsert: %w", err)
 	}
 	defer stmt.Close()
-
-	now := time.Now()
 	for _, message := range messages {
 		if message.Content == "" && message.MediaType == "" {
 			continue
 		}
-		if message.Poll != nil {
-			if err := r.upsertPollDefinition(tx, message.Poll); err != nil {
-				return err
-			}
-		}
-		if _, err := stmt.Exec(messageArgs(message, now)...); err != nil {
+		if _, err := stmt.ExecContext(ctx, messageArgs(message, now)...); err != nil {
 			return fmt.Errorf("failed to store message %s: %w", message.ID, err)
 		}
 	}
@@ -200,37 +213,25 @@ func (r *SQLRepository) storeMessages(ctx context.Context, messages []*domainCha
 	return tx.Commit()
 }
 
+func compareMessageKey(a, b *domainChatStorage.Message) int {
+	return cmp.Or(strings.Compare(a.DeviceID, b.DeviceID), strings.Compare(a.ChatJID, b.ChatJID), strings.Compare(a.ID, b.ID))
+}
+
 // Amortize network round trips during history sync. PostgreSQL cannot update
 // one conflict key twice in a single INSERT, so flush before a repeated key.
-func (r *SQLRepository) storePostgresMessageBatch(tx *sql.Tx, messages []*domainChatStorage.Message, preserveEdits bool) error {
-	// Lock overlapping batches in the same order without changing the
-	// caller's slice or the order of updates to a repeated identity.
-	compare := func(a, b *domainChatStorage.Message) int {
-		return cmp.Or(strings.Compare(a.DeviceID, b.DeviceID), strings.Compare(a.ChatJID, b.ChatJID), strings.Compare(a.ID, b.ID))
-	}
-	messages = slices.DeleteFunc(slices.Clone(messages), func(m *domainChatStorage.Message) bool {
-		return m.Content == "" && m.MediaType == ""
-	})
-	slices.SortStableFunc(messages, compare)
-
+func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.Tx, messages []*domainChatStorage.Message, preserveEdits bool, now time.Time) error {
 	const batchSize = 200
-	now := time.Now()
 	var args []any
 	for len(messages) > 0 {
 		n := 1
-		for n < min(batchSize, len(messages)) && compare(messages[n-1], messages[n]) != 0 {
+		for n < min(batchSize, len(messages)) && compareMessageKey(messages[n-1], messages[n]) != 0 {
 			n++
 		}
 		args = args[:0]
 		for _, message := range messages[:n] {
-			if message.Poll != nil {
-				if err := r.upsertPollDefinition(tx, message.Poll); err != nil {
-					return err
-				}
-			}
 			args = append(args, messageArgs(message, now)...)
 		}
-		if _, err := r.messageUpsertSQL(n, preserveEdits).exec(tx, args...); err != nil {
+		if _, err := r.messageUpsertSQL(n, preserveEdits).execContext(ctx, tx, args...); err != nil {
 			return fmt.Errorf("failed to store message batch: %w", err)
 		}
 		messages = messages[n:]

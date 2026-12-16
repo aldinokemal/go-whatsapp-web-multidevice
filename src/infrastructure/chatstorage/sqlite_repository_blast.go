@@ -42,7 +42,7 @@ func (r *SQLRepository) CreateBlast(b *domain.Blast, rows []domain.BlastRecipien
 	if r.postgres {
 		query = `COPY blast_recipients (blast_id,row_num,phone,message) FROM STDIN`
 	}
-	insert, err := r.bind(query).prepare(tx)
+	insert, err := r.bind(query).prepare(context.Background(), tx)
 	if err != nil {
 		return err
 	}
