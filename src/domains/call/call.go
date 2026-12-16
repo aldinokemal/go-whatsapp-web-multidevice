@@ -13,6 +13,7 @@ type ICallUsecase interface {
 	HangupCall(ctx context.Context, callID string) (CallStatus, error)
 	CallStatus(ctx context.Context) (CallStatus, error)
 	OpenCallAudio(ctx context.Context, callID, token string) (*AudioStream, error)
+	OpenCallVideo(ctx context.Context, callID, token string) (*MediaStream, error)
 	ControlMedia(ctx context.Context, token string, request MediaRequest) (CallStatus, error)
 	Recording(ctx context.Context, callID, token string) ([]byte, error)
 	RejectCall(ctx context.Context, callerJID string, callID string) error
@@ -23,6 +24,7 @@ type StartCallRequest struct {
 	Target       string `json:"target" form:"target"`
 	TestTone     bool   `json:"test_tone" form:"test_tone"`
 	BrowserAudio bool   `json:"browser_audio" form:"browser_audio"`
+	Video        bool   `json:"video" form:"video"`
 	MediaControl bool   `json:"media_control" form:"media_control"`
 }
 
@@ -30,6 +32,7 @@ type AnswerCallRequest struct {
 	CallID       string `json:"call_id" form:"call_id"`
 	TestTone     bool   `json:"test_tone" form:"test_tone"`
 	BrowserAudio bool   `json:"browser_audio" form:"browser_audio"`
+	Video        bool   `json:"video" form:"video"`
 	MediaControl bool   `json:"media_control" form:"media_control"`
 }
 
@@ -44,25 +47,34 @@ type CallStatus struct {
 	CallID  string `json:"call_id,omitempty"`
 	PeerJID string `json:"peer_jid,omitempty"`
 	// Returned only to the browser that started or answered the call.
-	AudioToken     string `json:"audio_token,omitempty"`
-	MediaToken     string `json:"media_token,omitempty"`
-	Playing        bool   `json:"playing,omitempty"`
-	Recording      bool   `json:"recording,omitempty"`
-	RecordingReady bool   `json:"recording_ready,omitempty"`
-	Direction      string `json:"direction,omitempty"`
-	State          string `json:"state"`
-	ReceivedFrames int    `json:"received_frames"`
-	AudioDetected  bool   `json:"audio_detected"`
+	AudioToken          string `json:"audio_token,omitempty"`
+	VideoToken          string `json:"video_token,omitempty"`
+	Video               bool   `json:"video,omitempty"`
+	ReceivedVideoFrames int    `json:"received_video_frames,omitempty"`
+	MediaToken          string `json:"media_token,omitempty"`
+	Playing             bool   `json:"playing,omitempty"`
+	Recording           bool   `json:"recording,omitempty"`
+	RecordingReady      bool   `json:"recording_ready,omitempty"`
+	Direction           string `json:"direction,omitempty"`
+	State               string `json:"state"`
+	ReceivedFrames      int    `json:"received_frames"`
+	AudioDetected       bool   `json:"audio_detected"`
 }
 
 // One 60 ms mono frame at 16 kHz, signed 16-bit little-endian PCM.
 const AudioFrameBytes = 960 * 2
 
-type AudioStream struct {
-	Send    func([]byte)
-	Receive <-chan []byte
-	Done    <-chan struct{}
-	Close   func()
+// AudioStream retains the original PCM-only API.
+type AudioStream = MediaStream
+
+// MediaStream is bound to one call and one media kind. Only video sends
+// requests for a keyframe. Both sockets share the same lifetime.
+type MediaStream struct {
+	Keyframe <-chan struct{}
+	Send     func([]byte)
+	Receive  <-chan []byte
+	Done     <-chan struct{}
+	Close    func()
 }
 
 type RejectCallRequest struct {

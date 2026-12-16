@@ -1157,6 +1157,7 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | `payload.from`            | string   | JID of the caller                                          |
 | `payload.sender_display_name` | string | Dynamic sender label when `payload.from` is non-empty      |
 | `payload.auto_rejected`   | boolean  | Whether the call was auto-rejected                         |
+| `payload.video`           | boolean  | Present and true for video offers, including unsupported offers. Check `/call/status` before answering. |
 | `payload.remote_platform` | string   | Platform of the caller (e.g., `"android"`, `"ios"`)        |
 | `payload.remote_version`  | string   | WhatsApp version of the caller                             |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)               |

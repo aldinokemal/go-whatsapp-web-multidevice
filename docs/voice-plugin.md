@@ -1,4 +1,4 @@
-# Public direct voice protocol
+# Public direct voice and video protocol
 
 GOWA supports one optional voice worker, with no extra service or port.
 The [installation guide](voice-calls.md) covers online, offline and Docker use.
@@ -76,25 +76,39 @@ is discarded. Never write diagnostic text to stdout or log frame contents.
 
 | Direction | Op | Meaning |
 | --- | --- | --- |
-| Child to host | `hello` | First reply includes Protocol and Version matching the verified manifest. |
+| Child to host | `hello` | First reply includes Protocol and Version matching the verified manifest. Optional Video advertises video support. |
 | Both | `ping`, `pong` | Handshake must finish within three seconds. Health checks continue during a call. |
-| Host to child | `outgoing`, `incoming` | Bind ID, Self, Peer, From and a single 32-byte ephemeral Key. Outgoing provides Devices. Incoming includes a filtered offer Part. |
+| Host to child | `outgoing`, `incoming` | Bind ID, Self, Peer, From and a single 32-byte ephemeral Key. Outgoing provides Devices. Incoming includes a filtered offer Part. Video selects a video call at setup. |
 | Host to child | `event` | Only a scoped offer notice, ACK, preaccept, accept, relay timing, transport, reject or terminate. |
 | Host to child | `answer`, `reject`, `hangup` | Explicit authorized control. One control at a time. |
 | Child to host | `signal` | Propose a direct-call action in Part to a known peer endpoint in To. |
 | Child to host | `ok` | Control completed after the host has handled its required signal. |
-| Child to host | `accepted`, `ended` | Peer acceptance and terminal state. Only decoded media establishes an active call. |
+| Child to host | `accepted`, `ended` | Peer acceptance and terminal state. Receipt of decoded audio or an H.264 access unit establishes an active call. |
 | Child to host | `pull`, `speaker` | Request a microphone or playback frame, or deliver decoded remote PCM. |
 | Host to child | `pcm` | Return one 1920-byte mono PCM16LE block at 16 kHz, 60 ms. Send silence when no source is available. |
+| Both | `video` | One H.264 Annex B access unit in Frame with a separate Orientation. Only for video calls. |
+| Both | `keyframe` | A worker requests a browser IDR. After attaching to an answered call, the host requests a peer IDR via rate-limited RTCP feedback. |
 
 The host checks ID after the handshake, assigns the wrapper ID, creator and
 permitted recipients, and inserts the Signal envelopes, device identity and
 privacy token itself. A child has no generic stanza API or store access.
 The host handles REST upload validation, playback selection, consent,
-bounded recording retention, the browser socket and both user tokens.
+bounded recording retention, browser sockets and call tokens.
 Relay negotiation, protected packet handling, timing, codecs and network
 media processing belong to the worker. Credentials and browser tokens stay
-in GOWA. Ephemeral keys and PCM in the pipes are sensitive.
+in GOWA. Ephemeral keys, PCM and video frames in the pipes are sensitive.
+
+Video is an optional extension of protocol 1. A missing or false `Video`
+in `hello` keeps the worker voice-only. The server advertises `video_calls`
+only when both sides support the extension. An enabled host sets `Video`
+on `incoming` or `outgoing` only for a video offer. Voice calls never
+switch modes. Audio framing stays the same for both modes.
+
+In a `video` message, `Frame` holds up to 184,320 bytes before base64 encoding.
+`Orientation` counts clockwise quarter turns from 0 to 3 and defaults to 0.
+The browser handles H.264 encoding and decoding at 15 fps. The host maps the
+[browser framing](voice-calls.md#browser-video-protocol) to these fields and
+forwards `keyframe` requests. Recording and playback use PCM only.
 
 The original whatsmeow call handler always receives its events. The optional
 pre-connect observer reads unmatched call ACKs and wrapper age on the pinned
@@ -118,5 +132,5 @@ GOWA_TEST_VOIP=/path/to/signed/worker go test -count=1 -run TestSignedVoiceWorke
 ```
 
 This uses fake signaling without login or relay traffic. A successful IPC
-test does not establish WhatsApp audio delivery. Verify live reception with
-a consenting peer before relying on this experimental feature.
+test does not establish WhatsApp audio or video delivery. Live video
+interoperability with WhatsApp devices remains unverified.

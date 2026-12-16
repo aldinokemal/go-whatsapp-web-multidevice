@@ -194,6 +194,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   voice engine is a free, signed binary plugin included in official Docker images.
   GOWA runs it as a child process. No separate service or new login is needed.
   See [offline installation](./docs/voice-calls.md#install-the-voice-plugin).
+- [Experimental 1:1 browser video](./docs/voice-calls.md#browser-video-protocol)
+  requires `results.video_calls: true` in `GET /app/info`, a compatible dashboard
+  and H.264 support in the browser. The pinned v0.1.0 worker supports voice only.
+  Live video delivery to WhatsApp devices remains unverified.
 - Configurable presence on connect:
   - `--presence-on-connect=unavailable` or `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`
   - `available` — Mark the account as online (suppresses phone notifications).
@@ -922,11 +926,12 @@ You may also fork or modify the source code.
 | ✅       | Download Message Media                 | GET    | /message/:message_id/download       |
 | ✅       | Reject Call                            | POST   | /call/reject                        |
 | ✅       | Get Call Logs                          | GET    | /call/logs                          |
-| Beta     | Start Voice Call                       | POST   | /call/start                         |
-| Beta     | Answer Voice Call                      | POST   | /call/answer                        |
-| Beta     | Hang Up Voice Call                     | POST   | /call/hangup                        |
-| Beta     | Voice Call Status                      | GET    | /call/status                        |
+| Beta     | Start Voice or Video Call              | POST   | /call/start                         |
+| Beta     | Answer Voice or Video Call             | POST   | /call/answer                        |
+| Beta     | Hang Up Call                           | POST   | /call/hangup                        |
+| Beta     | Call Status                            | GET    | /call/status                        |
 | Beta     | Live Voice Audio                       | WS     | /call/audio                         |
+| Beta     | Live H.264 Video                       | WS     | /call/video                         |
 | Beta     | Playback and Recording Controls        | POST   | /call/media                         |
 | Beta     | Download Call Recording                | GET    | /call/recording                     |
 | ✅       | Join Group with Link                   | POST   | /group/join-with-link               |

@@ -14,16 +14,20 @@ import (
 
 var errProtocol = errors.New("incompatible voice worker")
 var errProcess = errors.New("voice worker stopped")
+var ErrVideoDropped = errors.New("worker video queue full")
 
 // Each process gets one call. An independent bounded queue prevents a stalled
 // worker from blocking the whatsmeow event loop or another device.
 type Process struct {
+	video    bool // immutable after the verified hello
 	events   chan wire.Message
 	commands chan wire.Message
 	stop     chan struct{}
 	done     chan struct{}
 	once     sync.Once
 }
+
+func (p *Process) SupportsVideo() bool { return p.video }
 
 func (p *Process) Events() <-chan wire.Message { return p.events }
 
@@ -35,12 +39,24 @@ func (p *Process) Send(m wire.Message) error {
 		return errProcess
 	default:
 	}
+	// Keep control and audio slots available even if the camera outruns IPC.
+	if m.Op == "video" {
+		if !p.video || !wire.ValidVideo(m.Frame, m.Orientation) {
+			return errProtocol
+		}
+		if len(p.commands) >= 2 {
+			return ErrVideoDropped
+		}
+	}
 	select {
 	case <-p.stop:
 		return errProcess
 	case p.commands <- m:
 		return nil
 	default:
+		if m.Op == "video" || m.Op == "keyframe" {
+			return ErrVideoDropped
+		}
 		p.Close()
 		return errProcess
 	}
@@ -97,6 +113,9 @@ func launch(ctx context.Context, path, version string) (*Process, error) {
 			if err != nil {
 				break
 			}
+			if m.Op == "video" && len(p.events) >= 2 {
+				continue
+			}
 			select {
 			case p.events <- m:
 				continue
@@ -121,6 +140,9 @@ func launch(ctx context.Context, path, version string) (*Process, error) {
 			if m.Op != op || (op == "hello" && (m.Protocol != wire.Protocol || m.Version != version)) {
 				p.Close()
 				return nil, errProtocol
+			}
+			if op == "hello" {
+				p.video = m.Video
 			}
 		case <-ctx.Done():
 			p.Close()

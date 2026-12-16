@@ -55,7 +55,7 @@ enabled; both transports share the same device manager and usecases.
 - Dashboard: the separate gowa-ui repository, released as one HTML file that the
   server downloads and serves at `/`. Its contract is `/app/info`, `X-Device-Id`, and
   WebSocket query authentication.
-- Optional direct voice uses the [signed plugin contract](docs/voice-plugin.md).
+- Optional direct voice and H.264 video use the [signed plugin contract](docs/voice-plugin.md).
   Keep the public build independent of all private sources and signing secrets.
   Only the existing paired client owns the WhatsApp connection and Signal store.
   Never add a local fork to the Go module graph or Docker context.

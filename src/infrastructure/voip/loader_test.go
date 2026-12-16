@@ -199,3 +199,16 @@ func TestVerifiedFallbackAndFailedDownload(t *testing.T) {
 	require.False(t, l.info.Available)
 	require.NoDirExists(t, filepath.Join(l.root, pinnedVersion))
 }
+
+func TestVideoDoesNotDisruptVoice(t *testing.T) {
+	s := Info{State: "checking", Available: true, Video: true}
+	require.False(t, s.VideoAvailable())
+	s.State = "available"
+	require.True(t, s.VideoAvailable())
+	p := &Process{commands: make(chan wire.Message, 16), video: true, stop: make(chan struct{})}
+	require.NoError(t, p.Send(wire.Message{Op: "pcm"}))
+	require.NoError(t, p.Send(wire.Message{Op: "ping"}))
+	require.ErrorIs(t, p.Send(wire.Message{Op: "video", Frame: []byte{0, 0, 0, 1, 0x65, 2}}), ErrVideoDropped)
+	require.NoError(t, p.Send(wire.Message{Op: "pcm"}))
+	require.Len(t, p.commands, 3)
+}

@@ -37,7 +37,10 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   identity store, privacy tokens and outgoing addressing. Keep the plugin
   independent of whatsmeow. Use the exact client, call and generation when
   admitting media. Revoke pending work on disconnect or replacement. Leave
-  auto-reject, group, video and proxy-routed calls on the native path.
+  auto-reject, group, unsupported video and proxy-routed calls on the native path.
+  Only initial H.264 video calls with a verified video-capable worker can use
+  the two browser sockets. Never activate a camera through an audio-only
+  request or send browser video before the peer has accepted.
   Keep browser tokens and the bounded WAV cache local to their owner.
   See [the IPC contract](../../../docs/voice-plugin.md).
 - Events: register event types in `event_handler.go` and carry

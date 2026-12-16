@@ -33,6 +33,7 @@ var errInvalid = errors.New("invalid voice artifact")
 var errUnavailable = errors.New("voice worker unavailable")
 
 type Info struct {
+	Video     bool   `json:"-"`
 	Enabled   bool   `json:"enabled"`
 	Available bool   `json:"available"`
 	State     string `json:"state"`
@@ -72,6 +73,9 @@ func Status(enabled bool) Info {
 
 func Available() bool { return Status(true).State == "available" }
 
+func (s Info) VideoAvailable() bool { return s.State == "available" && s.Video }
+func VideoAvailable() bool          { return Status(true).VideoAvailable() }
+
 // Start runs once during REST startup, before connecting the devices.
 // Failure is local to voice and never delays the main HTTP listener.
 func Start(ctx context.Context, storage, override string) {
@@ -83,7 +87,7 @@ func Start(ctx context.Context, storage, override string) {
 func (l *loader) set(state, path, version string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.info = Info{Enabled: true, State: state, Version: version, Available: state == "available"}
+	l.info = Info{Enabled: true, State: state, Version: version, Available: state == "available", Video: state == "available" && l.info.Video}
 	l.path = path
 }
 
@@ -258,6 +262,9 @@ func (l *loader) probe(ctx context.Context, path, version string) (string, error
 	}
 	p.Close()
 	<-p.done
+	l.mu.Lock()
+	l.info.Video = p.SupportsVideo()
+	l.mu.Unlock()
 	return v, nil
 }
 

@@ -34,6 +34,9 @@ func (v *VoiceCalls) responseLocked(s *voiceSession, browser, media bool) domain
 			mic: make(chan []byte, 3), speaker: make(chan []byte, 3),
 		}
 		s.audio = a
+		if s.status.Video {
+			result.VideoToken = v.bindVideoLocked(s)
+		}
 		result.AudioToken = a.token
 		a.timeout = time.AfterFunc(15*time.Second, func() { v.dropAudio(s, true) })
 	}
@@ -52,8 +55,14 @@ func (v *VoiceCalls) OpenAudio(id, token string) (*domainCall.AudioStream, error
 		return nil, pkgError.ErrCallNotFound
 	}
 	a := s.audio
-	a.timeout.Stop()
 	a.token = ""
+	if s.video == nil || s.video.token == "" {
+		a.timeout.Stop()
+		if s.video != nil && s.status.State != "calling" {
+			// Video attached first. Its initial IDR was gated on audio.
+			s.video.requestKeyframe()
+		}
+	}
 	return &domainCall.AudioStream{
 		Done: a.done, Receive: a.speaker,
 		Send: func(pcm []byte) {
@@ -61,7 +70,7 @@ func (v *VoiceCalls) OpenAudio(id, token string) (*domainCall.AudioStream, error
 			defer v.mu.Unlock()
 			// Discard all microphone input until the other party has answered.
 			if v.current == s && s.status.State != "calling" && !s.status.Playing && len(pcm) == domainCall.AudioFrameBytes {
-				enqueueAudio(a.mic, pcm)
+				enqueueFrame(a.mic, pcm)
 			}
 		},
 		Close: func() { v.dropAudio(s, false) },
@@ -70,7 +79,7 @@ func (v *VoiceCalls) OpenAudio(id, token string) (*domainCall.AudioStream, error
 
 func (v *VoiceCalls) dropAudio(s *voiceSession, timeout bool) {
 	v.mu.Lock()
-	if v.current != s || s.busy || (timeout && s.audio.token == "") {
+	if v.current != s || s.busy || (timeout && s.audio.token == "" && (s.video == nil || s.video.token == "")) {
 		v.mu.Unlock()
 		return
 	}
@@ -83,7 +92,7 @@ func (v *VoiceCalls) dropAudio(s *voiceSession, timeout bool) {
 
 // Each queue has one producer. Drop the oldest frame on congestion instead
 // of delaying audio or blocking the WhatsApp media loop.
-func enqueueAudio(q chan []byte, frame []byte) {
+func enqueueFrame(q chan []byte, frame []byte) {
 	select {
 	case q <- frame:
 		return
@@ -101,7 +110,7 @@ func (a *browserAudio) pushSpeaker(frame []float32) {
 	for i, sample := range frame {
 		binary.LittleEndian.PutUint16(pcm[2*i:], pcm16(sample))
 	}
-	enqueueAudio(a.speaker, pcm)
+	enqueueFrame(a.speaker, pcm)
 }
 
 // The worker pulls one frame every 60 ms. A missing frame means silence.
