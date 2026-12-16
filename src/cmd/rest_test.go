@@ -247,6 +247,7 @@ func TestAppInfo(t *testing.T) {
 		assert.EqualValues(t, config.WhatsappSettingMaxFileSize, payload.Results["max_file_size"])
 		assert.EqualValues(t, config.WhatsappSettingMaxVideoSize, payload.Results["max_video_size"])
 		assert.EqualValues(t, config.WhatsappSettingMaxImageSize, payload.Results["max_image_size"])
+		assert.Equal(t, true, payload.Results["chatwoot_auto_create"])
 	})
 
 	t.Run("requires credentials when basic auth is enabled", func(t *testing.T) {

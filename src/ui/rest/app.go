@@ -119,6 +119,7 @@ func AppInfo(c fiber.Ctx) error {
 			"max_video_size":            config.WhatsappSettingMaxVideoSize,
 			"max_image_size":            config.WhatsappSettingMaxImageSize,
 			"chatwoot_enabled":          config.ChatwootEnabled,
+			"chatwoot_auto_create":      true, // device configs accept auto_create in place of inbox_id
 			"scheduled_sends":           true,
 			"blast_sends":               true,
 			"profile_about":             true,

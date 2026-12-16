@@ -376,6 +376,9 @@ If Chatwoot omits the secret and you did not supply one, GOWA refuses the save w
 webhook base returns `WEBHOOK_URL_REQUIRED`. Other Chatwoot failures return
 `CHATWOOT_UNAVAILABLE` (502).
 
+`/app/info` reports `chatwoot_auto_create: true` on servers that support this, so a
+dashboard can offer the option only there.
+
 GOWA serializes saves for each device and checks linked conversations before provisioning
 and again when it writes the config. If the local save fails after creation, the inbox
 stays in Chatwoot. Retry with the same webhook URL to reuse it.
