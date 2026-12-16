@@ -455,6 +455,30 @@ func (service serviceGroup) SetGroupAnnounce(ctx context.Context, request domain
 	return client.SetGroupAnnounce(ctx, groupJID, request.Announce)
 }
 
+func (service serviceGroup) SetGroupMemberAddMode(ctx context.Context, request domainGroup.SetGroupMemberAddModeRequest) error {
+	if err := validations.ValidateSetGroupMemberAddMode(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	jid, err := groupListJID(client, request.GroupID)
+	if err != nil {
+		return err
+	}
+	return client.SetGroupMemberAddMode(ctx, jid, types.GroupMemberAddMode(request.MemberAddMode))
+}
+
+func (service serviceGroup) SetGroupJoinApproval(ctx context.Context, request domainGroup.SetGroupJoinApprovalRequest) error {
+	if err := validations.ValidateSetGroupJoinApproval(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	jid, err := groupListJID(client, request.GroupID)
+	if err != nil {
+		return err
+	}
+	return client.SetGroupJoinApprovalMode(ctx, jid, *request.JoinApproval)
+}
+
 func (service serviceGroup) SetGroupTopic(ctx context.Context, request domainGroup.SetGroupTopicRequest) (err error) {
 	if err = validations.ValidateSetGroupTopic(ctx, request); err != nil {
 		return err

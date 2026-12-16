@@ -342,22 +342,18 @@ func (service *serviceApp) Reconnect(ctx context.Context, deviceID string) (err 
 	return err
 }
 
-func (service *serviceApp) Status(_ context.Context, deviceID string) (bool, bool, error) {
+func (service *serviceApp) Status(_ context.Context, deviceID string) (domainApp.StatusResponse, error) {
 	if service.deviceManager == nil {
-		return false, false, fmt.Errorf("device manager not initialized")
+		return domainApp.StatusResponse{}, fmt.Errorf("device manager not initialized")
 	}
 
 	instance, ok := service.deviceManager.GetDevice(deviceID)
 	if !ok || instance == nil {
-		return false, false, pkgError.ErrDeviceNotFound
+		return domainApp.StatusResponse{}, pkgError.ErrDeviceNotFound
 	}
 
 	instance.UpdateStateFromClient()
-	sender := instance.PairedSender()
-	if sender == nil {
-		return false, false, nil
-	}
-	return sender.IsConnected(), sender.IsLoggedIn(), nil
+	return instance.ConnectionStatus(), nil
 }
 
 // FetchDevices supplies the complete inventory for startup reconnects.

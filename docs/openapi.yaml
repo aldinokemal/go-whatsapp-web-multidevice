@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.4.0"
+  version: "10.5.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -97,7 +97,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.4.0 }
+                      version: { type: string, example: v10.5.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -186,7 +186,7 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.4.0'
+                        example: 'v10.5.0'
                       os:
                         type: string
                         example: 'GOWA'
@@ -215,6 +215,24 @@ paths:
                       chatwoot_enabled:
                         type: boolean
                         description: Whether Chatwoot integration routes are registered
+                      profile_about:
+                        type: boolean
+                        description: Supports editing profile About text.
+                      group_membership_settings:
+                        type: boolean
+                        description: Supports member add mode and join approval changes.
+                      poll_vote:
+                        type: boolean
+                        description: Supports voting on stored polls.
+                      delete_chat:
+                        type: boolean
+                        description: Supports deleting a chat and its local history.
+                      status_styling:
+                        type: boolean
+                        description: Supports colors and fonts for text statuses.
+                      custom_link_preview:
+                        type: boolean
+                        description: Supports custom titles, descriptions and thumbnail URLs.
                       blast_sends:
                         type: boolean
                         description: Whether the REST Blast endpoints are available. Use this to enable Blast in the dashboard.
@@ -1198,6 +1216,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+  /user/about:
+    post:
+      operationId: userChangeAbout
+      tags:
+        - user
+      summary: Update profile About
+      description: Change the profile text for the selected account. This does not post a status update.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [about]
+              properties:
+                about:
+                  type: string
+                  minLength: 1
+                  maxLength: 139
+                  pattern: '\S'
+                  example: 'Available on weekdays'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Profile About updated
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
   /user/pushname:
     post:
       operationId: userChangePushName
@@ -1587,6 +1650,7 @@ paths:
       tags:
         - send
       summary: Send Message
+      description: Send text to a phone or chat. Only text sent to status@broadcast accepts background_color, text_color and font.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1626,6 +1690,20 @@ paths:
                   description: |
                     List of phone numbers to mention (ghost mentions - no @ required in message text).
                     Use special keyword "@everyone" to mention all group participants.
+                background_color:
+                  type: string
+                  pattern: '^#[0-9a-fA-F]{6}$'
+                  example: '#14532D'
+                  description: Background color for text sent to status@broadcast only.
+                text_color:
+                  type: string
+                  pattern: '^#[0-9a-fA-F]{6}$'
+                  example: '#FFFFFF'
+                  description: Text color for status@broadcast only.
+                font:
+                  type: string
+                  enum: [system, system_text, fb_script, system_bold, morningbreeze_regular, calistoga_regular, exo2_extrabold, courierprime_bold]
+                  description: Text status font. Only valid for status@broadcast.
                 allow_reshare:
                   type: boolean
                   example: false
@@ -2095,6 +2173,7 @@ paths:
       tags:
         - send
       summary: Send Link
+      description: Supply phone, link and caption. Omit all preview fields for automatic metadata. Setting any preview field skips page lookup and uses only the custom fields.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2114,6 +2193,18 @@ paths:
                   type: string
                   example: "https://google.com"
                   description: Link to send
+                preview_title:
+                  type: string
+                  maxLength: 512
+                  description: Setting any custom preview field replaces automatic page metadata. Omit all three for automatic previews.
+                preview_description:
+                  type: string
+                  maxLength: 2048
+                  description: Description for a custom link preview.
+                preview_thumbnail_url:
+                  type: string
+                  format: uri
+                  description: Public HTTP or HTTPS URL for a JPEG, PNG or WebP thumbnail.
                 caption:
                   type: string
                   example: 'Halo ini contoh caption'
@@ -2206,7 +2297,10 @@ paths:
       operationId: sendPoll
       tags:
         - send
-      summary: Send Poll / Vote
+      summary: Create a poll
+      description: >-
+        Create a new poll. To vote on an existing poll or withdraw a vote,
+        use POST /message/{message_id}/poll-vote with the original poll ID.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2925,6 +3019,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /message/{message_id}/poll-vote:
+    post:
+      operationId: voteInPoll
+      tags:
+        - message
+      summary: Vote in a poll
+      description: Use the original poll ID and the same chat. The selected account needs the stored poll, its options and its encryption secret. For a group poll created with a phone number, GOWA checks the current group addressing mode before voting. The response contains the new vote message ID.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: message_id
+          required: true
+          schema:
+            type: string
+          description: Poll creation message ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, options]
+              properties:
+                phone:
+                  type: string
+                  example: '120363024512399999@g.us'
+                options:
+                  type: array
+                  description: Exact option names, up to the poll selection limit. An empty array withdraws the vote.
+                  uniqueItems: true
+                  items:
+                    type: string
+                    minLength: 1
+                  example: ["Sushi"]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PollVoteResponse'
         '400':
           description: Bad Request
           content:
@@ -4183,6 +4330,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /chat/{chat_jid}/delete:
+    post:
+      operationId: deleteChat
+      tags:
+        - chat
+      summary: Delete a chat
+      description: Delete this chat for the selected account across linked devices. After WhatsApp accepts the request, GOWA removes local history through the last stored message. Downloaded files, call records and scheduled sends remain. Other participants keep their copies.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: chat_jid
+          required: true
+          schema:
+            type: string
+          description: User, LID or group JID. Percent encoding is accepted.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Chat deleted
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/read:
     post:
       operationId: markChatAsRead
@@ -4876,6 +5060,97 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /group/member-add-mode:
+    post:
+      operationId: setGroupMemberAddMode
+      tags:
+        - group
+      summary: Set group member add mode
+      description: Choose who can add members to this group. Requires group administrator permissions.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [group_id, member_add_mode]
+              properties:
+                group_id:
+                  type: string
+                  example: '120363024512399999@g.us'
+                member_add_mode:
+                  type: string
+                  enum: [admin_add, all_member_add]
+                  example: admin_add
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Group member add mode updated
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /group/join-approval:
+    post:
+      operationId: setGroupJoinApproval
+      tags:
+        - group
+      summary: Set group join approval
+      description: Require administrator approval for new members or turn it off. This setting does not act on pending requests.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [group_id, join_approval]
+              properties:
+                group_id:
+                  type: string
+                  example: '120363024512399999@g.us'
+                join_approval:
+                  type: boolean
+                  example: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Group join approval updated
         '400':
           description: Bad Request
           content:
@@ -6535,6 +6810,24 @@ components:
             read_receipts:
               type: string
               example: all
+    PollVoteResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Poll vote sent
+        results:
+          type: object
+          properties:
+            message_id:
+              type: string
+              example: 'VOTE-1'
+            status:
+              type: string
+              example: Poll vote sent
     SendResponse:
       type: object
       properties:
@@ -7208,6 +7501,14 @@ components:
               type: string
               description: WhatsApp JID of the paired account; empty until the device is paired
               example: '6289685028129@s.whatsapp.net'
+            is_business:
+              type: boolean
+              description: >-
+                True when the logged-in account has a WhatsApp Business platform
+                identifier or a non-blank business name from pairing. False before
+                login or when neither signal is available. A false value alone
+                does not prove the account is personal.
+              example: true
     DeviceLoginResponse:
       type: object
       properties:

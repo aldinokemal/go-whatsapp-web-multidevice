@@ -33,6 +33,15 @@ func TestSchemas(t *testing.T) {
 		payload string
 		wantErr bool
 	}{
+		{"styled text status", sendSchema, `{"type":"text","phone":"status@broadcast","message":"Hi","font":"system","background_color":"#003344"}`, false},
+		{"no status styling on direct text", sendSchema, `{"type":"text","phone":"628","message":"Hi","text_color":"#003344"}`, true},
+		{"custom preview requires a link send", sendSchema, `{"type":"text","phone":"628","message":"Hi","preview_title":"Title"}`, true},
+		{"cannot withdraw by omission", messageSchema, `{"action":"poll_vote","phone":"628","message_id":"p1"}`, true},
+		{"explicit poll withdrawal", messageSchema, `{"action":"poll_vote","phone":"628","message_id":"p1","options":[]}`, false},
+		{"delete needs chat", chatSchema, `{"action":"delete"}`, true},
+		{"approval false is valid", groupSchema, `{"action":"set_settings","group_id":"123@g.us","join_approval":false}`, false},
+		{"bad member mode before other changes", groupSchema, `{"action":"set_settings","group_id":"123@g.us","locked":true,"member_add_mode":"bad"}`, true},
+		{"about needs text", userSchema, `{"action":"set_about"}`, true},
 		// ---- whatsapp_send ----
 		{"send text ok", sendSchema, `{"type":"text","phone":"628","message":"hi"}`, false},
 		{"send text missing message", sendSchema, `{"type":"text","phone":"628"}`, true},

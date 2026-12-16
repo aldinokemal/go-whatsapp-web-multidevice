@@ -421,6 +421,19 @@ func decodeAvatarImage(r io.Reader) (image.Image, error) {
 	return imaging.Fill(img, size, size, imaging.Center, imaging.Lanczos), nil
 }
 
+func (service serviceUser) ChangeAbout(ctx context.Context, request domainUser.ChangeAboutRequest) error {
+	request.About = strings.TrimSpace(request.About)
+	if err := validations.ValidateChangeAbout(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return pkgError.ErrWaCLI
+	}
+	utils.MustLogin(client)
+	return client.SetStatusMessage(ctx, types.SetStatusInput{Text: &request.About})
+}
+
 func (service serviceUser) ChangePushName(ctx context.Context, request domainUser.ChangePushNameRequest) (err error) {
 	if err := validations.ValidateChangePushName(ctx, request); err != nil {
 		return err

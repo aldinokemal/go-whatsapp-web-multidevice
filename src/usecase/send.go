@@ -578,6 +578,15 @@ func normalizeSendError(err error) error {
 	return err
 }
 
+// Validated status colors are opaque RGB. Omitted fields leave WhatsApp defaults intact.
+func statusColor(color string) *uint32 {
+	if color == "" {
+		return nil
+	}
+	rgb, _ := strconv.ParseUint(color[1:], 16, 24)
+	return proto.Uint32(0xff000000 | uint32(rgb))
+}
+
 func (service *serviceSend) SendText(ctx context.Context, request domainSend.MessageRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendMessage(ctx, request)
 	if err != nil {
@@ -598,11 +607,16 @@ func (service *serviceSend) SendText(ctx context.Context, request domainSend.Mes
 	info.MentionedJID = service.resolveMentions(ctx, request.Message, request.Mentions, dataWaRecipient)
 	msg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text:        proto.String(request.Message),
-			ContextInfo: withAllowReshare(info, request.AllowReshare),
+			Text:           proto.String(request.Message),
+			BackgroundArgb: statusColor(request.BackgroundColor),
+			TextArgb:       statusColor(request.TextColor),
+			ContextInfo:    withAllowReshare(info, request.AllowReshare),
 		},
 	}
 
+	if request.Font != "" {
+		msg.ExtendedTextMessage.Font = waE2E.ExtendedTextMessage_FontType(waE2E.ExtendedTextMessage_FontType_value[strings.ToUpper(request.Font)]).Enum()
+	}
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message)
 	if err != nil {
 		return response, err
@@ -1276,7 +1290,7 @@ func (service *serviceSend) SendLink(ctx context.Context, request domainSend.Lin
 
 	messageText := buildLinkMessageText(request.Caption, request.Link)
 
-	msg, err := buildLinkPreviewMessage(ctx, client, dataWaRecipient, messageText, request.Link)
+	msg, err := buildLinkPreviewMessage(ctx, client, dataWaRecipient, messageText, request)
 	if err != nil {
 		return response, err
 	}
@@ -1293,22 +1307,29 @@ func (service *serviceSend) SendLink(ctx context.Context, request domainSend.Lin
 
 // buildLinkPreviewMessage builds an ExtendedTextMessage carrying a rich preview for link.
 // It is shared by SendLink and link-aware message edits.
-func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, text, link string) (*waE2E.Message, error) {
-	metadata, err := utils.GetMetaDataFromURL(link)
-	if err != nil {
-		return nil, err
-	}
-
-	if metadata.Width != nil && metadata.Height != nil {
-		logrus.Debugf("Image dimensions: %dx%d", *metadata.Width, *metadata.Height)
-	} else {
-		logrus.Debugf("Image dimensions: Square image or dimensions not available")
+func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, text string, request domainSend.LinkRequest) (*waE2E.Message, error) {
+	metadata := utils.Metadata{Title: request.PreviewTitle, Description: request.PreviewDescription}
+	// A custom preview never fetches the linked page or mixes in its metadata.
+	if request.PreviewThumbnailURL != "" {
+		data, _, err := utils.DownloadImageFromURL(ctx, request.PreviewThumbnailURL)
+		if err != nil {
+			return nil, pkgError.ValidationError("could not download preview thumbnail as a supported image")
+		}
+		if err := metadata.SetPreviewImage(data); err != nil {
+			return nil, pkgError.ValidationError("invalid preview thumbnail")
+		}
+	} else if metadata.Title == "" && metadata.Description == "" {
+		var err error
+		metadata, err = utils.GetMetaDataFromURL(request.Link)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 		Text:          proto.String(text),
 		Title:         proto.String(metadata.Title),
-		MatchedText:   proto.String(link),
+		MatchedText:   proto.String(request.Link),
 		Description:   proto.String(metadata.Description),
 		JPEGThumbnail: metadata.JPEGThumb,
 		// Set the preview type explicitly for mobile thumbnail taps.
@@ -1324,12 +1345,8 @@ func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, reci
 			msg.ExtendedTextMessage.ThumbnailEncSHA256 = uploadedThumb.FileEncSHA256
 			msg.ExtendedTextMessage.MediaKey = uploadedThumb.MediaKey
 			msg.ExtendedTextMessage.MediaKeyTimestamp = proto.Int64(time.Now().Unix())
-			if metadata.Height != nil {
-				msg.ExtendedTextMessage.ThumbnailHeight = metadata.Height
-			}
-			if metadata.Width != nil {
-				msg.ExtendedTextMessage.ThumbnailWidth = metadata.Width
-			}
+			msg.ExtendedTextMessage.ThumbnailHeight = metadata.Height
+			msg.ExtendedTextMessage.ThumbnailWidth = metadata.Width
 		} else {
 			logrus.Warn("Failed to upload thumbnail, continuing without it")
 		}
@@ -1511,7 +1528,14 @@ func pinPollSecret(ctx context.Context, device *whatsapp.DeviceInstance, recipie
 	if id == "" || sender.IsEmpty() || secrets == nil {
 		return errors.New("cannot pin poll secret without a message ID and secret store")
 	}
+	// Only whatsmeow knows whether the actual sender will be a phone or LID.
+	// Reserving the real ID under the phone creates two possible authors for
+	// BuildPollVote. Read that ID for old retries, but keep new reservations separate.
 	secret, _, err := secrets.GetMessageSecret(ctx, recipient, sender, id)
+	if err == nil && secret == nil {
+		id = "gowa-poll-retry:" + id
+		secret, _, err = secrets.GetMessageSecret(ctx, recipient, sender, id)
+	}
 	if err != nil {
 		return fmt.Errorf("load poll secret: %w", err)
 	}

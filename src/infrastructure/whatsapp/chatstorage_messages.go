@@ -71,6 +71,12 @@ func storeEventChat(ctx context.Context, repo domainChatStorage.ChatEventStore, 
 }
 
 func messageMetadata(message *domainChatStorage.Message, msg *waE2E.Message) {
+	// Store the author and direction alongside the poll catalogue for voting.
+	if message.Content == "" {
+		if poll, _ := utils.ExtractPollCreationMessage(msg); poll != nil {
+			message.Content = "📊 " + poll.GetName()
+		}
+	}
 	message.MediaType, message.Filename, message.URL, message.DirectPath, message.MediaKey,
 		message.FileSHA256, message.FileEncSHA256, message.FileLength = utils.ExtractMediaInfo(msg)
 	message.ContextMetadata = utils.ExtractContextMetadata(msg)
@@ -173,7 +179,7 @@ func revokeMessageByAuthor(ctx context.Context, r domainChatStorage.MessageEvent
 	rawSender := evt.Info.Sender.ToNonAD().String()
 	fromMe := evt.Info.IsFromMe
 	// This account may revoke anything it sends, including a message it never
-	// stored (a poll) or an admin delete made from the phone. A peer needs the
+	// stored or an admin delete made from the phone. A peer needs the
 	// stored row to establish authorship or the admin delete of that author.
 	authorized := fromMe
 	if !authorized && existing != nil {

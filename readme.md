@@ -13,6 +13,14 @@
 
 ## What's new in GOWA v10
 
+- [Poll voting and chat deletion](docs/migrasi-v10.md#account-and-messaging-updates) `v10.5.0`\
+  Vote in an existing poll, withdraw a vote or delete a conversation for the selected account. Other participants keep their messages.
+- [Text status styles and link previews](docs/migrasi-v10.md#account-and-messaging-updates) `v10.5.0`\
+  Choose a background, text color and font for a WhatsApp status. Supply your own link title, description and thumbnail.
+- [Group membership settings](docs/migrasi-v10.md#account-and-messaging-updates) `v10.5.0`\
+  Decide who can add people to a group and whether an admin must approve new members.
+- [Profile About and Business status](docs/migrasi-v10.md#account-and-messaging-updates) `v10.5.0`\
+  Change the account's About text and check for WhatsApp Business metadata on its device status.
 - [S3-compatible media storage](docs/media-storage.md#s3-compatible-storage) `v10.4`\
   Set `MEDIA_STORAGE=s3` to save new downloads in a private bucket. GOWA keeps the same URLs and reads existing local files first. Local storage remains the default.
 - [Group members in one request](docs/migrasi-v10.md#groups-members-and-join-requests) `v10.4`\
@@ -94,6 +102,8 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 - [OpenAPI](./docs/openapi.yaml) defines the machine-readable REST contract, including `/send/interactive`.
 
 ## n8n Community Node
+
+For GOWA v10.5.0, use n8n package v4.3.0 and workflow node version 2 for **Vote in Poll**. The [n8n guide](https://github.com/aldinokemal/n8n-node-gowa#operations) covers the available operations. The server, dashboard and n8n package have separate releases.
 
 For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check that the server reports `blast_sends: true`. Run **Send → Preview Blast**, verify the sender and confirm consent before **Send → Create Blast**.
 
@@ -575,12 +585,17 @@ operation:
 |--------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `whatsapp_send`    | `text`, `image`, `video`, `audio`, `document`, `sticker`, `location`, `contact`, `poll`, `link`, `forward`, `interactive`, `chat_presence`, `presence`        |
 | `whatsapp_schedule` | `list`, `get`, `pause`, `resume`, `cancel`                                                                                                                    |
-| `whatsapp_message` | `react`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
-| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `archive`, `pin`, `read`, `set_disappearing`, `request_history`                                                |
+| `whatsapp_message` | `react`, `poll_vote`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
+| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `read`, `set_disappearing`, `request_history`                                                |
 | `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
 | `whatsapp_newsletter` | `follow`, `unfollow`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
-| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
+| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
+
+[GOWA v10.5.0](docs/migrasi-v10.md#account-and-messaging-updates) adds actions to existing tools.
+For example, call `whatsapp_message` with `{"action":"poll_vote","phone":"120363025246125486@g.us","message_id":"POLL-1","options":["Sushi"]}`.
+Supply the original poll ID. An explicit empty array withdraws the vote.
+Deleting a chat through `whatsapp_chat` requires the `whatsapp:delete` scope.
 
 For `whatsapp_message` actions `pin` and `unpin`, supply the chat’s `phone` and the original
 `message_id` stored for the selected device. `pin` accepts an optional `duration` in seconds
@@ -881,6 +896,7 @@ You may also fork or modify the source code.
 | ✅       | User Info                              | GET    | /user/info                          |
 | ✅       | User Avatar                            | GET    | /user/avatar                        |
 | ✅       | Change User Avatar                     | POST   | /user/avatar                        |
+| ✅       | Change Profile About                   | POST   | /user/about                         |
 | ✅       | Change User Push Name                  | POST   | /user/pushname                      |
 | ✅       | List My Groups*                        | GET    | /user/my/groups                     |
 | ✅       | List My Newsletters                    | GET    | /user/my/newsletters                |
@@ -898,7 +914,7 @@ You may also fork or modify the source code.
 | ✅       | Send Contact                           | POST   | /send/contact                       |
 | ✅       | Send Link                              | POST   | /send/link                          |
 | ✅       | Send Location                          | POST   | /send/location                      |
-| ✅       | Send Poll / Vote                       | POST   | /send/poll                          |
+| ✅       | Create Poll                            | POST   | /send/poll                          |
 | ✅       | Send Presence                          | POST   | /send/presence                      |
 | ✅       | Send Chat Presence (Typing Indicator)  | POST   | /send/chat-presence                 |
 | ✅       | List Scheduled Sends                   | GET    | /send/schedules                     |
@@ -915,6 +931,7 @@ You may also fork or modify the source code.
 | ✅       | Resume a Blast                         | POST   | /send/blasts/:id/resume             |
 | ✅       | Cancel a Blast                         | POST   | /send/blasts/:id/cancel             |
 | ✅       | Revoke Message                         | POST   | /message/:message_id/revoke         |
+| ✅       | Vote in a Poll                         | POST   | /message/:message_id/poll-vote      |
 | ✅       | React Message                          | POST   | /message/:message_id/reaction       |
 | ✅       | Delete Message                         | POST   | /message/:message_id/delete         |
 | ✅       | Edit Message                           | POST   | /message/:message_id/update         |
@@ -952,6 +969,8 @@ You may also fork or modify the source code.
 | ✅       | Set Group Photo                        | POST   | /group/photo                        |
 | ✅       | Set Group Name                         | POST   | /group/name                         |
 | ✅       | Lock or Unlock Group Settings          | POST   | /group/locked                       |
+| ✅       | Set Group Member Add Mode              | POST   | /group/member-add-mode              |
+| ✅       | Set Group Join Approval                | POST   | /group/join-approval                |
 | ✅       | Set Group Announcement Mode            | POST   | /group/announce                     |
 | ✅       | Set Group Topic                        | POST   | /group/topic                        |
 | ✅       | Get Group Invite Link                  | GET    | /group/invite-link                  |
@@ -968,6 +987,7 @@ You may also fork or modify the source code.
 | ✅       | Get Chat List                          | GET    | /chats                              |
 | ✅       | Get Chat Messages                      | GET    | /chat/:chat_jid/messages            |
 | ✅       | Pin Chat                               | POST   | /chat/:chat_jid/pin                 |
+| ✅       | Delete Chat                            | POST   | /chat/:chat_jid/delete              |
 | ✅       | Archive Chat                           | POST   | /chat/:chat_jid/archive             |
 | ✅       | Mark Chat as Read or Unread            | POST   | /chat/:chat_jid/read                |
 | ✅       | Set Disappearing Messages              | POST   | /chat/:chat_jid/disappearing        |

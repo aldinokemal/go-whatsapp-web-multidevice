@@ -7,6 +7,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   `PurgeDevice` for persistent deletion. `RemoveDevice` only detaches the slot.
   Registry aliases differ from logged-in storage identities: use
   `client.Store.ID.ToNonAD().String()` for chat/message `device_id`, not `instance.ID()`.
+  Use `ConnectionStatus` for a single session's login state, JID and Business
+  indicator. Only read pairing metadata when adopting a confirmed identity.
 - Shutdown: cancel the boot and retry workers, drain HTTP, then call
   `DeviceManager.DisconnectAll` before closing chat storage. Keep client lookup
   scoped to the context. whatsmeow owns reconnects after startup.
@@ -18,6 +20,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   alive through history and webhook work. Use the captured contact store
   for deferred lookups. Adopt the session stores only on client restoration,
   PairSuccess or Connected. Polling must not publish a provisional pairing.
+  A restored session can receive its first LID at Connected. Keep that LID
+  with the paired sender snapshot so poll encryption survives identity changes.
   Purge and explicit logout drain that slot before
   detaching it. Before deleting an account partition, also wait for admitted
   writers from remotely logged-out companions. Queue restriction events for

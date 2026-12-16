@@ -33,9 +33,9 @@ type scopeOption struct {
 
 var scopeLabels = map[string]struct{ title, description string }{
 	ScopeRead:    {"Read messages", "View chats, contacts, groups, channels and schedules. Download media."},
-	ScopeSend:    {"Send messages", "Schedule, edit and react to messages."},
+	ScopeSend:    {"Send messages", "Schedule, edit and react to messages. Vote in polls."},
 	ScopeManage:  {"Manage WhatsApp", "Update chats, groups, channels, your profile and schedules."},
-	ScopeDelete:  {"Delete messages", "Revoke messages, leave groups and remove group members."},
+	ScopeDelete:  {"Delete messages and chats", "Delete chats and their local history, revoke messages, leave groups and remove members."},
 	ScopeSession: {"Control sessions", "Log in, log out and reconnect devices."},
 }
 

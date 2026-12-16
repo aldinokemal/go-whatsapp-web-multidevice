@@ -173,3 +173,13 @@ type GroupInfoResponse struct {
 	IsDefaultSubGroup      bool      `json:"is_default_sub_group"`
 	IsSuspended            bool      `json:"is_suspended"`
 }
+
+type SetGroupMemberAddModeRequest struct {
+	GroupID       string `json:"group_id" form:"group_id"`
+	MemberAddMode string `json:"member_add_mode" form:"member_add_mode"`
+}
+
+type SetGroupJoinApprovalRequest struct {
+	GroupID      string `json:"group_id" form:"group_id"`
+	JoinApproval *bool  `json:"join_approval" form:"join_approval"`
+}

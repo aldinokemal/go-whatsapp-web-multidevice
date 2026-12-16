@@ -79,3 +79,9 @@ type DownloadMediaResponse struct {
 	MIMEType  string `json:"-"`
 	FileSize  int64  `json:"file_size"`
 }
+
+type PollVoteRequest struct {
+	MessageID string   `json:"-" form:"-"`
+	Phone     string   `json:"phone" form:"phone"`
+	Options   []string `json:"options" form:"options"`
+}

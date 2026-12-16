@@ -7,14 +7,17 @@ import (
 	"time"
 
 	db "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 type heldPollDefinition struct {
@@ -128,4 +131,261 @@ func TestPollSecretUsesAdmittedSessionDuringLogout(t *testing.T) {
 	require.ErrorIs(t, err, readErr)
 	_, got := sender.PollSecretStore()
 	require.Equal(t, jid, got)
+}
+
+func TestPollVoteUsesOriginalSenderAndScopedOptions(t *testing.T) {
+	f := newScopeFixture(t)
+	creator, voter := types.NewJID("7111", types.HiddenUserServer), types.NewJID("7222", types.HiddenUserServer)
+	client := scheduledPollClient(t, types.NewJID("628222222222", types.DefaultUserServer))
+	client.Store.LID = voter
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("sales", client, nil))
+	require.NoError(t, client.Store.LIDs.PutLIDMapping(ctx, creator, scopeMember))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, f.repo, &events.Message{
+		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: scopeGroup, Sender: creator, IsGroup: true}, ID: "poll", Timestamp: time.Now()},
+		Message: &waE2E.Message{PollCreationMessageV3: &waE2E.PollCreationMessage{Name: new("Lunch?")}},
+	}))
+	req := domainMessage.PollVoteRequest{Phone: scopeGroup.String(), MessageID: "poll", Options: []string{"Sushi"}}
+	def := db.PollDefinition{DeviceID: scopeDeviceA, ChatJID: req.Phone, PollMessageID: req.MessageID,
+		Options: []db.PollOption{{Name: "Pizza"}, {Name: "Sushi"}}, SelectableOptionCount: 1}
+	require.NoError(t, f.repo.UpsertPollDefinition(&def))
+	_, err := f.service.PollVote(ctx, req)
+	require.ErrorContains(t, err, "poll not found")
+	def.DeviceID = scopeDeviceB
+	require.NoError(t, f.repo.UpsertPollDefinition(&def))
+	_, err = f.service.PollVote(ctx, req)
+	require.ErrorContains(t, err, "poll secret unavailable")
+
+	secret := client.BuildPollCreation("Lunch?", req.Options, 1).GetMessageContextInfo().GetMessageSecret()
+	require.NoError(t, client.Store.MsgSecrets.PutMessageSecret(ctx, scopeGroup, creator, "poll", secret))
+	for _, options := range [][]string{nil, {""}, {"sushi"}, {"Pizza", "Sushi"}} {
+		req.Options = options
+		_, err = f.service.PollVote(ctx, req)
+		require.Error(t, err)
+	}
+	var sent *waE2E.Message
+	f.service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, chat types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+		require.Equal(t, scopeGroup, chat)
+		sent = msg
+		return whatsmeow.SendResponse{ID: "vote"}, nil
+	}
+	for _, options := range [][]string{{"Sushi"}, {}} {
+		req.Options = options
+		response, err := f.service.PollVote(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, "vote", response.MessageID)
+		require.Equal(t, creator.String(), sent.GetPollUpdateMessage().GetPollCreationMessageKey().GetParticipant())
+		vote, err := client.DecryptPollVote(ctx, &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: scopeGroup, Sender: voter, IsGroup: true}, ID: "vote"}, Message: sent})
+		require.NoError(t, err)
+		require.ElementsMatch(t, whatsmeow.HashPollOptions(options), vote.SelectedOptions)
+	}
+}
+
+func TestDirectPollVote(t *testing.T) {
+	for _, original := range []types.JID{types.NewJID("7111", types.HiddenUserServer), scopeMember} {
+		t.Run(original.Server, func(t *testing.T) {
+			f := newScopeFixture(t)
+			creator := scheduledPollClient(t, scopeMember)
+			voter := scheduledPollClient(t, types.NewJID("628222222222", types.DefaultUserServer))
+			creator.Store.LID = types.NewJID("7111", types.HiddenUserServer)
+			voter.Store.LID = types.NewJID("7222", types.HiddenUserServer)
+			ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("desk", voter, nil))
+			require.NoError(t, voter.Store.LIDs.PutLIDMapping(ctx, creator.Store.LID, scopeMember))
+			poll := creator.BuildPollCreation("Lunch?", []string{"Pizza", "Sushi"}, 1)
+			secret := poll.GetMessageContextInfo().GetMessageSecret()
+			// Only the voter knows the mapping. The creator must decrypt votes for either original address.
+			require.NoError(t, creator.Store.MsgSecrets.PutMessageSecret(ctx, voter.Store.LID, original, "p1", secret))
+			require.NoError(t, voter.Store.MsgSecrets.PutMessageSecret(ctx, original, original, "p1", secret))
+			require.NoError(t, whatsapp.StoreMessageEvent(ctx, f.repo, &events.Message{
+				Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: original, Sender: original}, ID: "p1", Timestamp: time.Now()}, Message: poll,
+			}))
+			require.NoError(t, f.repo.UpsertPollDefinition(&db.PollDefinition{
+				DeviceID: scopeDeviceB, ChatJID: scopeMember.String(), PollMessageID: "p1", Options: []db.PollOption{{Name: "Pizza"}, {Name: "Sushi"}},
+			}))
+			f.service.validateJIDFn = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
+			f.service.sendMessageFn = func(ctx context.Context, _ *whatsmeow.Client, _ types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+				decoded, err := creator.DecryptPollVote(ctx, &events.Message{
+					Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: voter.Store.LID, Sender: voter.Store.LID}, ID: "vote"}, Message: msg,
+				})
+				require.NoError(t, err)
+				require.Equal(t, whatsmeow.HashPollOptions([]string{"Pizza"}), decoded.SelectedOptions)
+				return whatsmeow.SendResponse{ID: "vote"}, nil
+			}
+			result, err := f.service.PollVote(ctx, domainMessage.PollVoteRequest{MessageID: "p1", Phone: scopeMember.String(), Options: []string{"Pizza"}})
+			require.NoError(t, err)
+			require.Equal(t, "vote", result.MessageID)
+		})
+	}
+}
+
+func TestVoteOnOwnKeyedDirectPoll(t *testing.T) {
+	f := newScopeFixture(t)
+	creator := scheduledPollClient(t, types.NewJID("628222222222", types.DefaultUserServer))
+	peer := scheduledPollClient(t, scopeMember)
+	creator.Store.LID = types.NewJID("7111", types.HiddenUserServer)
+	peer.Store.LID = types.NewJID("7222", types.HiddenUserServer)
+	slot := whatsapp.NewDeviceInstance("desk", creator, nil)
+	ctx := whatsapp.ContextWithDevice(t.Context(), slot)
+	ctx = whatsapp.ContextWithSendMessageID(ctx, "poll")
+	require.NoError(t, creator.Store.LIDs.PutLIDMapping(ctx, peer.Store.LID, scopeMember))
+	require.NoError(t, creator.Store.LIDs.PutLIDMapping(ctx, creator.Store.LID, creator.Store.GetJID()))
+	poll := creator.BuildPollCreation("Lunch?", []string{"Pizza", "Sushi"}, 1)
+	require.NoError(t, pinPollSecret(ctx, slot.PairedSender(), scopeMember, poll))
+	retry := creator.BuildPollCreation("Lunch?", []string{"Pizza", "Sushi"}, 1)
+	require.NoError(t, pinPollSecret(ctx, slot.PairedSender(), scopeMember, retry))
+	require.Equal(t, poll.GetMessageContextInfo().GetMessageSecret(), retry.GetMessageContextInfo().GetMessageSecret())
+	secret := poll.GetMessageContextInfo().GetMessageSecret()
+	// SendMessage rewrites direct messages to LIDs before recording the secret.
+	require.NoError(t, creator.Store.MsgSecrets.PutMessageSecret(ctx, peer.Store.LID, creator.Store.LID, "poll", secret))
+	require.NoError(t, peer.Store.MsgSecrets.PutMessageSecret(ctx, creator.Store.LID, creator.Store.LID, "poll", secret))
+	require.NoError(t, whatsapp.StoreSentMessage(ctx, f.repo, "poll", scopeDeviceB, scopeMember.String(), "Lunch?", time.Now(), poll))
+	require.NoError(t, f.repo.UpsertPollDefinition(&db.PollDefinition{
+		DeviceID: scopeDeviceB, ChatJID: scopeMember.String(), PollMessageID: "poll", Options: []db.PollOption{{Name: "Pizza"}, {Name: "Sushi"}},
+	}))
+	f.service.validateJIDFn = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
+	f.service.sendMessageFn = func(ctx context.Context, _ *whatsmeow.Client, _ types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+		require.True(t, msg.GetPollUpdateMessage().GetPollCreationMessageKey().GetFromMe())
+		decoded, err := peer.DecryptPollVote(ctx, &events.Message{
+			Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: creator.Store.LID, Sender: creator.Store.LID}, ID: "vote"}, Message: msg,
+		})
+		require.NoError(t, err)
+		require.Equal(t, whatsmeow.HashPollOptions([]string{"Pizza"}), decoded.SelectedOptions)
+		return whatsmeow.SendResponse{ID: "vote"}, nil
+	}
+	req := domainMessage.PollVoteRequest{MessageID: "poll", Phone: scopeMember.String(), Options: []string{"Pizza"}}
+	_, err := f.service.PollVote(ctx, req)
+	require.NoError(t, err)
+
+	// Older installations also reserved this same ID under both phone JIDs.
+	require.NoError(t, creator.Store.MsgSecrets.PutMessageSecret(ctx, scopeMember, creator.Store.GetJID(), "poll", secret))
+	_, err = f.service.PollVote(ctx, req)
+	require.NoError(t, err)
+}
+
+// The same stored poll is voted on before and after the group's migration.
+func TestPollVoteGroupAddressingMigration(t *testing.T) {
+	for _, role := range []string{"member", "creator"} {
+		t.Run(role, func(t *testing.T) {
+			f := newScopeFixture(t)
+			voter := scheduledPollClient(t, types.NewADJID("628222222222", types.WhatsAppDomain, 3))
+			voter.Store.LID = types.NewADJID("7222", types.LIDDomain, 3)
+			voter.UseRetryMessageStore = true
+			peer := scheduledPollClient(t, scopeMember)
+			peer.Store.LID = types.NewJID("7111", types.HiddenUserServer)
+			author := peer
+			own := role == "creator"
+			if own {
+				author = voter
+			}
+			ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("sales", voter, nil))
+			group := &types.GroupInfo{JID: scopeGroup, AddressingMode: types.AddressingModePN}
+			voter.DangerousInternals().CacheGroupInfo(group, true)
+			f.service.pollGroupInfoFn = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
+				require.Equal(t, scopeGroup, jid)
+				// Only refresh the initially stale cache when GetGroupInfo is called.
+				voter.DangerousInternals().CacheGroupInfo(group, true)
+				return group, nil
+			}
+			creatorPN := author.Store.GetJID().ToNonAD()
+			poll := author.BuildPollCreation("Lunch?", []string{"Pizza", "Sushi"}, 2)
+			for _, cli := range []*whatsmeow.Client{voter, peer} {
+				require.NoError(t, cli.Store.MsgSecrets.PutMessageSecret(ctx, scopeGroup, creatorPN, "legacy", poll.GetMessageContextInfo().GetMessageSecret()))
+			}
+			require.NoError(t, whatsapp.StoreMessageEvent(ctx, f.repo, &events.Message{
+				Info: types.MessageInfo{ID: "legacy", Timestamp: time.Now(), MessageSource: types.MessageSource{
+					Chat: scopeGroup, Sender: creatorPN, IsFromMe: own, IsGroup: true, AddressingMode: types.AddressingModePN,
+				}}, Message: poll,
+			}))
+			require.NoError(t, f.repo.UpsertPollDefinition(&db.PollDefinition{
+				DeviceID: scopeDeviceB, ChatJID: scopeGroup.String(), PollMessageID: "legacy",
+				Options: []db.PollOption{{Name: "Pizza"}, {Name: "Sushi"}}, SelectableOptionCount: 2,
+			}))
+
+			for _, mode := range []types.AddressingMode{types.AddressingModePN, types.AddressingModeLID} {
+				group.AddressingMode = mode
+				for _, choice := range []struct {
+					name    string
+					options []string
+				}{{"vote", []string{"Pizza", "Sushi"}}, {"withdraw", []string{}}} {
+					t.Run(string(mode)+"/"+choice.name, func(t *testing.T) {
+						var received *events.Message
+						f.service.sendMessageFn = func(ctx context.Context, cli *whatsmeow.Client, chat types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+							require.Same(t, voter, cli)
+							require.Equal(t, scopeGroup, chat)
+							received = simulateGroupPollDelivery(t, ctx, cli, peer, msg, mode)
+							return whatsmeow.SendResponse{ID: received.Info.ID}, nil
+						}
+						out, err := f.service.PollVote(ctx, domainMessage.PollVoteRequest{Phone: scopeGroup.String(), MessageID: "legacy", Options: choice.options})
+						require.NoError(t, err)
+						require.NotNil(t, received)
+						require.Equal(t, received.Info.ID, out.MessageID)
+						key := received.Message.GetPollUpdateMessage().GetPollCreationMessageKey()
+						require.Equal(t, "legacy", key.GetID())
+						require.Equal(t, creatorPN.String(), key.GetParticipant())
+						require.Equal(t, own, key.GetFromMe())
+						require.Equal(t, scopeGroup.String(), key.GetRemoteJID())
+						decoded, err := peer.DecryptPollVote(ctx, received)
+						require.NoError(t, err)
+						require.ElementsMatch(t, whatsmeow.HashPollOptions(choice.options), decoded.SelectedOptions)
+					})
+				}
+			}
+		})
+	}
+}
+
+func simulateGroupPollDelivery(t *testing.T, ctx context.Context, voter, peer *whatsmeow.Client, msg *waE2E.Message, mode types.AddressingMode) *events.Message {
+	t.Helper()
+	// SendMessage picks resp.Sender from its group cache before the retry-store
+	// write. Cancel that write to stop before network I/O.
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	resp, err := voter.SendMessage(stopped, scopeGroup, msg)
+	require.ErrorIs(t, err, context.Canceled)
+	attrs := waBinary.Attrs{"from": scopeGroup, "participant": resp.Sender, "addressing_mode": string(mode)}
+	if mode == types.AddressingModeLID {
+		require.Equal(t, voter.Store.LID, resp.Sender)
+		attrs["participant_pn"] = voter.Store.GetJID().ToNonAD()
+	} else {
+		require.Equal(t, voter.Store.GetJID(), resp.Sender)
+	}
+	source, err := peer.DangerousInternals().ParseMessageSource(&waBinary.Node{Tag: "message", Attrs: attrs}, true)
+	require.NoError(t, err)
+	// Match whatsmeow.handleEncryptedMessage before dispatching to the receiver.
+	if !source.SenderAlt.IsEmpty() {
+		peer.StoreLIDPNMapping(ctx, source.SenderAlt, source.Sender)
+	}
+	wire, err := proto.Marshal(msg)
+	require.NoError(t, err)
+	var received waE2E.Message
+	require.NoError(t, proto.Unmarshal(wire, &received))
+	return &events.Message{Info: types.MessageInfo{MessageSource: source, ID: resp.ID}, Message: &received}
+}
+
+func TestPollVoteStopsWhenGroupIdentityUnavailable(t *testing.T) {
+	f := newScopeFixture(t)
+	voter := scheduledPollClient(t, types.NewJID("628222222222", types.DefaultUserServer))
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("sales", voter, nil))
+	f.storeMessage(t, db.Message{ID: "legacy", DeviceID: scopeDeviceB, Sender: scopeMember.String(), Content: "Lunch?"})
+	require.NoError(t, f.repo.UpsertPollDefinition(&db.PollDefinition{
+		DeviceID: scopeDeviceB, ChatJID: scopeGroup.String(), PollMessageID: "legacy", Options: []db.PollOption{{Name: "Pizza"}},
+	}))
+	require.NoError(t, voter.Store.MsgSecrets.PutMessageSecret(ctx, scopeGroup, scopeMember, "legacy", make([]byte, 32)))
+	f.service.sendMessageFn = func(context.Context, *whatsmeow.Client, types.JID, *waE2E.Message) (whatsmeow.SendResponse, error) {
+		t.Fatal("unexpected vote dispatch")
+		return whatsmeow.SendResponse{}, nil
+	}
+	req := domainMessage.PollVoteRequest{Phone: scopeGroup.String(), MessageID: "legacy", Options: []string{"Pizza"}}
+	f.service.pollGroupInfoFn = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, whatsmeow.ErrNotInGroup }
+	_, err := f.service.PollVote(ctx, req)
+	require.ErrorIs(t, err, whatsmeow.ErrNotInGroup)
+	f.service.pollGroupInfoFn = func(context.Context, types.JID) (*types.GroupInfo, error) {
+		return &types.GroupInfo{JID: types.NewJID("42", types.GroupServer)}, nil
+	}
+	_, err = f.service.PollVote(ctx, req)
+	require.ErrorContains(t, err, "could not confirm poll group identity")
+	f.service.pollGroupInfoFn = func(context.Context, types.JID) (*types.GroupInfo, error) {
+		return &types.GroupInfo{JID: scopeGroup, AddressingMode: types.AddressingModeLID}, nil
+	}
+	_, err = f.service.PollVote(ctx, req)
+	require.ErrorContains(t, err, "poll voter identity unavailable")
 }

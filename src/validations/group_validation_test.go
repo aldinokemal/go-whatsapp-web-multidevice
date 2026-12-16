@@ -714,3 +714,15 @@ func TestValidateGroupInfo(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupMembershipSettings(t *testing.T) {
+	ctx := t.Context()
+	const group = "120363025246125486@g.us"
+	for _, mode := range []string{"admin_add", "all_member_add"} {
+		assert.NoError(t, ValidateSetGroupMemberAddMode(ctx, domainGroup.SetGroupMemberAddModeRequest{GroupID: group, MemberAddMode: mode}))
+	}
+	assert.Error(t, ValidateSetGroupMemberAddMode(ctx, domainGroup.SetGroupMemberAddModeRequest{GroupID: group, MemberAddMode: "admin"}))
+	assert.Error(t, ValidateSetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group}))
+	assert.Error(t, ValidateSetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: "123@s.whatsapp.net", JoinApproval: new(true)}))
+	assert.NoError(t, ValidateSetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group, JoinApproval: new(false)}))
+}

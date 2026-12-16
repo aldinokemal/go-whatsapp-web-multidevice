@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,4 +225,48 @@ func (r *SQLRepository) scanChat(scanner interface{ Scan(...any) error }) (*doma
 func (r *SQLRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFilter) (int64, error) {
 	query, args := r.filteredChatsQuery(filter, true)
 	return r.getCount(query, args...)
+}
+
+// DeleteChatByDevice removes only the acknowledged range. Keep call records,
+// Chatwoot links and messages arriving during the WhatsApp round trip.
+// WhatsApp timestamps have second precision, so also bound the local insert time.
+func (r *SQLRepository) DeleteChatByDevice(deviceID string, through, storedBefore time.Time, chatJIDs ...string) error {
+	if deviceID == "" || len(chatJIDs) == 0 || slices.Contains(chatJIDs, "") || through.IsZero() || storedBefore.IsZero() {
+		return fmt.Errorf("device, chat and deletion timestamp are required")
+	}
+	aliases, err := json.Marshal(chatJIDs)
+	if err != nil {
+		return err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// The message and its metadata may use different aliases. Only delete
+	// metadata of known messages, since a new poll or reaction may arrive
+	// before its message is stored.
+	withAliases := "WITH aliases(jid) AS (" + r.jsonArrayValues() + ") "
+	const scope = "device_id = ?2 AND chat_jid IN (SELECT jid FROM aliases)"
+	const target = scope + ` AND timestamp <= ?3 AND (created_at IS NULL OR created_at <= ?4)
+		AND (media_type IS NULL OR media_type != 'call')`
+	const ids = " IN (SELECT id FROM messages WHERE " + target + ")"
+	for _, query := range []sqlTemplate{
+		"DELETE FROM message_reactions WHERE " + scope + " AND message_id" + ids,
+		"DELETE FROM message_edits WHERE " + scope + " AND original_message_id" + ids,
+		"DELETE FROM poll_definitions WHERE " + scope + " AND poll_message_id" + ids,
+		"DELETE FROM messages WHERE " + target,
+	} {
+		if _, err := r.bind(withAliases+query).exec(tx, string(aliases), deviceID, formatMessageTime(through), storedBefore); err != nil {
+			return err
+		}
+	}
+	if _, err := r.bind(withAliases+`DELETE FROM chats WHERE device_id = ?2 AND jid IN (SELECT jid FROM aliases)
+		AND (updated_at IS NULL OR updated_at <= ?3)
+		AND NOT EXISTS (SELECT 1 FROM messages WHERE device_id = ?2 AND chat_jid = chats.jid
+			AND (media_type IS NULL OR media_type != 'call'))`).exec(tx, string(aliases), deviceID, storedBefore); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

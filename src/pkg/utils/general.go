@@ -121,24 +121,23 @@ func encodeJPEGWithBackground(src image.Image, quality int) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func buildLinkPreviewThumbnails(src image.Image) (imageThumb []byte, jpegThumb []byte, width uint32, height uint32, err error) {
-	preview := resizeWithinBounds(src, linkPreviewMaxImageDimension)
-	previewBounds := preview.Bounds()
-	width = uint32(previewBounds.Dx())
-	height = uint32(previewBounds.Dy())
-
-	imageThumb, err = encodeJPEGWithBackground(preview, linkPreviewImageQuality)
+func (meta *Metadata) SetPreviewImage(data []byte) error {
+	img, _, err := DecodeImageWithinBudget(bytes.NewReader(data))
 	if err != nil {
-		return nil, nil, 0, 0, err
+		return err
 	}
-
-	inlinePreview := resizeWithinBounds(src, linkPreviewMaxJPEGDimension)
-	jpegThumb, err = encodeJPEGWithBackground(inlinePreview, linkPreviewJPEGQuality)
+	preview := resizeWithinBounds(img, linkPreviewMaxImageDimension)
+	thumb, err := encodeJPEGWithBackground(preview, linkPreviewImageQuality)
 	if err != nil {
-		return nil, nil, 0, 0, err
+		return err
 	}
-
-	return imageThumb, jpegThumb, width, height, nil
+	inline, err := encodeJPEGWithBackground(resizeWithinBounds(img, linkPreviewMaxJPEGDimension), linkPreviewJPEGQuality)
+	if err != nil {
+		return err
+	}
+	meta.ImageThumb, meta.JPEGThumb = thumb, inline
+	meta.Width, meta.Height = new(uint32(preview.Bounds().Dx())), new(uint32(preview.Bounds().Dy()))
+	return nil
 }
 
 // newBrowserRequest creates an HTTP request with browser-like headers
@@ -296,24 +295,8 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 							logrus.Warn("Downloaded image data is empty")
 						} else if int64(len(imageData)) > maxImageSize {
 							logrus.Warnf("Downloaded image exceeds max size: %d > %d", len(imageData), maxImageSize)
-						} else {
-							// Header dimensions are checked before the raster is allocated.
-							img, _, err := DecodeImageWithinBudget(bytes.NewReader(imageData))
-							if err != nil {
-								logrus.Warnf("Failed to decode image: %v", err)
-							} else {
-								imageThumb, jpegThumb, width, height, prepErr := buildLinkPreviewThumbnails(img)
-								if prepErr != nil {
-									logrus.Warnf("Failed to prepare link preview thumbnail: %v", prepErr)
-								} else {
-									meta.ImageThumb = imageThumb
-									meta.JPEGThumb = jpegThumb
-									meta.Width = &width
-									meta.Height = &height
-
-									logrus.Debugf("Image dimensions: %dx%d", width, height)
-								}
-							}
+						} else if err := meta.SetPreviewImage(imageData); err != nil {
+							logrus.Warnf("Failed to prepare link preview thumbnail: %v", err)
 						}
 					}
 				}

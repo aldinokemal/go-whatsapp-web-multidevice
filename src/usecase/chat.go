@@ -36,6 +36,7 @@ type chatStore interface {
 	GetFilteredMessageCount(*domainChatStorage.MessageFilter) (int64, error)
 	GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error)
 	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*domainChatStorage.Message, error)
+	DeleteChatByDevice(deviceID string, through, storedBefore time.Time, chatJIDs ...string) error
 }
 
 type serviceChat struct {
@@ -458,6 +459,56 @@ func (service serviceChat) ArchiveChat(ctx context.Context, request domainChat.A
 	}).Info("Chat archive operation completed successfully")
 
 	return response, nil
+}
+
+// DeleteChat uses the requested chat identity, without a fresh registration
+// lookup that could redirect a destructive action to a different number.
+func (service serviceChat) DeleteChat(ctx context.Context, request domainChat.DeleteChatRequest) error {
+	if err := validations.ValidateDeleteChat(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return pkgError.ErrWaCLI
+	}
+	utils.MustLogin(client)
+	device := sentMessageDevice(ctx, client)
+	release, ok := device.BeginSend()
+	if !ok {
+		return pkgError.ErrNotLoggedIn
+	}
+	defer release()
+	return service.sendDeleteChat(whatsapp.ContextWithDevice(ctx, device), client.Store.LIDs, client.SendAppState, utils.FormatJID(request.ChatJID))
+}
+
+func (service serviceChat) sendDeleteChat(ctx context.Context, lids store.LIDStore, send appStateSender, target types.JID) error {
+	deviceID := storageDeviceID(ctx)
+	if deviceID == "" || service.chatStorageRepo == nil {
+		return domainChatStorage.ErrMissingDeviceContext
+	}
+	keys := []string{target.String()}
+	other, err := counterpartJID(ctx, lids, target)
+	if err != nil {
+		return err
+	}
+	if !other.IsEmpty() {
+		keys = append(keys, other.ToNonAD().String())
+	}
+	storedBefore := time.Now()
+	through, lastKey, err := service.lastMessageKey(ctx, deviceID, target, keys...)
+	if err != nil {
+		return err
+	}
+	if through.IsZero() {
+		through = storedBefore
+	}
+	if err := send(ctx, appstate.BuildDeleteChat(target, through, lastKey, false)); err != nil {
+		return err
+	}
+	if err := service.chatStorageRepo.DeleteChatByDevice(deviceID, through, storedBefore, keys...); err != nil {
+		return fmt.Errorf("WhatsApp accepted chat deletion but local cleanup failed: %w", err)
+	}
+	return nil
 }
 
 // MarkChatAsRead marks a chat as read or unread through an app state patch,

@@ -188,24 +188,14 @@ func (handler *Device) ReconnectDevice(c fiber.Ctx) error {
 }
 
 func (handler *Device) Status(c fiber.Ctx) error {
-	deviceID := pathDeviceID(c)
-	isConnected, isLoggedIn, err := handler.Service.GetStatus(c.Context(), deviceID)
+	status, err := handler.Service.GetStatus(c.Context(), pathDeviceID(c))
 	utils.PanicIfNeeded(err)
-	jid := ""
-	if device, err := handler.Service.GetDevice(c.Context(), deviceID); err == nil && device != nil {
-		jid = device.JID
-	}
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Device status",
-		Results: map[string]any{
-			"device_id":    deviceID,
-			"is_connected": isConnected,
-			"is_logged_in": isLoggedIn,
-			"jid":          jid,
-		},
+		Results: status,
 	})
 }
 

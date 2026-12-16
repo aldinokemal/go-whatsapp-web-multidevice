@@ -65,6 +65,9 @@ usecases. REST and MCP share the `rest` process and device manager.
   MCP send arguments cover a subset of REST DTOs; validate types and preserve result formats.
 - `whatsapp_chat.list_contacts` and `whatsapp_user.my_contacts_detailed` use
   separate, typed subsets of the user service. Keep blocklist operations REST only.
+- `whatsapp_chat.delete` removes local history as well as the linked chat. Keep
+  it under `whatsapp:delete`. Use `whatsapp:send` for `whatsapp_message.poll_vote`
+  and `whatsapp:manage` for profile About and group membership settings.
 - Map every new tool action to an OAuth scope in `mcp/scopes.go`;
   `TestEveryToolActionHasAScope` fails for unmapped or stale actions, and an
   unmapped action is denied to OAuth tokens.

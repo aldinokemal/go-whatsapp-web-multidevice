@@ -1,13 +1,30 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. For GOWA v10.4.0, use the packages for OpenAPI 10.4.0.
+compatible SDK. For GOWA v10.5.0, use the packages for OpenAPI 10.5.0.
 
-| SDK | Install for OpenAPI 10.4.0 |
+| SDK | Install for OpenAPI 10.5.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.4.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.4.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.4.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.5.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.5.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.5.0` |
+
+## Account and messaging methods
+
+GOWA v10.5.0 uses [OpenAPI 10.5.0](../openapi.yaml). The SDKs publish separately after the server build. If you need the new operations before a registry lists 10.5.0, generate from this specification. Check the [server flags](../migrasi-v10.md#account-and-messaging-updates) on the deployment you use.
+
+| Operation | Go service and method | TypeScript and PHP class and method |
+| --- | --- | --- |
+| Profile About | `UserAPI.UserChangeAbout` | `UserApi.userChangeAbout` |
+| Poll vote | `MessageAPI.VoteInPoll` | `MessageApi.voteInPoll` |
+| Chat deletion | `ChatAPI.DeleteChat` | `ChatApi.deleteChat` |
+| Member add mode | `GroupAPI.SetGroupMemberAddMode` | `GroupApi.setGroupMemberAddMode` |
+| Join approval | `GroupAPI.SetGroupJoinApproval` | `GroupApi.setGroupJoinApproval` |
+| Styled text status | `SendAPI.SendMessage` | `SendApi.sendMessage` |
+| Custom link preview | `SendAPI.SendLink` | `SendApi.sendLink` |
+| Business indicator | `DeviceAPI.GetDeviceStatus` | `DeviceApi.getDeviceStatus` |
+
+A poll vote uses the original message ID, a request body and the device selector. In Go, pass a non-nil empty slice to withdraw. Node.js and PHP accept an empty array. Sending a link or a text status still takes the device selector and optional idempotency key before the request body in Node.js and PHP. The poll vote action has no idempotency key parameter.
 
 ## Joined groups
 

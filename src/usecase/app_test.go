@@ -36,12 +36,19 @@ func TestAppRequiresConfirmedSession(t *testing.T) {
 
 	// A status poll can overlap the first write of the provisional pairing ID.
 	done := make(chan struct{})
-	go func() { client.Store.ID = &jid; close(done) }()
-	connected, loggedIn, err := svc.Status(ctx, slot.ID())
+	go func() {
+		client.Store.ID = &jid
+		client.Store.Platform = "smba"
+		client.Store.BusinessName = "Test Shop"
+		close(done)
+	}()
+	status, err := svc.Status(ctx, slot.ID())
 	<-done
 	require.NoError(t, err)
-	require.False(t, connected)
-	require.False(t, loggedIn)
+	require.False(t, status.IsConnected)
+	require.False(t, status.IsLoggedIn)
+	require.False(t, status.IsBusiness)
+	require.Empty(t, status.JID)
 	require.Empty(t, convertInstance(slot).SenderRef)
 	require.ErrorIs(t, svc.Reconnect(ctx, slot.ID()), pkgError.ErrNotLoggedIn)
 	_, err = svc.Login(ctx, slot.ID())
@@ -146,7 +153,7 @@ func TestDeviceSessionEventsExcludeSiblingDevices(t *testing.T) {
 	require.NoError(t, app.Logout(t.Context(), "slot-b"))
 	require.Equal(t, []string{"DEVICE_LOGGED_OUT slot-a", "DEVICE_LOGGED_OUT slot-b"}, events)
 	for _, slot := range []string{"slot-a", "slot-b"} {
-		_, _, err := devices.GetStatus(t.Context(), slot)
+		_, err := devices.GetStatus(t.Context(), slot)
 		require.NoError(t, err, "logout must keep the slot")
 	}
 	require.ErrorIs(t, devices.ReconnectDevice(t.Context(), "unknown"), pkgError.ErrDeviceNotFound)

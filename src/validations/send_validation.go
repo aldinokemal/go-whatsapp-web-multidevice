@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"mime/multipart"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/dustin/go-humanize"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-ozzo/ozzo-validation/v4/is"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -73,6 +75,8 @@ func validatePhoneNumber(phone string) error {
 	return nil
 }
 
+var statusColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
 func ValidateSendMessage(ctx context.Context, request domainSend.MessageRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
@@ -95,6 +99,20 @@ func ValidateSendMessage(ctx context.Context, request domainSend.MessageRequest)
 
 	if err := validateAllowReshare(request.AllowReshare, request.Phone); err != nil {
 		return err
+	}
+
+	if request.BackgroundColor != "" || request.TextColor != "" || request.Font != "" {
+		if strings.TrimSpace(request.Phone) != types.StatusBroadcastJID.String() {
+			return pkgError.ValidationError("text styling requires phone status@broadcast")
+		}
+		for _, color := range []string{request.BackgroundColor, request.TextColor} {
+			if color != "" && !statusColor.MatchString(color) {
+				return pkgError.ValidationError("status colors must use #RRGGBB")
+			}
+		}
+		if _, ok := waE2E.ExtendedTextMessage_FontType_value[strings.ToUpper(request.Font)]; request.Font != "" && !ok {
+			return pkgError.ValidationError("unknown status font")
+		}
 	}
 
 	return validateMentions(request.Mentions)
@@ -338,6 +356,9 @@ func ValidateSendLink(ctx context.Context, request domainSend.LinkRequest) error
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
 		validation.Field(&request.Link, validation.Required, httpURL),
+		validation.Field(&request.PreviewTitle, validation.RuneLength(0, 512)),
+		validation.Field(&request.PreviewDescription, validation.RuneLength(0, 2048)),
+		validation.Field(&request.PreviewThumbnailURL, httpURL),
 		validation.Field(&request.Caption, validation.Required),
 	)
 

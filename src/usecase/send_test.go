@@ -943,3 +943,63 @@ func TestSentMessageDeviceKeepsTheSendingAccountAfterRepair(t *testing.T) {
 	require.Same(t, repo, sender.GetChatStorage(), "outgoing webhooks must use the slot policy even when AD lookup is ambiguous")
 	require.Same(t, client, whatsapp.ClientFromContext(storeCtx))
 }
+
+func TestStyledStatusAndCustomPreview(t *testing.T) {
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(newScopeFixture(t).repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	var sent *waE2E.ExtendedTextMessage
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sent = msg.GetExtendedTextMessage()
+		return whatsmeow.SendResponse{ID: sent.GetText()}, nil
+	}
+	req := domainSend.MessageRequest{BaseRequest: domainSend.BaseRequest{Phone: types.StatusBroadcastJID.String()}, Message: "Hello", AllowReshare: true, BackgroundColor: "#00aa33", TextColor: "#FFFFFF", Font: "system"}
+	_, err := service.SendText(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, uint32(0xff00aa33), sent.GetBackgroundArgb())
+	require.Equal(t, uint32(0xffffffff), sent.GetTextArgb())
+	require.NotNil(t, sent.Font)
+	require.Equal(t, waE2E.ExtendedTextMessage_SYSTEM, sent.GetFont())
+	require.True(t, sent.GetContextInfo().GetFeatureEligibilities().GetCanBeReshared())
+	req.AllowReshare = false
+	req.Phone = scopeMember.String()
+	_, err = service.SendText(ctx, req)
+	require.Error(t, err)
+	req.Phone, req.Font = types.StatusBroadcastJID.String(), "unknown"
+	_, err = service.SendText(ctx, req)
+	require.Error(t, err)
+	req.Font, req.TextColor = "system_bold", "#123"
+	_, err = service.SendText(ctx, req)
+	require.Error(t, err)
+
+	link := domainSend.LinkRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeMember.String()}, Link: "https://example.com/offer", Caption: "Summer", PreviewTitle: "Offer", PreviewDescription: "Ends today"}
+	_, err = service.SendLink(ctx, link)
+	require.NoError(t, err)
+	require.Equal(t, link.Link, sent.GetMatchedText())
+	require.Equal(t, link.PreviewTitle, sent.GetTitle())
+	require.Equal(t, link.PreviewDescription, sent.GetDescription())
+	require.Nil(t, sent.Font)
+	require.Nil(t, sent.BackgroundArgb)
+	link.PreviewThumbnailURL = "file:///invalid"
+	_, err = service.SendLink(ctx, link)
+	require.Error(t, err)
+}
+
+func TestCustomLinkThumbnailUsesImageOnly(t *testing.T) {
+	t.Cleanup(utils.AllowUntrustedLoopbackForTest())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/thumb", r.URL.Path)
+		w.Header().Set("Content-Type", "image/png")
+		assert.NoError(t, png.Encode(w, image.NewRGBA(image.Rect(0, 0, 24, 24))))
+	}))
+	t.Cleanup(server.Close)
+	client := whatsmeow.NewClient(&store.Device{}, nil)
+	request := domainSend.LinkRequest{Link: server.URL + "/page", PreviewThumbnailURL: server.URL + "/thumb", PreviewTitle: "Lunch"}
+	msg, err := buildLinkPreviewMessage(t.Context(), client, scopeMember, request.Link, request)
+	require.NoError(t, err)
+	preview := msg.GetExtendedTextMessage()
+	require.Equal(t, "image/jpeg", http.DetectContentType(preview.GetJPEGThumbnail()))
+	require.Equal(t, "Lunch", preview.GetTitle())
+	require.Equal(t, request.Link, preview.GetMatchedText())
+}
