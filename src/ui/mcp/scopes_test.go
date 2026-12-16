@@ -41,7 +41,7 @@ func TestEveryToolActionHasAScope(t *testing.T) {
 			assert.True(t, slices.Contains(actions, action), "tool %s maps stale action %s", name, action)
 		}
 	}
-	assert.Equal(t, oauth.ScopeDelete, requiredScope("whatsapp_chat", "delete"))
+	assert.Equal(t, oauth.ScopeDeleteChat, requiredScope("whatsapp_chat", "delete"))
 	assert.Equal(t, oauth.ScopeSend, requiredScope("whatsapp_message", "poll_vote"))
 	assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_user", "set_about"))
 	assert.Equal(t, "unmapped:whatsapp_chat/nope", requiredScope("whatsapp_chat", "nope"), "unmapped actions fail closed")

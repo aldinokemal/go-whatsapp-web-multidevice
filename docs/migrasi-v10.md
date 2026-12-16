@@ -20,7 +20,7 @@ GOWA v10 changes 17 list operations. Check client and SDK compatibility before u
 Send the original slot ID in `X-Device-Id` for the seven POST requests. Encode spaces as `%20` and literal plus signs as `%2B`. In n8n version 2, enter the raw ID and let the node encode it. For device status, the URL selects the slot.
 
 - **Polls** use the creation message ID and exact option names from the [poll event](webhook-payload.md#poll-messages). Send `"options":[]` to withdraw. GOWA needs the original message, its option list and the account's encryption secret. For an older group poll created with a phone JID, GOWA checks the current group mode before encrypting a vote. Keep the same group JID and poll ID after a switch to LID addressing.
-- **Chat deletion** removes the conversation for this account across linked devices. After WhatsApp accepts the request, GOWA removes the corresponding local history. Other participants, downloaded files, call logs and scheduled sends are unaffected. Review existing `whatsapp:delete` grants before enabling an agent.
+- **Chat deletion** removes the conversation for this account across linked devices. After WhatsApp accepts the request, GOWA removes the corresponding local history. Other participants, downloaded files, call logs and scheduled sends are unaffected. To let an MCP OAuth client delete chats, authorize it again and select `whatsapp:delete_chat`. Existing permissions stay unchanged.
 - **Group settings** accept `admin_add` or `all_member_add`. Pass an explicit boolean for `join_approval`. Changing it leaves pending requests alone. Read `member_add_mode` and `is_join_approval_required` from `GET /group/info` after a partial failure.
 - **Status colors** use `#RRGGBB`. For links, any nonempty `preview_title`, `preview_description` or `preview_thumbnail_url` replaces automatic metadata. Omit all three to keep automatic previews.
 - **Business status** is true when a logged-in account has a recognized Business platform or a nonblank business name. False can mean no login or missing metadata. The incoming webhook's `is_business` describes the message sender separately.
@@ -196,9 +196,9 @@ Every webhook now includes a top-level `timestamp`, including `message`, `messag
 
 ## MCP OAuth permissions
 
-OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. Only then does the consent page show the registered devices and let users deselect individual permissions.
+OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. Only then does the consent page show the registered devices and let users deselect individual permissions.
 
-The page leaves `whatsapp:delete` and `whatsapp:session` unchecked even when the client requests them. Users must select devices individually or explicitly check **All devices**, which starts unchecked. Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error. Basic Auth retains full access.
+The page leaves `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` unchecked even when the client requests them. Users must select devices individually or explicitly check **All devices**, which starts unchecked. Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error. Basic Auth retains full access.
 
 When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Clients such as the Claude connector must authorize again after the upgrade. See [MCP OAuth](mcp-oauth.md#permissions-and-devices).
 

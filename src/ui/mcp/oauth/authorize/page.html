@@ -205,7 +205,7 @@
               {{if eq .Value "whatsapp:read"}}<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>
               {{else if eq .Value "whatsapp:send"}}<path d="M21 3 3 10l7 4 4 7 7-18ZM10 14 21 3"/>
               {{else if eq .Value "whatsapp:manage"}}<path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/>
-              {{else if eq .Value "whatsapp:delete"}}<path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7"/>
+              {{else if eq .Value "whatsapp:delete" "whatsapp:delete_chat"}}<path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7"/>
               {{else if eq .Value "whatsapp:session"}}<path d="M12 2v10M6 5a9 9 0 1 0 12 0"/>{{end}}
             </svg>
             <span>{{.Label}} &nbsp;<code>{{.Value}}</code><small>{{.Description}}</small></span>

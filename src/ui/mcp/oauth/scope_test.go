@@ -84,7 +84,7 @@ func TestConsentGrantsTickedScopesAndDevices(t *testing.T) {
 	for _, scope := range []string{ScopeRead, ScopeSend, ScopeManage} {
 		assert.Contains(t, page, `value="`+scope+`" checked`)
 	}
-	for _, scope := range []string{ScopeDelete, ScopeSession} {
+	for _, scope := range []string{ScopeDelete, ScopeDeleteChat, ScopeSession} {
 		assert.Contains(t, page, `value="`+scope+`">`, "destructive permissions are opt-in")
 	}
 	assert.Contains(t, page, `name="grant_device" value="dev b">`)
@@ -180,7 +180,7 @@ func TestScopeMetadataAndChallenge(t *testing.T) {
 	app.Post("/mcp", srv.MCPAuthMiddleware(nil))
 	resp, err = app.Test(httptest.NewRequest("POST", "/mcp", nil))
 	require.NoError(t, err)
-	assert.Contains(t, resp.Header.Get("WWW-Authenticate"), `scope="whatsapp:read whatsapp:send whatsapp:manage whatsapp:delete whatsapp:session"`)
+	assert.Contains(t, resp.Header.Get("WWW-Authenticate"), `scope="whatsapp:read whatsapp:send whatsapp:manage whatsapp:delete whatsapp:delete_chat whatsapp:session"`)
 }
 
 func TestReopenRevokesLegacyAllAccessGrants(t *testing.T) {
@@ -221,7 +221,7 @@ func TestReopenRevokesLegacyAllAccessGrants(t *testing.T) {
 func TestScopeOptionsNeverPreselectDestructiveScopes(t *testing.T) {
 	for _, requested := range []string{"", "mcp", strings.Join(SupportedScopes, " ")} {
 		for _, option := range scopeOptions(requested) {
-			risky := option.Value == ScopeDelete || option.Value == ScopeSession
+			risky := option.Value == ScopeDelete || option.Value == ScopeDeleteChat || option.Value == ScopeSession
 			assert.Equal(t, !risky, option.Checked, "request %q, scope %s", requested, option.Value)
 		}
 	}
