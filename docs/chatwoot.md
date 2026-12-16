@@ -320,7 +320,7 @@ config or its messages are skipped (fail-fast) rather than misrouted to the env 
 curl 'http://your-api:3000/chatwoot/configs?limit=25&offset=0'
 
 # Create/update a device's Chatwoot destination
-curl -X PUT http://your-api:3000/devices/<device_id>/chatwoot/config \
+curl -X PUT 'http://your-api:3000/devices/<device_id>/chatwoot/config' \
   -H 'Content-Type: application/json' \
   -d '{
     "chatwoot_url": "https://app.chatwoot.com",
@@ -348,7 +348,7 @@ Configure the API channel's signing secret separately.
 Send `"auto_create": true` and leave out `inbox_id` to let GOWA set up the device's inbox:
 
 ```bash
-curl -X PUT http://your-api:3000/devices/<device_id>/chatwoot/config \
+curl -X PUT 'http://your-api:3000/devices/<device_id>/chatwoot/config' \
   -H 'Content-Type: application/json' \
   -d '{
     "chatwoot_url": "https://app.chatwoot.com",
@@ -359,23 +359,26 @@ curl -X PUT http://your-api:3000/devices/<device_id>/chatwoot/config \
   }'
 ```
 
-GOWA lists the account's inboxes and reuses the API-channel inbox whose webhook already points
-at this device's `webhook_url`, so a repeated save never creates a second inbox. Otherwise it
-creates an API-channel inbox with that webhook. `inbox_name` is optional and defaults to
-`WhatsApp <number>` (or `WhatsApp <device_id>` before the device pairs). The resolved
-`inbox_id` and the inbox's signing secret are stored on the config, so replies are signed and
-verified without copying the secret; an explicit `webhook_secret` in the request wins. The
-response adds `inbox_created` (`true` when a new inbox was made).
+Set `CHATWOOT_WEBHOOK_URL` to the public HTTP(S) endpoint, for example
+`https://your-gowa.example.com/chatwoot/webhook`. Use an administrator token to create
+inboxes and read their signing secrets. Supply a new token when provisioning on a different server.
 
-- It needs `CHATWOOT_WEBHOOK_URL`, the public URL Chatwoot calls (for example
-  `https://your-gowa.example.com/chatwoot/webhook`); without it the save is refused with
-  `WEBHOOK_URL_REQUIRED`.
-- Only an administrator may create inboxes or read their secrets. Another token is refused
-  with `CHATWOOT_UNAUTHORIZED`; if Chatwoot cannot be reached the answer is
-  `CHATWOOT_UNAVAILABLE` (502). Nothing is saved in either case.
-- Saving again on the same Chatwoot server and account with `auto_create` and no `inbox_id`
-  keeps the bound inbox and does not call Chatwoot.
-- The rebind rule below applies before any inbox is created.
+GOWA looks for an API inbox whose webhook matches this device's URL. If none matches,
+GOWA creates one with that webhook. The default name is `WhatsApp <number>` after pairing
+and `WhatsApp <device_id>` before pairing. The response includes `inbox_created` only
+when GOWA contacts Chatwoot. An existing binding on the same server and account skips
+the lookup. An explicit `inbox_id` always selects manual setup.
+
+GOWA stores the inbox ID and signing secret. An explicit `webhook_secret` takes precedence.
+During automatic setup, an empty string selects the global secret only if one is configured.
+If Chatwoot omits the secret and you did not supply one, GOWA refuses the save with
+`CHATWOOT_UNAUTHORIZED`. The same error applies to 401 and 403 responses. An invalid
+webhook base returns `WEBHOOK_URL_REQUIRED`. Other Chatwoot failures return
+`CHATWOOT_UNAVAILABLE` (502).
+
+GOWA serializes saves for each device and checks linked conversations before provisioning
+and again when it writes the config. If the local save fails after creation, the inbox
+stays in Chatwoot. Retry with the same webhook URL to reuse it.
 
 ### Behavior & safety notes
 
@@ -385,8 +388,8 @@ response adds `inbox_created` (`true` when a new inbox was made).
   protects every webhook routed to this device, on `/chatwoot/webhook/<device_id>` and on the
   shared `/chatwoot/webhook`, in place of the global `CHATWOOT_WEBHOOK_SECRET` and with the same
   accepted methods (see [Which secret protects a delivery](#which-secret-protects-a-delivery)).
-  It is never returned: reads only report `webhook_secret_set`. Omit the field on update to keep
-  the stored value; send an empty string to remove it.
+  Reads only report `webhook_secret_set`. For an existing binding, omit the field to keep
+  the stored value or send an empty string to remove it.
 - **`chatwoot_url`** is validated: only `http`/`https`, no embedded credentials, and hosts that
   resolve to private/loopback/link-local/metadata addresses are rejected (SSRF hardening). Set
   `CHATWOOT_ALLOWED_HOSTS` to a comma-separated allowlist to restrict it further.

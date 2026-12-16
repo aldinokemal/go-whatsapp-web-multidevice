@@ -293,8 +293,9 @@ func TestChatwootWebhookBindsConfigToLiveDevice(t *testing.T) {
 						f.save(t, f.old)
 					}
 					if tc.movedInbox {
-						f.current.AccountID, f.current.InboxID = 4, 6
-						f.save(t, f.current)
+						// Simulate an out-of-band change. A normal save now rejects this rebind.
+						_, err := f.db.Exec("UPDATE chatwoot_device_configs SET account_id = 4, inbox_id = 6 WHERE id = ?", f.current.ID)
+						require.NoError(t, err)
 					}
 					if tc.missing {
 						f.manager.RemoveDevice("current")
