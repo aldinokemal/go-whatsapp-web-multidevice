@@ -90,7 +90,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - History: `history_sync.go` reads group subjects from `Conversation.Name` before
   `DisplayName`. Only a rename event may replace a saved subject. Joins and
   `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.
-  Import sync data directly into storage. Never dump raw history to disk.
+  Map live, sent and imported poll options onto the same storage message.
+  Webhook preparation only formats creation data. Never dump raw history to disk.
 
 Tests commonly exercise unexported helpers and replace package globals. Restore
 replacements and keep scheduler tests serial; use fake clients/clocks and bounded

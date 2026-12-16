@@ -504,11 +504,13 @@ func checkDeleteChat(t *testing.T, repo *SQLRepository) {
 	// A failed import must not expose a partial catalogue to cleanup.
 	history := []*domainChatStorage.Message{{DeviceID: "a", ChatJID: chat, ID: "history", Content: "Lunch?", Timestamp: at}}
 	poll := &domainChatStorage.PollDefinition{DeviceID: "a", ChatJID: chat, PollMessageID: "history", Question: "Lunch?", UpdatedAt: at}
-	require.Error(t, repo.StoreMessagesBatch(history, poll, nil))
+	history[0].Poll = poll
+	invalid := &domainChatStorage.Message{ID: "invalid", Content: "Invalid", Poll: &domainChatStorage.PollDefinition{}}
+	require.Error(t, repo.StoreMessagesBatch(append(history, invalid)))
 	partial, err := repo.GetPollDefinition("a", chat, "history")
 	require.NoError(t, err)
 	require.Nil(t, partial)
-	require.NoError(t, repo.StoreMessagesBatch(history, poll))
+	require.NoError(t, repo.StoreMessagesBatch(history))
 	require.NoError(t, repo.DeleteChatByDevice("a", at.Add(-time.Second), time.Now(), chat))
 	keptPoll, err := repo.GetPollDefinition("a", chat, "history")
 	require.NoError(t, err)

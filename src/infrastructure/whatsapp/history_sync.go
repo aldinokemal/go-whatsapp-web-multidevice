@@ -93,7 +93,6 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 		// Collect messages for batch processing
 		var messageBatch []*domainChatStorage.Message
-		var polls []*domainChatStorage.PollDefinition
 		var latestTimestamp time.Time
 
 		for _, histMsg := range messages {
@@ -135,10 +134,6 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				continue
 			}
 
-			if poll, version := utils.ExtractPollCreationMessage(msg.GetMessage()); poll != nil {
-				polls = append(polls, pollDefinitionFromCreation(deviceID, chatJID, messageID, version, poll, timestamp))
-			}
-
 			message := &domainChatStorage.Message{
 				ID: messageID, ChatJID: chatJID, DeviceID: deviceID, Sender: sender, Timestamp: timestamp,
 				IsFromMe: isFromMe, Content: utils.ExtractMessageTextFromProto(msg.GetMessage()),
@@ -172,7 +167,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		}
 
 		// Store messages in batch
-		if err := chatStorageRepo.StoreMessagesBatch(messageBatch, polls...); err != nil {
+		if err := chatStorageRepo.StoreMessagesBatch(messageBatch); err != nil {
 			log.Warnf("Failed to store messages batch for chat %s: %v", chatJID, err)
 		} else {
 			log.Debugf("Stored %d messages for chat %s", len(messageBatch), chatJID)

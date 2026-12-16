@@ -124,6 +124,9 @@ func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatSt
 	if message.Content == "" && message.MediaType == "" {
 		return nil
 	}
+	if message.Poll != nil {
+		return r.storeMessages(ctx, []*domainChatStorage.Message{message}, preserveEdits)
+	}
 	_, err := r.messageUpsertSQL(1, preserveEdits).execContext(ctx, r.db, messageArgs(message, time.Now())...)
 	return err
 }
@@ -149,33 +152,31 @@ func (r *SQLRepository) UpdateMessageMedia(deviceID, chatJID, messageID string, 
 	return nil
 }
 
-func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message, polls ...*domainChatStorage.PollDefinition) error {
+func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message) error {
+	return r.storeMessages(context.Background(), messages, false)
+}
+
+// A same-second deletion cannot distinguish a pending poll from a legacy
+// orphan. Commit the message and its catalogue in the same transaction.
+func (r *SQLRepository) storeMessages(ctx context.Context, messages []*domainChatStorage.Message, preserveEdits bool) error {
 	if len(messages) == 0 {
 		return nil
 	}
 
-	tx, err := r.db.Begin()
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	// A concurrent chat deletion must see both the message and its options,
-	// or neither. Older imports can otherwise look like orphaned poll data.
-	for _, poll := range polls {
-		if err := r.upsertPollDefinition(tx, poll); err != nil {
-			return fmt.Errorf("failed to store history poll: %w", err)
-		}
-	}
-
 	if r.postgres {
-		if err := r.storePostgresMessageBatch(tx, messages); err != nil {
+		if err := r.storePostgresMessageBatch(tx, messages, preserveEdits); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
 
-	stmt, err := r.messageUpsertSQL(1, false).prepare(tx)
+	stmt, err := r.messageUpsertSQL(1, preserveEdits).prepare(tx)
 	if err != nil {
 		return fmt.Errorf("failed to prepare message upsert: %w", err)
 	}
@@ -185,6 +186,11 @@ func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message
 	for _, message := range messages {
 		if message.Content == "" && message.MediaType == "" {
 			continue
+		}
+		if message.Poll != nil {
+			if err := r.upsertPollDefinition(tx, message.Poll); err != nil {
+				return err
+			}
 		}
 		if _, err := stmt.Exec(messageArgs(message, now)...); err != nil {
 			return fmt.Errorf("failed to store message %s: %w", message.ID, err)
@@ -196,7 +202,7 @@ func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message
 
 // Amortize network round trips during history sync. PostgreSQL cannot update
 // one conflict key twice in a single INSERT, so flush before a repeated key.
-func (r *SQLRepository) storePostgresMessageBatch(tx *sql.Tx, messages []*domainChatStorage.Message) error {
+func (r *SQLRepository) storePostgresMessageBatch(tx *sql.Tx, messages []*domainChatStorage.Message, preserveEdits bool) error {
 	// Lock overlapping batches in the same order without changing the
 	// caller's slice or the order of updates to a repeated identity.
 	compare := func(a, b *domainChatStorage.Message) int {
@@ -217,9 +223,14 @@ func (r *SQLRepository) storePostgresMessageBatch(tx *sql.Tx, messages []*domain
 		}
 		args = args[:0]
 		for _, message := range messages[:n] {
+			if message.Poll != nil {
+				if err := r.upsertPollDefinition(tx, message.Poll); err != nil {
+					return err
+				}
+			}
 			args = append(args, messageArgs(message, now)...)
 		}
-		if _, err := r.messageUpsertSQL(n, false).exec(tx, args...); err != nil {
+		if _, err := r.messageUpsertSQL(n, preserveEdits).exec(tx, args...); err != nil {
 			return fmt.Errorf("failed to store message batch: %w", err)
 		}
 		messages = messages[n:]

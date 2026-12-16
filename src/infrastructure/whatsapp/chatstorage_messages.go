@@ -71,15 +71,17 @@ func storeEventChat(ctx context.Context, repo domainChatStorage.ChatEventStore, 
 }
 
 func messageMetadata(message *domainChatStorage.Message, msg *waE2E.Message) {
-	// Store the author and direction alongside the poll catalogue for voting.
-	if message.Content == "" {
-		if poll, _ := utils.ExtractPollCreationMessage(msg); poll != nil {
-			message.Content = "📊 " + poll.GetName()
-		}
-	}
 	message.MediaType, message.Filename, message.URL, message.DirectPath, message.MediaKey,
 		message.FileSHA256, message.FileEncSHA256, message.FileLength = utils.ExtractMediaInfo(msg)
 	message.ContextMetadata = utils.ExtractContextMetadata(msg)
+	poll, version := utils.ExtractPollCreationMessage(msg)
+	if poll == nil {
+		return
+	}
+	if message.Content == "" {
+		message.Content = "📊 " + poll.GetName()
+	}
+	message.Poll = pollDefinitionFromCreation(message.DeviceID, message.ChatJID, message.ID, version, poll, message.Timestamp)
 }
 
 // StoreMessageEvent maps a live event, including edit and revoke permissions,

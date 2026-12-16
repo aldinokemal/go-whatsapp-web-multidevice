@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
@@ -479,40 +480,44 @@ func TestWithoutCancelPreservesDeviceContext(t *testing.T) {
 	}
 }
 
-type pollDefinitionRepoSpy struct {
-	sendStore
-	definition *domainChatStorage.PollDefinition
-	err        error
-}
-
-func (r *pollDefinitionRepoSpy) UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error {
-	r.definition = definition
-	return r.err
-}
-
-func TestPersistSentPollDefinitionStoresReadableOptions(t *testing.T) {
-	repo := &pollDefinitionRepoSpy{sendStore: newScopeFixture(t).repo}
-	service := serviceSend{chatStorageRepo: repo}
-	deviceID := "628000@s.whatsapp.net"
-	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, nil))
-	recipient := types.NewJID("120363000000", types.GroupServer)
-	request := domainSend.PollRequest{
-		Question:  "Lunch?",
-		Options:   []string{"Pizza", "Sushi"},
-		MaxAnswer: 1,
+func TestSentPollIsReadyForVotingOnReturn(t *testing.T) {
+	f := newScopeFixture(t)
+	f.storeChat(t, scopeDeviceA, 0)
+	repo := f.repo
+	service := NewSendService(repo)
+	t.Cleanup(service.Wait)
+	ctx := scopeContext(scopeDeviceA)
+	service.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return scopeGroup, nil }
+	service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{ID: "POLL-SENT-1", Timestamp: time.Now().Truncate(time.Second)}, nil
 	}
+	req := domainSend.PollRequest{
+		BaseRequest: domainSend.BaseRequest{Phone: scopeGroup.String()},
+		Question:    "Lunch?", Options: []string{"Pizza", "Sushi"}, MaxAnswer: 1,
+	}
+	sent, err := service.SendPoll(ctx, req)
+	require.NoError(t, err)
+	message, err := repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeGroup.String(), sent.MessageID)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+	def, err := repo.GetPollDefinition(scopeDeviceA, scopeGroup.String(), sent.MessageID)
+	require.NoError(t, err)
+	require.NotNil(t, def)
+	assert.Equal(t, req.Question, def.Question)
+	assert.Equal(t, uint32(1), def.SelectableOptionCount)
+	assert.Equal(t, "v1", def.Version)
+	require.Len(t, def.Options, 2)
+	assert.Equal(t, "Sushi", def.Options[1].Name)
+	assert.NotEmpty(t, def.Options[1].Hash)
 
-	require.NoError(t, service.persistSentPollDefinition(ctx, recipient, "POLL-SENT-1", request))
-	require.NotNil(t, repo.definition)
-	assert.Equal(t, deviceID, repo.definition.DeviceID)
-	assert.Equal(t, recipient.String(), repo.definition.ChatJID)
-	assert.Equal(t, "POLL-SENT-1", repo.definition.PollMessageID)
-	assert.Equal(t, "Lunch?", repo.definition.Question)
-	assert.Equal(t, uint32(1), repo.definition.SelectableOptionCount)
-	assert.Equal(t, "v1", repo.definition.Version)
-	require.Len(t, repo.definition.Options, 2)
-	assert.Equal(t, "Sushi", repo.definition.Options[1].Name)
-	assert.NotEmpty(t, repo.definition.Options[1].Hash)
+	require.NoError(t, repo.DeleteChatByDevice(scopeDeviceA, message.Timestamp, time.Now(), scopeGroup.String()))
+	service.Wait()
+	message, err = repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeGroup.String(), sent.MessageID)
+	require.NoError(t, err)
+	require.Nil(t, message, "a background write must not recreate the deleted poll")
+	def, err = repo.GetPollDefinition(scopeDeviceA, scopeGroup.String(), sent.MessageID)
+	require.NoError(t, err)
+	require.Nil(t, def)
 }
 
 func TestBuildDocumentMessageMIME(t *testing.T) {

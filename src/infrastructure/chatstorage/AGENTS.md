@@ -89,8 +89,8 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   under `storages/scheduled/<id>` is removed on completion, failure, or cancel, and
   by the startup GC.
 - Preserve device registry operations during purge/load changes. Poll definitions
-  use `(device_id, chat_jid, poll_message_id)` and must retain that scope. Commit imported poll definitions
-  in the same transaction as their message batch. Delete only standalone catalogues
+  use `(device_id, chat_jid, poll_message_id)` and must retain that scope. Commit live, sent and imported
+  poll definitions in the same transaction as their messages. Delete only standalone catalogues
   inside both the local insertion cutoff and the acknowledged WhatsApp range.
 
 Run PostgreSQL tests with `GOWA_TEST_POSTGRES_URI` set to a direct URL for a

@@ -25,10 +25,10 @@ type heldPollDefinition struct {
 	entered, resume chan struct{}
 }
 
-func (r *heldPollDefinition) UpsertPollDefinition(p *db.PollDefinition) error {
+func (r *heldPollDefinition) StoreSentMessage(ctx context.Context, message *db.Message) error {
 	close(r.entered)
 	<-r.resume
-	return r.IChatStorageRepository.UpsertPollDefinition(p)
+	return r.IChatStorageRepository.StoreSentMessage(ctx, message)
 }
 
 func TestPurgeWaitsForSentPollDefinition(t *testing.T) {
@@ -58,13 +58,13 @@ func TestPurgeWaitsForSentPollDefinition(t *testing.T) {
 		close(r.resume)
 		t.Fatal("poll did not reach storage")
 	}
-	base.Wait()
 	wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 	err := manager.PurgeDevice(wait, slot.ID())
 	close(r.resume)
 	require.NoError(t, <-done)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	base.Wait()
 	require.NoError(t, manager.PurgeDevice(ctx, slot.ID()))
 	poll, err := repo.GetPollDefinitionByIDAndDevice(jid.ToNonAD().String(), "poll")
 	require.NoError(t, err)
@@ -140,18 +140,21 @@ func TestPollVoteUsesOriginalSenderAndScopedOptions(t *testing.T) {
 	client.Store.LID = voter
 	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("sales", client, nil))
 	require.NoError(t, client.Store.LIDs.PutLIDMapping(ctx, creator, scopeMember))
-	require.NoError(t, whatsapp.StoreMessageEvent(ctx, f.repo, &events.Message{
-		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: scopeGroup, Sender: creator, IsGroup: true}, ID: "poll", Timestamp: time.Now()},
-		Message: &waE2E.Message{PollCreationMessageV3: &waE2E.PollCreationMessage{Name: new("Lunch?")}},
+	// A stored message without a local catalogue must not borrow another device's options.
+	require.NoError(t, f.repo.StoreMessage(&db.Message{
+		DeviceID: scopeDeviceB, ChatJID: scopeGroup.String(), Sender: scopeMember.String(),
+		ID: "poll", Timestamp: time.Now(), Content: "Lunch?",
 	}))
 	req := domainMessage.PollVoteRequest{Phone: scopeGroup.String(), MessageID: "poll", Options: []string{"Sushi"}}
-	def := db.PollDefinition{DeviceID: scopeDeviceA, ChatJID: req.Phone, PollMessageID: req.MessageID,
-		Options: []db.PollOption{{Name: "Pizza"}, {Name: "Sushi"}}, SelectableOptionCount: 1}
-	require.NoError(t, f.repo.UpsertPollDefinition(&def))
+	require.NoError(t, f.repo.UpsertPollDefinition(&db.PollDefinition{
+		DeviceID: scopeDeviceA, ChatJID: req.Phone, PollMessageID: req.MessageID, Options: []db.PollOption{{Name: "Sushi"}},
+	}))
 	_, err := f.service.PollVote(ctx, req)
 	require.ErrorContains(t, err, "poll not found")
-	def.DeviceID = scopeDeviceB
-	require.NoError(t, f.repo.UpsertPollDefinition(&def))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, f.repo, &events.Message{
+		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: scopeGroup, Sender: creator, IsGroup: true}, ID: "poll", Timestamp: time.Now()},
+		Message: client.BuildPollCreation("Lunch?", []string{"Pizza", "Sushi"}, 1),
+	}))
 	_, err = f.service.PollVote(ctx, req)
 	require.ErrorContains(t, err, "poll secret unavailable")
 

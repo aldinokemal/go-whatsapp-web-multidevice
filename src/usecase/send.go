@@ -252,7 +252,6 @@ type sendStore interface {
 	messageLookup
 	domainChatStorage.SentMessageStore
 	domainChatStorage.MediaUpdater
-	UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error
 }
 
 type serviceSend struct {
@@ -321,7 +320,7 @@ func sentMessageDevice(ctx context.Context, client *whatsmeow.Client) *whatsapp.
 	return sender
 }
 
-// wrapSendMessage sends the message and stores it asynchronously on success.
+// wrapSendMessage sends the message and stores it after acknowledgement.
 // whatsmeow handles the trusted-contact (tctoken) lifecycle internally; a 463
 // "reach-out timelock" rejection is a WhatsApp server-side restriction that the
 // client cannot retry around, so it is surfaced as-is via normalizeSendError.
@@ -370,7 +369,8 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			finish(nil)
 		}
 	}()
-	if msg.GetPollCreationMessage() != nil && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
+	poll := msg.GetPollCreationMessage() != nil
+	if poll && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
 		if err := pinPollSecret(ctx, sender, recipient, msg); err != nil {
 			return whatsmeow.SendResponse{}, err
 		}
@@ -425,10 +425,9 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 
 	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
 
-	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
-	// also report a chat update error after saving the message for quotes.
-	service.pending.Go(func() {
-		defer release()
+	// Polls must be ready for voting when SendPoll returns. Their message
+	// and options share a transaction. Other sends still store asynchronously.
+	storeMessage := func() {
 		store := func() error {
 			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
 			defer cancel()
@@ -440,6 +439,18 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 		if err != nil {
 			logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
+		}
+	}
+	if poll {
+		storeMessage()
+		if mirror == nil && hook == nil {
+			return ts, nil
+		}
+	}
+	service.pending.Go(func() {
+		defer release()
+		if !poll {
+			storeMessage()
 		}
 		if mirror != nil {
 			mirror()
@@ -1578,16 +1589,6 @@ func (service *serviceSend) SendPoll(ctx context.Context, request domainSend.Pol
 
 	content := "📊 " + request.Question
 
-	// The poll definition is written after the shared sender returns. Keep
-	// the same slot and account reserved until this final write completes.
-	sender := sentMessageDevice(ctx, client)
-	release, ok := sender.BeginSend()
-	if !ok {
-		return response, pkgError.ErrNotLoggedIn
-	}
-	defer release()
-	ctx = whatsapp.ContextWithDevice(ctx, sender)
-
 	msg := buildPollCreation(ctx, client, request)
 
 	msg.PollCreationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
@@ -1598,45 +1599,8 @@ func (service *serviceSend) SendPoll(ctx context.Context, request domainSend.Pol
 	}
 
 	response.MessageID = ts.ID
-	if err := service.persistSentPollDefinition(ctx, dataWaRecipient, ts.ID, request, ts.Timestamp); err != nil {
-		// The WhatsApp send already succeeded. Keep the API response successful
-		// while making the loss of future vote resolution visible in logs.
-		logrus.Warnf("Failed to persist sent poll definition %s: %v", ts.ID, err)
-	}
 	response.Status = fmt.Sprintf("Send poll success %s (server timestamp: %s)", request.BaseRequest.Phone, ts.Timestamp.String())
 	return response, nil
-}
-
-func (service *serviceSend) persistSentPollDefinition(ctx context.Context, recipient types.JID, pollID string, request domainSend.PollRequest, sentAt ...time.Time) error {
-	if service.chatStorageRepo == nil {
-		return fmt.Errorf("chat storage repository is not configured")
-	}
-	deviceID := storageDeviceID(ctx)
-	if deviceID == "" {
-		return domainChatStorage.ErrMissingDeviceContext
-	}
-	options := make([]domainChatStorage.PollOption, 0, len(request.Options))
-	for _, name := range request.Options {
-		hash := whatsmeow.HashPollOptions([]string{name})
-		hashHex := ""
-		if len(hash) > 0 {
-			hashHex = fmt.Sprintf("%x", hash[0])
-		}
-		options = append(options, domainChatStorage.PollOption{Name: name, Hash: hashHex})
-	}
-	definition := &domainChatStorage.PollDefinition{
-		DeviceID:              deviceID,
-		ChatJID:               recipient.ToNonAD().String(),
-		PollMessageID:         pollID,
-		Question:              request.Question,
-		Options:               options,
-		SelectableOptionCount: uint32(request.MaxAnswer),
-		Version:               "v1",
-	}
-	if len(sentAt) > 0 {
-		definition.UpdatedAt = sentAt[0]
-	}
-	return service.chatStorageRepo.UpsertPollDefinition(definition)
 }
 
 func (service *serviceSend) SendPresence(ctx context.Context, request domainSend.PresenceRequest) (response domainSend.GenericResponse, err error) {

@@ -88,8 +88,7 @@ type IChatStorageRepository interface {
 	GetPrivateChatNames(deviceID string) (map[string]string, error)
 
 	// Message operations
-	// StoreMessagesBatch commits imported messages and their poll catalogues together.
-	StoreMessagesBatch(messages []*Message, polls ...*PollDefinition) error
+	StoreMessagesBatch(messages []*Message) error
 	GetMessageByIDAndDevice(deviceID, id string) (*Message, error)
 	GetMessages(filter *MessageFilter) ([]*Message, error)
 	GetFilteredMessageCount(filter *MessageFilter) (int64, error)

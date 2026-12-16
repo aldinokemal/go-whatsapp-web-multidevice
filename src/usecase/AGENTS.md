@@ -22,7 +22,8 @@ to drain pending writes before shutdown.
   Never resend after an ambiguous WhatsApp acknowledgement.
 - `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
-  Async persistence keeps the sending account and its slot's webhook policy.
+  Polls persist with their options before returning. Other sends persist asynchronously.
+  Keep the sending account and its slot's webhook policy for both paths.
   Capture the outgoing policy before dispatch and skip the callback if the
   policy later changes or cannot be confirmed. Do not log endpoint URLs.
   Use the paired sender snapshot for idempotency, poll secrets and scheduled
