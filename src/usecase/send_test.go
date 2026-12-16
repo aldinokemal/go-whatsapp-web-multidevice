@@ -1003,3 +1003,25 @@ func TestCustomLinkThumbnailUsesImageOnly(t *testing.T) {
 	require.Equal(t, "Lunch", preview.GetTitle())
 	require.Equal(t, request.Link, preview.GetMatchedText())
 }
+
+func TestPreviewThumbnailErrorsKeepSignedURLPrivate(t *testing.T) {
+	t.Cleanup(utils.AllowUntrustedLoopbackForTest())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/denied":
+			w.WriteHeader(http.StatusForbidden)
+		case "/large":
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", "999999999999")
+		default:
+			w.Header().Set("Content-Type", "image/private-value")
+		}
+	}))
+	t.Cleanup(server.Close)
+	for path, reason := range map[string]string{"/denied": "403", "/large": "maximum allowed size", "/type": "unsupported file type"} {
+		req := domainSend.LinkRequest{PreviewThumbnailURL: server.URL + path + "?signature=private-value"}
+		_, err := buildLinkPreviewMessage(t.Context(), nil, scopeMember, "", req)
+		require.ErrorContains(t, err, reason)
+		require.NotContains(t, err.Error(), "private-value")
+	}
+}

@@ -1313,7 +1313,10 @@ func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, reci
 	if request.PreviewThumbnailURL != "" {
 		data, _, err := utils.DownloadImageFromURL(ctx, request.PreviewThumbnailURL)
 		if err != nil {
-			return nil, pkgError.ValidationError("could not download preview thumbnail as a supported image")
+			if reason, ok := err.(utils.MediaDownloadError); ok {
+				return nil, pkgError.ValidationError("preview thumbnail: " + reason.Error())
+			}
+			return nil, pkgError.ValidationError("could not download preview thumbnail")
 		}
 		if err := metadata.SetPreviewImage(data); err != nil {
 			return nil, pkgError.ValidationError("invalid preview thumbnail")

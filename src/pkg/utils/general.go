@@ -370,6 +370,12 @@ func DownloadVideoToFile(ctx context.Context, rawURL, path string) error {
 	return err
 }
 
+// MediaDownloadError contains only local descriptions and numeric values.
+// Other download errors can include signed URLs and must stay private.
+type MediaDownloadError string
+
+func (e MediaDownloadError) Error() string { return string(e) }
+
 func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -381,7 +387,7 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP request failed with status: %s", resp.Status)
+		return "", MediaDownloadError(fmt.Sprintf("HTTP request failed with status: %d", resp.StatusCode))
 	}
 
 	// Use the path alone. A signed query can contain slashes and secrets.
@@ -406,10 +412,10 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 			ext = ".gif"
 		}
 		if !strings.HasPrefix(contentType, "image/") {
-			return "", fmt.Errorf("invalid content type: %s", contentType)
+			return "", MediaDownloadError("invalid content type: expected an image")
 		}
 		if ext == "" {
-			return "", fmt.Errorf("unsupported file type: %s", contentType)
+			return "", MediaDownloadError("unsupported file type for image download")
 		}
 		current := strings.ToLower(filepath.Ext(name))
 		if current != ext && !(current == ".jpeg" && ext == ".jpg") {
@@ -432,7 +438,7 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 
 	maxSize := min(config.MediaUploadLimit(kind), config.WhatsappSettingMaxDownloadSize)
 	if resp.ContentLength > maxSize {
-		return "", fmt.Errorf("%s size %d exceeds maximum allowed size %d", kind, resp.ContentLength, maxSize)
+		return "", MediaDownloadError(fmt.Sprintf("%s size %d exceeds maximum allowed size %d", kind, resp.ContentLength, maxSize))
 	}
 	// Content-Length can be missing or inaccurate, including after decompression.
 	limit := maxSize
@@ -444,7 +450,7 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 		return "", err
 	}
 	if n > maxSize {
-		return "", fmt.Errorf("%s exceeds maximum allowed size %d", kind, maxSize)
+		return "", MediaDownloadError(fmt.Sprintf("%s exceeds maximum allowed size %d", kind, maxSize))
 	}
 	return name, nil
 }
