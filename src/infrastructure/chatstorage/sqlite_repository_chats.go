@@ -244,29 +244,42 @@ func (r *SQLRepository) DeleteChatByDevice(deviceID string, through, storedBefor
 	}
 	defer tx.Rollback()
 
-	// The message and its metadata may use different aliases. Only delete
-	// metadata of known messages, since a new poll or reaction may arrive
-	// before its message is stored.
 	withAliases := "WITH aliases(jid) AS (" + r.jsonArrayValues() + ") "
 	const scope = "device_id = ?2 AND chat_jid IN (SELECT jid FROM aliases)"
-	const target = scope + ` AND timestamp <= ?3 AND (created_at IS NULL OR created_at <= ?4)
-		AND (media_type IS NULL OR media_type != 'call')`
-	const ids = " IN (SELECT id FROM messages WHERE " + target + ")"
+	// Unlike messages.timestamp, SQLite insert and update times may retain a
+	// local offset. Compare instants without rounding away concurrent writes.
+	var cutoff any = storedBefore
+	if !r.postgres {
+		cutoff = formatMessageTime(storedBefore)
+	}
+	storedBy := func(column sqlTemplate) sqlTemplate {
+		stamp := column
+		if !r.postgres {
+			stamp = "(WITH stamp(seconds, tail) AS (SELECT substr(" + column +
+				", 1, 19), substr(" + column + ", 20)), " + stampToUTC + ")"
+		}
+		return "(" + column + " IS NULL OR " + stamp + " <= ?3)"
+	}
+	target := scope + " AND timestamp <= ?4 AND " + storedBy("created_at") +
+		" AND (media_type IS NULL OR media_type != 'call')"
+	if _, err := r.bind(withAliases+"DELETE FROM messages WHERE "+target).exec(tx, string(aliases), deviceID, cutoff, formatMessageTime(through)); err != nil {
+		return err
+	}
+
+	// Older incoming polls can lack a message row. Remove pre-request metadata
+	// only when no surviving message under either chat alias still needs it.
+	const orphan = " NOT IN (SELECT id FROM messages WHERE " + scope + ")"
 	for _, query := range []sqlTemplate{
-		"DELETE FROM message_reactions WHERE " + scope + " AND message_id" + ids,
-		"DELETE FROM message_edits WHERE " + scope + " AND original_message_id" + ids,
-		"DELETE FROM poll_definitions WHERE " + scope + " AND poll_message_id" + ids,
-		"DELETE FROM messages WHERE " + target,
+		"DELETE FROM message_reactions WHERE " + scope + " AND " + storedBy("updated_at") + " AND message_id" + orphan,
+		"DELETE FROM message_edits WHERE " + scope + " AND " + storedBy("created_at") + " AND original_message_id" + orphan,
+		"DELETE FROM poll_definitions WHERE " + scope + " AND " + storedBy("created_at") + " AND poll_message_id" + orphan,
+		"DELETE FROM chats WHERE device_id = ?2 AND jid IN (SELECT jid FROM aliases) AND " + storedBy("updated_at") +
+			` AND NOT EXISTS (SELECT 1 FROM messages WHERE device_id = ?2 AND chat_jid = chats.jid
+				AND (media_type IS NULL OR media_type != 'call'))`,
 	} {
-		if _, err := r.bind(withAliases+query).exec(tx, string(aliases), deviceID, formatMessageTime(through), storedBefore); err != nil {
+		if _, err := r.bind(withAliases+query).exec(tx, string(aliases), deviceID, cutoff); err != nil {
 			return err
 		}
-	}
-	if _, err := r.bind(withAliases+`DELETE FROM chats WHERE device_id = ?2 AND jid IN (SELECT jid FROM aliases)
-		AND (updated_at IS NULL OR updated_at <= ?3)
-		AND NOT EXISTS (SELECT 1 FROM messages WHERE device_id = ?2 AND chat_jid = chats.jid
-			AND (media_type IS NULL OR media_type != 'call'))`).exec(tx, string(aliases), deviceID, storedBefore); err != nil {
-		return err
 	}
 	return tx.Commit()
 }

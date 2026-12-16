@@ -29,7 +29,8 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 		definition.UpdatedAt = now
 	}
 	if definition.CreatedAt.IsZero() {
-		definition.CreatedAt = definition.UpdatedAt
+		// A delayed poll can arrive during chat deletion with an older event time.
+		definition.CreatedAt = now
 	}
 
 	const insertPoll = `

@@ -442,6 +442,30 @@ func TestDeleteChatByDevice(t *testing.T) {
 	t.Run("Postgres", func(t *testing.T) { checkDeleteChat(t, newPostgresTestRepository(t)) })
 }
 
+func TestDeleteChatAcrossSQLiteTimeZones(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	const chat = "123@g.us"
+	cutoff := time.Date(2026, 12, 16, 10, 5, 0, 123456789, time.UTC)
+	for id, created := range map[string]string{
+		"old":   "2026-12-16 17:00:00+07:00",
+		"same":  "2026-12-16 17:05:00.123456789 +0700 WIB",
+		"later": "2026-12-16 05:05:00.123456790-05:00",
+	} {
+		seedChatMessage(t, repo, "a", chat, id, "message", cutoff)
+		_, err := repo.db.Exec("UPDATE messages SET created_at = ? WHERE id = ?", created, id)
+		require.NoError(t, err)
+	}
+	_, err := repo.db.Exec("UPDATE chats SET updated_at = '2026-12-16 17:00:00 +0700 WIB'")
+	require.NoError(t, err)
+	require.NoError(t, repo.DeleteChatByDevice("a", cutoff, cutoff, chat))
+	remaining := getMessagesForTest(t, repo, "a", chat)
+	require.Equal(t, "later", remaining[0].ID)
+	require.NoError(t, repo.DeleteChatByDevice("a", cutoff, cutoff.Add(time.Second), chat))
+	gone, err := repo.GetChatByDevice("a", chat)
+	require.NoError(t, err)
+	require.Nil(t, gone)
+}
+
 func checkDeleteChat(t *testing.T, repo *SQLRepository) {
 	at := time.Now().UTC()
 	const chat = "123@g.us"
@@ -477,13 +501,24 @@ func checkDeleteChat(t *testing.T, repo *SQLRepository) {
 	require.NoError(t, err)
 	require.Nil(t, gone)
 
+	// Before v10.5 an incoming poll could have metadata but no message row.
+	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+		DeviceID: "a", ChatJID: chat, PollMessageID: "legacy", Question: "Old poll", UpdatedAt: at,
+	}))
+	seedReaction(t, repo, "a", chat, "legacy", "123@s.whatsapp.net")
+	require.NoError(t, repo.DeleteChatByDevice("a", at, time.Now(), chat))
+	legacy, err := repo.GetPollDefinition("a", chat, "legacy")
+	require.NoError(t, err)
+	require.Nil(t, legacy)
+	require.Equal(t, 1, countMessageReactions(t, repo))
+
 	// Live events save the poll catalogue and chat before their message row.
 	// An acknowledgement can arrive in between the three writes.
 	seedChatMessage(t, repo, "a", chat, "old", "old message", at)
 	before := time.Now()
 	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
 		DeviceID: "a", ChatJID: chat, PollMessageID: "pending", Question: "New poll",
-		UpdatedAt: at.Add(time.Second),
+		UpdatedAt: at, // Same WhatsApp timestamp, stored after the request began.
 	}))
 	require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: "a", JID: chat, Name: "New activity", LastMessageTime: at.Add(time.Second)}))
 	seedReaction(t, repo, "a", chat, "pending", "123@s.whatsapp.net")
