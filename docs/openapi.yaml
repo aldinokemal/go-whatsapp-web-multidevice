@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.5.0"
+  version: "10.6.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -97,7 +97,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.5.0 }
+                      version: { type: string, example: v10.6.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -186,7 +186,7 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.5.0'
+                        example: 'v10.6.0'
                       os:
                         type: string
                         example: 'GOWA'
@@ -259,7 +259,7 @@ paths:
                             enum: [disabled, checking, downloading, available, unavailable, incompatible, failed]
                           version:
                             type: string
-                            example: "0.1.0"
+                            example: "0.2.0"
                       voice_calls:
                         type: boolean
                         default: false

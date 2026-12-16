@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	pinnedVersion = "0.1.0"
+	pinnedVersion = "0.2.0"
 	publicKey     = "pcrIRyeMbj3z7k/MTXwP354zVhZjBTBLBJjkJB+H94I="
 	releases      = "https://github.com/aldinokemal/gowa-voip-releases/releases/download"
 	maxBinary     = 32 << 20

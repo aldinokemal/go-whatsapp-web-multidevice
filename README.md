@@ -13,7 +13,7 @@
 
 ## What's new in GOWA v10
 
-- [Voice calls (experimental)](https://gowaoss.dev/blogs/gowa-v10/#voip) — Make and answer one-on-one calls from the dashboard or REST API.
+- [Voice and video calls (experimental)](https://gowaoss.dev/blogs/gowa-v10/#video) — Make and answer one-to-one calls in the dashboard. Use REST and WebSockets for custom clients.
 - [CSV Blast](https://gowaoss.dev/blogs/gowa-v10/#blast) — Send or schedule personalized messages for people who opted in.
 - [Scoped MCP access](https://gowaoss.dev/blogs/gowa-v10/#scopes) — Choose which devices and actions each OAuth client can use.
 
@@ -80,7 +80,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 
 ## n8n Community Node
 
-For GOWA v10.5.0, use n8n package v4.3.0 and workflow node version 2 for **Vote in Poll**. The [n8n guide](https://github.com/aldinokemal/n8n-node-gowa#operations) covers the available operations. The server, dashboard and n8n package have separate releases.
+For GOWA v10.6.0, use n8n package v4.4.0 and workflow node version 2 to distinguish video offers from voice calls. Start and answer video calls in the dashboard. **Vote in Poll** requires package v4.3.0 or later. The [n8n guide](https://github.com/aldinokemal/n8n-node-gowa#operations) covers the available operations. The server, dashboard and n8n package have separate releases.
 
 For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check that the server reports `blast_sends: true`. Run **Send → Preview Blast**, verify the sender and confirm consent before **Send → Create Blast**.
 
@@ -195,9 +195,9 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   GOWA runs it as a child process. No separate service or new login is needed.
   See [offline installation](./docs/voice-calls.md#install-the-voice-plugin).
 - [Experimental 1:1 browser video](./docs/voice-calls.md#browser-video-protocol)
-  requires `results.video_calls: true` in `GET /app/info`, a compatible dashboard
-  and H.264 support in the browser. The pinned v0.1.0 worker supports voice only.
-  Live video delivery to WhatsApp devices remains unverified.
+  in v10.6.0 requires the signed v0.2.0 worker, gowa-ui v1.19.0 or later and
+  H.264 WebCodecs support. Check `results.video_calls` in `GET /app/info`.
+  The v0.1.0 worker still supports voice calls.
 - Configurable presence on connect:
   - `--presence-on-connect=unavailable` or `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`
   - `available` — Mark the account as online (suppresses phone notifications).

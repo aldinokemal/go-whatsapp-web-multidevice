@@ -8,8 +8,8 @@ private code. No private Go module or token is needed for builds or tests.
 
 ## Trust and installation
 
-The first protocol version is 1. The initial pin is 0.1.0. The release path
-is `aldinokemal/gowa-voip-releases/releases/download/v0.1.0/`.
+GOWA v10.6.0 uses protocol 1 and pins worker v0.2.0. The release path
+is `aldinokemal/gowa-voip-releases/releases/download/v0.2.0/`.
 Use `gowa-voip-{os}-{arch}`, with `.exe` on Windows. The targets are Linux on
 amd64, arm64 and arm (32-bit ARM, including ARMv7), macOS on amd64 and arm64,
 and Windows on amd64. Use GOOS names such as darwin.
@@ -20,7 +20,7 @@ complete executable name. A manifest has these fields.
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "protocol": 1,
   "os": "linux",
   "arch": "amd64",

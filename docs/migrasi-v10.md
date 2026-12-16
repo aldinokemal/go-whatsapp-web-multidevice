@@ -2,6 +2,18 @@
 
 GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
+## Video calls in v10.6.0
+
+Direct calls remain off by default. If you already use voice, update any Go SDK
+status pollers to v10.6.0 before enabling video. Check `results.video_calls` in
+`GET /app/info`. A cached v0.1.0 worker still supports voice. For video use
+the signed v0.2.0 worker and gowa-ui v1.19.0 or later. Forward WebSocket
+upgrades for `/call/video` alongside `/call/audio` and `/ws`. See the
+[call guide](voice-calls.md) for permissions and offline upgrades.
+
+Chatwoot integrations can [create or reuse an inbox](chatwoot.md#creating-the-inbox-automatically)
+with `auto_create`. Existing configurations with an explicit `inbox_id` keep manual setup.
+
 ## Account and messaging updates
 
 **GOWA v10.5.0** adds five routes, new fields on two send routes and an account indicator on device status. For mixed deployments, read the flags under `results` in `GET /app/info`. Treat a missing flag as unavailable. The dashboard and n8n node ship separately.

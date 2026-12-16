@@ -15,12 +15,12 @@ Auto-reject takes precedence over manual answering.
 
 **Video is experimental.** Check `results.video_calls` in `GET /app/info`.
 The server returns `true` only when both it and the verified worker support
-video. The pinned v0.1.0 worker supports voice only. A missing or false flag
-means video is unavailable. Use the dashboard or REST with WebSockets.
-MCP has no video call tool. Live video interoperability with WhatsApp
-devices remains unverified.
+video. GOWA v10.6.0 pins worker v0.2.0. A missing or false flag means video
+is unavailable. Use gowa-ui v1.19.0 or later, or build a REST client with
+WebSockets. MCP has no video call tool. Test both directions on the devices
+and browsers you plan to support.
 
-If you poll `GET /call/status` with the Go SDK, upgrade to a client generated from a contract that includes `/call/video` before enabling video. Go SDK v10.5.0 rejects video status fields, even after the call ends.
+If you poll `GET /call/status` with the Go SDK, upgrade to the Go SDK for OpenAPI 10.6.0 before enabling video. Go SDK v10.5.0 rejects video status fields, even after the call ends.
 
 ## Install the voice plugin
 
@@ -33,9 +33,11 @@ or fork can use the same binary as long as it implements the
 [public contract](voice-plugin.md). There is no account registration,
 activation service, license key or required telemetry.
 
-On native installations the loader checks the verified local cache first.
-On a cache miss it requests
-the pinned v0.1.0 files from
+On native installations the loader checks its verified cache first. If it
+finds a previous working version such as v0.1.0, voice remains available
+without a download. To enable video in that case, install the signed v0.2.0
+bundle using the override below and restart. With no compatible cache,
+the loader requests the pinned v0.2.0 files from
 [gowa-voip-releases](https://github.com/aldinokemal/gowa-voip-releases/releases).
 A download failure leaves the other GOWA services available.
 
@@ -83,6 +85,8 @@ or select **Answer video** for a ringing video call. The dashboard requests
 camera and microphone access only after your action. An incoming offer alone
 never activates the camera.
 **Turn camera off** sends a black keyframe and pauses the camera stream. The microphone keeps its current mute setting.
+The dashboard automatically rotates incoming video. Use **Maximize video**
+or double-click the picture to fill the screen. Press Escape to return.
 You cannot add video to an existing voice call.
 
 When `/app/info` advertises `call_media`, choose **Play audio** to play a WAV or
