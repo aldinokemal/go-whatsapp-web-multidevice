@@ -357,19 +357,32 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 	}
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
-	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, sender.JID(), recipient, msg.GetStickerMessage().GetIsAnimated())
+	ctx, prior, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, sender.JID(), recipient)
 	if err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
-	if replayed {
-		return prior, nil
+	var acknowledged *sentRecord
+	defer func() { finish(acknowledged) }()
+
+	store := func(ts whatsmeow.SendResponse, text string, payload *waE2E.Message) error {
+		storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
+		defer cancel()
+		return whatsapp.StoreSentMessage(storeCtx, service.chatStorageRepo, ts.ID, sender.JID(), recipient.String(), text, ts.Timestamp, payload)
 	}
-	defer func() {
-		if finish != nil {
-			finish(nil)
-		}
-	}()
 	poll := msg.GetPollCreationMessage() != nil
+	if prior != nil {
+		// Repair only the original acknowledged poll. A changed retry payload
+		// must never replace its options or cause another send or webhook.
+		if p := prior.pendingPoll; poll && p != nil {
+			err := store(prior.resp, "📊 "+p.GetName(), &waE2E.Message{PollCreationMessage: p})
+			if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+				return prior.resp, err
+			}
+			prior.pendingPoll = nil
+			acknowledged = prior
+		}
+		return prior.resp, nil
+	}
 	if poll && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
 		if err := pinPollSecret(ctx, sender, recipient, msg); err != nil {
 			return whatsmeow.SendResponse{}, err
@@ -419,38 +432,39 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 		return whatsmeow.SendResponse{}, err
 	}
-	finish(&ts)
-	finish = nil
+	acknowledged = &sentRecord{resp: ts, recipient: recipient.String(), animatedSticker: msg.GetStickerMessage().GetIsAnimated()}
 	metrics.Inc(metrics.MessagesSent, "device_id", sender.ID())
 
 	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
 
-	// Polls must be ready for voting when SendPoll returns. Their message
-	// and options share a transaction. Other sends still store asynchronously.
-	storeMessage := func() {
-		store := func() error {
-			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
-			defer cancel()
-			return whatsapp.StoreSentMessage(storeCtx, service.chatStorageRepo, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg)
-		}
-		err := store()
-		if err != nil && mirror != nil {
-			err = store()
-		}
-		if err != nil {
-			logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
-		}
-	}
+	// Preserve the acknowledgement even if local storage is unavailable.
+	// Only failed polls need their original options for a storage-only replay.
+	var pollErr error
 	if poll {
-		storeMessage()
+		if err := store(ts, content, msg); err != nil {
+			logrus.WithError(err).Warn("Failed to store sent poll")
+			if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+				p := msg.GetPollCreationMessage()
+				acknowledged.pendingPoll = &waE2E.PollCreationMessage{
+					Name: p.Name, Options: p.Options, SelectableOptionsCount: p.SelectableOptionsCount,
+				}
+				pollErr = err
+			}
+		}
 		if mirror == nil && hook == nil {
-			return ts, nil
+			return ts, pollErr
 		}
 	}
 	service.pending.Go(func() {
 		defer release()
 		if !poll {
-			storeMessage()
+			err := store(ts, content, msg)
+			if err != nil && mirror != nil {
+				err = store(ts, content, msg)
+			}
+			if err != nil {
+				logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
+			}
 		}
 		if mirror != nil {
 			mirror()
@@ -466,7 +480,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	})
 	writing = true
 
-	return ts, nil
+	return ts, pollErr
 }
 
 // normalizeStoredSender renders a stored sender in the plain user form a quote's
@@ -1594,6 +1608,11 @@ func (service *serviceSend) SendPoll(ctx context.Context, request domainSend.Pol
 	msg.PollCreationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)
+	if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		// WhatsApp accepted this poll. A send error would make Scheduled
+		// retry the network operation despite the acknowledgement.
+		return domainSend.GenericResponse{MessageID: ts.ID, Status: "Poll sent, but local storage failed. Voting data is unavailable."}, nil
+	}
 	if err != nil {
 		return response, err
 	}

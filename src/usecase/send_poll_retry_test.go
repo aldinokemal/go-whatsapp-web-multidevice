@@ -35,19 +35,22 @@ func TestPurgeWaitsForSentPollDefinition(t *testing.T) {
 	repo := newScopeFixture(t).repo
 	manager := whatsapp.NewDeviceManager(nil, nil, repo)
 	jid := types.NewADJID("12025550101", 0, 7)
-	slot := whatsapp.NewDeviceInstance("sales", whatsmeow.NewClient(&store.Device{ID: &jid}, nil), repo)
+	client := scheduledPollClient(t, jid)
+	slot := whatsapp.NewDeviceInstance("sales", client, repo)
 	manager.AddDevice(slot)
 	ctx := whatsapp.ContextWithDevice(t.Context(), slot)
+	ctx = whatsapp.ContextWithIdempotencyKey(ctx, client.GenerateMessageID())
 	r := &heldPollDefinition{repo, make(chan struct{}), make(chan struct{})}
 	base := NewSendService(r)
 	base.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
 	base.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		return whatsmeow.SendResponse{ID: "poll", Timestamp: time.Now()}, nil
 	}
+	req := domainSend.PollRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeMember.User},
+		Question: "Lunch?", Options: []string{"Pizza", "Sushi"}, MaxAnswer: 1}
 	done := make(chan error, 1)
 	go func() {
-		_, err := base.SendPoll(ctx, domainSend.PollRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeMember.User},
-			Question: "Lunch?", Options: []string{"Pizza", "Sushi"}, MaxAnswer: 1})
+		_, err := base.SendPoll(ctx, req)
 		done <- err
 	}()
 	select {
@@ -58,17 +61,70 @@ func TestPurgeWaitsForSentPollDefinition(t *testing.T) {
 		close(r.resume)
 		t.Fatal("poll did not reach storage")
 	}
+	replay, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+	_, replayErr := base.SendPoll(replay, req)
+	stop()
 	wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 	err := manager.PurgeDevice(wait, slot.ID())
 	close(r.resume)
 	require.NoError(t, <-done)
+	require.ErrorIs(t, replayErr, context.DeadlineExceeded, "a replay must wait for poll storage")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	base.Wait()
 	require.NoError(t, manager.PurgeDevice(ctx, slot.ID()))
 	poll, err := repo.GetPollDefinitionByIDAndDevice(jid.ToNonAD().String(), "poll")
 	require.NoError(t, err)
 	require.Nil(t, poll)
+}
+
+type failFirstPollWrite struct {
+	db.IChatStorageRepository
+	writes int
+}
+
+func (r *failFirstPollWrite) StoreSentMessage(ctx context.Context, message *db.Message) error {
+	r.writes++
+	if r.writes == 1 {
+		return errors.New("poll transaction rejected")
+	}
+	return r.IChatStorageRepository.StoreSentMessage(ctx, message)
+}
+
+func TestPollReplayRepairsOnlyTheOriginalWrite(t *testing.T) {
+	repo := &failFirstPollWrite{IChatStorageRepository: newScopeFixture(t).repo}
+	account, _ := types.ParseJID(scopeDeviceA)
+	client := scheduledPollClient(t, account)
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("desk", client, nil))
+	ctx = whatsapp.ContextWithIdempotencyKey(ctx, client.GenerateMessageID())
+	svc := NewSendService(repo)
+	t.Cleanup(svc.Wait)
+	svc.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
+	sends := 0
+	svc.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sends++
+		return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: time.Now()}, nil
+	}
+	req := domainSend.PollRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeMember.User}, Question: "Lunch?", Options: []string{"Pizza", "Sushi"}, MaxAnswer: 1}
+	first, err := svc.SendPoll(ctx, req)
+	require.NoError(t, err, "an acknowledged poll must not be dispatched again by the scheduler")
+	require.NotEmpty(t, first.MessageID)
+	require.Contains(t, first.Status, "local storage")
+	req.Question = "Different question"
+	req.Options[0] = "Other"
+	for range 2 {
+		reply, err := svc.SendPoll(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, first.MessageID, reply.MessageID)
+		require.NotContains(t, reply.Status, "local storage")
+	}
+	require.Equal(t, 1, sends)
+	require.Equal(t, 2, repo.writes)
+	got, err := repo.GetPollDefinition(scopeDeviceA, scopeMember.String(), first.MessageID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "Lunch?", got.Question)
+	require.Equal(t, "Pizza", got.Options[0].Name)
 }
 
 func TestImmediatePollRetryDecryptsVotesWithDeliveredSecret(t *testing.T) {

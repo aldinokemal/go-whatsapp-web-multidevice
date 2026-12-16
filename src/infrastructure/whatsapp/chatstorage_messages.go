@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -135,6 +136,10 @@ func StoreMessageEvent(ctx context.Context, repo domainChatStorage.MessageEventS
 	return repo.StoreMessage(message)
 }
 
+// ErrStoreSentMessage means the message transaction failed, as distinct from
+// a later failure to refresh chat activity.
+var ErrStoreSentMessage = errors.New("failed to store message")
+
 // StoreSentMessage writes the outgoing message before updating chat activity.
 // If the operation expires between the two, the next chat write repairs the timestamp.
 func StoreSentMessage(ctx context.Context, repo domainChatStorage.SentMessageStore, messageID, senderJID, recipientJID, content string, timestamp time.Time, msg *waE2E.Message) error {
@@ -158,7 +163,7 @@ func StoreSentMessage(ctx context.Context, repo domainChatStorage.SentMessageSto
 	}
 	messageMetadata(message, msg)
 	if err := repo.StoreSentMessage(ctx, message); err != nil {
-		return fmt.Errorf("failed to store message: %w", err)
+		return fmt.Errorf("%w: %w", ErrStoreSentMessage, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
