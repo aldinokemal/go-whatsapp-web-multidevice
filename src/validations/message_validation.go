@@ -131,3 +131,14 @@ func ValidateDownloadMedia(ctx context.Context, request domainMessage.DownloadMe
 
 	return nil
 }
+
+func ValidatePollVote(ctx context.Context, request domainMessage.PollVoteRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Phone, validation.Required),
+		validation.Field(&request.MessageID, validation.Required),
+		validation.Field(&request.Options, validation.NotNil, validation.Each(validation.Required)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+	return nil
+}

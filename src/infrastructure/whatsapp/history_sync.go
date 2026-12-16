@@ -134,13 +134,6 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				continue
 			}
 
-			if poll, version := utils.ExtractPollCreationMessage(msg.GetMessage()); poll != nil {
-				definition := pollDefinitionFromCreation(deviceID, chatJID, messageID, version, poll, timestamp)
-				if err := chatStorageRepo.UpsertPollDefinition(definition); err != nil {
-					log.Warnf("Failed to store history poll definition %s for chat %s: %v", messageID, chatJID, err)
-				}
-			}
-
 			message := &domainChatStorage.Message{
 				ID: messageID, ChatJID: chatJID, DeviceID: deviceID, Sender: sender, Timestamp: timestamp,
 				IsFromMe: isFromMe, Content: utils.ExtractMessageTextFromProto(msg.GetMessage()),
@@ -298,7 +291,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 				Name:            name,
 				LastMessageTime: time.Time{}, // Use zero time so it doesn't bubble up in chat list
 			}
-			if err := chatStorageRepo.StoreChat(newChat); err != nil {
+			if err := chatStorageRepo.StoreChatContext(ctx, newChat); err != nil {
 				log.Warnf("Failed to create chat for %s during pushname sync: %v", jidStr, err)
 			} else {
 				log.Debugf("Created new chat entry from history sync")
@@ -309,7 +302,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 		// Update chat name if it's different
 		if existingChat.Name != name {
 			existingChat.Name = name
-			if err := chatStorageRepo.StoreChat(existingChat); err != nil {
+			if err := chatStorageRepo.StoreChatContext(ctx, existingChat); err != nil {
 				log.Warnf("Failed to update chat name for %s: %v", jidStr, err)
 			} else {
 				log.Debugf("Updated chat name from history sync")

@@ -109,12 +109,15 @@ Each OAuth grant carries explicit permission scopes. GOWA advertises them in `sc
 | Scope | Allows |
 | --- | --- |
 | `whatsapp:read` | Read chats, messages, contacts, groups, channels, schedules, connection status, and download media |
-| `whatsapp:send` | Every `whatsapp_send` type (including scheduled sends), message reactions and edits |
-| `whatsapp:manage` | Chat settings (archive, pin, read, disappearing timer, history requests), message read/played/star/pin flags, group and channel management, push name, presence subscription, and pausing, resuming, or cancelling schedules |
+| `whatsapp:send` | Every `whatsapp_send` type (including scheduled sends), message reactions, poll votes and edits |
+| `whatsapp:manage` | Chat settings (archive, pin, read, disappearing timer, history requests), message read/played/star/pin flags, group and channel management, push name, profile About, presence subscription, and pausing, resuming, or cancelling schedules |
 | `whatsapp:delete` | Revoke or delete messages, leave groups, remove group members |
+| `whatsapp:delete_chat` | Delete a conversation across the account’s linked devices and remove its local history |
 | `whatsapp:session` | Log in with a QR or pairing code, log out, reconnect |
 
-Authorization takes two steps. The first page asks only for an `APP_BASIC_AUTH` username and password. After they are verified, a consent page lists these permissions, pre-ticked from the client's request (read, send, and manage when the client asks for none it recognizes), and every registered device. `whatsapp:delete` and `whatsapp:session` are never pre-ticked, even when requested; the user ticks them deliberately. The user unticks unneeded permissions and selects the devices the client may use, or ticks **All devices** to allow every current and future device. **All devices** is unticked by default, so a grant without a device is rejected.
+GOWA v10.5.0 adds `whatsapp:delete_chat`. Existing grants keep their original permissions. To allow chat deletion, authorize the client again and select **Delete chats**.
+
+Authorization takes two steps. The first page asks only for an `APP_BASIC_AUTH` username and password. After they are verified, a consent page lists these permissions, pre-ticked from the client's request (read, send, and manage when the client asks for none it recognizes), and every registered device. `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` are never pre-ticked, even when requested; the user ticks them deliberately. The user unticks unneeded permissions and selects the devices the client may use, or ticks **All devices** to allow every current and future device. **All devices** is unticked by default, so a grant without a device is rejected.
 
 Device IDs appear only on the consent step, never to an unauthenticated visitor. The consent step does not resend the password: a single-use consent ticket, stored hashed in the OAuth database for 5 minutes, carries the sign-in and is bound to the request's client, redirect URI, PKCE challenge, and resource. An expired, reused, or mismatched ticket returns to the sign-in step. The token response returns the granted scope string; device limits appear as `device:<path-escaped id>` entries.
 

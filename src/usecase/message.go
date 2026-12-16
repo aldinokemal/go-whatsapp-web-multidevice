@@ -13,6 +13,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
@@ -24,6 +25,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -37,12 +39,14 @@ type messageLookup interface {
 
 type messageStore interface {
 	messageLookup
+	GetPollDefinition(deviceID, chatJID, pollMessageID string) (*domainChatStorage.PollDefinition, error)
 	domainChatStorage.MessageEventStore
 	domainChatStorage.MediaUpdater
 }
 
 type serviceMessage struct {
 	chatStorageRepo messageStore
+	pollGroupInfoFn func(context.Context, types.JID) (*types.GroupInfo, error)
 	validateJIDFn   func(client *whatsmeow.Client, jid string) (types.JID, error)
 	markReadFn      markReadFunc
 	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error)
@@ -277,6 +281,162 @@ func (service serviceMessage) MarkAsPlayed(ctx context.Context, request domainMe
 	response.MessageID = request.MessageID
 	response.Status = fmt.Sprintf("Mark as played success %s", request.MessageID)
 	return response, nil
+}
+
+func (service serviceMessage) PollVote(ctx context.Context, request domainMessage.PollVoteRequest) (domainMessage.GenericResponse, error) {
+	var response domainMessage.GenericResponse
+	if err := validations.ValidatePollVote(ctx, request); err != nil {
+		return response, err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return response, pkgError.ErrWaCLI
+	}
+	device := sentMessageDevice(ctx, client)
+	release, ok := device.BeginSend()
+	if !ok {
+		return response, pkgError.ErrNotLoggedIn
+	}
+	defer release()
+	ctx = whatsapp.ContextWithDevice(ctx, device)
+	chat, err := service.validateJID(client, request.Phone)
+	if err != nil {
+		return response, err
+	}
+	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chat, request.MessageID)
+	if err != nil {
+		return response, err
+	}
+	chat = utils.FormatJID(key.GetRemoteJID())
+	if err := service.checkPollOptions(ctx, client, device.JID(), chat, request); err != nil {
+		return response, err
+	}
+
+	msg, err := service.buildPollVote(ctx, device, chat, key, request.Options)
+	if err != nil {
+		return response, err
+	}
+	sent, err := service.sendMessage(ctx, client, chat, msg)
+	if err != nil {
+		return response, err
+	}
+	return domainMessage.GenericResponse{MessageID: sent.ID, Status: "Poll vote sent"}, nil
+}
+
+// Scope the builder to one verified poll. A second lookup can pick the
+// wrong author when a legacy keyed poll has both phone and LID rows.
+type pollVoteSecret struct {
+	store.NoopStore
+	store.MessageSecretInsert
+}
+
+func (p *pollVoteSecret) GetMessageSecret(_ context.Context, chat, sender types.JID, id types.MessageID) ([]byte, types.JID, error) {
+	if chat != p.Chat || sender != p.Sender || id != p.ID {
+		return nil, types.EmptyJID, whatsmeow.ErrOriginalMessageSecretNotFound
+	}
+	return p.Secret, p.Sender, nil
+}
+
+func (service serviceMessage) buildPollVote(ctx context.Context, device *whatsapp.DeviceInstance, chat types.JID, key *waCommon.MessageKey, options []string) (*waE2E.Message, error) {
+	// GOWA normalizes LIDs in history. The secret store retains the original author.
+	client := device.GetClient()
+	secrets, me := device.PollSecretStore()
+	if client == nil || secrets == nil {
+		return nil, pkgError.ValidationError("poll secret store unavailable")
+	}
+	source := types.MessageSource{Chat: chat, IsGroup: chat.Server == types.GroupServer, IsFromMe: key.GetFromMe()}
+	sender := chat
+	if source.IsFromMe {
+		sender = me.ToNonAD()
+	} else if source.IsGroup {
+		sender = utils.FormatJID(key.GetParticipant())
+	}
+	secret, original, err := secrets.GetMessageSecret(ctx, chat, sender, key.GetID())
+	if err != nil {
+		return nil, fmt.Errorf("look up poll sender: %w", err)
+	}
+	if len(secret) == 0 || original.IsEmpty() {
+		return nil, pkgError.ValidationError("poll secret unavailable for this device")
+	}
+	source.Sender = original.ToNonAD()
+	voter := device.LID()
+	switch {
+	case source.IsGroup && original.Server == types.DefaultUserServer:
+		// A phone-addressed poll may predate group migration. GetGroupInfo
+		// refreshes the same addressing mode SendMessage uses for the vote.
+		getInfo := service.pollGroupInfoFn
+		if getInfo == nil {
+			getInfo = client.GetGroupInfo
+		}
+		group, err := getInfo(ctx, chat)
+		if err != nil {
+			return nil, fmt.Errorf("get poll group addressing mode: %w", err)
+		}
+		if group == nil || group.JID != chat {
+			return nil, fmt.Errorf("could not confirm poll group identity")
+		}
+		if group.AddressingMode != types.AddressingModeLID {
+			voter = me
+		}
+	case chat.Server == types.DefaultUserServer || chat.Server == types.HiddenUserServer:
+		// A direct vote references the original creator via RemoteJID.
+		if source.IsFromMe {
+			source.Sender = voter.ToNonAD()
+		} else {
+			source.Chat = source.Sender
+		}
+	}
+	if voter.IsEmpty() {
+		return nil, pkgError.ValidationError("poll voter identity unavailable for this device")
+	}
+
+	// EncryptPollVote chooses ID for a PN author, even in a now-LID group.
+	// This offline builder uses the outgoing identity for either lookup.
+	// The poll participant stays unchanged. Only the paired client sends.
+	pinned := &pollVoteSecret{MessageSecretInsert: store.MessageSecretInsert{
+		Chat: source.Chat, Sender: source.Sender, ID: key.GetID(), Secret: secret,
+	}}
+	builder := &whatsmeow.Client{Store: &store.Device{ID: &voter, LID: voter, MsgSecrets: pinned}}
+	info := &types.MessageInfo{MessageSource: source, ID: key.GetID()}
+	msg, err := builder.BuildPollVote(ctx, info, options)
+	if err != nil {
+		return nil, fmt.Errorf("build poll vote: %w", err)
+	}
+	return msg, nil
+}
+
+func (service serviceMessage) checkPollOptions(ctx context.Context, client *whatsmeow.Client, deviceID string, chat types.JID, request domainMessage.PollVoteRequest) error {
+	poll, err := service.chatStorageRepo.GetPollDefinition(deviceID, chat.String(), request.MessageID)
+	if err == nil && poll == nil {
+		// The catalogue and message can have been saved under different aliases.
+		alias, lookupErr := counterpartJID(ctx, client.Store.LIDs, chat)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if !alias.IsEmpty() {
+			poll, err = service.chatStorageRepo.GetPollDefinition(deviceID, alias.String(), request.MessageID)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("look up poll: %w", err)
+	}
+	if poll == nil {
+		return pkgError.ValidationError("poll not found for current device and chat")
+	}
+	if poll.SelectableOptionCount > 0 && len(request.Options) > int(poll.SelectableOptionCount) {
+		return pkgError.ValidationError("too many options selected for this poll")
+	}
+	available := make(map[string]bool, len(poll.Options))
+	for _, option := range poll.Options {
+		available[option.Name] = true
+	}
+	for _, option := range request.Options {
+		if !available[option] {
+			return pkgError.ValidationError("poll options must be distinct and match the original names")
+		}
+		delete(available, option)
+	}
+	return nil
 }
 
 func (service serviceMessage) ReactMessage(ctx context.Context, request domainMessage.ReactionRequest) (response domainMessage.GenericResponse, err error) {
@@ -555,7 +715,7 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 		if !containsLinkToken(text, link) {
 			text = buildLinkMessageText(text, link)
 		}
-		msg, err = buildLinkPreviewMessage(ctx, client, dataWaRecipient, text, link)
+		msg, err = buildLinkPreviewMessage(ctx, client, dataWaRecipient, text, domainSend.LinkRequest{Link: link})
 		if err != nil {
 			return response, err
 		}

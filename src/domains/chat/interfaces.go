@@ -10,6 +10,7 @@ type IChatUsecase interface {
 	GetChatMessages(ctx context.Context, request GetChatMessagesRequest) (response GetChatMessagesResponse, err error)
 	PinChat(ctx context.Context, request PinChatRequest) (response PinChatResponse, err error)
 	SetDisappearingTimer(ctx context.Context, request SetDisappearingTimerRequest) (response SetDisappearingTimerResponse, err error)
+	DeleteChat(ctx context.Context, request DeleteChatRequest) error
 	ArchiveChat(ctx context.Context, request ArchiveChatRequest) (response ArchiveChatResponse, err error)
 	// MarkChatAsRead sets the chat-level read/unread flag, like "Mark as
 	// unread" in WhatsApp. It sends no read receipts.

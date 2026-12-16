@@ -22,6 +22,8 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   the account, chat name and permissions before passing domain records to storage.
   `ApplyMessageEdit` checks authorship against the locked row and commits the
   content and edit history together. `StoreSentMessage` preserves earlier edits.
+  Use the caller’s context for both chat lookups and writes after a send. Poll
+  deletion needs the same PostgreSQL snapshot for all cleanup statements.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `blasts` also uses the slot alias. Its `account` binds the original sender and
@@ -89,7 +91,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   under `storages/scheduled/<id>` is removed on completion, failure, or cancel, and
   by the startup GC.
 - Preserve device registry operations during purge/load changes. Poll definitions
-  use `(device_id, chat_jid, poll_message_id)` and must retain that scope.
+  use `(device_id, chat_jid, poll_message_id)` and must retain that scope. Commit live, sent and imported
+  poll definitions in the same transaction as their messages. Delete only standalone catalogues
+  inside both the local insertion cutoff and the acknowledged WhatsApp range.
 
 Run PostgreSQL tests with `GOWA_TEST_POSTGRES_URI` set to a direct URL for a
 dedicated test database. Each test creates and drops its own random schema.

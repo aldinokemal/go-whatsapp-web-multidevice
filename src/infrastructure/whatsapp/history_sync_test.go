@@ -9,6 +9,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -119,6 +120,18 @@ func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 	}
 }
 
+// Interleave cleanup after decoding the poll and before storing its message.
+type deleteBeforePollWrite struct {
+	domainChatStorage.IChatStorageRepository
+}
+
+func (r deleteBeforePollWrite) StoreChatContext(ctx context.Context, chat *domainChatStorage.Chat) error {
+	if err := r.DeleteChatByDevice(chat.DeviceID, chat.LastMessageTime, time.Now(), chat.JID); err != nil {
+		return err
+	}
+	return r.IChatStorageRepository.StoreChatContext(ctx, chat)
+}
+
 func TestProcessConversationMessagesPersistsPollDefinitionWithoutText(t *testing.T) {
 	originalLog := log
 	log = waLog.Noop
@@ -126,7 +139,7 @@ func TestProcessConversationMessagesPersistsPollDefinitionWithoutText(t *testing
 
 	deviceID := "device-a@s.whatsapp.net"
 	chatJID := "628123456789@s.whatsapp.net"
-	repo := &historyPollRepoSpy{}
+	repo := deleteBeforePollWrite{eventTestStore(t)}
 	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, nil, nil))
 	syncType := waHistorySync.HistorySync_RECENT
 	timestamp := uint64(time.Date(2026, time.August, 26, 8, 2, 0, 0, time.UTC).Unix())
@@ -151,16 +164,18 @@ func TestProcessConversationMessagesPersistsPollDefinitionWithoutText(t *testing
 	if err := processConversationMessages(ctx, data, repo, nil); err != nil {
 		t.Fatalf("processConversationMessages: %v", err)
 	}
-	if repo.definition == nil || repo.definition.DeviceID != deviceID || repo.definition.PollMessageID != "POLL-HISTORY-1" {
-		t.Fatalf("poll definition not persisted: %+v", repo.definition)
-	}
-	if repo.definition.Question != "History poll" || len(repo.definition.Options) != 2 || repo.definition.Version != "v3" {
-		t.Fatalf("unexpected poll definition: %+v", repo.definition)
-	}
-	wantTimestamp := time.Unix(int64(timestamp), 0)
-	assert.True(t, repo.definition.UpdatedAt.Equal(wantTimestamp),
-		"poll definition updated_at = %s, want history timestamp %s",
-		repo.definition.UpdatedAt, wantTimestamp)
+	definition, err := repo.GetPollDefinition(deviceID, chatJID, "POLL-HISTORY-1")
+	require.NoError(t, err)
+	require.NotNil(t, definition)
+	assert.Equal(t, "History poll", definition.Question)
+	assert.Len(t, definition.Options, 2)
+	assert.Equal(t, "v3", definition.Version)
+	assert.True(t, definition.UpdatedAt.Equal(time.Unix(int64(timestamp), 0)))
+	target, err := repo.GetMessageByIDChatAndDevice(deviceID, chatJID, "POLL-HISTORY-1")
+	require.NoError(t, err)
+	require.NotNil(t, target)
+	assert.Equal(t, chatJID, target.Sender)
+	assert.Equal(t, "📊 History poll", target.Content)
 }
 
 // TestProcessHistorySyncRoutesOnDemandToConversationMessages pins the
@@ -336,7 +351,7 @@ type historyMessageBatchRepoSpy struct {
 	lastStoredChat          *domainChatStorage.Chat
 }
 
-func (r *historyMessageBatchRepoSpy) StoreChat(chat *domainChatStorage.Chat) error {
+func (r *historyMessageBatchRepoSpy) StoreChatContext(_ context.Context, chat *domainChatStorage.Chat) error {
 	r.lastStoredChat = chat
 	return nil
 }
@@ -355,20 +370,6 @@ type historyReactionRepoSpy struct {
 	domainChatStorage.IChatStorageRepository
 	createReactionCalls int
 	lastReaction        *domainChatStorage.Reaction
-}
-
-type historyPollRepoSpy struct {
-	domainChatStorage.IChatStorageRepository
-	definition *domainChatStorage.PollDefinition
-}
-
-func (r *historyPollRepoSpy) UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error {
-	r.definition = definition
-	return nil
-}
-
-func (r *historyPollRepoSpy) GetChatByDevice(string, string) (*domainChatStorage.Chat, error) {
-	return nil, nil
 }
 
 func (r *historyReactionRepoSpy) StoreReaction(evt *domainChatStorage.Reaction) error {

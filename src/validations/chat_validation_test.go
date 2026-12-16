@@ -345,3 +345,12 @@ func TestValidateMarkChatAsRead(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateDeleteChat(t *testing.T) {
+	for _, jid := range []string{"123@s.whatsapp.net", "123-456@g.us", "123@lid"} {
+		assert.NoError(t, ValidateDeleteChat(t.Context(), domainChat.DeleteChatRequest{ChatJID: jid}))
+	}
+	for _, jid := range []string{"", "0@s.whatsapp.net", "status@broadcast", "123@newsletter", "123@s.whatsapp.net@lid"} {
+		assert.Error(t, ValidateDeleteChat(t.Context(), domainChat.DeleteChatRequest{ChatJID: jid}))
+	}
+}

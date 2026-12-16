@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	AppVersion             = "v10.4.0"
+	AppVersion             = "v10.5.0"
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false

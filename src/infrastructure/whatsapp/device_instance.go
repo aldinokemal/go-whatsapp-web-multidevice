@@ -4,13 +4,17 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waSyncAction"
+	"go.mau.fi/whatsmeow/proto/waWa6"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -25,10 +29,12 @@ type DeviceInstance struct {
 	client          *whatsmeow.Client
 	contacts        chatContactInfoGetter
 	msgSecrets      store.MsgSecretStore
+	lid             types.JID
 	calls           *VoiceCalls // belongs to this exact client, including across startup adoption
 	chatStorageRepo domainChatStorage.IChatStorageRepository
 	state           domainDevice.DeviceState
 	displayName     string
+	isBusiness      bool   // Captured with the confirmed account, never read from a pairing in progress.
 	jid             string // bare-number (NonAD) JID: chat storage / webhook partition key
 	adJID           string // full AD JID (number:NN@s.whatsapp.net): pins the exact companion session
 	logoutPending   bool   // Guarded by DeviceManager.mu to serialize cleanup with client attachment.
@@ -184,6 +190,24 @@ func (d *DeviceInstance) Identity() (jid, phone, displayName string) {
 	return jid, phone, displayName
 }
 
+// ConnectionStatus captures the login flag and account identity under the same
+// lock. IsConnected may wait for a dial, so query the captured client outside it.
+func (d *DeviceInstance) ConnectionStatus() domainApp.StatusResponse {
+	d.mu.RLock()
+	status := domainApp.StatusResponse{DeviceID: d.id}
+	if d.registryOnly || d.jid == "" {
+		d.mu.RUnlock()
+		return status
+	}
+	client := d.client
+	status.JID = d.jid
+	status.IsLoggedIn = client.IsLoggedIn()
+	status.IsBusiness = status.IsLoggedIn && d.isBusiness
+	d.mu.RUnlock()
+	status.IsConnected = client.IsConnected()
+	return status
+}
+
 func (d *DeviceInstance) JID() string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -196,6 +220,14 @@ func (d *DeviceInstance) ADJID() string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.adJID
+}
+
+// LID returns the account address captured with this session. A remote
+// logout may clear the live client's Store.LID during vote preparation.
+func (d *DeviceInstance) LID() types.JID {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.lid
 }
 
 // PollSecretStore belongs to the paired sender even if remote logout
@@ -226,8 +258,10 @@ func (d *DeviceInstance) setClient(client *whatsmeow.Client, calls *VoiceCalls) 
 	if client == nil || d.client != client {
 		// The previous account is only a cleanup hint until the new client pairs.
 		d.registryOnly = true
+		d.isBusiness = false
 		d.contacts = nil
 		d.msgSecrets = nil
+		d.lid = types.EmptyJID
 		d.client = client
 		d.refreshIdentityLocked()
 	}
@@ -246,7 +280,9 @@ func (d *DeviceInstance) ResetClient() {
 	d.client = nil
 	d.contacts = nil
 	d.msgSecrets = nil
+	d.lid = types.EmptyJID
 	d.registryOnly = false
+	d.isBusiness = false
 	d.jid = ""
 	d.adJID = ""
 	d.refreshChatStorageLocked()
@@ -266,7 +302,7 @@ func (d *DeviceInstance) refreshChatStorageLocked() {
 	if scoped, ok := d.chatStorageRepo.(*deviceChatStorage); ok {
 		previous := scoped.device
 		if previous.client != d.client || previous.id != d.id || previous.registryOnly != d.registryOnly ||
-			previous.jid != d.jid || previous.adJID != d.adJID || previous.displayName != d.displayName {
+			previous.jid != d.jid || previous.adJID != d.adJID || previous.lid != d.lid || previous.displayName != d.displayName {
 			d.chatStorageRepo = bindChatStorage(d.eventSnapshotLocked(), scoped.IChatStorageRepository)
 		}
 	}
@@ -315,6 +351,17 @@ func (d *DeviceInstance) UpdateStateFromClient() domainDevice.DeviceState {
 	return d.state
 }
 
+// Pairing supplies a free-form platform name. Only recognize the exact SMB
+// platform identifiers from the protocol or an explicit business name.
+func businessAccount(platform, businessName string) bool {
+	switch strings.ToUpper(strings.TrimSpace(platform)) {
+	case waSyncAction.PatchDebugData_SMBA.String(), waSyncAction.PatchDebugData_SMBI.String(),
+		waWa6.ClientPayload_UserAgent_SMB_ANDROID.String(), waWa6.ClientPayload_UserAgent_SMB_IOS.String():
+		return true
+	}
+	return strings.TrimSpace(businessName) != ""
+}
+
 // Adopt a restored client or a confirmed pairing. During pairing whatsmeow
 // sets ID before Save initializes Contacts and can still roll back afterwards.
 // Polls and unrelated events must never infer a session from that provisional ID.
@@ -327,6 +374,8 @@ func (d *DeviceInstance) refreshIdentityLocked() {
 				d.registryOnly = false
 				d.jid = jid.ToNonAD().String()
 				d.adJID = jid.String()
+				d.lid = d.client.Store.GetLID()
+				d.isBusiness = businessAccount(d.client.Store.Platform, d.client.Store.BusinessName)
 				d.contacts = d.client.Store.Contacts
 				d.msgSecrets = d.client.Store.MsgSecrets
 			}
@@ -351,7 +400,13 @@ func (d *DeviceInstance) snapshotForEvent(client *whatsmeow.Client, evt any) *De
 		return nil
 	}
 	switch evt.(type) {
-	case *events.PairSuccess, *events.Connected:
+	case *events.Connected:
+		// Login may supply the first LID for a restored phone-only store.
+		if client != nil && client.Store != nil && !d.registryOnly && d.jid != "" {
+			d.lid = client.Store.GetLID()
+		}
+		d.refreshIdentityLocked()
+	case *events.PairSuccess:
 		d.refreshIdentityLocked()
 	case *events.PushNameSetting, *events.AppStateSyncComplete:
 		if !d.registryOnly && d.jid != "" {
@@ -366,8 +421,8 @@ func (d *DeviceInstance) snapshotForEvent(client *whatsmeow.Client, evt any) *De
 
 func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
 	return &DeviceInstance{
-		id: d.id, jid: d.jid, adJID: d.adJID, registryOnly: d.registryOnly, displayName: d.displayName,
-		client: d.client, contacts: d.contacts, msgSecrets: d.msgSecrets,
+		id: d.id, jid: d.jid, adJID: d.adJID, registryOnly: d.registryOnly, displayName: d.displayName, isBusiness: d.isBusiness,
+		client: d.client, contacts: d.contacts, msgSecrets: d.msgSecrets, lid: d.lid,
 		chatStorageRepo: d.chatStorageRepo, sendOwner: cmp.Or(d.sendOwner, d),
 	}
 }

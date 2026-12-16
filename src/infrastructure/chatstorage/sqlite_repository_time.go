@@ -21,17 +21,9 @@ func formatMessageTime(t time.Time) string {
 const updateMessageTimestamp = "UPDATE messages SET timestamp = ? WHERE rowid = ?"
 const updateDeviceCreationTime = "UPDATE devices SET created_at = ? WHERE rowid = ?"
 
-// Both legacy drivers can write through an already-open connection. Keep the
-// conversion in SQLite so those connections need no application-defined function.
-// Convert whole seconds separately: SQLite date functions round fractional seconds
-// to milliseconds, but messages and their inclusive query bounds use nanoseconds.
-const normalizeLegacyMessageWrite = ` ON messages
-	WHEN ltrim(substr(NEW.timestamp, 20), '.0123456789') <> '+00:00'
-	BEGIN
-		UPDATE messages SET timestamp = (
-			WITH stamp(seconds, tail) AS (
-				SELECT substr(NEW.timestamp, 1, 19), substr(NEW.timestamp, 20)
-			), parts(seconds, tail, zone) AS (
+// stampToUTC converts a stamp(seconds, tail) CTE from either SQLite driver.
+// Keep the fractional digits separate because datetime rounds to milliseconds.
+const stampToUTC = `parts(seconds, tail, zone) AS (
 				SELECT seconds, tail, ltrim(tail, '.0123456789') FROM stamp
 			)
 			SELECT datetime(seconds || CASE
@@ -40,7 +32,17 @@ const normalizeLegacyMessageWrite = ` ON messages
 					THEN substr(zone, 2, 3) || ':' || substr(zone, 5, 2)
 				ELSE zone END)
 				|| substr(tail, 1, length(tail) - length(zone)) || '+00:00'
-			FROM parts
+			FROM parts`
+
+// Both legacy drivers can write through an already-open connection. Keep the
+// conversion in SQLite so those connections need no application-defined function.
+const normalizeLegacyMessageWrite = ` ON messages
+	WHEN ltrim(substr(NEW.timestamp, 20), '.0123456789') <> '+00:00'
+	BEGIN
+		UPDATE messages SET timestamp = (
+			WITH stamp(seconds, tail) AS (
+				SELECT substr(NEW.timestamp, 1, 19), substr(NEW.timestamp, 20)
+			), ` + stampToUTC + `
 		) WHERE rowid = NEW.rowid;
 	END;`
 

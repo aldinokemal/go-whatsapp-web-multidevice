@@ -22,7 +22,10 @@ to drain pending writes before shutdown.
   Never resend after an ambiguous WhatsApp acknowledgement.
 - `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
-  Async persistence keeps the sending account and its slot's webhook policy.
+  Persist the acknowledged poll with its options before releasing the idempotency key.
+  On a failed transaction, keep the message ID and warn that local voting data is
+  unavailable. A same-key retry repairs storage only. Other sends persist asynchronously.
+  Keep the sending account and its slot's webhook policy for both paths.
   Capture the outgoing policy before dispatch and skip the callback if the
   policy later changes or cannot be confirmed. Do not log endpoint URLs.
   Use the paired sender snapshot for idempotency, poll secrets and scheduled
@@ -82,6 +85,16 @@ to drain pending writes before shutdown.
   that read when it is empty. Pin, star and delete-for-me use `storedMessageKey`
   to resolve PN/LID aliases and the original sender. Reject missing targets
   before sending a patch or deleting local data.
+- Poll votes require a device- and chat-scoped message and poll definition.
+  Preserve the poll creator in the original message key. For a group poll
+  created under a phone JID, refresh group info before voting. Use the
+  current group addressing mode for the voter, including withdrawals.
+  Direct votes use the paired LID. Only whatsmeow writes the actual poll ID in the
+  message secret store. Reserve keyed retries under `gowa-poll-retry:` so
+  a phone alias cannot mask the original LID. An explicit empty option
+  list withdraws a vote. Never infer a missing list.
+  Chat deletion uses the latest message across phone and LID aliases. Clean up
+  only the acknowledged range, after `SendAppState` succeeds.
 - `group.go` handles participant JIDs and group settings, `user.go` account/contact
   operations, and `device.go` delegates pairing, logout, reconnect and status
   to the same app service as MCP. App and device services use an injected

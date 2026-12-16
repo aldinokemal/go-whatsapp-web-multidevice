@@ -16,6 +16,8 @@ func TestValidateProfileChanges(t *testing.T) {
 	assert.NoError(t, ValidateChangeAvatar(ctx, domainUser.ChangeAvatarRequest{Avatar: &multipart.FileHeader{Size: 1}}))
 	assert.Error(t, ValidateChangePushName(ctx, domainUser.ChangePushNameRequest{}))
 	assert.NoError(t, ValidateChangePushName(ctx, domainUser.ChangePushNameRequest{PushName: "Jane Doe"}))
+	assert.Error(t, ValidateChangeAbout(ctx, domainUser.ChangeAboutRequest{}))
+	assert.NoError(t, ValidateChangeAbout(ctx, domainUser.ChangeAboutRequest{About: "Available 👋"}))
 }
 
 func TestValidateUserAvatar(t *testing.T) {

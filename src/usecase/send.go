@@ -252,7 +252,6 @@ type sendStore interface {
 	messageLookup
 	domainChatStorage.SentMessageStore
 	domainChatStorage.MediaUpdater
-	UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error
 }
 
 type serviceSend struct {
@@ -321,7 +320,7 @@ func sentMessageDevice(ctx context.Context, client *whatsmeow.Client) *whatsapp.
 	return sender
 }
 
-// wrapSendMessage sends the message and stores it asynchronously on success.
+// wrapSendMessage sends the message and stores it after acknowledgement.
 // whatsmeow handles the trusted-contact (tctoken) lifecycle internally; a 463
 // "reach-out timelock" rejection is a WhatsApp server-side restriction that the
 // client cannot retry around, so it is surfaced as-is via normalizeSendError.
@@ -358,19 +357,33 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 	}
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
-	ctx, prior, replayed, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, sender.JID(), recipient, msg.GetStickerMessage().GetIsAnimated())
+	ctx, prior, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, sender.JID(), recipient)
 	if err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
-	if replayed {
-		return prior, nil
+	var acknowledged *sentRecord
+	defer func() { finish(acknowledged) }()
+
+	store := func(ts whatsmeow.SendResponse, text string, payload *waE2E.Message) error {
+		storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
+		defer cancel()
+		return whatsapp.StoreSentMessage(storeCtx, service.chatStorageRepo, ts.ID, sender.JID(), recipient.String(), text, ts.Timestamp, payload)
 	}
-	defer func() {
-		if finish != nil {
-			finish(nil)
+	poll := msg.GetPollCreationMessage() != nil
+	if prior != nil {
+		// Repair only the original acknowledged poll. A changed retry payload
+		// must never replace its options or cause another send or webhook.
+		if p := prior.pendingPoll; poll && p != nil {
+			err := store(prior.resp, "📊 "+p.GetName(), &waE2E.Message{PollCreationMessage: p})
+			if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+				return prior.resp, err
+			}
+			prior.pendingPoll = nil
+			acknowledged = prior
 		}
-	}()
-	if msg.GetPollCreationMessage() != nil && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
+		return prior.resp, nil
+	}
+	if poll && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
 		if err := pinPollSecret(ctx, sender, recipient, msg); err != nil {
 			return whatsmeow.SendResponse{}, err
 		}
@@ -419,27 +432,39 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 		return whatsmeow.SendResponse{}, err
 	}
-	finish(&ts)
-	finish = nil
+	acknowledged = &sentRecord{resp: ts, recipient: recipient.String(), animatedSticker: msg.GetStickerMessage().GetIsAnimated()}
 	metrics.Inc(metrics.MessagesSent, "device_id", sender.ID())
 
 	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
 
-	// Give a mirrored send one fresh attempt if storage was busy. SQLite may
-	// also report a chat update error after saving the message for quotes.
+	// Preserve the acknowledgement even if local storage is unavailable.
+	// Only failed polls need their original options for a storage-only replay.
+	var pollErr error
+	if poll {
+		if err := store(ts, content, msg); err != nil {
+			logrus.WithError(err).Warn("Failed to store sent poll")
+			if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+				p := msg.GetPollCreationMessage()
+				acknowledged.pendingPoll = &waE2E.PollCreationMessage{
+					Name: p.Name, Options: p.Options, SelectableOptionsCount: p.SelectableOptionsCount,
+				}
+				pollErr = err
+			}
+		}
+		if mirror == nil && hook == nil {
+			return ts, pollErr
+		}
+	}
 	service.pending.Go(func() {
 		defer release()
-		store := func() error {
-			storeCtx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(context.WithoutCancel(ctx), sender), 15*time.Second)
-			defer cancel()
-			return whatsapp.StoreSentMessage(storeCtx, service.chatStorageRepo, ts.ID, sender.JID(), recipient.String(), content, ts.Timestamp, msg)
-		}
-		err := store()
-		if err != nil && mirror != nil {
-			err = store()
-		}
-		if err != nil {
-			logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
+		if !poll {
+			err := store(ts, content, msg)
+			if err != nil && mirror != nil {
+				err = store(ts, content, msg)
+			}
+			if err != nil {
+				logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
+			}
 		}
 		if mirror != nil {
 			mirror()
@@ -455,7 +480,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	})
 	writing = true
 
-	return ts, nil
+	return ts, pollErr
 }
 
 // normalizeStoredSender renders a stored sender in the plain user form a quote's
@@ -578,6 +603,15 @@ func normalizeSendError(err error) error {
 	return err
 }
 
+// Validated status colors are opaque RGB. Omitted fields leave WhatsApp defaults intact.
+func statusColor(color string) *uint32 {
+	if color == "" {
+		return nil
+	}
+	rgb, _ := strconv.ParseUint(color[1:], 16, 24)
+	return proto.Uint32(0xff000000 | uint32(rgb))
+}
+
 func (service *serviceSend) SendText(ctx context.Context, request domainSend.MessageRequest) (response domainSend.GenericResponse, err error) {
 	err = validations.ValidateSendMessage(ctx, request)
 	if err != nil {
@@ -598,11 +632,16 @@ func (service *serviceSend) SendText(ctx context.Context, request domainSend.Mes
 	info.MentionedJID = service.resolveMentions(ctx, request.Message, request.Mentions, dataWaRecipient)
 	msg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text:        proto.String(request.Message),
-			ContextInfo: withAllowReshare(info, request.AllowReshare),
+			Text:           proto.String(request.Message),
+			BackgroundArgb: statusColor(request.BackgroundColor),
+			TextArgb:       statusColor(request.TextColor),
+			ContextInfo:    withAllowReshare(info, request.AllowReshare),
 		},
 	}
 
+	if request.Font != "" {
+		msg.ExtendedTextMessage.Font = waE2E.ExtendedTextMessage_FontType(waE2E.ExtendedTextMessage_FontType_value[strings.ToUpper(request.Font)]).Enum()
+	}
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message)
 	if err != nil {
 		return response, err
@@ -1276,7 +1315,7 @@ func (service *serviceSend) SendLink(ctx context.Context, request domainSend.Lin
 
 	messageText := buildLinkMessageText(request.Caption, request.Link)
 
-	msg, err := buildLinkPreviewMessage(ctx, client, dataWaRecipient, messageText, request.Link)
+	msg, err := buildLinkPreviewMessage(ctx, client, dataWaRecipient, messageText, request)
 	if err != nil {
 		return response, err
 	}
@@ -1293,22 +1332,32 @@ func (service *serviceSend) SendLink(ctx context.Context, request domainSend.Lin
 
 // buildLinkPreviewMessage builds an ExtendedTextMessage carrying a rich preview for link.
 // It is shared by SendLink and link-aware message edits.
-func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, text, link string) (*waE2E.Message, error) {
-	metadata, err := utils.GetMetaDataFromURL(link)
-	if err != nil {
-		return nil, err
-	}
-
-	if metadata.Width != nil && metadata.Height != nil {
-		logrus.Debugf("Image dimensions: %dx%d", *metadata.Width, *metadata.Height)
-	} else {
-		logrus.Debugf("Image dimensions: Square image or dimensions not available")
+func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, text string, request domainSend.LinkRequest) (*waE2E.Message, error) {
+	metadata := utils.Metadata{Title: request.PreviewTitle, Description: request.PreviewDescription}
+	// A custom preview never fetches the linked page or mixes in its metadata.
+	if request.PreviewThumbnailURL != "" {
+		data, _, err := utils.DownloadImageFromURL(ctx, request.PreviewThumbnailURL)
+		if err != nil {
+			if reason, ok := err.(utils.MediaDownloadError); ok {
+				return nil, pkgError.ValidationError("preview thumbnail: " + reason.Error())
+			}
+			return nil, pkgError.ValidationError("could not download preview thumbnail")
+		}
+		if err := metadata.SetPreviewImage(data); err != nil {
+			return nil, pkgError.ValidationError("invalid preview thumbnail")
+		}
+	} else if metadata.Title == "" && metadata.Description == "" {
+		var err error
+		metadata, err = utils.GetMetaDataFromURL(request.Link)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 		Text:          proto.String(text),
 		Title:         proto.String(metadata.Title),
-		MatchedText:   proto.String(link),
+		MatchedText:   proto.String(request.Link),
 		Description:   proto.String(metadata.Description),
 		JPEGThumbnail: metadata.JPEGThumb,
 		// Set the preview type explicitly for mobile thumbnail taps.
@@ -1324,12 +1373,8 @@ func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, reci
 			msg.ExtendedTextMessage.ThumbnailEncSHA256 = uploadedThumb.FileEncSHA256
 			msg.ExtendedTextMessage.MediaKey = uploadedThumb.MediaKey
 			msg.ExtendedTextMessage.MediaKeyTimestamp = proto.Int64(time.Now().Unix())
-			if metadata.Height != nil {
-				msg.ExtendedTextMessage.ThumbnailHeight = metadata.Height
-			}
-			if metadata.Width != nil {
-				msg.ExtendedTextMessage.ThumbnailWidth = metadata.Width
-			}
+			msg.ExtendedTextMessage.ThumbnailHeight = metadata.Height
+			msg.ExtendedTextMessage.ThumbnailWidth = metadata.Width
 		} else {
 			logrus.Warn("Failed to upload thumbnail, continuing without it")
 		}
@@ -1511,7 +1556,14 @@ func pinPollSecret(ctx context.Context, device *whatsapp.DeviceInstance, recipie
 	if id == "" || sender.IsEmpty() || secrets == nil {
 		return errors.New("cannot pin poll secret without a message ID and secret store")
 	}
+	// Only whatsmeow knows whether the actual sender will be a phone or LID.
+	// Reserving the real ID under the phone creates two possible authors for
+	// BuildPollVote. Read that ID for old retries, but keep new reservations separate.
 	secret, _, err := secrets.GetMessageSecret(ctx, recipient, sender, id)
+	if err == nil && secret == nil {
+		id = "gowa-poll-retry:" + id
+		secret, _, err = secrets.GetMessageSecret(ctx, recipient, sender, id)
+	}
 	if err != nil {
 		return fmt.Errorf("load poll secret: %w", err)
 	}
@@ -1551,65 +1603,23 @@ func (service *serviceSend) SendPoll(ctx context.Context, request domainSend.Pol
 
 	content := "📊 " + request.Question
 
-	// The poll definition is written after the shared sender returns. Keep
-	// the same slot and account reserved until this final write completes.
-	sender := sentMessageDevice(ctx, client)
-	release, ok := sender.BeginSend()
-	if !ok {
-		return response, pkgError.ErrNotLoggedIn
-	}
-	defer release()
-	ctx = whatsapp.ContextWithDevice(ctx, sender)
-
 	msg := buildPollCreation(ctx, client, request)
 
 	msg.PollCreationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)
+	if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		// WhatsApp accepted this poll. A send error would make Scheduled
+		// retry the network operation despite the acknowledgement.
+		return domainSend.GenericResponse{MessageID: ts.ID, Status: "Poll sent, but local storage failed. Voting data is unavailable."}, nil
+	}
 	if err != nil {
 		return response, err
 	}
 
 	response.MessageID = ts.ID
-	if err := service.persistSentPollDefinition(ctx, dataWaRecipient, ts.ID, request, ts.Timestamp); err != nil {
-		// The WhatsApp send already succeeded. Keep the API response successful
-		// while making the loss of future vote resolution visible in logs.
-		logrus.Warnf("Failed to persist sent poll definition %s: %v", ts.ID, err)
-	}
 	response.Status = fmt.Sprintf("Send poll success %s (server timestamp: %s)", request.BaseRequest.Phone, ts.Timestamp.String())
 	return response, nil
-}
-
-func (service *serviceSend) persistSentPollDefinition(ctx context.Context, recipient types.JID, pollID string, request domainSend.PollRequest, sentAt ...time.Time) error {
-	if service.chatStorageRepo == nil {
-		return fmt.Errorf("chat storage repository is not configured")
-	}
-	deviceID := storageDeviceID(ctx)
-	if deviceID == "" {
-		return domainChatStorage.ErrMissingDeviceContext
-	}
-	options := make([]domainChatStorage.PollOption, 0, len(request.Options))
-	for _, name := range request.Options {
-		hash := whatsmeow.HashPollOptions([]string{name})
-		hashHex := ""
-		if len(hash) > 0 {
-			hashHex = fmt.Sprintf("%x", hash[0])
-		}
-		options = append(options, domainChatStorage.PollOption{Name: name, Hash: hashHex})
-	}
-	definition := &domainChatStorage.PollDefinition{
-		DeviceID:              deviceID,
-		ChatJID:               recipient.ToNonAD().String(),
-		PollMessageID:         pollID,
-		Question:              request.Question,
-		Options:               options,
-		SelectableOptionCount: uint32(request.MaxAnswer),
-		Version:               "v1",
-	}
-	if len(sentAt) > 0 {
-		definition.UpdatedAt = sentAt[0]
-	}
-	return service.chatStorageRepo.UpsertPollDefinition(definition)
 }
 
 func (service *serviceSend) SendPresence(ctx context.Context, request domainSend.PresenceRequest) (response domainSend.GenericResponse, err error) {

@@ -26,6 +26,8 @@ func joinSQL(parts []sqlTemplate, separator sqlTemplate) sqlTemplate {
 type statement struct{ text string }
 
 type sqlRunner interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 	Exec(string, ...any) (sql.Result, error)
 	Query(string, ...any) (*sql.Rows, error)
 	QueryRow(string, ...any) *sql.Row
@@ -43,7 +45,7 @@ func (s statement) row(db sqlRunner, args ...any) *sql.Row {
 	return db.QueryRow(s.text, args...)
 }
 
-func (s statement) execContext(ctx context.Context, db *sql.DB, args ...any) (sql.Result, error) {
+func (s statement) execContext(ctx context.Context, db sqlRunner, args ...any) (sql.Result, error) {
 	return db.ExecContext(ctx, s.text, args...)
 }
 
@@ -55,6 +57,6 @@ func (s statement) queryContext(ctx context.Context, tx *sql.Tx, args ...any) (*
 	return tx.QueryContext(ctx, s.text, args...)
 }
 
-func (s statement) prepare(tx *sql.Tx) (*sql.Stmt, error) {
-	return tx.Prepare(s.text)
+func (s statement) prepare(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {
+	return tx.PrepareContext(ctx, s.text)
 }

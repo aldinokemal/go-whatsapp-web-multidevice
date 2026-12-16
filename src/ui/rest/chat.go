@@ -19,6 +19,7 @@ func InitRestChat(app fiber.Router, service domainChat.IChatUsecase) Chat {
 	// Chat endpoints
 	app.Get("/chats", rest.ListChats)
 	app.Get("/chat/:chat_jid/messages", rest.GetChatMessages)
+	app.Post("/chat/:chat_jid/delete", rest.DeleteChat)
 	app.Post("/chat/:chat_jid/pin", rest.PinChat)
 	app.Post("/chat/:chat_jid/disappearing", rest.SetDisappearingTimer)
 	app.Post("/chat/:chat_jid/archive", rest.ArchiveChat)
@@ -26,6 +27,16 @@ func InitRestChat(app fiber.Router, service domainChat.IChatUsecase) Chat {
 	app.Post("/chat/:chat_jid/history", rest.RequestChatHistory)
 
 	return rest
+}
+
+func (controller *Chat) DeleteChat(c fiber.Ctx) error {
+	jid, err := chatJIDParam(c)
+	if err != nil {
+		return utils.ResponseError(c, "Invalid chat_jid")
+	}
+	utils.SanitizePhone(&jid)
+	utils.PanicIfNeeded(controller.Service.DeleteChat(c.Context(), domainChat.DeleteChatRequest{ChatJID: jid}))
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chat deleted"})
 }
 
 func (controller *Chat) ListChats(c fiber.Ctx) error {
