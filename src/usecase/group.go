@@ -159,15 +159,8 @@ func (service serviceGroup) ManageParticipant(ctx context.Context, request domai
 	return participantStatuses(participants, string(request.Action)), nil
 }
 
-func groupListJID(client *whatsmeow.Client, groupID string) (types.JID, error) {
-	if client == nil {
-		return types.EmptyJID, pkgError.ErrWaCLI
-	}
-	return utils.ValidateJidWithLogin(client, groupID)
-}
-
 func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID string) (*types.GroupInfo, error) {
-	jid, err := groupListJID(client, groupID)
+	jid, err := utils.ValidateJidWithLogin(client, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +168,7 @@ func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID strin
 }
 
 func fetchJoinRequests(ctx context.Context, client *whatsmeow.Client, groupID string) ([]types.GroupParticipantRequest, error) {
-	jid, err := groupListJID(client, groupID)
+	jid, err := utils.ValidateJidWithLogin(client, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -460,7 +453,7 @@ func (service serviceGroup) SetGroupMemberAddMode(ctx context.Context, request d
 		return err
 	}
 	client := whatsapp.ClientFromContext(ctx)
-	jid, err := groupListJID(client, request.GroupID)
+	jid, err := utils.ValidateJidWithLogin(client, request.GroupID)
 	if err != nil {
 		return err
 	}
@@ -472,7 +465,7 @@ func (service serviceGroup) SetGroupJoinApproval(ctx context.Context, request do
 		return err
 	}
 	client := whatsapp.ClientFromContext(ctx)
-	jid, err := groupListJID(client, request.GroupID)
+	jid, err := utils.ValidateJidWithLogin(client, request.GroupID)
 	if err != nil {
 		return err
 	}

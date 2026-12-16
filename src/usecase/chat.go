@@ -468,10 +468,9 @@ func (service serviceChat) DeleteChat(ctx context.Context, request domainChat.De
 		return err
 	}
 	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return pkgError.ErrWaCLI
+	if err := utils.CheckLogin(client); err != nil {
+		return err
 	}
-	utils.MustLogin(client)
 	device := sentMessageDevice(ctx, client)
 	release, ok := device.BeginSend()
 	if !ok {

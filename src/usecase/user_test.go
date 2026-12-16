@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"testing"
 
+	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
+	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -71,6 +73,31 @@ func TestAvatarScalesTheFullCenteredSquare(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, image.Rect(0, 0, 640, 640), avatar.Bounds())
 	require.Equal(t, color.NRGBA{255, 255, 255, 255}, avatar.At(20, 320))
+}
+
+func TestAccountActionsReturnDeviceErrors(t *testing.T) {
+	const group = "123456789@g.us"
+	actions := map[string]func(context.Context) error{
+		"about": func(ctx context.Context) error {
+			return NewUserService(nil).ChangeAbout(ctx, domainUser.ChangeAboutRequest{About: "Available"})
+		},
+		"member add": func(ctx context.Context) error {
+			return NewGroupService().SetGroupMemberAddMode(ctx, domainGroup.SetGroupMemberAddModeRequest{GroupID: group, MemberAddMode: "admin_add"})
+		},
+		"join approval": func(ctx context.Context) error {
+			return NewGroupService().SetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group, JoinApproval: new(false)})
+		},
+		"delete chat": func(ctx context.Context) error {
+			return NewChatService(nil).DeleteChat(ctx, domainChat.DeleteChatRequest{ChatJID: group})
+		},
+	}
+	for name, action := range actions {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, action(t.Context()), pkgError.ErrWaCLI)
+			ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("test", &whatsmeow.Client{}, nil))
+			require.ErrorIs(t, action(ctx), pkgError.ErrNotConnected)
+		})
+	}
 }
 
 func TestProfileChangesRejectMissingInputsBeforeLogin(t *testing.T) {

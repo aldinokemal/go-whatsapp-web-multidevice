@@ -427,10 +427,9 @@ func (service serviceUser) ChangeAbout(ctx context.Context, request domainUser.C
 		return err
 	}
 	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return pkgError.ErrWaCLI
+	if err := utils.CheckLogin(client); err != nil {
+		return err
 	}
-	utils.MustLogin(client)
 	return client.SetStatusMessage(ctx, types.SetStatusInput{Text: &request.About})
 }
 
