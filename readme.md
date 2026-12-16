@@ -13,34 +13,11 @@
 
 ## What's new in GOWA v10
 
-- [Poll voting and chat deletion](docs/migrasi-v10.md#account-and-messaging-updates) `v10.5.0`\
-  Vote in an existing poll, withdraw a vote or delete a conversation for the selected account. Other participants keep their messages.
-- [Text status styles and link previews](docs/migrasi-v10.md#account-and-messaging-updates) `v10.5.0`\
-  Choose a background, text color and font for a WhatsApp status. Supply your own link title, description and thumbnail.
-- [Group membership settings](docs/migrasi-v10.md#account-and-messaging-updates) `v10.5.0`\
-  Decide who can add people to a group and whether an admin must approve new members.
-- [Profile About and Business status](docs/migrasi-v10.md#account-and-messaging-updates) `v10.5.0`\
-  Change the account's About text and check for WhatsApp Business metadata on its device status.
-- [S3-compatible media storage](docs/media-storage.md#s3-compatible-storage) `v10.4`\
-  Set `MEDIA_STORAGE=s3` to save new downloads in a private bucket. GOWA keeps the same URLs and reads existing local files first. Local storage remains the default.
-- [Group members in one request](docs/migrasi-v10.md#groups-members-and-join-requests) `v10.4`\
-  Use `GET /user/my/groups?participants=true` or set `"participants": true` on the MCP `my_groups` action to include members with each group.
-- [CSV Blast](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast) `v10.3`\
-  Preview personalized messages for people who opted in. Send now or schedule a start time, track each recipient's status, and pause, resume or cancel pending sends.
-- [Full PostgreSQL support](docs/neon.md) `v10.3`\
-  New installations can store sessions, chat history, scheduled messages, Blast queues and MCP OAuth data in one database. Existing installations keep their SQLite data.
-- [Voice calls (experimental)](docs/voice-calls.md) `v10.2`\
-  Make and answer one-on-one calls from the dashboard or REST API. Calls are off by default.
-- [Basic Auth for stored files](#available-environment-variables) `v10.1`\
-  Set `APP_STATICS_REQUIRE_AUTH=true` to protect QR codes and media under `/statics`.
-- [Scoped MCP access](docs/mcp-oauth.md#permissions-and-devices) `v10.0`\
-  Use OAuth to choose which actions an agent can perform and which devices it can access.
-- [Multiple webhooks per device](docs/migrasi-v10.md#webhook-delivery-and-device-settings) `v10.0`\
-  Send events such as `device.paired` and `device.disconnected` to several URLs in parallel and set the retry limit.
-- [Device-scoped WebSockets](#v10) `v10.0`\
-  Connect to `/ws?device_id=<id>` to receive events only for the selected device.
-- [API pagination](docs/migrasi-v10.md#what-changes-for-v9-users) `v10.0`\
-  REST and MCP return list items in `data` and the number of matches in `pagination.total`.
+- [Voice calls (experimental)](https://gowaoss.dev/blogs/gowa-v10/#voip) — Make and answer one-on-one calls from the dashboard or REST API.
+- [CSV Blast](https://gowaoss.dev/blogs/gowa-v10/#blast) — Send or schedule personalized messages for people who opted in.
+- [Scoped MCP access](https://gowaoss.dev/blogs/gowa-v10/#scopes) — Choose which devices and actions each OAuth client can use.
+
+[More in GOWA v10…](https://gowaoss.dev/blogs/gowa-v10) · [Benchmark (GOWA vs WAHA vs Evolution API)](https://gowaoss.dev/blogs/gowa-vs-waha-vs-evolution-api)
 
 ## Upgrading to GOWA v10
 
