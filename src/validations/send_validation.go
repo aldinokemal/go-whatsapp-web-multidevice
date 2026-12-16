@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"mime/multipart"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -134,7 +135,11 @@ func validateMentions(mentions []string) error {
 // Only accept URLs the media and preview HTTP clients can fetch. Address
 // and redirect checks still happen at download time, including scheduled sends.
 var httpURL = validation.NewStringRuleWithError(func(raw string) bool {
-	return (strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://")) && is.URL.Validate(raw) == nil
+	if is.URL.Validate(raw) != nil {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Host != "" && (u.Scheme == "https" || (u.Scheme == "http" && u.User == nil))
 }, is.ErrURL)
 
 func validateMediaSource(kind string, file *multipart.FileHeader, rawURL *string) error {

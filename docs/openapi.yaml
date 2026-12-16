@@ -2173,7 +2173,7 @@ paths:
       tags:
         - send
       summary: Send Link
-      description: Supply phone, link and caption. Omit all preview fields for automatic metadata. Setting any preview field skips page lookup and uses only the custom fields.
+      description: Supply phone, link and caption. GOWA fetches page metadata when all three preview fields are empty or omitted. Any nonempty preview field skips page lookup and uses only the supplied preview values.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2196,7 +2196,7 @@ paths:
                 preview_title:
                   type: string
                   maxLength: 512
-                  description: Setting any custom preview field replaces automatic page metadata. Omit all three for automatic previews.
+                  description: A nonempty preview field replaces automatic metadata. Leave all three empty or omit them for automatic previews.
                 preview_description:
                   type: string
                   maxLength: 2048
@@ -2204,7 +2204,7 @@ paths:
                 preview_thumbnail_url:
                   type: string
                   format: uri
-                  description: Public HTTP or HTTPS URL for a JPEG, PNG or WebP thumbnail.
+                  description: Public HTTP or HTTPS URL for a JPEG, PNG or WebP thumbnail. URLs with user information require HTTPS.
                 caption:
                   type: string
                   example: 'Halo ini contoh caption'
