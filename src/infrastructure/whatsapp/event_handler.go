@@ -371,6 +371,12 @@ func handleStreamReplaced(ctx context.Context, instance *DeviceInstance) {
 func handleReceipt(ctx context.Context, evt *events.Receipt, deviceID string, client *whatsmeow.Client) {
 	sendReceipt := false
 	switch evt.Type {
+	case types.ReceiptTypeSender, types.ReceiptTypeRetry:
+		if evt.Chat == types.StatusBroadcastJID {
+			log.Debugf("[STATUS_RECEIPT] type=%s message_ids=%q from_me=%t sender_device=%d sender_server=%s",
+				evt.Type, evt.MessageIDs, evt.IsFromMe, evt.Sender.Device, evt.Sender.Server)
+		}
+		return
 	case types.ReceiptTypeRead, types.ReceiptTypeReadSelf:
 		sendReceipt = true
 		log.Infof("%v was read by %s at %s: %+v", evt.MessageIDs, evt.SourceString(), evt.Timestamp, evt)
