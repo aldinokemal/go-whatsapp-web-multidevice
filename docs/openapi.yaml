@@ -4535,7 +4535,8 @@ paths:
       description: |
         Adds a label to a chat or removes it through an app state update, so the change reaches the
         phone and the other linked devices. Removal clears both the phone number and LID form of the
-        chat, since the phone may have labeled either one. The label must be in GET /labels.
+        chat, since the phone may have labeled either one. The label must be in GET /labels with
+        type NONE, CUSTOM or PREDEFINED; built-in lists such as UNREAD return 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -4595,8 +4596,8 @@ paths:
         - chat
       summary: List labels
       description: |
-        Lists the account's labels from local storage. GOWA reads them from WhatsApp after each
-        start and full app state sync and keeps them current from label events. WhatsApp keeps its
+        Lists the account's labels from local storage. GOWA reads them from WhatsApp once after
+        each start and after full app state syncs, and keeps them current from label events. WhatsApp keeps its
         chat lists (Unread, Favorites, Groups, ...) in the same place, so they are listed too;
         `type` tells them apart.
       parameters:
@@ -4628,9 +4629,10 @@ paths:
         - chat
       summary: Create a label
       description: |
-        Creates a label after reading the current labels from WhatsApp. Its ID follows the highest
-        label ID WhatsApp knows, deleted labels included. Labels are a WhatsApp Business feature;
-        WhatsApp may reject them on other accounts.
+        Creates a label after fetching newer label changes from WhatsApp. Its ID follows the highest
+        label ID WhatsApp knows, deleted labels included. A label created on another device at the
+        same moment can receive the same ID. Labels are a WhatsApp Business feature; WhatsApp may
+        reject them on other accounts.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -4673,7 +4675,7 @@ paths:
       tags:
         - chat
       summary: Rename or recolor a label
-      description: Changes the fields that are sent and keeps the label's other WhatsApp settings, read from WhatsApp just before the change.
+      description: Changes the fields that are sent and keeps the label's other WhatsApp settings. Built-in lists that WhatsApp marks as immutable return 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/LabelIdPath'
@@ -4683,7 +4685,10 @@ paths:
           application/json:
             schema:
               type: object
-              minProperties: 1
+              description: Send name, color or both.
+              anyOf:
+                - required: [name]
+                - required: [color]
               properties:
                 name:
                   type: string
@@ -4720,7 +4725,7 @@ paths:
       tags:
         - chat
       summary: Delete a label
-      description: Deletes the label in WhatsApp and removes it and its chat associations from local storage.
+      description: Deletes the label in WhatsApp and removes it and its chat associations from the lists. Built-in lists that WhatsApp marks as immutable return 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/LabelIdPath'
@@ -9344,7 +9349,9 @@ components:
           type: string
           example: VIP
         color:
-          $ref: '#/components/schemas/LabelColor'
+          type: integer
+          example: 1
+          description: Palette index as WhatsApp sends it, not limited to the 0-19 range accepted on requests.
         type:
           type: string
           example: CUSTOM

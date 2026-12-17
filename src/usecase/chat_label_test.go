@@ -7,6 +7,7 @@ import (
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -42,8 +43,19 @@ func TestWriteLabel(t *testing.T) {
 		"1":   custom,
 		"12":  {Name: proto.String("Gone"), Deleted: proto.Bool(true)},
 		"abc": {Name: proto.String("Odd ID")},
+		"5":   {Name: proto.String("Unread"), IsImmutable: proto.Bool(true), Type: waSyncAction.LabelEditAction_UNREAD.Enum()},
 	}
-	read := func(context.Context) (map[string]*waSyncAction.LabelEditAction, error) { return current, nil }
+	// storedLabels saves WhatsApp's current labels as a sync would.
+	storedLabels := func(t *testing.T, repo domainChatStorage.LabelStore) {
+		t.Helper()
+		var rows []domainChatStorage.Label
+		for id, action := range current {
+			row, err := whatsapp.LabelRecord(id, action)
+			require.NoError(t, err)
+			rows = append(rows, row)
+		}
+		require.NoError(t, repo.ReplaceLabels(labelAccount, rows, []domainChatStorage.ChatLabel{{ChatJID: "628111@s.whatsapp.net", LabelID: "1"}}))
+	}
 	var sent []appstate.PatchInfo
 	send := func(_ context.Context, patch appstate.PatchInfo) error {
 		sent = append(sent, patch)
@@ -56,59 +68,85 @@ func TestWriteLabel(t *testing.T) {
 		require.Len(t, patch.Mutations, 1)
 		return patch.Mutations[0].Value.GetLabelEditAction()
 	}
+	visible := func(t *testing.T, repo domainChatStorage.LabelStore, id string) *domainChatStorage.Label {
+		t.Helper()
+		labels, err := repo.ListLabels(labelAccount)
+		require.NoError(t, err)
+		for _, label := range labels {
+			if label.ID == id {
+				label.Action = nil
+				return &label
+			}
+		}
+		return nil
+	}
 
-	t.Run("create numbers after deleted labels", func(t *testing.T) {
+	t.Run("create numbers after tombstones", func(t *testing.T) {
 		ctx, service, repo := labelTestService(t)
+		storedLabels(t, repo)
 		sent = nil
 		name, color := "VIP", 4
-		label, err := service.writeLabel(ctx, read, send, "", &name, &color, false)
+		label, err := service.writeLabel(ctx, send, "", &name, &color, false)
 		require.NoError(t, err)
 		assert.Equal(t, "13", label.ID)
 		assert.Equal(t, []string{appstate.IndexLabelEdit, "13"}, sent[0].Mutations[0].Index)
 		assert.True(t, proto.Equal(&waSyncAction.LabelEditAction{Name: proto.String("VIP"), Color: proto.Int32(4), Deleted: proto.Bool(false)}, sentAction()))
-		stored, err := repo.ListLabels(labelAccount)
-		require.NoError(t, err)
-		assert.Equal(t, []domainChatStorage.Label{{ID: "13", Name: "VIP", Color: 4, Type: "NONE"}}, stored)
+		assert.Equal(t, &domainChatStorage.Label{ID: "13", Name: "VIP", Color: 4, Type: "NONE"}, visible(t, repo, "13"))
 	})
 
 	t.Run("rename keeps the other fields", func(t *testing.T) {
 		ctx, service, repo := labelTestService(t)
+		storedLabels(t, repo)
 		sent = nil
 		name := "Hot lead"
-		label, err := service.writeLabel(ctx, read, send, "1", &name, nil, false)
+		label, err := service.writeLabel(ctx, send, "1", &name, nil, false)
 		require.NoError(t, err)
 		assert.Equal(t, "CUSTOM", label.Type)
 		want := proto.Clone(custom).(*waSyncAction.LabelEditAction)
 		want.Name, want.Deleted = proto.String("Hot lead"), proto.Bool(false)
 		assert.True(t, proto.Equal(want, sentAction()), "got %v", sentAction())
-		assert.Equal(t, "Lead", custom.GetName(), "the read copy is not modified")
-		stored, err := repo.ListLabels(labelAccount)
-		require.NoError(t, err)
-		assert.Equal(t, []domainChatStorage.Label{{ID: "1", Name: "Hot lead", Color: 1, Type: "CUSTOM"}}, stored)
+		assert.Equal(t, &domainChatStorage.Label{ID: "1", Name: "Hot lead", Color: 1, Type: "CUSTOM"}, visible(t, repo, "1"))
 	})
 
-	t.Run("delete removes the label and its chats", func(t *testing.T) {
+	t.Run("delete leaves a tombstone without chats", func(t *testing.T) {
 		ctx, service, repo := labelTestService(t)
-		require.NoError(t, repo.ReplaceLabels(labelAccount, []domainChatStorage.Label{{ID: "1", Name: "Lead"}}, []domainChatStorage.ChatLabel{{ChatJID: "628111@s.whatsapp.net", LabelID: "1"}}))
+		storedLabels(t, repo)
 		sent = nil
-		_, err := service.writeLabel(ctx, read, send, "1", nil, nil, true)
+		_, err := service.writeLabel(ctx, send, "1", nil, nil, true)
 		require.NoError(t, err)
 		assert.True(t, sentAction().GetDeleted())
 		assert.Equal(t, "Lead", sentAction().GetName())
-		stored, err := repo.ListLabels(labelAccount)
-		require.NoError(t, err)
-		assert.Empty(t, stored)
+		assert.True(t, visible(t, repo, "1").Deleted)
 		chats, err := repo.ListChatLabels(labelAccount, []string{"628111@s.whatsapp.net"})
 		require.NoError(t, err)
 		assert.Empty(t, chats)
+		page, err := service.ListLabels(ctx, pagination.Request{})
+		require.NoError(t, err)
+		for _, label := range page.Data {
+			assert.NotContains(t, []string{"1", "12"}, label.ID, "tombstones stay out of the list")
+		}
+	})
+
+	t.Run("built-in list cannot change", func(t *testing.T) {
+		ctx, service, repo := labelTestService(t)
+		storedLabels(t, repo)
+		sent = nil
+		name := "Mine"
+		_, err := service.writeLabel(ctx, send, "5", &name, nil, false)
+		var validation pkgError.ValidationError
+		assert.ErrorAs(t, err, &validation)
+		_, err = service.writeLabel(ctx, send, "5", nil, nil, true)
+		assert.ErrorAs(t, err, &validation)
+		assert.Empty(t, sent)
 	})
 
 	for _, id := range []string{"12", "404"} {
 		t.Run("unknown or deleted label "+id, func(t *testing.T) {
-			ctx, service, _ := labelTestService(t)
+			ctx, service, repo := labelTestService(t)
+			storedLabels(t, repo)
 			sent = nil
 			name := "x"
-			_, err := service.writeLabel(ctx, read, send, id, &name, nil, false)
+			_, err := service.writeLabel(ctx, send, id, &name, nil, false)
 			assert.ErrorIs(t, err, pkgError.ErrLabelNotFound)
 			assert.Empty(t, sent)
 		})
@@ -137,7 +175,14 @@ func TestSendLabelChat(t *testing.T) {
 	assert.ErrorIs(t, err, pkgError.ErrLabelNotFound)
 	assert.Empty(t, sent, "an unknown label sends nothing")
 
-	require.NoError(t, repo.UpsertLabel(labelAccount, domainChatStorage.Label{ID: "1", Name: "Lead"}))
+	require.NoError(t, repo.UpsertLabel(labelAccount, domainChatStorage.Label{ID: "1", Name: "Lead", Type: "CUSTOM", Action: []byte{}}))
+	require.NoError(t, repo.UpsertLabel(labelAccount, domainChatStorage.Label{ID: "2", Name: "Unread", Type: "UNREAD", Action: []byte{}}))
+	require.NoError(t, repo.UpsertLabel(labelAccount, domainChatStorage.Label{ID: "3", Name: "Old", Type: "NONE", Deleted: true, Action: []byte{}}))
+	var validation pkgError.ValidationError
+	assert.ErrorAs(t, service.sendLabelChat(ctx, lids, send, chat, "2", true), &validation, "built-in lists take no chats")
+	assert.ErrorIs(t, service.sendLabelChat(ctx, lids, send, chat, "3", true), pkgError.ErrLabelNotFound)
+	assert.Empty(t, sent)
+
 	require.NoError(t, service.sendLabelChat(ctx, lids, send, chat, "1", true))
 	require.Len(t, sent, 1)
 	assert.Equal(t, []string{chat.String()}, targets(sent[0]))

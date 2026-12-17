@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -14,12 +15,26 @@ import (
 	"go.mau.fi/whatsmeow/proto/waServerSync"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
-// labelSyncedAccounts holds the accounts whose labels were read since startup.
-var labelSyncedAccounts sync.Map
+// labelAccount serializes an account's label writes and full label reads, so
+// a full read never replaces a label written while it ran.
+type labelAccount struct {
+	mu          sync.Mutex
+	synced      atomic.Bool // a full read succeeded since startup or the last pairing
+	connectRead atomic.Bool // the connect-time read was attempted
+}
+
+// labelAccounts maps a storage JID to its *labelAccount.
+var labelAccounts sync.Map
+
+func labelAccountFor(deviceID string) *labelAccount {
+	state, _ := labelAccounts.LoadOrStore(deviceID, &labelAccount{})
+	return state.(*labelAccount)
+}
 
 // labelReadStore keeps the hash state of a label read in memory, so reading
 // never touches the session's own app state version or MACs.
@@ -73,23 +88,7 @@ func readLabels(ctx context.Context, proc *appstate.Processor, fetch patchFetche
 			return nil, nil, err
 		}
 		for _, mutation := range mutations {
-			set := mutation.Operation == waServerSync.SyncdMutation_SET
-			switch index := mutation.Index; {
-			case len(index) >= 2 && index[0] == appstate.IndexLabelEdit:
-				// A removed label keeps its ID taken, like a deleted one.
-				action := &waSyncAction.LabelEditAction{Deleted: proto.Bool(true)}
-				if set && mutation.Action.GetLabelEditAction() != nil {
-					action = mutation.Action.GetLabelEditAction()
-				}
-				labels[index[1]] = action
-			case len(index) >= 3 && index[0] == appstate.IndexLabelAssociationChat:
-				key := [2]string{index[1], index[2]}
-				if set && mutation.Action.GetLabelAssociationAction().GetLabeled() {
-					chats[key] = true
-				} else {
-					delete(chats, key)
-				}
-			}
+			applyLabelMutation(labels, chats, mutation)
 		}
 		if !patches.HasMorePatches {
 			return labels, chats, nil
@@ -97,40 +96,46 @@ func readLabels(ctx context.Context, proc *appstate.Processor, fetch patchFetche
 	}
 }
 
-func labelRecord(id string, action *waSyncAction.LabelEditAction) domainChatStorage.Label {
-	return domainChatStorage.Label{ID: id, Name: action.GetName(), Color: int(action.GetColor()), Type: action.GetType().String()}
+func applyLabelMutation(labels map[string]*waSyncAction.LabelEditAction, chats map[[2]string]bool, mutation appstate.Mutation) {
+	set := mutation.Operation == waServerSync.SyncdMutation_SET
+	switch index := mutation.Index; {
+	case len(index) >= 2 && index[0] == appstate.IndexLabelEdit:
+		// A removed label keeps its ID taken, like a deleted one.
+		action := &waSyncAction.LabelEditAction{Deleted: proto.Bool(true)}
+		if set && mutation.Action.GetLabelEditAction() != nil {
+			action = mutation.Action.GetLabelEditAction()
+		}
+		labels[index[1]] = action
+	case len(index) >= 3 && index[0] == appstate.IndexLabelAssociationChat:
+		key := [2]string{index[1], index[2]}
+		if set && mutation.Action.GetLabelAssociationAction().GetLabeled() {
+			chats[key] = true
+		} else {
+			delete(chats, key)
+		}
+	}
 }
 
-// SyncLabels reads the account's labels and chat associations from WhatsApp,
-// replaces the stored copy, and returns every label action by ID, deleted
-// ones included.
-func SyncLabels(ctx context.Context, client *whatsmeow.Client, repo domainChatStorage.LabelStore) (map[string]*waSyncAction.LabelEditAction, error) {
-	deviceID := StorageDeviceID(ctx, client)
-	if deviceID == "" || client == nil || client.Store == nil {
-		return nil, domainChatStorage.ErrMissingDeviceContext
-	}
-	proc := appstate.NewProcessor(&store.Device{AppState: labelReadStore{}, AppStateKeys: client.Store.AppStateKeys}, client.Log)
-	internals := client.DangerousInternals()
-	labels, chats, err := readLabels(ctx, proc, func(ctx context.Context, fromVersion uint64, snapshot bool) (*appstate.PatchList, error) {
-		return internals.FetchAppStatePatches(ctx, appstate.WAPatchRegular, fromVersion, snapshot)
-	})
-	if err != nil {
-		return nil, err
-	}
-	records, associations := labelRows(ctx, client, labels, chats)
-	// shortcut: a live label event stored while this read is in flight can be
-	// overwritten by the older snapshot until the next read; add versioning if that shows up.
-	return labels, repo.ReplaceLabels(deviceID, records, associations)
+// LabelRecord maps a WhatsApp label value to its stored row.
+func LabelRecord(id string, action *waSyncAction.LabelEditAction) (domainChatStorage.Label, error) {
+	raw, err := proto.Marshal(action)
+	return domainChatStorage.Label{
+		ID: id, Name: action.GetName(), Color: int(action.GetColor()), Type: action.GetType().String(),
+		Deleted: action.GetDeleted(), Action: raw,
+	}, err
 }
 
-// labelRows maps a label read to storage rows, leaving out deleted labels and
-// their chats. A phone and a LID association can name the same stored chat.
-func labelRows(ctx context.Context, client *whatsmeow.Client, labels map[string]*waSyncAction.LabelEditAction, chats map[[2]string]bool) ([]domainChatStorage.Label, []domainChatStorage.ChatLabel) {
+// labelRows maps a label read to storage rows. Deleted labels stay as
+// tombstones without chats. A phone and a LID association can name the same
+// stored chat.
+func labelRows(ctx context.Context, client *whatsmeow.Client, labels map[string]*waSyncAction.LabelEditAction, chats map[[2]string]bool) ([]domainChatStorage.Label, []domainChatStorage.ChatLabel, error) {
 	records := make([]domainChatStorage.Label, 0, len(labels))
 	for id, action := range labels {
-		if !action.GetDeleted() {
-			records = append(records, labelRecord(id, action))
+		record, err := LabelRecord(id, action)
+		if err != nil {
+			return nil, nil, err
 		}
+		records = append(records, record)
 	}
 	labeled := make(map[domainChatStorage.ChatLabel]bool, len(chats))
 	for key := range chats {
@@ -138,38 +143,105 @@ func labelRows(ctx context.Context, client *whatsmeow.Client, labels map[string]
 			labeled[domainChatStorage.ChatLabel{ChatJID: labelChatJID(ctx, client, key[1]), LabelID: key[0]}] = true
 		}
 	}
-	return records, slices.Collect(maps.Keys(labeled))
+	return records, slices.Collect(maps.Keys(labeled)), nil
+}
+
+// readLabelRows reads every label and chat association from WhatsApp.
+var readLabelRows = func(ctx context.Context, client *whatsmeow.Client) ([]domainChatStorage.Label, []domainChatStorage.ChatLabel, error) {
+	proc := appstate.NewProcessor(&store.Device{AppState: labelReadStore{}, AppStateKeys: client.Store.AppStateKeys}, client.Log)
+	internals := client.DangerousInternals()
+	labels, chats, err := readLabels(ctx, proc, func(ctx context.Context, fromVersion uint64, snapshot bool) (*appstate.PatchList, error) {
+		return internals.FetchAppStatePatches(ctx, appstate.WAPatchRegular, fromVersion, snapshot)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return labelRows(ctx, client, labels, chats)
+}
+
+// fetchLabelChanges applies new "regular" patches through whatsmeow's own sync,
+// lock and backoff. whatsmeow dispatches their events synchronously to
+// handleClientEvent, so storage is current when it returns.
+var fetchLabelChanges = func(ctx context.Context, client *whatsmeow.Client) error {
+	return client.FetchAppState(ctx, appstate.WAPatchRegular, false, false)
+}
+
+// syncLocked replaces the stored labels with a full read. The caller holds mu.
+func (state *labelAccount) syncLocked(ctx context.Context, client *whatsmeow.Client, repo domainChatStorage.LabelStore, deviceID string) error {
+	labels, chats, err := readLabelRows(ctx, client)
+	if err != nil {
+		return err
+	}
+	if err := repo.ReplaceLabels(deviceID, labels, chats); err != nil {
+		return err
+	}
+	state.synced.Store(true)
+	return nil
+}
+
+// LockLabels holds the account's label lock and makes sure its stored labels
+// are complete: a full read the first time since startup. With refresh it
+// then fetches newer changes, which label edits need for IDs and current
+// values. Call unlock when done.
+func LockLabels(ctx context.Context, client *whatsmeow.Client, repo domainChatStorage.LabelStore, refresh bool) (unlock func(), err error) {
+	deviceID := StorageDeviceID(ctx, client)
+	if deviceID == "" || client == nil || repo == nil {
+		return nil, domainChatStorage.ErrMissingDeviceContext
+	}
+	state := labelAccountFor(deviceID)
+	state.mu.Lock()
+	if !state.synced.Load() {
+		err = state.syncLocked(ctx, client, repo, deviceID)
+	} else if refresh {
+		err = fetchLabelChanges(ctx, client)
+	}
+	if err != nil {
+		state.mu.Unlock()
+		return nil, err
+	}
+	return state.mu.Unlock, nil
+}
+
+// resetLabelSync makes the next label write of a newly paired account read
+// every label first, since its stored labels may have been purged.
+func resetLabelSync(account types.JID) {
+	labelAccountFor(account.ToNonAD().String()).synced.Store(false)
 }
 
 // scheduleLabelSync reads the labels in the background. After a full sync of
-// the collection it always reads; on connect it reads once per account, since
-// sessions synced before GOWA stored labels never emitted them.
+// the collection it always reads. On connect it tries once per account since
+// startup, even if that read fails: sessions synced before GOWA stored labels
+// never emitted them, and a failed read is retried by the next write.
 func scheduleLabelSync(ctx context.Context, client *whatsmeow.Client, repo domainChatStorage.LabelStore, afterFullSync bool) {
 	account := StorageDeviceID(ctx, client)
 	if account == "" || repo == nil || client == nil || client.Store == nil || client.Store.AppState == nil {
 		return
 	}
+	state := labelAccountFor(account)
 	if !afterFullSync {
-		if _, done := labelSyncedAccounts.Load(account); done {
-			return
-		}
 		// Before its first full sync the session lacks the keys; AppStateSyncComplete reads the labels then.
-		if version, _, err := client.Store.AppState.GetAppStateVersion(ctx, string(appstate.WAPatchRegular)); err != nil || version == 0 {
+		version, _, err := client.Store.AppState.GetAppStateVersion(ctx, string(appstate.WAPatchRegular))
+		if err != nil || version == 0 || !state.connectRead.CompareAndSwap(false, true) {
 			return
 		}
 	}
 	incomingMessageTasks.Go(func() {
 		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
-		if _, err := SyncLabels(syncCtx, client, repo); err != nil {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		// shortcut: a label change from another device stored while this read
+		// is in flight can be overwritten by the older snapshot until the next
+		// read; add versioning if that shows up.
+		if err := state.syncLocked(syncCtx, client, repo, account); err != nil {
 			logrus.WithError(err).WithField("device_id", account).Warn("[LABELS] Failed to read labels from WhatsApp")
-			return
 		}
-		labelSyncedAccounts.Store(account, struct{}{})
 	})
 }
 
 // storeLabelAppState applies a live label edit or chat association to storage.
+// whatsmeow emits events.AppState only for SET mutations, so a REMOVE reaches
+// storage at the next full read.
 func storeLabelAppState(ctx context.Context, evt *events.AppState, repo domainChatStorage.LabelStore, client *whatsmeow.Client) {
 	if repo == nil || !isLabelAppState(evt) || evt.SyncActionValue == nil {
 		return
@@ -181,10 +253,9 @@ func storeLabelAppState(ctx context.Context, evt *events.AppState, repo domainCh
 	var err error
 	switch index := evt.Index; {
 	case index[0] == appstate.IndexLabelEdit && len(index) >= 2 && evt.LabelEditAction != nil:
-		if evt.LabelEditAction.GetDeleted() {
-			err = repo.DeleteLabel(deviceID, index[1])
-		} else {
-			err = repo.UpsertLabel(deviceID, labelRecord(index[1], evt.LabelEditAction))
+		var record domainChatStorage.Label
+		if record, err = LabelRecord(index[1], evt.LabelEditAction); err == nil {
+			err = repo.UpsertLabel(deviceID, record)
 		}
 	case index[0] == appstate.IndexLabelAssociationChat && len(index) >= 3 && evt.LabelAssociationAction != nil:
 		err = repo.SetChatLabel(deviceID, labelChatJID(ctx, client, index[2]), index[1], evt.LabelAssociationAction.GetLabeled())
