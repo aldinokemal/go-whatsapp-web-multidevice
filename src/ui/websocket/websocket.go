@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +28,7 @@ type wsConn interface {
 
 type subscriber struct {
 	deviceID string
+	events   []string // webhook event names requested with ?events=, "*" for all
 	conn     wsConn
 	send     chan []byte
 	mu       sync.Mutex
@@ -64,6 +67,12 @@ func (s *subscriber) trySend(payload []byte) bool {
 	default:
 		return false
 	}
+}
+
+// wants reports whether the subscriber asked for event. Device codes carry no
+// event and reach every subscriber of the slot, as before.
+func (s *subscriber) wants(event string) bool {
+	return event == "" || slices.Contains(s.events, event) || slices.Contains(s.events, "*")
 }
 
 func (s *subscriber) failSlow() {
@@ -106,6 +115,7 @@ func (s *subscriber) writeLoop() {
 
 type BroadcastMessage struct {
 	DeviceID string `json:"-"` // server-side routing only
+	Event    string `json:"-"` // webhook event name; only subscribers that requested it receive the message
 	Code     string `json:"code"`
 	Message  string `json:"message"`
 	Result   any    `json:"result"`
@@ -163,7 +173,7 @@ func broadcastMessage(message BroadcastMessage) {
 	clientsMu.Lock()
 	subs := make([]*subscriber, 0, len(clients))
 	for sub := range clients {
-		if sub.deviceID == message.DeviceID {
+		if sub.deviceID == message.DeviceID && sub.wants(message.Event) {
 			subs = append(subs, sub)
 		}
 	}
@@ -176,6 +186,22 @@ func broadcastMessage(message BroadcastMessage) {
 		logrus.Println("disconnecting slow websocket client")
 		go sub.failSlow()
 	}
+}
+
+// Subscribed reports whether a socket of the slot requested event, so callers
+// skip serializing webhook events that nobody reads.
+func Subscribed(deviceID, event string) bool {
+	if deviceID == "" {
+		return false
+	}
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+	for sub := range clients {
+		if sub.deviceID == deviceID && sub.wants(event) {
+			return true
+		}
+	}
+	return false
 }
 
 func RunHub() {
@@ -231,6 +257,11 @@ func RegisterRoutes(app fiber.Router, service deviceReader) {
 		return upgrade(c, func(conn *websocket.Conn) {
 			sub := newSubscriber(conn)
 			sub.deviceID = conn.Query("device_id")
+			for _, event := range strings.Split(conn.Query("events"), ",") {
+				if event = strings.ToLower(strings.TrimSpace(event)); event != "" {
+					sub.events = append(sub.events, event)
+				}
+			}
 			defer func() {
 				sub.failSlow()
 				// The adapter recycles conn once this handler returns, so the

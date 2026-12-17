@@ -285,6 +285,11 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   `is_from_me: true`. To also receive messages sent through GOWA's send endpoints, set
   `--webhook-include-outgoing=true` or `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` (default `false`). They carry
   `"source": "api"`. Skip `is_from_me: true` in bots that reply to every message.
+- **Raw message in webhooks** — Set `--webhook-include-raw=true` or `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (default `false`)
+  to add whatsmeow's message info and protojson message as `payload.raw` to message events. It carries media keys and
+  URLs. See [Raw Message](./docs/webhook-payload.md#raw-message).
+- **Webhook events over WebSocket** — Connect to `/ws?device_id=<id>&events=message,message.ack` (or `events=*`) to
+  receive that device's webhook events without a webhook URL. See [WebSocket Events](./docs/webhook-payload.md#websocket-events).
 - **Webhook signatures** — Webhook requests include an HMAC-SHA-256 signature in the `X-Hub-Signature-256`
   header. Set a private key with `--webhook-secret` or `WHATSAPP_WEBHOOK_SECRET`. The old published
   default `secret` is not used. If no secret is configured, the process generates a random key and
@@ -329,6 +334,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   | `device.paired`      | A QR code or pairing code was accepted        |
   | `device.connected`   | The device connected                          |
   | `device.disconnected` | The connection closed, with the reason       |
+  | `device.qr`          | A login QR code was generated, or the QR window ended |
 
   If this setting is empty, all events are forwarded.
 - **Webhook JID filtering**
@@ -443,6 +449,7 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK_IGNORE_JIDS`          | JIDs/wildcards to skip when forwarding (comma-separated)      | -                                            | `WHATSAPP_WEBHOOK_IGNORE_JIDS=@g.us`          |
 | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`  | Forward all linked-device receipts; consumers must handle duplicates and out-of-order updates   | `false`                                      | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS=true`   |
 | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`     | Also send messages sent through the API as `message` events (`is_from_me: true`, `source: "api"`) | `false` | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` |
+| `WHATSAPP_WEBHOOK_INCLUDE_RAW`          | Add whatsmeow's message info and protojson message as `payload.raw` to message events (includes media keys and URLs) | `false` | `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` |
 | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`  | Per-device webhook adds to the global URLs instead of replacing them | `false`                               | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL=true`   |
 | `WHATSAPP_WEBHOOK_HEADERS`              | Extra headers for the global webhook URLs (`Name: value`, comma-separated) | -                                       | `WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"` |
 | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`         | Delivery attempts per webhook URL, the first included (1-20)  | `5`                                          | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8`             |
