@@ -897,3 +897,53 @@ func TestChatwootClientForRouteKeysRetriesBySlot(t *testing.T) {
 	require.Equal(t, "https://b.invalid", cw.BaseURL)
 	require.Equal(t, "slot-b", key)
 }
+
+// An agent reply's link is stored only if the route's config still points at
+// the Chatwoot server, account and inbox it pointed at before the send.
+// Otherwise the link would carry the old server's message IDs and later
+// receipts would reach the new server. Its pending status is discarded too.
+func TestAgentReplyLinkRequiresTheSameChatwootDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		change   func(*domainChatStorage.ChatwootDeviceConfig)
+		wantLink bool
+	}{
+		{name: "unchanged", wantLink: true},
+		{name: "server changed during the send", change: func(c *domainChatStorage.ChatwootDeviceConfig) { c.ChatwootURL = "https://other.example.com" }},
+		{name: "inbox changed during the send", change: func(c *domainChatStorage.ChatwootDeviceConfig) { c.InboxID = 9 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouteAuthFixture(t, "")
+			var discarded []string
+			orig := discardPendingChatwootStatus
+			discardPendingChatwootStatus = func(deviceID, waMessageID string) {
+				discarded = append(discarded, deviceID+"/"+waMessageID)
+			}
+			t.Cleanup(func() { discardPendingChatwootStatus = orig })
+			if tc.change != nil {
+				f.send.onSend = func() {
+					f.repo.mu.Lock()
+					defer f.repo.mu.Unlock()
+					tc.change(f.repo.configs[0]) // "sales", inbox 2
+				}
+			}
+
+			body := agentReplyBody(2, 77)
+			require.Equal(t, 200, postChatwootWebhook(t, f.app, webhookAuthRequest{
+				path: "/chatwoot/webhook/sales", body: body, headers: chatwootSigned(routeAuthSalesSecret, body),
+			}))
+			require.Equal(t, []string{"sales -> 628999999999"}, f.send.taken())
+
+			f.repo.mu.Lock()
+			stored := len(f.repo.stored)
+			f.repo.mu.Unlock()
+			if tc.wantLink {
+				require.Equal(t, 1, stored)
+				require.Empty(t, discarded)
+				return
+			}
+			require.Zero(t, stored, "no link to the old server's message")
+			require.Equal(t, []string{routeAuthSalesJID + "/WA-1"}, discarded, "its pending status is dropped")
+		})
+	}
+}

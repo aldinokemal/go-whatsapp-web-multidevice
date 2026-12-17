@@ -526,3 +526,12 @@ func TestNoStatusRetryIsScheduledAfterDisconnectAll(t *testing.T) {
 	chatwootStatusRetryMu.Unlock()
 	require.Zero(t, scheduled)
 }
+
+func TestDiscardedPendingStatusIsNotApplied(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	cw, recorded := statusTestServer(t)
+	rememberPendingChatwootStatus("dev", "m1", "read")
+	DiscardPendingChatwootStatus("dev", "m1")
+	ApplyPendingChatwootStatus(statusTestLink("outgoing"), cw, 3, "dev", nil)
+	require.Empty(t, *recorded)
+}

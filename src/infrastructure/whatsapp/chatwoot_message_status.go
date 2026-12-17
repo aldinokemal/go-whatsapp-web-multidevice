@@ -326,3 +326,9 @@ func ChatwootStatusRouteKey(resolved *chatwoot.ResolvedConfig, fallback string) 
 	}
 	return fallback
 }
+
+// DiscardPendingChatwootStatus drops a buffered status for a message whose
+// link will not be stored, so no later link write or retry applies it.
+func DiscardPendingChatwootStatus(deviceID, waMessageID string) {
+	takePendingChatwootStatus(deviceID, waMessageID)
+}
