@@ -354,7 +354,7 @@ paths:
                   example: 'super-secret-key'
                 webhook_events:
                   type: string
-                  description: Optional comma-separated list of event names to forward to the device-specific webhook. An empty value inherits the global event filter. An empty global filter allows all events.
+                  description: Optional comma-separated list of event names to forward to the device-specific webhook. An empty value inherits the global event filter. An empty global filter allows all events except device.qr, which is sent only when listed.
                   example: 'message,message.ack'
                 webhook_insecure_skip_verify:
                   type: boolean
@@ -983,7 +983,7 @@ paths:
                   example: 'super-secret-key'
                 webhook_events:
                   type: string
-                  description: Optional comma-separated event whitelist for this device webhook. An empty value inherits the global event filter. An empty global filter allows all events.
+                  description: Optional comma-separated event whitelist for this device webhook. An empty value inherits the global event filter. An empty global filter allows all events except device.qr, which is sent only when listed.
                   example: 'message,message.ack'
                 webhook_insecure_skip_verify:
                   type: boolean

@@ -2,7 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -47,25 +46,22 @@ func reconnectsByItself(client *whatsmeow.Client) bool {
 	return client != nil && client.EnableAutoReconnect && client.Store != nil && client.Store.ID != nil
 }
 
-// qrPayload describes one login QR code, or the end of the QR window
-// (status "timeout"), using whatsmeow's QR channel event names.
-func qrPayload(item whatsmeow.QRChannelItem, sequence int, imagePath string, now time.Time) map[string]any {
+// qrPayload describes one login QR code or another QR channel state, using
+// whatsmeow's QR channel event names as the status.
+func qrPayload(item whatsmeow.QRChannelItem, sequence int, now time.Time) map[string]any {
 	payload := map[string]any{"status": item.Event, "sequence": sequence}
 	if item.Event == whatsmeow.QRChannelEventCode {
 		payload["code"] = item.Code
 		payload["timeout_seconds"] = int64(item.Timeout / time.Second)
 		payload["expires_at"] = now.Add(item.Timeout).UTC().Format(time.RFC3339)
 	}
-	if imagePath != "" {
-		payload["image_path"] = imagePath
-	}
 	return payload
 }
 
-// ForwardLoginQR reports a QR code of a login, numbered from 1, or the end of
-// its QR window as device.qr. The code is a pairing secret: never log it.
-func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, item whatsmeow.QRChannelItem, sequence int, imagePath string) {
-	forwardDeviceEvent(ctx, EventTypeDeviceQR, instance, qrPayload(item, sequence, imagePath, time.Now()))
+// ForwardLoginQR reports a QR channel item of a login as device.qr, with the
+// number of codes shown so far. The code is a pairing secret: never log it.
+func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, item whatsmeow.QRChannelItem, sequence int) {
+	forwardDeviceEvent(ctx, EventTypeDeviceQR, instance, qrPayload(item, sequence, time.Now()))
 }
 
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
@@ -170,27 +166,6 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 	defer cancel()
 	if !websocket.Publish(ctx, websocket.BroadcastMessage{DeviceID: deviceID, Code: code, Message: message, Result: result}) {
 		logrus.Warnf("Dropped websocket %s for device %s: hub unavailable", code, deviceID)
-	}
-}
-
-var wsSubscribedFn = websocket.Subscribed
-
-// publishWebhookEvent sends a finished webhook body to the /ws subscribers of
-// the slot that requested the event, whether or not any webhook URL is set.
-func publishWebhookEvent(slotID, eventName string, body map[string]any) {
-	if !wsSubscribedFn(slotID, eventName) {
-		return
-	}
-	data, err := json.Marshal(body)
-	if err != nil {
-		logrus.Warnf("Dropped websocket %s for device %s: %v", eventName, slotID, err)
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	message := websocket.BroadcastMessage{DeviceID: slotID, Event: eventName, Code: "WEBHOOK_EVENT", Message: eventName, Result: json.RawMessage(data)}
-	if !websocket.Publish(ctx, message) {
-		logrus.Warnf("Dropped websocket %s for device %s: hub unavailable", eventName, slotID)
 	}
 }
 

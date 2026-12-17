@@ -102,8 +102,8 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	first := make(chan whatsmeow.QRChannelItem, 1)
 	go func() {
 		defer qrCancel()
-		forwardFirstQR(qrCtx, ch, first, func(item whatsmeow.QRChannelItem, sequence int) {
-			whatsapp.ForwardLoginQR(qrCtx, instance, item, sequence, "")
+		drainLoginQR(qrCtx, ch, first, func(item whatsmeow.QRChannelItem, sequence int) {
+			whatsapp.ForwardLoginQR(qrCtx, instance, item, sequence)
 		})
 	}()
 
@@ -132,7 +132,6 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 				logrus.Errorf("[LOGIN][%s] QR image removal failed: %v", deviceID, err)
 			}
 		})
-		whatsapp.ForwardLoginQR(ctx, instance, qr, 1, path)
 		return domainApp.LoginResponse{ImagePath: path, Code: qr.Code, Duration: duration}, nil
 	case <-ctx.Done():
 		qrCancel()
@@ -143,10 +142,11 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	}
 }
 
-// Each request consumes one QR and reports it once its image exists. Report
-// later rotations and the end of the QR window, and drain passkey events until
-// whatsmeow finishes pairing or the detached login window expires.
-func forwardFirstQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem, report func(whatsmeow.QRChannelItem, int)) {
+// drainLoginQR hands the first code to the login request and reports every
+// code and QR state in order until whatsmeow closes the channel or the detached
+// login window expires. Success is reported as device.paired; passkey prompts
+// have their own websocket codes.
+func drainLoginQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem, report func(whatsmeow.QRChannelItem, int)) {
 	defer close(first)
 	codes := 0
 	for {
@@ -158,16 +158,15 @@ func forwardFirstQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, 
 				return
 			}
 			switch item.Event {
+			case whatsmeow.QRChannelSuccess.Event, whatsmeow.QRChannelEventPasskeyRequest, whatsmeow.QRChannelEventPasskeyResponse:
+				continue
 			case whatsmeow.QRChannelEventCode:
 				codes++
 				if codes == 1 {
 					first <- item
-				} else {
-					report(item, codes)
 				}
-			case whatsmeow.QRChannelTimeout.Event:
-				report(item, codes)
 			}
+			report(item, codes)
 		}
 	}
 }

@@ -136,7 +136,7 @@ func TestHubDoesNotBlockWhenClientStopsReading(t *testing.T) {
 	healthy := &recordingConn{}
 	// The healthy queue holds both broadcasts, so only the stalled client can
 	// be dropped as slow.
-	subs := []*subscriber{newSubscriber(stalled), {conn: healthy, send: make(chan []byte, 2), done: make(chan struct{})}}
+	subs := []*subscriber{newSubscriber(stalled, nil), {conn: healthy, send: make(chan []byte, 2), done: make(chan struct{})}}
 	// Runs before the cleanup above: the writers read writeTimeout, so they
 	// must exit before it is restored.
 	t.Cleanup(func() {
@@ -330,6 +330,19 @@ func TestWebhookEventsReachOnlySubscribedSocketsOfTheSlot(t *testing.T) {
 	t.Cleanup(func() { waitForSockets(t, 0) })
 	messages, legacy, all, other := dial("a&events=%20MESSAGE,"), dial("a"), dial("a&events=*"), dial("b&events=message")
 	waitForSockets(t, 4)
+
+	// Event subscribers get the larger queue; legacy sockets keep the small one.
+	clientsMu.Lock()
+	for sub := range clients {
+		if _, ok := sub.conn.(*fiberws.Conn); ok {
+			want := eventQueueSize
+			if len(sub.events) == 0 {
+				want = clientQueueSize
+			}
+			require.Equal(t, want, cap(sub.send), "events %q", sub.events)
+		}
+	}
+	clientsMu.Unlock()
 
 	require.True(t, Subscribed("a", "message"))
 	require.True(t, Subscribed("a", "presence"), "events=* subscribes to every event")
