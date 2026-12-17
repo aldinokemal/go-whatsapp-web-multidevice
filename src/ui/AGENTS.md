@@ -76,7 +76,9 @@ usecases. REST and MCP share the `rest` process and device manager.
   and `whatsapp:manage` for profile About and group membership settings.
 - Map every new tool action to an OAuth scope in `mcp/scopes.go`;
   `TestEveryToolActionHasAScope` fails for unmapped or stale actions, and an
-  unmapped action is denied to OAuth tokens.
+  unmapped action is denied to OAuth tokens. When an argument widens what an
+  action does, require the extra scope in `argumentScope` (for example
+  `add_participants` with `send_invite` also needs `whatsapp:send`).
 - Resolve device-bound calls with `resolveDeviceContext` in `mcp/device.go`:
   explicit `device_id` overrides the device injected by `mcp/route.go` from
   `X-Device-Id`. An empty header may resolve the default/only device at the HTTP

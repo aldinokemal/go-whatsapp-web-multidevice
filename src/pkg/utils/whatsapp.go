@@ -318,7 +318,7 @@ func ExtractPollCreationMessage(msg *waE2E.Message) (*waE2E.PollCreationMessage,
 	}
 }
 
-// ExtractMediaCaption extracts caption text from media messages (image, video, document, PTV).
+// ExtractMediaCaption extracts caption text from media messages (image, video, document, PTV) and group invites.
 func ExtractMediaCaption(msg *waE2E.Message) string {
 	if msg == nil {
 		return ""

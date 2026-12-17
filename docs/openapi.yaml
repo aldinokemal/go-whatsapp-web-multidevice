@@ -224,7 +224,7 @@ paths:
                         description: Supports creating channels and muting or unmuting their notifications.
                       communities:
                         type: boolean
-                        description: Supports creating communities and groups inside them, linking and unlinking groups, and listing a community's groups.
+                        description: Supports creating communities and groups inside them, linking and unlinking groups, listing a community's groups, and `send_invite`/`add_request` when adding group participants.
                       profile_about:
                         type: boolean
                         description: Supports editing profile About text.
