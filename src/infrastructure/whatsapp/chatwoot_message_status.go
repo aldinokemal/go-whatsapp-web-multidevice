@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -107,8 +108,10 @@ func takePendingChatwootStatus(deviceID, waMessageID string) (pendingChatwootSta
 
 // ApplyPendingChatwootStatus applies a receipt that arrived before link was
 // stored. Callers invoke it right after persisting an outgoing message link,
-// passing the Chatwoot client and configuration that stored it.
-func ApplyPendingChatwootStatus(link *domainChatStorage.ChatwootMessageLink, cw *chatwoot.Client, configID int64) {
+// passing the Chatwoot client and configuration that stored it, the
+// identifier that client was resolved by, and the repository holding the link.
+// A retry of a failed PATCH resolves the route again through routeKey.
+func ApplyPendingChatwootStatus(link *domainChatStorage.ChatwootMessageLink, cw *chatwoot.Client, configID int64, routeKey string, repo domainChatStorage.IChatStorageRepository) {
 	if !config.ChatwootMessageStatus || link == nil {
 		return
 	}
@@ -116,22 +119,30 @@ func ApplyPendingChatwootStatus(link *domainChatStorage.ChatwootMessageLink, cw 
 	if !ok {
 		return
 	}
-	applyChatwootMessageStatus(cw, configID, link, entry.status)
+	applyChatwootMessageStatus(cw, configID, link, entry.status, chatwootStatusRetry{routeKey: routeKey, repo: repo})
+}
+
+// chatwootStatusRetry is what a retry needs to find the message's current
+// destination: the identifier its Chatwoot route is resolved by and the
+// repository holding the message link.
+type chatwootStatusRetry struct {
+	routeKey string
+	repo     domainChatStorage.IChatStorageRepository
 }
 
 // applyChatwootMessageStatus PATCHes one linked outgoing message, applying the
 // same direction, config and exclusion checks to live and pending receipts.
-func applyChatwootMessageStatus(cw *chatwoot.Client, configID int64, link *domainChatStorage.ChatwootMessageLink, status string) {
-	applyChatwootMessageStatusAttempt(cw, configID, link, status, 0)
+func applyChatwootMessageStatus(cw *chatwoot.Client, configID int64, link *domainChatStorage.ChatwootMessageLink, status string, retry chatwootStatusRetry) {
+	applyChatwootMessageStatusAttempt(cw, configID, link, status, 0, retry)
 }
 
 // applyChatwootMessageStatusAttempt runs one PATCH. message.ack is not in the
 // forward retry queue, so a transient failure (network, 429, 5xx) puts the
-// status back in the pending buffer and retries it on a short backoff, each
-// time through the same checks. A status still pending after the last retry
-// is applied by the next receipt for the message. Other 4xx answers (deleted
-// message, invalid conversation) are final.
-func applyChatwootMessageStatusAttempt(cw *chatwoot.Client, configID int64, link *domainChatStorage.ChatwootMessageLink, status string, attempt int) {
+// status back in the pending buffer and schedules a retry on a short backoff.
+// A status still pending after the last retry is applied by the next receipt
+// for the message. Other 4xx answers (deleted message, invalid conversation)
+// are final.
+func applyChatwootMessageStatusAttempt(cw *chatwoot.Client, configID int64, link *domainChatStorage.ChatwootMessageLink, status string, attempt int, retry chatwootStatusRetry) {
 	if !cw.IsConfigured() || link.Direction != "outgoing" || link.ChatwootMessageID == 0 || link.ChatwootConversationID == 0 {
 		return
 	}
@@ -152,25 +163,103 @@ func applyChatwootMessageStatusAttempt(cw *chatwoot.Client, configID int64, link
 		logrus.Warnf("Chatwoot: Failed to mark message %d as %s, not retrying: %v", link.ChatwootMessageID, status, err)
 		return
 	}
-	rememberPendingChatwootStatus(link.DeviceID, link.WhatsAppMessageID, status)
+	logrus.Debugf("Chatwoot: Failed to mark message %d as %s: %v", link.ChatwootMessageID, status, err)
+	scheduleChatwootStatusRetry(link.DeviceID, link.WhatsAppMessageID, status, attempt, retry)
+}
+
+// Pending status retries. A timer only schedules: the retry itself runs
+// through startMessageTask, so it shares the Chatwoot forward pool and
+// DisconnectAll waits for it. DisconnectAll stops the timers that have not
+// fired, and the generation drops a timer that fired just before.
+var (
+	chatwootStatusRetryMu     sync.Mutex
+	chatwootStatusRetryTimers = make(map[*time.Timer]struct{})
+	chatwootStatusRetryGen    uint64
+	// chatwootStatusRetryFiring counts fired timers still handing their retry
+	// to startMessageTask, so a cancel never races that hand-off.
+	chatwootStatusRetryFiring sync.WaitGroup
+)
+
+func scheduleChatwootStatusRetry(deviceID, waMessageID, status string, attempt int, retry chatwootStatusRetry) {
+	rememberPendingChatwootStatus(deviceID, waMessageID, status)
 	if attempt >= len(chatwootStatusRetryDelays) {
-		logrus.Warnf("Chatwoot: Failed to mark message %d as %s, kept for its next receipt: %v", link.ChatwootMessageID, status, err)
+		logrus.Warnf("Chatwoot: Status %s for %s kept for its next receipt after %d retries", status, waMessageID, attempt)
 		return
 	}
-	logrus.Debugf("Chatwoot: Failed to mark message %d as %s, retrying: %v", link.ChatwootMessageID, status, err)
-	time.AfterFunc(chatwootStatusRetryDelays[attempt], func() {
-		// Whoever takes the entry first applies it: this retry, a later
-		// receipt, or a link write.
-		if entry, ok := takePendingChatwootStatus(link.DeviceID, link.WhatsAppMessageID); ok {
-			applyChatwootMessageStatusAttempt(cw, configID, link, entry.status, attempt+1)
+	chatwootStatusRetryMu.Lock()
+	defer chatwootStatusRetryMu.Unlock()
+	gen := chatwootStatusRetryGen
+	var timer *time.Timer
+	timer = time.AfterFunc(chatwootStatusRetryDelays[attempt], func() {
+		chatwootStatusRetryMu.Lock()
+		delete(chatwootStatusRetryTimers, timer)
+		if gen != chatwootStatusRetryGen {
+			chatwootStatusRetryMu.Unlock()
+			return
 		}
+		chatwootStatusRetryFiring.Add(1)
+		chatwootStatusRetryMu.Unlock()
+		defer chatwootStatusRetryFiring.Done()
+		startMessageTask(context.Background(), chatwootForwardSlots, 30*time.Second, func(context.Context) {
+			retryChatwootMessageStatus(deviceID, waMessageID, attempt+1, retry)
+		})
 	})
+	chatwootStatusRetryTimers[timer] = struct{}{}
+}
+
+// cancelChatwootStatusRetries stops every scheduled status retry and waits
+// until a timer that already fired has admitted its task, so the caller's
+// incomingMessageTasks.Wait covers it. The statuses stay buffered until they
+// expire or a later receipt applies them.
+func cancelChatwootStatusRetries() {
+	chatwootStatusRetryMu.Lock()
+	chatwootStatusRetryGen++
+	for timer := range chatwootStatusRetryTimers {
+		timer.Stop()
+	}
+	chatwootStatusRetryTimers = make(map[*time.Timer]struct{})
+	chatwootStatusRetryMu.Unlock()
+	chatwootStatusRetryFiring.Wait()
+}
+
+// retryChatwootMessageStatus re-applies a buffered status against the current
+// state: the feature must still be on, the device's Chatwoot config must still
+// resolve (a disabled or deleted config resolves to nothing), and the link is
+// read again so a removed or re-routed link drops the status.
+func retryChatwootMessageStatus(deviceID, waMessageID string, attempt int, retry chatwootStatusRetry) {
+	entry, ok := takePendingChatwootStatus(deviceID, waMessageID)
+	if !ok {
+		return // applied by a later receipt or link write, or expired
+	}
+	if !config.ChatwootMessageStatus || retry.repo == nil {
+		return
+	}
+	route, err := getChatwootClientFn(retry.routeKey)
+	if err != nil {
+		logrus.Debugf("Chatwoot: status retry for %s cannot resolve its config: %v", waMessageID, err)
+		scheduleChatwootStatusRetry(deviceID, waMessageID, entry.status, attempt, retry)
+		return
+	}
+	if route == nil || route.Client == nil {
+		logrus.Debugf("Chatwoot: dropping status %s for %s: its Chatwoot config is disabled or removed", entry.status, waMessageID)
+		return
+	}
+	link, err := retry.repo.GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID)
+	if err != nil {
+		logrus.Debugf("Chatwoot: status retry for %s cannot read its link: %v", waMessageID, err)
+		scheduleChatwootStatusRetry(deviceID, waMessageID, entry.status, attempt, retry)
+		return
+	}
+	if link == nil {
+		return
+	}
+	applyChatwootMessageStatusAttempt(route.Client, route.ConfigID, link, entry.status, attempt, retry)
 }
 
 // syncMessageStatusToChatwoot moves the linked outgoing Chatwoot messages to
 // delivered/read so API-channel inboxes show WhatsApp's double and blue ticks.
 // It covers agent replies and outgoing messages mirrored from WhatsApp or REST.
-func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, data map[string]any) {
+func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID, routeKey string, linkRepo domainChatStorage.IChatStorageRepository, configID int64, data map[string]any) {
 	receiptType, _ := data["receipt_type"].(string)
 	status := chatwootStatusForReceipt(receiptType)
 	if status == "" || deviceID == "" || linkRepo == nil {
@@ -179,6 +268,7 @@ func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo 
 	if chatwootPayloadExcluded(data) {
 		return
 	}
+	retry := chatwootStatusRetry{routeKey: routeKey, repo: linkRepo}
 	for _, messageID := range extractReceiptMessageIDs(data) {
 		link, err := linkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, messageID)
 		if err != nil {
@@ -195,7 +285,7 @@ func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo 
 				continue
 			}
 			if entry, ok := takePendingChatwootStatus(deviceID, messageID); ok {
-				applyChatwootMessageStatus(cw, configID, link, entry.status)
+				applyChatwootMessageStatus(cw, configID, link, entry.status, retry)
 			}
 			continue
 		}
@@ -205,6 +295,15 @@ func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo 
 		if entry, ok := takePendingChatwootStatus(deviceID, messageID); ok && chatwootStatusRank(entry.status) > chatwootStatusRank(linkStatus) {
 			linkStatus = entry.status
 		}
-		applyChatwootMessageStatus(cw, configID, link, linkStatus)
+		applyChatwootMessageStatus(cw, configID, link, linkStatus, retry)
 	}
+}
+
+// chatwootStatusRouteKey is the identifier a receipt's Chatwoot route was
+// resolved by: the emitting slot when the payload carries one, else the account.
+func chatwootStatusRouteKey(deviceID string, payload map[string]any) string {
+	if slot, _ := chatwootEventSlot(payload); slot != "" {
+		return slot
+	}
+	return deviceID
 }

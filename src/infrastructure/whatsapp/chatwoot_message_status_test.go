@@ -72,20 +72,27 @@ func TestSyncMessageStatusToChatwoot(t *testing.T) {
 	link := func(direction string) *authzLinkRepo { return &authzLinkRepo{link: statusTestLink(direction)} }
 	receipt := statusTestReceipt
 
-	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 3, receipt("delivered"))
-	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 3, receipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", link("outgoing"), 3, receipt("delivered"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", link("outgoing"), 3, receipt("read"))
 	require.Equal(t, []statusCall{
 		{"/api/v1/accounts/1/conversations/9/messages/8", "delivered"},
 		{"/api/v1/accounts/1/conversations/9/messages/8", "read"},
 	}, *recorded)
 
 	*recorded = nil
-	syncMessageStatusToChatwoot(cw, "dev", link("incoming"), 3, receipt("read"))
-	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 4, receipt("read"))
-	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 3, receipt("read-self"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", link("incoming"), 3, receipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", link("outgoing"), 4, receipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", link("outgoing"), 3, receipt("read-self"))
 	config.ChatwootIgnoreJids = []string{"628123@s.whatsapp.net"}
-	syncMessageStatusToChatwoot(cw, "dev", link("outgoing"), 3, receipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", link("outgoing"), 3, receipt("read"))
 	require.Empty(t, *recorded, "incoming, other-config, self and excluded receipts must not change Chatwoot")
+}
+
+// drainChatwootStatusRetries stops scheduled retries and waits for running
+// ones, before a test restores the globals they read.
+func drainChatwootStatusRetries() {
+	cancelChatwootStatusRetries()
+	incomingMessageTasks.Wait()
 }
 
 func resetPendingChatwootStatuses(t *testing.T) {
@@ -95,6 +102,7 @@ func resetPendingChatwootStatuses(t *testing.T) {
 	pendingChatwootStatuses = make(map[string]pendingChatwootStatus)
 	pendingChatwootStatusMu.Unlock()
 	t.Cleanup(func() {
+		drainChatwootStatusRetries()
 		pendingChatwootNow, config.ChatwootMessageStatus, config.ChatwootIgnoreJids = origNow, origStatus, origIgnore
 		pendingChatwootStatusMu.Lock()
 		pendingChatwootStatuses = make(map[string]pendingChatwootStatus)
@@ -112,28 +120,28 @@ func TestReceiptBeforeLinkIsAppliedWhenLinkIsStored(t *testing.T) {
 	link := statusTestLink("outgoing")
 
 	// read then a late delivered: the higher status wins and is applied once.
-	syncMessageStatusToChatwoot(cw, "dev", noLinkYet, 3, receipt("read"))
-	syncMessageStatusToChatwoot(cw, "dev", noLinkYet, 3, receipt("delivered"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", noLinkYet, 3, receipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", noLinkYet, 3, receipt("delivered"))
 	require.Empty(t, *recorded, "nothing to patch before the link exists")
-	ApplyPendingChatwootStatus(link, cw, 3)
+	ApplyPendingChatwootStatus(link, cw, 3, "dev", nil)
 	require.Equal(t, []statusCall{{"/api/v1/accounts/1/conversations/9/messages/8", "read"}}, *recorded)
-	ApplyPendingChatwootStatus(link, cw, 3)
+	ApplyPendingChatwootStatus(link, cw, 3, "dev", nil)
 	require.Equal(t, []string{"read"}, statusesOf(*recorded), "a pending status is applied only once")
 
 	// An expired entry is dropped.
 	*recorded = nil
 	start := time.Now()
 	pendingChatwootNow = func() time.Time { return start }
-	syncMessageStatusToChatwoot(cw, "dev", noLinkYet, 3, receipt("delivered"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", noLinkYet, 3, receipt("delivered"))
 	pendingChatwootNow = func() time.Time { return start.Add(pendingChatwootStatusTTL + time.Second) }
-	ApplyPendingChatwootStatus(link, cw, 3)
+	ApplyPendingChatwootStatus(link, cw, 3, "dev", nil)
 	require.Empty(t, *recorded)
 
 	// The client that stores the link is the one used, and it must still match
 	// the link's config.
 	pendingChatwootNow = time.Now
-	syncMessageStatusToChatwoot(cw, "dev", noLinkYet, 3, receipt("delivered"))
-	ApplyPendingChatwootStatus(link, cw, 4)
+	syncMessageStatusToChatwoot(cw, "dev", "dev", noLinkYet, 3, receipt("delivered"))
+	ApplyPendingChatwootStatus(link, cw, 4, "dev", nil)
 	require.Empty(t, *recorded, "a client of another config must not patch this link")
 }
 
@@ -156,7 +164,7 @@ func TestReceiptIsAppliedWhenLinkIsStoredDuringLookup(t *testing.T) {
 	resetPendingChatwootStatuses(t)
 	cw, recorded := statusTestServer(t)
 	repo := &raceLinkRepo{authzLinkRepo: authzLinkRepo{link: statusTestLink("outgoing")}}
-	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("delivered"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", repo, 3, statusTestReceipt("delivered"))
 	require.Equal(t, []string{"delivered"}, statusesOf(*recorded))
 	_, pending := takePendingChatwootStatus("dev", "m1")
 	require.False(t, pending, "the applied receipt must not stay buffered")
@@ -167,7 +175,7 @@ func TestPendingChatwootStatusRequiresFlag(t *testing.T) {
 	cw, recorded := statusTestServer(t)
 	rememberPendingChatwootStatus("dev", "m1", "delivered")
 	config.ChatwootMessageStatus = false
-	ApplyPendingChatwootStatus(statusTestLink("outgoing"), cw, 3)
+	ApplyPendingChatwootStatus(statusTestLink("outgoing"), cw, 3, "dev", nil)
 	require.Empty(t, *recorded)
 }
 
@@ -196,17 +204,17 @@ func TestPendingChatwootStatusValidatesDestination(t *testing.T) {
 	otherInbox := *cw
 	otherInbox.InboxID = cw.InboxID + 5
 	rememberPendingChatwootStatus("dev", "m1", "read")
-	ApplyPendingChatwootStatus(link, &otherInbox, 3)
+	ApplyPendingChatwootStatus(link, &otherInbox, 3, "dev", nil)
 	require.Empty(t, *recorded, "a client of another inbox must not patch this link")
 
 	unconfigured := *cw
 	unconfigured.APIToken = ""
 	rememberPendingChatwootStatus("dev", "m1", "read")
-	ApplyPendingChatwootStatus(link, &unconfigured, 3)
+	ApplyPendingChatwootStatus(link, &unconfigured, 3, "dev", nil)
 	require.Empty(t, *recorded, "an unconfigured client must not patch")
 
 	rememberPendingChatwootStatus("dev", "m1", "read")
-	ApplyPendingChatwootStatus(link, cw, 3)
+	ApplyPendingChatwootStatus(link, cw, 3, "dev", nil)
 	require.Equal(t, []string{"read"}, statusesOf(*recorded))
 }
 
@@ -248,16 +256,20 @@ func fastChatwootStatusRetries(t *testing.T) {
 	t.Helper()
 	orig := chatwootStatusRetryDelays
 	chatwootStatusRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { chatwootStatusRetryDelays = orig })
+	t.Cleanup(func() {
+		drainChatwootStatusRetries()
+		chatwootStatusRetryDelays = orig
+	})
 }
 
 func TestFailedChatwootStatusUpdateIsRetried(t *testing.T) {
 	resetPendingChatwootStatuses(t)
 	fastChatwootStatusRetries(t)
 	cw, srv := newFlakyStatusServer(t, 2, http.StatusServiceUnavailable)
+	statusRetryRoute(t, &chatwoot.ResolvedConfig{ConfigID: 3, Client: cw})
 	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
 
-	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", repo, 3, statusTestReceipt("read"))
 	require.Eventually(t, func() bool { return len(srv.statuses()) == 3 }, time.Second, time.Millisecond)
 	require.Equal(t, []string{"read", "read", "read"}, srv.statuses())
 	time.Sleep(20 * time.Millisecond)
@@ -272,7 +284,7 @@ func TestRejectedChatwootStatusUpdateIsNotRetried(t *testing.T) {
 	cw, srv := newFlakyStatusServer(t, 100, http.StatusNotFound)
 	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
 
-	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", repo, 3, statusTestReceipt("read"))
 	time.Sleep(20 * time.Millisecond)
 	require.Equal(t, []string{"read"}, srv.statuses(), "a deleted message or invalid conversation is final")
 	_, pending := takePendingChatwootStatus("dev", "m1")
@@ -284,16 +296,136 @@ func TestExhaustedChatwootStatusIsAppliedOnNextReceipt(t *testing.T) {
 	fastChatwootStatusRetries(t)
 	// The first PATCH and its three retries fail with a rate limit.
 	cw, srv := newFlakyStatusServer(t, 4, http.StatusTooManyRequests)
+	statusRetryRoute(t, &chatwoot.ResolvedConfig{ConfigID: 3, Client: cw})
 	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
 
-	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("read"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", repo, 3, statusTestReceipt("read"))
 	require.Eventually(t, func() bool { return len(srv.statuses()) == 4 }, time.Second, time.Millisecond)
 	time.Sleep(20 * time.Millisecond)
 	require.Len(t, srv.statuses(), 4, "retries stop after the backoff schedule")
 
 	// A later, lower receipt for the same link applies the buffered read.
-	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("delivered"))
+	syncMessageStatusToChatwoot(cw, "dev", "dev", repo, 3, statusTestReceipt("delivered"))
 	require.Equal(t, []string{"read", "read", "read", "read", "read"}, srv.statuses())
 	_, pending := takePendingChatwootStatus("dev", "m1")
 	require.False(t, pending)
+}
+
+// statusRetryRoute makes retries resolve route until the returned setter
+// changes it, as when a device's Chatwoot config is disabled or deleted.
+func statusRetryRoute(t *testing.T, route *chatwoot.ResolvedConfig) func(*chatwoot.ResolvedConfig) {
+	t.Helper()
+	var mu sync.Mutex
+	orig := getChatwootClientFn
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return route, nil
+	}
+	t.Cleanup(func() {
+		drainChatwootStatusRetries()
+		getChatwootClientFn = orig
+	})
+	return func(next *chatwoot.ResolvedConfig) {
+		mu.Lock()
+		defer mu.Unlock()
+		route = next
+	}
+}
+
+func slowChatwootStatusRetries(t *testing.T) {
+	t.Helper()
+	orig := chatwootStatusRetryDelays
+	chatwootStatusRetryDelays = []time.Duration{30 * time.Millisecond, 30 * time.Millisecond, 30 * time.Millisecond}
+	t.Cleanup(func() {
+		drainChatwootStatusRetries()
+		chatwootStatusRetryDelays = orig
+	})
+}
+
+func TestStatusRetryStopsWhenConfigIsDisabled(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	slowChatwootStatusRetries(t)
+	cw, srv := newFlakyStatusServer(t, 1, http.StatusServiceUnavailable)
+	setRoute := statusRetryRoute(t, &chatwoot.ResolvedConfig{ConfigID: 3, Client: cw})
+	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
+
+	syncMessageStatusToChatwoot(cw, "dev", "slot-1", repo, 3, statusTestReceipt("read"))
+	setRoute(nil) // the config is disabled during the backoff
+	time.Sleep(150 * time.Millisecond)
+	require.Equal(t, []string{"read"}, srv.statuses(), "a disabled config must not receive the retry")
+}
+
+func TestStatusRetryStopsWhenMessageStatusIsTurnedOff(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	slowChatwootStatusRetries(t)
+	cw, srv := newFlakyStatusServer(t, 1, http.StatusServiceUnavailable)
+	statusRetryRoute(t, &chatwoot.ResolvedConfig{ConfigID: 3, Client: cw})
+	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
+
+	// The flag is fixed for a running process; turning it off before the
+	// first attempt keeps the test free of a concurrent write. The live sync
+	// does not read it, its caller does, so the first PATCH still runs.
+	config.ChatwootMessageStatus = false
+	syncMessageStatusToChatwoot(cw, "dev", "slot-1", repo, 3, statusTestReceipt("read"))
+	time.Sleep(150 * time.Millisecond)
+	require.Equal(t, []string{"read"}, srv.statuses())
+}
+
+func TestDisconnectAllCancelsStatusRetries(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	slowChatwootStatusRetries(t)
+	cw, srv := newFlakyStatusServer(t, 100, http.StatusServiceUnavailable)
+	statusRetryRoute(t, &chatwoot.ResolvedConfig{ConfigID: 3, Client: cw})
+	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
+
+	syncMessageStatusToChatwoot(cw, "dev", "slot-1", repo, 3, statusTestReceipt("read"))
+	NewDeviceManager(nil, nil, nil).DisconnectAll()
+	time.Sleep(150 * time.Millisecond)
+	require.Equal(t, []string{"read"}, srv.statuses(), "shutdown cancels the pending retries")
+}
+
+// mutableLinkRepo lets a test re-route or delete the link during the backoff.
+type mutableLinkRepo struct {
+	authzLinkRepo
+	mu sync.Mutex
+}
+
+func (r *mutableLinkRepo) GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID string) (*chatstorage.ChatwootMessageLink, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.authzLinkRepo.GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID)
+}
+
+func (r *mutableLinkRepo) setLink(link *chatstorage.ChatwootMessageLink) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.link = link
+}
+
+func TestStatusRetryRereadsTheLink(t *testing.T) {
+	for name, change := range map[string]func(*chatstorage.ChatwootMessageLink) *chatstorage.ChatwootMessageLink{
+		"deleted": func(*chatstorage.ChatwootMessageLink) *chatstorage.ChatwootMessageLink { return nil },
+		"other config": func(l *chatstorage.ChatwootMessageLink) *chatstorage.ChatwootMessageLink {
+			l.ChatwootConfigID = 9
+			return l
+		},
+		"other inbox": func(l *chatstorage.ChatwootMessageLink) *chatstorage.ChatwootMessageLink {
+			l.ChatwootInboxID = 77
+			return l
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetPendingChatwootStatuses(t)
+			slowChatwootStatusRetries(t)
+			cw, srv := newFlakyStatusServer(t, 1, http.StatusServiceUnavailable)
+			statusRetryRoute(t, &chatwoot.ResolvedConfig{ConfigID: 3, Client: cw})
+			repo := &mutableLinkRepo{authzLinkRepo: authzLinkRepo{link: statusTestLink("outgoing")}}
+
+			syncMessageStatusToChatwoot(cw, "dev", "slot-1", repo, 3, statusTestReceipt("read"))
+			repo.setLink(change(statusTestLink("outgoing")))
+			time.Sleep(150 * time.Millisecond)
+			require.Equal(t, []string{"read"}, srv.statuses())
+		})
+	}
 }

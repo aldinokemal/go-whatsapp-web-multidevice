@@ -847,7 +847,7 @@ func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, 
 	// the client of the route that stored the link.
 	if config.ChatwootMessageStatus {
 		if cw := h.chatwootClientForRoute(route, deviceID, payload); cw != nil {
-			whatsapp.ApplyPendingChatwootStatus(link, cw, route.ConfigID)
+			whatsapp.ApplyPendingChatwootStatus(link, cw, route.ConfigID, deviceID, h.ChatStorageRepo)
 		}
 	}
 }
