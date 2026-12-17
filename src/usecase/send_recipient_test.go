@@ -100,6 +100,8 @@ func TestRegisteredRecipient(t *testing.T) {
 func TestKeepMentionAfterLookupError(t *testing.T) {
 	require.True(t, keepMentionAfterLookupError(t.Context(), errors.New("lookup timed out")))
 	require.False(t, keepMentionAfterLookupError(t.Context(), whatsmeow.ErrRecipientNotOnWhatsApp))
+	// The shared mention budget ran out while the request is still alive.
+	require.True(t, keepMentionAfterLookupError(t.Context(), context.DeadlineExceeded))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

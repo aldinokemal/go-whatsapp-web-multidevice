@@ -1748,6 +1748,9 @@ func (service *serviceSend) resolveMentions(ctx context.Context, text string, me
 	if client == nil {
 		return nil
 	}
+	// Mentions share one lookup budget, so they never use up the send deadline.
+	lookupCtx, cancel := context.WithTimeout(ctx, mentionLookupBudget)
+	defer cancel()
 	var result []string
 	for _, mention := range utils.UniqueStrings(input) {
 		if ctx.Err() != nil {
@@ -1770,7 +1773,7 @@ func (service *serviceSend) resolveMentions(ctx context.Context, text string, me
 		if err != nil {
 			continue
 		}
-		if registered, err := service.registerRecipient(ctx, client, jid); err == nil {
+		if registered, err := service.registerRecipient(lookupCtx, client, jid); err == nil {
 			jid = registered
 		} else if !keepMentionAfterLookupError(ctx, err) {
 			continue
@@ -1780,8 +1783,11 @@ func (service *serviceSend) resolveMentions(ctx context.Context, text string, me
 	return utils.UniqueStrings(result)
 }
 
-// A mention only tags someone, so a failed lookup keeps it as typed. A number
-// WhatsApp reports as unregistered, or a cancelled request, still drops it.
+const mentionLookupBudget = 10 * time.Second
+
+// A mention only tags someone, so a failed or timed-out lookup keeps it as
+// typed. A number WhatsApp reports as unregistered, or a cancelled request,
+// still drops it.
 func keepMentionAfterLookupError(ctx context.Context, err error) bool {
 	return !errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) && ctx.Err() == nil
 }
