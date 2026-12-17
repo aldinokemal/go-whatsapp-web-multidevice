@@ -1,6 +1,7 @@
 package chatstorage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,22 @@ import (
 // UpsertPollDefinition stores the ordered poll option catalogue used to map
 // decrypted vote hashes back to human-readable names.
 func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error {
+	if r.postgres {
+		return r.upsertPollDefinition(context.Background(), r.db, definition)
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := r.upsertPollDefinition(context.Background(), tx, definition); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *SQLRepository) upsertPollDefinition(ctx context.Context, db sqlRunner, definition *domainChatStorage.PollDefinition) error {
 	if definition == nil {
 		return fmt.Errorf("poll definition is required")
 	}
@@ -29,7 +46,8 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 		definition.UpdatedAt = now
 	}
 	if definition.CreatedAt.IsZero() {
-		definition.CreatedAt = definition.UpdatedAt
+		// A delayed poll can arrive during chat deletion with an older event time.
+		definition.CreatedAt = now
 	}
 
 	const insertPoll = `
@@ -47,31 +65,25 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 			question = excluded.question, options_json = excluded.options_json,
 			selectable_option_count = excluded.selectable_option_count,
 			version = excluded.version, updated_at = excluded.updated_at
-			WHERE excluded.updated_at > poll_definitions.updated_at`).exec(r.db, args...)
+			WHERE excluded.updated_at > poll_definitions.updated_at`).execContext(ctx, db, args...)
 		return err
 	}
-
-	tx, err := r.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 
 	// Take the writer lock before reading. Upgrading a stale WAL snapshot
 	// after another writer commits would otherwise fail with SQLITE_BUSY_SNAPSHOT.
-	res, err := r.bind(insertPoll+"DO NOTHING").exec(tx, args...)
+	res, err := r.bind(insertPoll+"DO NOTHING").execContext(ctx, db, args...)
 	if err != nil {
 		return err
 	}
 	if inserted, err := res.RowsAffected(); err != nil {
 		return err
 	} else if inserted > 0 {
-		return tx.Commit()
+		return nil
 	}
 
 	// Compare decoded timestamps to preserve offsets and nanoseconds from both drivers.
 	var existingUpdatedAt time.Time
-	err = tx.QueryRow(`
+	err = db.QueryRowContext(ctx, `
 		SELECT CAST(updated_at AS TEXT) FROM poll_definitions
 		WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
 	`, definition.DeviceID, definition.ChatJID, definition.PollMessageID).Scan(scanTime(&existingUpdatedAt))
@@ -79,7 +91,7 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 		return err
 	}
 	if definition.UpdatedAt.After(existingUpdatedAt) {
-		_, err = tx.Exec(`
+		_, err = db.ExecContext(ctx, `
 			UPDATE poll_definitions
 			SET question = ?, options_json = ?, selectable_option_count = ?, version = ?, updated_at = ?
 			WHERE device_id = ? AND chat_jid = ? AND poll_message_id = ?
@@ -89,7 +101,7 @@ func (r *SQLRepository) UpsertPollDefinition(definition *domainChatStorage.PollD
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (r *SQLRepository) pollProjection() sqlTemplate {

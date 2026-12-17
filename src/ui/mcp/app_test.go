@@ -19,9 +19,9 @@ type stubAppService struct {
 	pairPhone      string
 }
 
-func (s *stubAppService) Status(_ context.Context, deviceID string) (bool, bool, error) {
+func (s *stubAppService) Status(_ context.Context, deviceID string) (domainApp.StatusResponse, error) {
 	s.statusDeviceID = deviceID
-	return true, true, nil
+	return domainApp.StatusResponse{DeviceID: deviceID, IsConnected: true, IsLoggedIn: true, IsBusiness: true, JID: "123@s.whatsapp.net"}, nil
 }
 func (s *stubAppService) Login(_ context.Context, deviceID string) (domainApp.LoginResponse, error) {
 	s.loginDeviceID = deviceID
@@ -48,6 +48,7 @@ func TestHandleAppDispatch(t *testing.T) {
 		res, err := h.handleApp(deviceCtx(), callReq(map[string]any{"action": "status"}))
 		require.NoError(t, err)
 		assert.False(t, res.IsError)
+		assert.Equal(t, map[string]any{"device_id": svc.statusDeviceID, "is_connected": true, "is_logged_in": true}, res.StructuredContent)
 	})
 
 	t.Run("login_qr survives unreadable image", func(t *testing.T) {

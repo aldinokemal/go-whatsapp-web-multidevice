@@ -9,6 +9,8 @@ import (
 type INewsletterUsecase interface {
 	Follow(ctx context.Context, request FollowRequest) (err error)
 	Unfollow(ctx context.Context, request UnfollowRequest) (err error)
+	Create(ctx context.Context, request CreateRequest) (response Metadata, err error)
+	SetMute(ctx context.Context, request MuteRequest, mute bool) error
 	GetInfo(ctx context.Context, request GetInfoRequest) (response Metadata, err error)
 	GetMessages(ctx context.Context, request GetMessagesRequest) (response GetMessagesResponse, err error)
 	GetMessageUpdates(ctx context.Context, request GetMessageUpdatesRequest) (response GetMessagesResponse, err error)
@@ -24,6 +26,17 @@ type FollowRequest struct {
 }
 
 type UnfollowRequest struct {
+	NewsletterID string `json:"newsletter_id" form:"newsletter_id"`
+}
+
+// CreateRequest creates a channel owned by this account.
+type CreateRequest struct {
+	Name        string `json:"name" form:"name"`
+	Description string `json:"description" form:"description"`
+}
+
+// MuteRequest mutes or unmutes notifications from a followed or owned channel.
+type MuteRequest struct {
 	NewsletterID string `json:"newsletter_id" form:"newsletter_id"`
 }
 

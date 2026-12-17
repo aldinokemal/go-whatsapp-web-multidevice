@@ -98,11 +98,14 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 	switch msgType {
 	case "text":
 		res, err = s.sendService.SendText(ctx, domainSend.MessageRequest{
-			BaseRequest:    base,
-			Message:        request.GetString("message", ""),
-			ReplyMessageID: &replyID,
-			Mentions:       request.GetStringSlice("mentions", nil),
-			AllowReshare:   request.GetBool("allow_reshare", false),
+			BackgroundColor: request.GetString("background_color", ""),
+			TextColor:       request.GetString("text_color", ""),
+			Font:            request.GetString("font", ""),
+			BaseRequest:     base,
+			Message:         request.GetString("message", ""),
+			ReplyMessageID:  &replyID,
+			Mentions:        request.GetStringSlice("mentions", nil),
+			AllowReshare:    request.GetBool("allow_reshare", false),
 		})
 	case "image":
 		res, err = s.sendService.SendImage(ctx, domainSend.ImageRequest{
@@ -178,9 +181,12 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 		})
 	case "link":
 		res, err = s.sendService.SendLink(ctx, domainSend.LinkRequest{
-			BaseRequest: base,
-			Link:        request.GetString("link", ""),
-			Caption:     request.GetString("caption", ""),
+			PreviewTitle:        request.GetString("preview_title", ""),
+			PreviewDescription:  request.GetString("preview_description", ""),
+			PreviewThumbnailURL: request.GetString("preview_thumbnail_url", ""),
+			BaseRequest:         base,
+			Link:                request.GetString("link", ""),
+			Caption:             request.GetString("caption", ""),
 		})
 	case "forward":
 		forwardReq := domainSend.ForwardRequest{

@@ -38,7 +38,9 @@ func (r *SQLRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatwoot
 	}
 	cfg.UpdatedAt = now
 
-	return r.bind(`
+	// A message can arrive while Chatwoot provisions the inbox. Check the
+	// binding again in the write so it cannot move an already linked config.
+	err := r.bind(`
 		INSERT INTO chatwoot_device_configs (
 			device_id, device_jid, chatwoot_url, account_id, inbox_id,
 			api_token, enabled, webhook_secret, created_at, updated_at
@@ -48,9 +50,19 @@ func (r *SQLRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatwoot
 			account_id = excluded.account_id, inbox_id = excluded.inbox_id,
 			api_token = excluded.api_token, enabled = excluded.enabled,
 			webhook_secret = excluded.webhook_secret, updated_at = excluded.updated_at
+		WHERE (chatwoot_device_configs.chatwoot_url = excluded.chatwoot_url
+			AND chatwoot_device_configs.account_id = excluded.account_id
+			AND chatwoot_device_configs.inbox_id = excluded.inbox_id)
+			OR NOT EXISTS (
+				SELECT 1 FROM chatwoot_message_links WHERE chatwoot_config_id = chatwoot_device_configs.id
+			)
 		RETURNING id
 	`).row(r.db, cfg.DeviceID, cfg.DeviceJID, cfg.ChatwootURL, cfg.AccountID, cfg.InboxID,
 		cfg.APIToken, cfg.Enabled, cfg.WebhookSecret, cfg.CreatedAt, cfg.UpdatedAt).Scan(&cfg.ID)
+	if err == sql.ErrNoRows {
+		return domainChatStorage.ErrChatwootConfigLinked
+	}
+	return err
 }
 
 // UpdateChatwootDeviceConfigJID stamps the current WhatsApp JID onto the

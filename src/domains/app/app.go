@@ -17,8 +17,16 @@ type IAppUsecase interface {
 	Reconnect(ctx context.Context, deviceID string) (err error)
 	// ConnectIfOffline connects a paired device and leaves an open connection alone.
 	ConnectIfOffline(ctx context.Context, deviceID string) (err error)
-	Status(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
+	Status(ctx context.Context, deviceID string) (StatusResponse, error)
 	FetchDevices(ctx context.Context) (response []DevicesResponse, err error)
+}
+
+type StatusResponse struct {
+	DeviceID    string `json:"device_id"`
+	IsConnected bool   `json:"is_connected"`
+	IsLoggedIn  bool   `json:"is_logged_in"`
+	JID         string `json:"jid"`
+	IsBusiness  bool   `json:"is_business"`
 }
 
 type DevicesResponse struct {

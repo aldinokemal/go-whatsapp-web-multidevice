@@ -21,6 +21,7 @@ import (
 
 type stubMessageService struct {
 	domainMessage.IMessageUsecase
+	voted      *domainMessage.PollVoteRequest
 	reacted    *domainMessage.ReactionRequest
 	updated    *domainMessage.UpdateMessageRequest
 	revoked    *domainMessage.RevokeRequest
@@ -70,6 +71,11 @@ func (s *stubMessageService) DownloadMedia(_ context.Context, r domainMessage.Do
 	return s.media, nil
 }
 
+func (s *stubMessageService) PollVote(_ context.Context, r domainMessage.PollVoteRequest) (domainMessage.GenericResponse, error) {
+	s.voted = &r
+	return domainMessage.GenericResponse{MessageID: "V1"}, nil
+}
+
 func TestHandleMessageDispatch(t *testing.T) {
 	base := map[string]any{"phone": "628", "message_id": "M1"}
 	withAction := func(action string, extra map[string]any) map[string]any {
@@ -82,6 +88,20 @@ func TestHandleMessageDispatch(t *testing.T) {
 		}
 		return m
 	}
+
+	t.Run("vote requires an explicit selection", func(t *testing.T) {
+		svc := &stubMessageService{}
+		h := InitMcpMessage(svc, &stubResolver{})
+		for _, options := range []any{nil, []any{1}, "Lunch"} {
+			res, err := h.handleMessage(deviceCtx(), callReq(withAction("poll_vote", map[string]any{"options": options})))
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			require.Nil(t, svc.voted)
+		}
+		_, err := h.handleMessage(deviceCtx(), callReq(withAction("poll_vote", map[string]any{"options": []any{}})))
+		require.NoError(t, err)
+		require.Equal(t, &domainMessage.PollVoteRequest{Phone: "628@s.whatsapp.net", MessageID: "M1", Options: []string{}}, svc.voted)
+	})
 
 	t.Run("react", func(t *testing.T) {
 		svc := &stubMessageService{}

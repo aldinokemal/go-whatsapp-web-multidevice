@@ -10,18 +10,19 @@ import (
 // Permission scopes granted to MCP OAuth tokens. The legacy all-access "mcp"
 // scope is no longer issued; grants still carrying it are revoked on startup.
 const (
-	ScopeRead    = "whatsapp:read"
-	ScopeSend    = "whatsapp:send"
-	ScopeManage  = "whatsapp:manage"
-	ScopeDelete  = "whatsapp:delete"
-	ScopeSession = "whatsapp:session"
+	ScopeRead       = "whatsapp:read"
+	ScopeSend       = "whatsapp:send"
+	ScopeManage     = "whatsapp:manage"
+	ScopeDelete     = "whatsapp:delete"
+	ScopeDeleteChat = "whatsapp:delete_chat"
+	ScopeSession    = "whatsapp:session"
 
 	legacyScope       = "mcp"
 	deviceScopePrefix = "device:"
 )
 
 // SupportedScopes lists the permission scopes in display order.
-var SupportedScopes = []string{ScopeRead, ScopeSend, ScopeManage, ScopeDelete, ScopeSession}
+var SupportedScopes = []string{ScopeRead, ScopeSend, ScopeManage, ScopeDelete, ScopeDeleteChat, ScopeSession}
 
 // Grant is what an OAuth access token allows. Devices is nil when every
 // device is allowed.

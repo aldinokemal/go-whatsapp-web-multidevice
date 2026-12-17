@@ -166,3 +166,7 @@ type BusinessProfileResponse struct {
 	BusinessHoursTimeZone string                       `json:"business_hours_timezone"`
 	BusinessHours         []BusinessProfileHoursConfig `json:"business_hours"`
 }
+
+type ChangeAboutRequest struct {
+	About string `json:"about" form:"about"`
+}

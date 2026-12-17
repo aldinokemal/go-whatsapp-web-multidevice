@@ -392,7 +392,7 @@ func TestUntrustedFetchServesOwnStaticsFromDisk(t *testing.T) {
 	data, name, err := utils.DownloadFileFromURL(context.Background(), "http://gowa:3000/statics/media/a%20b.pdf")
 	require.NoError(t, err)
 	require.Equal(t, "%PDF-1.4", string(data))
-	require.Equal(t, "a%20b.pdf", name)
+	require.Equal(t, "a b.pdf", name)
 
 	for _, target := range []string{
 		"http://gowa:3000/statics/../storages/whatsapp.db",

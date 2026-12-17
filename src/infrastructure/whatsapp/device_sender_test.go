@@ -15,6 +15,8 @@ func TestPairedIdentityDuringRemoteLogout(t *testing.T) {
 	// whatsmeow dispatches LoggedOut concurrently with deleting Store.ID.
 	jid := types.NewADJID("12025550101", 0, 7)
 	device := newTestStoreDevice(newTestSQLStore(t), jid, "sales")
+	lid := types.NewADJID("71111", types.LIDDomain, 7)
+	device.LID = lid
 	require.NoError(t, device.Save(t.Context()))
 	client := whatsmeow.NewClient(device, nil)
 	slot := NewDeviceInstance("sales", client, nil)
@@ -27,10 +29,29 @@ func TestPairedIdentityDuringRemoteLogout(t *testing.T) {
 	slot.UpdateStateFromClient()
 	require.NoError(t, <-done)
 	require.Equal(t, jid.ToNonAD().String(), event.JID())
+	require.Equal(t, lid, sender.LID())
 	slot.ResetClient()
+	require.True(t, slot.LID().IsEmpty())
+	require.Equal(t, lid, sender.LID())
 	require.Nil(t, slot.PairedSender())
 	require.Equal(t, jid.ToNonAD().String(), sender.JID())
 	require.Same(t, client, sender.GetClient())
+}
+
+func TestRestoredSenderAdoptsLIDOnConnection(t *testing.T) {
+	jid := types.NewADJID("12025550101", 0, 7)
+	device := newTestStoreDevice(newTestSQLStore(t), jid, "sales")
+	device.LID = types.EmptyJID
+	client := whatsmeow.NewClient(device, nil)
+	slot := NewDeviceInstance("sales", client, nil)
+	before := slot.PairedSender()
+	device.LID = types.NewADJID("71111", types.LIDDomain, 7)
+	connected := slot.snapshotForEvent(client, &events.Connected{})
+	require.True(t, before.LID().IsEmpty())
+	require.Equal(t, device.LID, connected.LID())
+	require.Equal(t, device.LID, slot.PairedSender().LID())
+	slot.SetClient(whatsmeow.NewClient(newTestSQLStore(t).NewDevice(), nil))
+	require.True(t, slot.LID().IsEmpty())
 }
 
 func TestPairedSenderRequiresConfirmedClient(t *testing.T) {
@@ -68,6 +89,7 @@ func TestPairingPublishesIdentityOnlyAfterConfirmation(t *testing.T) {
 			// whatsmeow writes the ID before Save initializes Contacts. A poll
 			// or unrelated event can run at any point before confirmation.
 			device.ID = &jid
+			device.Platform = "smba"
 			done := make(chan error, 1)
 			go func() { done <- device.Save(ctx) }()
 			slot.UpdateStateFromClient()
@@ -75,6 +97,7 @@ func TestPairingPublishesIdentityOnlyAfterConfirmation(t *testing.T) {
 			require.NoError(t, <-done)
 			require.Nil(t, event.PairedSender())
 			require.Nil(t, slot.PairedSender())
+			require.False(t, slot.ConnectionStatus().IsBusiness)
 			account, phone, _ := slot.Identity()
 			require.Empty(t, account)
 			require.Empty(t, phone)
@@ -90,6 +113,7 @@ func TestPairingPublishesIdentityOnlyAfterConfirmation(t *testing.T) {
 			handler(ctx, slot, &events.PairSuccess{ID: jid})
 			sender := slot.PairedSender()
 			require.NotNil(t, sender)
+			require.True(t, sender.isBusiness)
 			require.Equal(t, jid.ToNonAD().String(), sender.JID())
 			ctx = ContextWithDevice(ctx, sender)
 			require.Equal(t, "Ada Test", NewChatDisplayNameResolver(ctx, client).PrivateChatName(ctx, peer, "", peer.User))

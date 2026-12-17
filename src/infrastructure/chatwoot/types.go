@@ -48,11 +48,16 @@ type CreateMessageRequest struct {
 }
 
 // Inbox is the subset of a Chatwoot inbox we read during auto-provisioning.
+// WebhookURL and Secret belong to API-channel inboxes; Chatwoot returns Secret
+// (the key it signs that inbox's webhooks with) only to administrator tokens.
+// Never log an Inbox value whole.
 type Inbox struct {
 	ID              int    `json:"id"`
 	Name            string `json:"name"`
 	ChannelType     string `json:"channel_type"`
 	InboxIdentifier string `json:"inbox_identifier"`
+	WebhookURL      string `json:"webhook_url"`
+	Secret          string `json:"secret"`
 }
 
 // CreateInboxRequest provisions an API-channel inbox. Chatwoot nests the

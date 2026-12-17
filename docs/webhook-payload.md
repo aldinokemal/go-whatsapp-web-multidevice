@@ -253,7 +253,7 @@ Fields commonly found inside the `payload` object:
 | `from_name` | string   | Legacy message-event push name of the sender. It remains available for compatibility and is not replaced by `sender_display_name`. |
 | `timestamp` | string   | RFC3339 formatted timestamp (e.g., `2023-10-15T10:30:00Z`)                    |
 | `is_from_me` | boolean | Whether the message was sent by the current user                              |
-| `is_business` | boolean | `true` when an incoming message carries the sender's verified-name certificate. Omitted otherwise. A missing field does not establish whether the sender is a business. `GET /user/info` can provide additional upstream account metadata, but does not guarantee a definitive business classification. |
+| `is_business` | boolean | `true` when an incoming message carries the sender's verified-name certificate. Omitted otherwise. A missing field does not establish whether the sender is a business. The v10.5.0 device status field `results.is_business` describes your paired account separately. `GET /user/info` can provide additional upstream account metadata, but does not guarantee a definitive business classification. |
 | `verified_name` | string | Business name from the upstream verified-name certificate. Present only with `is_business` and when the name is non-empty. |
 | `verified_level` | string | Raw verification level reported with the certificate, as sent by WhatsApp. GOWA does not interpret this value or guarantee that it identifies an official badge. Present only with `is_business` and when WhatsApp sends it. |
 
@@ -397,6 +397,7 @@ omitted when the original reaction is unknown.
 
 Poll creations, votes, edits, and added options keep the normal `message` event name. The structured `poll` object lets
 existing `WHATSAPP_WEBHOOK_EVENTS=message` subscriptions receive poll interactions without another event allow-list.
+In GOWA v10.5.0, use `payload.poll.poll_id` in `POST /message/{message_id}/poll-vote`, `payload.chat_id` as `phone`, and the event's `device_id` to select the same slot. A vote event's `payload.id` identifies the vote itself. Send the original option names in `options`, or an empty array to withdraw.
 Option hashes are lowercase hexadecimal SHA-256 hashes of the exact option names.
 
 Poll creation:
@@ -1156,6 +1157,7 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | `payload.from`            | string   | JID of the caller                                          |
 | `payload.sender_display_name` | string | Dynamic sender label when `payload.from` is non-empty      |
 | `payload.auto_rejected`   | boolean  | Whether the call was auto-rejected                         |
+| `payload.video`           | boolean  | Present and true for video offers, including unsupported offers. Check `/call/status` before answering. |
 | `payload.remote_platform` | string   | Platform of the caller (e.g., `"android"`, `"ios"`)        |
 | `payload.remote_version`  | string   | WhatsApp version of the caller                             |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)               |

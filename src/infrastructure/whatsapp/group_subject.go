@@ -98,7 +98,7 @@ func invalidateCachedGroupName(deviceID, groupJID string) {
 // Save the row immediately, even when WhatsApp is slow or cannot supply a name.
 func StoreChatWithGroupSubject(ctx context.Context, repo domainChatStorage.ChatEventStore, chat *domainChatStorage.Chat) error {
 	if !strings.HasSuffix(chat.JID, "@g.us") || chat.DeviceID == "" {
-		return repo.StoreChat(chat)
+		return repo.StoreChatContext(ctx, chat)
 	}
 	key := groupNameCacheKey{chat.DeviceID, chat.JID}
 	mu := key.lock()
@@ -112,7 +112,7 @@ func StoreChatWithGroupSubject(ctx context.Context, repo domainChatStorage.ChatE
 	} else if chat.Name == groupUser || chat.Name == chat.JID {
 		chat.Name = "Group " + groupUser
 	}
-	if err := repo.StoreChat(chat); err != nil {
+	if err := repo.StoreChatContext(ctx, chat); err != nil {
 		return err
 	}
 	if entry, ok := groupNameCache.Load(key); ok && entry.(groupNameCacheEntry).awaitingStore {

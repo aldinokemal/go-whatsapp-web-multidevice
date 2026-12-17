@@ -504,6 +504,10 @@ func (r *chatUsecaseRepoStub) GetPrivateChatNames(string) (map[string]string, er
 	return names, nil
 }
 
+func (r *chatUsecaseRepoStub) DeleteChatByDevice(string, time.Time, time.Time, ...string) error {
+	panic("unexpected chat deletion")
+}
+
 func (r *chatUsecaseRepoStub) GetNewestMessageAnchor(context.Context, string, ...string) (*domainChatStorage.Message, error) {
 	if len(r.messages) == 0 {
 		return nil, nil
@@ -935,4 +939,34 @@ func TestCounterpartJID(t *testing.T) {
 
 	_, err = counterpartJID(ctx, boom, lid)
 	require.ErrorContains(t, err, "boom")
+}
+
+func TestDeleteChatWaitsForWhatsAppAndUsesBothAliases(t *testing.T) {
+	repo := newScopeFixture(t).repo
+	chat, lid := scopeMember, types.NewJID("451", types.HiddenUserServer)
+	at := time.Now().UTC().Truncate(time.Second)
+	for i, jid := range []types.JID{chat, lid} {
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{ID: jid.User, Content: "hello", DeviceID: scopeDeviceA, ChatJID: jid.String(), Sender: chat.String(), Timestamp: at.Add(time.Duration(i) * time.Second)}))
+	}
+	service := serviceChat{chatStorageRepo: repo}
+	ctx := scopeContext(scopeDeviceA)
+	rejected := errors.New("patch rejected")
+	result := rejected
+	send := func(_ context.Context, patch appstate.PatchInfo) error {
+		m := patch.Mutations[0]
+		require.Equal(t, []string{appstate.IndexDeleteChat, chat.String(), "0"}, m.Index)
+		messages := m.Value.GetDeleteChatAction().GetMessageRange().GetMessages()
+		require.Len(t, messages, 1)
+		require.Equal(t, lid.User, messages[0].GetKey().GetID())
+		return result
+	}
+	require.ErrorIs(t, service.sendDeleteChat(ctx, lidStoreStub{lid: lid}, send, chat), rejected)
+	latest, err := repo.GetNewestMessageAnchor(ctx, scopeDeviceA, chat.String(), lid.String())
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	result = nil
+	require.NoError(t, service.sendDeleteChat(ctx, lidStoreStub{lid: lid}, send, chat))
+	latest, err = repo.GetNewestMessageAnchor(ctx, scopeDeviceA, chat.String(), lid.String())
+	require.NoError(t, err)
+	require.Nil(t, latest)
 }

@@ -48,12 +48,12 @@ func (h *AppHandler) handleApp(ctx context.Context, request mcpg.CallToolRequest
 
 	switch action {
 	case "status":
-		isConnected, isLoggedIn, err := h.appService.Status(ctx, deviceID)
+		status, err := h.appService.Status(ctx, deviceID)
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
-		structured := map[string]any{"is_connected": isConnected, "is_logged_in": isLoggedIn, "device_id": deviceID}
-		return mcpg.NewToolResultStructured(structured, fmt.Sprintf("connected=%t logged_in=%t", isConnected, isLoggedIn)), nil
+		structured := map[string]any{"is_connected": status.IsConnected, "is_logged_in": status.IsLoggedIn, "device_id": deviceID}
+		return mcpg.NewToolResultStructured(structured, fmt.Sprintf("connected=%t logged_in=%t", status.IsConnected, status.IsLoggedIn)), nil
 	case "login_qr":
 		resp, err := h.appService.Login(ctx, deviceID)
 		if err != nil {

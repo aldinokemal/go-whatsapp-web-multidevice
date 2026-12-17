@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
@@ -13,6 +14,9 @@ import (
 
 type stubGroupService struct {
 	domainGroup.IGroupUsecase
+	approvalErr  error
+	approval     *bool
+	mode         string
 	created      *domainGroup.CreateGroupRequest
 	joined       *domainGroup.JoinGroupWithLinkRequest
 	left         *domainGroup.LeaveGroupRequest
@@ -68,6 +72,14 @@ func (s *stubGroupService) SetGroupName(_ context.Context, r domainGroup.SetGrou
 func (s *stubGroupService) SetGroupTopic(_ context.Context, r domainGroup.SetGroupTopicRequest) error {
 	s.topicReq = &r
 	return nil
+}
+func (s *stubGroupService) SetGroupMemberAddMode(_ context.Context, r domainGroup.SetGroupMemberAddModeRequest) error {
+	s.mode = r.MemberAddMode
+	return nil
+}
+func (s *stubGroupService) SetGroupJoinApproval(_ context.Context, r domainGroup.SetGroupJoinApprovalRequest) error {
+	s.approval = r.JoinApproval
+	return s.approvalErr
 }
 func (s *stubGroupService) SetGroupAnnounce(_ context.Context, r domainGroup.SetGroupAnnounceRequest) error {
 	s.announceReq = &r
@@ -268,6 +280,27 @@ func TestHandleGroupDispatch(t *testing.T) {
 		assert.True(t, svc.announceReq.Announce)
 		require.NotNil(t, svc.lockedReq)
 		assert.False(t, svc.lockedReq.Locked)
+	})
+
+	t.Run("membership settings preserve explicit false", func(t *testing.T) {
+		svc, h := newHandler()
+		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "set_settings", "group_id": "123@g.us", "member_add_mode": "admin_add", "join_approval": false}))
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		require.Equal(t, "admin_add", svc.mode)
+		require.Equal(t, new(false), svc.approval)
+	})
+
+	t.Run("set_settings reports a partially applied change", func(t *testing.T) {
+		svc, h := newHandler()
+		svc.approvalErr = errors.New("denied")
+		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "set_settings", "group_id": "123@g.us", "member_add_mode": "admin_add", "join_approval": true}))
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		detail, ok := mcpg.AsTextContent(res.Content[0])
+		require.True(t, ok)
+		require.Contains(t, detail.Text, "join_approval")
+		require.Contains(t, detail.Text, "Already updated member_add_mode")
 	})
 
 	t.Run("set_settings announce only", func(t *testing.T) {

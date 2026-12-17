@@ -112,7 +112,11 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.CallOffer:
 		if calls := instance.VoiceCalls(client); calls != nil {
 			if status, err := calls.Status(); err == nil && status.State == "ringing" && status.CallID == evt.CallID {
-				broadcastDeviceEvent("CALL_INCOMING", "Incoming voice call", instance.ID(), nil)
+				message := "Incoming voice call"
+				if status.Video {
+					message = "Incoming video call"
+				}
+				broadcastDeviceEvent("CALL_INCOMING", message, instance.ID(), nil)
 			}
 		}
 		handleCallOffer(ctx, evt, chatStorageRepo, device.JID(), client)
@@ -371,6 +375,12 @@ func handleStreamReplaced(ctx context.Context, instance *DeviceInstance) {
 func handleReceipt(ctx context.Context, evt *events.Receipt, deviceID string, client *whatsmeow.Client) {
 	sendReceipt := false
 	switch evt.Type {
+	case types.ReceiptTypeSender, types.ReceiptTypeRetry:
+		if evt.Chat == types.StatusBroadcastJID {
+			log.Debugf("[STATUS_RECEIPT] type=%s message_ids=%q from_me=%t sender_device=%d sender_server=%s",
+				evt.Type, evt.MessageIDs, evt.IsFromMe, evt.Sender.Device, evt.Sender.Server)
+		}
+		return
 	case types.ReceiptTypeRead, types.ReceiptTypeReadSelf:
 		sendReceipt = true
 		log.Infof("%v was read by %s at %s: %+v", evt.MessageIDs, evt.SourceString(), evt.Timestamp, evt)

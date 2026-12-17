@@ -39,9 +39,9 @@ func (*cancelledLookup) IsOnWhatsApp(ctx context.Context, _ []string) ([]types.I
 func TestRecipientLookupHonorsParentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, _, err := resolveOnWhatsapp(ctx, &cancelledLookup{}, types.NewJID("12025550111", types.DefaultUserServer))
+	_, _, err := ResolveOnWhatsapp(ctx, &cancelledLookup{}, types.NewJID("12025550111", types.DefaultUserServer))
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("lookup ignored send cancellation: %v", err)
+		t.Fatalf("lookup ignored request cancellation: %v", err)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestResolveOnWhatsapp(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, on, err := ResolveOnWhatsapp(tc.lookup, tc.jid)
+			got, on, err := ResolveOnWhatsapp(t.Context(), tc.lookup, tc.jid)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("ResolveOnWhatsapp() error = nil, want an error")

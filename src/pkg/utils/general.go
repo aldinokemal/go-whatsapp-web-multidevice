@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -121,24 +123,23 @@ func encodeJPEGWithBackground(src image.Image, quality int) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func buildLinkPreviewThumbnails(src image.Image) (imageThumb []byte, jpegThumb []byte, width uint32, height uint32, err error) {
-	preview := resizeWithinBounds(src, linkPreviewMaxImageDimension)
-	previewBounds := preview.Bounds()
-	width = uint32(previewBounds.Dx())
-	height = uint32(previewBounds.Dy())
-
-	imageThumb, err = encodeJPEGWithBackground(preview, linkPreviewImageQuality)
+func (meta *Metadata) SetPreviewImage(data []byte) error {
+	img, _, err := DecodeImageWithinBudget(bytes.NewReader(data))
 	if err != nil {
-		return nil, nil, 0, 0, err
+		return err
 	}
-
-	inlinePreview := resizeWithinBounds(src, linkPreviewMaxJPEGDimension)
-	jpegThumb, err = encodeJPEGWithBackground(inlinePreview, linkPreviewJPEGQuality)
+	preview := resizeWithinBounds(img, linkPreviewMaxImageDimension)
+	thumb, err := encodeJPEGWithBackground(preview, linkPreviewImageQuality)
 	if err != nil {
-		return nil, nil, 0, 0, err
+		return err
 	}
-
-	return imageThumb, jpegThumb, width, height, nil
+	inline, err := encodeJPEGWithBackground(resizeWithinBounds(img, linkPreviewMaxJPEGDimension), linkPreviewJPEGQuality)
+	if err != nil {
+		return err
+	}
+	meta.ImageThumb, meta.JPEGThumb = thumb, inline
+	meta.Width, meta.Height = new(uint32(preview.Bounds().Dx())), new(uint32(preview.Bounds().Dy()))
+	return nil
 }
 
 // newBrowserRequest creates an HTTP request with browser-like headers
@@ -296,24 +297,8 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 							logrus.Warn("Downloaded image data is empty")
 						} else if int64(len(imageData)) > maxImageSize {
 							logrus.Warnf("Downloaded image exceeds max size: %d > %d", len(imageData), maxImageSize)
-						} else {
-							// Header dimensions are checked before the raster is allocated.
-							img, _, err := DecodeImageWithinBudget(bytes.NewReader(imageData))
-							if err != nil {
-								logrus.Warnf("Failed to decode image: %v", err)
-							} else {
-								imageThumb, jpegThumb, width, height, prepErr := buildLinkPreviewThumbnails(img)
-								if prepErr != nil {
-									logrus.Warnf("Failed to prepare link preview thumbnail: %v", prepErr)
-								} else {
-									meta.ImageThumb = imageThumb
-									meta.JPEGThumb = jpegThumb
-									meta.Width = &width
-									meta.Height = &height
-
-									logrus.Debugf("Image dimensions: %dx%d", width, height)
-								}
-							}
+						} else if err := meta.SetPreviewImage(imageData); err != nil {
+							logrus.Warnf("Failed to prepare link preview thumbnail: %v", err)
 						}
 					}
 				}
@@ -387,6 +372,12 @@ func DownloadVideoToFile(ctx context.Context, rawURL, path string) error {
 	return err
 }
 
+// MediaDownloadError contains only local descriptions and numeric values.
+// Other download errors can include signed URLs and must stay private.
+type MediaDownloadError string
+
+func (e MediaDownloadError) Error() string { return string(e) }
+
 func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -398,12 +389,17 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP request failed with status: %s", resp.Status)
+		return "", MediaDownloadError(fmt.Sprintf("HTTP request failed with status: %d", resp.StatusCode))
 	}
 
 	// Use the path alone. A signed query can contain slashes and secrets.
 	path := strings.ReplaceAll(req.URL.Path, "\\", "/")
-	name := url.PathEscape(filepath.Base(path))
+	name := filepath.Base(path)
+	// URL.Path is already decoded. WhatsApp displays document names verbatim.
+	// Keep the escaped form for other media and unsafe document names.
+	if kind != "file" || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		name = url.PathEscape(name)
+	}
 	if path == "" || strings.HasSuffix(path, "/") || name == "." || name == ".." {
 		name = fmt.Sprintf("%s_%d", kind, time.Now().Unix())
 		if kind == "video" {
@@ -423,10 +419,10 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 			ext = ".gif"
 		}
 		if !strings.HasPrefix(contentType, "image/") {
-			return "", fmt.Errorf("invalid content type: %s", contentType)
+			return "", MediaDownloadError("invalid content type: expected an image")
 		}
 		if ext == "" {
-			return "", fmt.Errorf("unsupported file type: %s", contentType)
+			return "", MediaDownloadError("unsupported file type for image download")
 		}
 		current := strings.ToLower(filepath.Ext(name))
 		if current != ext && !(current == ".jpeg" && ext == ".jpg") {
@@ -449,7 +445,7 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 
 	maxSize := min(config.MediaUploadLimit(kind), config.WhatsappSettingMaxDownloadSize)
 	if resp.ContentLength > maxSize {
-		return "", fmt.Errorf("%s size %d exceeds maximum allowed size %d", kind, resp.ContentLength, maxSize)
+		return "", MediaDownloadError(fmt.Sprintf("%s size %d exceeds maximum allowed size %d", kind, resp.ContentLength, maxSize))
 	}
 	// Content-Length can be missing or inaccurate, including after decompression.
 	limit := maxSize
@@ -461,7 +457,7 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 		return "", err
 	}
 	if n > maxSize {
-		return "", fmt.Errorf("%s exceeds maximum allowed size %d", kind, maxSize)
+		return "", MediaDownloadError(fmt.Sprintf("%s exceeds maximum allowed size %d", kind, maxSize))
 	}
 	return name, nil
 }

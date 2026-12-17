@@ -13,26 +13,11 @@
 
 ## What's new in GOWA v10
 
-- [S3-compatible media storage](docs/media-storage.md#s3-compatible-storage) `v10.4`\
-  Set `MEDIA_STORAGE=s3` to save new downloads in a private bucket. GOWA keeps the same URLs and reads existing local files first. Local storage remains the default.
-- [Group members in one request](docs/migrasi-v10.md#groups-members-and-join-requests) `v10.4`\
-  Use `GET /user/my/groups?participants=true` or set `"participants": true` on the MCP `my_groups` action to include members with each group.
-- [CSV Blast](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast) `v10.3`\
-  Preview personalized messages for people who opted in. Send now or schedule a start time, track each recipient's status, and pause, resume or cancel pending sends.
-- [Full PostgreSQL support](docs/neon.md) `v10.3`\
-  New installations can store sessions, chat history, scheduled messages, Blast queues and MCP OAuth data in one database. Existing installations keep their SQLite data.
-- [Voice calls (experimental)](docs/voice-calls.md) `v10.2`\
-  Make and answer one-on-one calls from the dashboard or REST API. Calls are off by default.
-- [Basic Auth for stored files](#available-environment-variables) `v10.1`\
-  Set `APP_STATICS_REQUIRE_AUTH=true` to protect QR codes and media under `/statics`.
-- [Scoped MCP access](docs/mcp-oauth.md#permissions-and-devices) `v10.0`\
-  Use OAuth to choose which actions an agent can perform and which devices it can access.
-- [Multiple webhooks per device](docs/migrasi-v10.md#webhook-delivery-and-device-settings) `v10.0`\
-  Send events such as `device.paired` and `device.disconnected` to several URLs in parallel and set the retry limit.
-- [Device-scoped WebSockets](#v10) `v10.0`\
-  Connect to `/ws?device_id=<id>` to receive events only for the selected device.
-- [API pagination](docs/migrasi-v10.md#what-changes-for-v9-users) `v10.0`\
-  REST and MCP return list items in `data` and the number of matches in `pagination.total`.
+- [Voice and video calls (experimental)](https://gowaoss.dev/blogs/gowa-v10/#video) — Make and answer one-to-one calls in the dashboard. Use REST and WebSockets for custom clients.
+- [CSV Blast](https://gowaoss.dev/blogs/gowa-v10/#blast) — Send or schedule personalized messages for people who opted in.
+- [Scoped MCP access](https://gowaoss.dev/blogs/gowa-v10/#scopes) — Choose which devices and actions each OAuth client can use.
+
+[More in GOWA v10…](https://gowaoss.dev/blogs/gowa-v10) · [Benchmark (GOWA vs WAHA vs Evolution API)](https://gowaoss.dev/blogs/gowa-vs-waha-vs-evolution-api)
 
 ## Upgrading to GOWA v10
 
@@ -95,12 +80,18 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 
 ## n8n Community Node
 
+For GOWA v10.6.0, use n8n package v4.4.0 and workflow node version 2 to distinguish video offers from voice calls. Start and answer video calls in the dashboard. **Vote in Poll** requires package v4.3.0 or later. The [n8n guide](https://github.com/aldinokemal/n8n-node-gowa#operations) covers the available operations. The server, dashboard and n8n package have separate releases.
+
 For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check that the server reports `blast_sends: true`. Run **Send → Preview Blast**, verify the sender and confirm consent before **Send → Create Blast**.
 
 - [n8n package](https://www.npmjs.com/package/@aldinokemal2104/n8n-nodes-gowa)
 - Go to **Settings → Community Nodes**, enter `@aldinokemal2104/n8n-nodes-gowa`, and select **Install**.
 
 ## Breaking Changes
+
+### v10.6.0
+
+- **Account validation removed** — Remove `--account-validation` before upgrading. The server rejects this flag and ignores `WHATSAPP_ACCOUNT_VALIDATION`. From v10.6.1, a send looks a number up only when GOWA has no WhatsApp account recorded for it. It then sends to the spelling WhatsApp registered (Brazil's ninth digit, Mexico's 521 or 52) and rejects an unregistered number with `400 INVALID_JID`. v10.6.0 skipped this lookup and sent to the number as typed. Use `GET /user/check` to check a number explicitly.
 
 ### v10.4.0
 
@@ -110,7 +101,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 - **Lists** — List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. See the [v10 migration guide](docs/migrasi-v10.md).
 - **WebSocket** — Select the pairing slot with `/ws?device_id=<id>` before login. Each socket receives events for its selected device only. Without a selection it receives no device events. `FETCH_DEVICES` replies to that socket with at most the selected slot. Use `GET /devices` for the full inventory.
-- **MCP OAuth** — Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices).
+- **MCP OAuth** — Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:delete_chat`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices).
 - **Webhooks** — `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). Device `webhook_url` values must be `http` or `https` URLs and may list several, comma-separated. Webhook URLs are delivered in parallel, and retries follow `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` instead of stopping after 30 seconds.
 - **Device API** — `/devices/:device_id/...` is the only device lifecycle API. `GET /app/login`, `/app/login-with-code`, `/app/logout`, `/app/reconnect`, `/app/status`, and `/app/devices` are removed: use `GET /devices/:device_id/login`, `POST /devices/:device_id/login/code` with JSON `{"phone":"628912344551"}`, `POST /devices/:device_id/logout`, `POST /devices/:device_id/reconnect`, `GET /devices/:device_id/status`, and `GET /devices`. Passkey pairing moves from `/app/passkey` to `/devices/:device_id/passkey`. `/app` keeps only server routes (`/app/info`, `/app/metrics`).
 - **Response shapes** — `GET /group/info` returns snake_case fields (`jid`, `name`, `owner_jid`, `is_locked`, `participant_count`, `admin_count`, ...) instead of whatsmeow's PascalCase struct, the same in REST and MCP, and no longer embeds the member roster (use `/group/participants`). `GET /user/info` device entries use `user`, `agent`, `device`, `server`, `ad`. Every webhook carries `timestamp` at the top level, including `message` events.
@@ -133,7 +124,11 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 - **Ghost mentions (mention all)** — Mention group participants without showing `@phone` in the message text.
   - Pass phone numbers in the `mentions` field to mention users without a visible `@` in the message.
   - Use the special keyword `@everyone` to automatically mention all group participants.
-- Post WhatsApp status updates.
+- **Status updates** — Post and delete WhatsApp status updates.
+  - Send text, image, video or audio with `phone` set to `status@broadcast`. Text statuses accept `background_color`,
+    `text_color` and `font`; text, image and video accept `allow_reshare`.
+  - Delete a status with `POST /message/{message_id}/revoke` and `{"phone":"status@broadcast"}`, using the ID returned
+    by the send. Recipients follow your WhatsApp status privacy setting.
 - Mark incoming audio messages and voice notes as played.
 - **Scheduled sends** — Schedule supported send types once or on a daily, weekly, or monthly repeat.
   - Add `scheduled_at` (RFC3339) and `timezone` (IANA) to a send request; `recurrence`, `weekdays`, `day_of_month`,
@@ -157,7 +152,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   For scheduled REST sends, the key is scoped to the device slot. Repeating the key for the same recipient
   returns the original `schedule_id` and times while the schedule is retained, even after a restart or cancellation.
   Changing the recipient returns `409 IDEMPOTENCY_KEY_REUSED`. Use a fresh key for each new schedule.
-- **Newsletter channels** — Follow or unfollow channels, fetch metadata by JID or invite, query the channel directory, and download channel media.
+- **Newsletter channels** — Create channels, follow or unfollow them, mute or unmute their notifications, fetch metadata by JID or invite, query the channel directory, and download channel media.
   - Read messages with `/newsletter/messages`, refresh counters with `/newsletter/message-updates`, and manage renewable live counter subscriptions with `/newsletter/live-updates`.
   - Live subscriptions are in memory. Subscribe again after a server restart; counter events arrive as `newsletter.message` webhooks.
 - **Server metrics** — Authenticated `GET /app/metrics` reports process, memory, disk, device counts, and storage metadata without a device header as JSON.
@@ -207,6 +202,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   voice engine is a free, signed binary plugin included in official Docker images.
   GOWA runs it as a child process. No separate service or new login is needed.
   See [offline installation](./docs/voice-calls.md#install-the-voice-plugin).
+- [Experimental 1:1 browser video](./docs/voice-calls.md#browser-video-protocol)
+  in v10.6.0 requires the signed v0.2.0 worker, gowa-ui v1.19.0 or later and
+  H.264 WebCodecs support. Check `results.video_calls` in `GET /app/info`.
+  The v0.1.0 worker still supports voice calls.
 - Configurable presence on connect:
   - `--presence-on-connect=unavailable` or `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`
   - `available` — Mark the account as online (suppresses phone notifications).
@@ -415,7 +414,6 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK_HEADERS`              | Extra headers for the global webhook URLs (`Name: value`, comma-separated) | -                                       | `WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"` |
 | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`         | Delivery attempts per webhook URL, the first included (1-20)  | `5`                                          | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8`             |
 | `WHATSAPP_WEBHOOK_TIMEOUT`              | HTTP timeout of one webhook attempt (at most 2m)              | `10s`                                        | `WHATSAPP_WEBHOOK_TIMEOUT=15s`                |
-| `WHATSAPP_ACCOUNT_VALIDATION`           | Enable account validation                                     | `true`                                       | `WHATSAPP_ACCOUNT_VALIDATION=false`           |
 | `WHATSAPP_PRESENCE_ON_CONNECT`          | Presence on connect: `available`, `unavailable`, or `none`    | `unavailable`                                | `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`    |
 | `WHATSAPP_FULL_HISTORY_SYNC`            | Pair as Desktop and ask the phone for the FULL history (new pairings only) | `false`                                      | `WHATSAPP_FULL_HISTORY_SYNC=true`             |
 | `WHATSAPP_FULL_HISTORY_DAYS`            | Days of history requested when full history sync is on        | `3650`                                       | `WHATSAPP_FULL_HISTORY_DAYS=365`              |
@@ -575,12 +573,17 @@ operation:
 |--------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `whatsapp_send`    | `text`, `image`, `video`, `audio`, `document`, `sticker`, `location`, `contact`, `poll`, `link`, `forward`, `interactive`, `chat_presence`, `presence`        |
 | `whatsapp_schedule` | `list`, `get`, `pause`, `resume`, `cancel`                                                                                                                    |
-| `whatsapp_message` | `react`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
-| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `archive`, `pin`, `read`, `set_disappearing`, `request_history`                                                |
+| `whatsapp_message` | `react`, `poll_vote`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
+| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `read`, `set_disappearing`, `request_history`                                                |
 | `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
-| `whatsapp_newsletter` | `follow`, `unfollow`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
-| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
+| `whatsapp_newsletter` | `follow`, `unfollow`, `create`, `mute`, `unmute`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
+| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
+
+[GOWA v10.5.0](docs/migrasi-v10.md#account-and-messaging-updates) adds actions to existing tools.
+For example, call `whatsapp_message` with `{"action":"poll_vote","phone":"120363025246125486@g.us","message_id":"POLL-1","options":["Sushi"]}`.
+Supply the original poll ID. An explicit empty array withdraws the vote.
+To let an MCP OAuth client delete a chat through `whatsapp_chat`, authorize it with the separate `whatsapp:delete_chat` scope.
 
 For `whatsapp_message` actions `pin` and `unpin`, supply the chat’s `phone` and the original
 `message_id` stored for the selected device. `pin` accepts an optional `duration` in seconds
@@ -748,7 +751,6 @@ services:
       - --basic-auth=admin:admin
       - --port=3000
       - --os=Chrome
-      - --account-validation=false
 
 volumes:
   whatsapp_storages:
@@ -773,7 +775,6 @@ services:
       - --basic-auth=admin:admin
       - --port=3000
       - --os=Chrome
-      - --account-validation=false
 
 volumes:
   whatsapp_storages:
@@ -797,7 +798,6 @@ services:
       - APP_BASIC_AUTH=admin:admin
       - APP_PORT=3000
       - APP_OS=Chrome
-      - WHATSAPP_ACCOUNT_VALIDATION=false
 
 volumes:
   whatsapp_storages:
@@ -821,7 +821,6 @@ services:
       - APP_BASIC_AUTH=admin:admin
       - APP_PORT=3000
       - APP_OS=Chrome
-      - WHATSAPP_ACCOUNT_VALIDATION=false
 
 volumes:
   whatsapp_storages:
@@ -881,6 +880,8 @@ You may also fork or modify the source code.
 | ✅       | User Info                              | GET    | /user/info                          |
 | ✅       | User Avatar                            | GET    | /user/avatar                        |
 | ✅       | Change User Avatar                     | POST   | /user/avatar                        |
+| ✅       | Remove User Avatar                     | DELETE | /user/avatar                        |
+| ✅       | Change Profile About                   | POST   | /user/about                         |
 | ✅       | Change User Push Name                  | POST   | /user/pushname                      |
 | ✅       | List My Groups*                        | GET    | /user/my/groups                     |
 | ✅       | List My Newsletters                    | GET    | /user/my/newsletters                |
@@ -898,7 +899,7 @@ You may also fork or modify the source code.
 | ✅       | Send Contact                           | POST   | /send/contact                       |
 | ✅       | Send Link                              | POST   | /send/link                          |
 | ✅       | Send Location                          | POST   | /send/location                      |
-| ✅       | Send Poll / Vote                       | POST   | /send/poll                          |
+| ✅       | Create Poll                            | POST   | /send/poll                          |
 | ✅       | Send Presence                          | POST   | /send/presence                      |
 | ✅       | Send Chat Presence (Typing Indicator)  | POST   | /send/chat-presence                 |
 | ✅       | List Scheduled Sends                   | GET    | /send/schedules                     |
@@ -915,6 +916,7 @@ You may also fork or modify the source code.
 | ✅       | Resume a Blast                         | POST   | /send/blasts/:id/resume             |
 | ✅       | Cancel a Blast                         | POST   | /send/blasts/:id/cancel             |
 | ✅       | Revoke Message                         | POST   | /message/:message_id/revoke         |
+| ✅       | Vote in a Poll                         | POST   | /message/:message_id/poll-vote      |
 | ✅       | React Message                          | POST   | /message/:message_id/reaction       |
 | ✅       | Delete Message                         | POST   | /message/:message_id/delete         |
 | ✅       | Edit Message                           | POST   | /message/:message_id/update         |
@@ -928,11 +930,12 @@ You may also fork or modify the source code.
 | ✅       | Download Message Media                 | GET    | /message/:message_id/download       |
 | ✅       | Reject Call                            | POST   | /call/reject                        |
 | ✅       | Get Call Logs                          | GET    | /call/logs                          |
-| Beta     | Start Voice Call                       | POST   | /call/start                         |
-| Beta     | Answer Voice Call                      | POST   | /call/answer                        |
-| Beta     | Hang Up Voice Call                     | POST   | /call/hangup                        |
-| Beta     | Voice Call Status                      | GET    | /call/status                        |
+| Beta     | Start Voice or Video Call              | POST   | /call/start                         |
+| Beta     | Answer Voice or Video Call             | POST   | /call/answer                        |
+| Beta     | Hang Up Call                           | POST   | /call/hangup                        |
+| Beta     | Call Status                            | GET    | /call/status                        |
 | Beta     | Live Voice Audio                       | WS     | /call/audio                         |
+| Beta     | Live H.264 Video                       | WS     | /call/video                         |
 | Beta     | Playback and Recording Controls        | POST   | /call/media                         |
 | Beta     | Download Call Recording                | GET    | /call/recording                     |
 | ✅       | Join Group with Link                   | POST   | /group/join-with-link               |
@@ -949,14 +952,19 @@ You may also fork or modify the source code.
 | ✅       | List Group Join Requests               | GET    | /group/participant-requests         |
 | ✅       | Approve Group Join Requests            | POST   | /group/participant-requests/approve |
 | ✅       | Reject Group Join Requests             | POST   | /group/participant-requests/reject  |
-| ✅       | Set Group Photo                        | POST   | /group/photo                        |
+| ✅       | Set or Remove Group Photo              | POST   | /group/photo                        |
 | ✅       | Set Group Name                         | POST   | /group/name                         |
 | ✅       | Lock or Unlock Group Settings          | POST   | /group/locked                       |
+| ✅       | Set Group Member Add Mode              | POST   | /group/member-add-mode              |
+| ✅       | Set Group Join Approval                | POST   | /group/join-approval                |
 | ✅       | Set Group Announcement Mode            | POST   | /group/announce                     |
 | ✅       | Set Group Topic                        | POST   | /group/topic                        |
 | ✅       | Get Group Invite Link                  | GET    | /group/invite-link                  |
 | ✅       | Follow Newsletter                      | POST   | /newsletter/follow                  |
 | ✅       | Unfollow Newsletter                    | POST   | /newsletter/unfollow                |
+| ✅       | Create Newsletter                      | POST   | /newsletter/create                  |
+| ✅       | Mute Newsletter                        | POST   | /newsletter/mute                    |
+| ✅       | Unmute Newsletter                      | POST   | /newsletter/unmute                  |
 | ✅       | Get Newsletter Info (JID or invite)    | GET    | /newsletter/info                    |
 | ✅       | Search Newsletter Directory            | GET    | /newsletter/directory               |
 | ✅       | Get Newsletter Messages                | GET    | /newsletter/messages                |
@@ -968,6 +976,7 @@ You may also fork or modify the source code.
 | ✅       | Get Chat List                          | GET    | /chats                              |
 | ✅       | Get Chat Messages                      | GET    | /chat/:chat_jid/messages            |
 | ✅       | Pin Chat                               | POST   | /chat/:chat_jid/pin                 |
+| ✅       | Delete Chat                            | POST   | /chat/:chat_jid/delete              |
 | ✅       | Archive Chat                           | POST   | /chat/:chat_jid/archive             |
 | ✅       | Mark Chat as Read or Unread            | POST   | /chat/:chat_jid/read                |
 | ✅       | Set Disappearing Messages              | POST   | /chat/:chat_jid/disappearing        |
