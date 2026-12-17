@@ -67,14 +67,16 @@ const AudioFrameBytes = 960 * 2
 // AudioStream retains the original PCM-only API.
 type AudioStream = MediaStream
 
-// MediaStream is bound to one call and one media kind. Only video sends
-// requests for a keyframe. Both sockets share the same lifetime.
+// MediaStream is bound to one call and one media kind. Only video exchanges
+// keyframe requests: Keyframe asks the browser, RequestKeyframe asks the peer.
+// Both sockets share the same lifetime.
 type MediaStream struct {
-	Keyframe <-chan struct{}
-	Send     func([]byte)
-	Receive  <-chan []byte
-	Done     <-chan struct{}
-	Close    func()
+	Keyframe        <-chan struct{}
+	RequestKeyframe func()
+	Send            func([]byte)
+	Receive         <-chan []byte
+	Done            <-chan struct{}
+	Close           func()
 }
 
 type RejectCallRequest struct {

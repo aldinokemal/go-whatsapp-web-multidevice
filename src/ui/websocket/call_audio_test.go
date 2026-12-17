@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +17,8 @@ import (
 
 type echoCalls struct {
 	call.ICallUsecase
-	closed chan struct{}
+	closed    chan struct{}
+	keyframes atomic.Int32
 }
 
 func (s *echoCalls) OpenCallAudio(_ context.Context, id, token string) (*call.AudioStream, error) {
@@ -95,7 +97,7 @@ func (s *echoCalls) OpenCallVideo(_ context.Context, id, token string) (*call.Me
 	data := make(chan []byte, 1)
 	key := make(chan struct{}, 1)
 	key <- struct{}{}
-	return &call.MediaStream{Send: func(b []byte) { data <- b }, Receive: data, Keyframe: key, Done: s.closed, Close: func() { close(s.closed) }}, nil
+	return &call.MediaStream{Send: func(b []byte) { data <- b }, Receive: data, Keyframe: key, RequestKeyframe: func() { s.keyframes.Add(1) }, Done: s.closed, Close: func() { close(s.closed) }}, nil
 }
 
 func TestCallVideoSocket(t *testing.T) {
@@ -142,11 +144,14 @@ func TestCallVideoSocket(t *testing.T) {
 	}
 	frame := make([]byte, 8192)
 	copy(frame, []byte{3, 0, 0, 0, 1, 0x65, 1})
+	// The reader handles messages in order, so the echo confirms the request.
+	require.NoError(t, c.WriteMessage(websocket.TextMessage, []byte("keyframe")))
 	require.NoError(t, c.WriteMessage(websocket.BinaryMessage, frame))
 	kind, data, err := c.ReadMessage()
 	require.NoError(t, err)
 	require.Equal(t, websocket.BinaryMessage, kind)
 	require.Equal(t, frame, data)
+	require.EqualValues(t, 1, svc.keyframes.Load())
 	frame[0] = 4
 	require.NoError(t, c.WriteMessage(websocket.BinaryMessage, frame))
 	select {

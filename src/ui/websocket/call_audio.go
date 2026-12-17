@@ -96,6 +96,11 @@ func serveCallStream(conn *websocket.Conn, stream *call.MediaStream, video bool)
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		kind, data, err := conn.ReadMessage()
+		if err == nil && video && kind == websocket.TextMessage && string(data) == "keyframe" {
+			// The browser lost its decoder state and needs an IDR from the peer.
+			stream.RequestKeyframe()
+			continue
+		}
 		if err != nil || kind != websocket.BinaryMessage {
 			break
 		}

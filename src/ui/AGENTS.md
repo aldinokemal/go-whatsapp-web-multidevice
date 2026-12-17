@@ -34,7 +34,9 @@ usecases. REST and MCP share the `rest` process and device manager.
   video opt-in on start and answer and a separate `video_token` on
   `/call/video`. Both browser sockets belong to the same call. For each,
   require an exact slot and accept its single-use token only
-  in the first text frame. Use the separate `X-Call-Token` header for media
+  in the first text frame. After that the video socket accepts only the
+  text `keyframe`, a throttled request for a peer IDR. Any other text ends
+  the call. Use the separate `X-Call-Token` header for media
   commands and WAV downloads. Never log tokens or media. See
   [voice calls](../../docs/voice-calls.md).
 - Use `webhookFields` for device registration and webhook responses. Never return

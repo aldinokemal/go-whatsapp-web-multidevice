@@ -87,7 +87,7 @@ is discarded. Never write diagnostic text to stdout or log frame contents.
 | Child to host | `pull`, `speaker` | Request a microphone or playback frame, or deliver decoded remote PCM. |
 | Host to child | `pcm` | Return one 1920-byte mono PCM16LE block at 16 kHz, 60 ms. Send silence when no source is available. |
 | Both | `video` | One H.264 Annex B access unit in Frame with a separate Orientation. Only for video calls. |
-| Both | `keyframe` | A worker requests a browser IDR. After attaching to an answered call, the host requests a peer IDR via rate-limited RTCP feedback. |
+| Both | `keyframe` | A worker requests a browser IDR. After attaching to an answered call, dropping a received picture or a browser request, the host requests a peer IDR via rate-limited RTCP feedback. |
 
 The host checks ID after the handshake, assigns the wrapper ID, creator and
 permitted recipients, and inserts the Signal envelopes, device identity and

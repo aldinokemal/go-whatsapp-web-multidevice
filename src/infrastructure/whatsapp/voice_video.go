@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"crypto/rand"
 	"strings"
+	"time"
 
 	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
@@ -103,6 +104,7 @@ type browserVideo struct {
 	token    string
 	frames   chan []byte
 	keyframe chan struct{}
+	asked    time.Time // last browser request forwarded to the peer
 }
 
 func (video *browserVideo) requestKeyframe() {
@@ -136,6 +138,10 @@ func (v *VoiceCalls) bindVideoLocked(s *voiceSession) string {
 		data := make([]byte, 1+len(frame))
 		data[0] = byte(orientation)
 		copy(data[1:], frame)
+		if video.token == "" && len(video.frames) == cap(video.frames) {
+			// A slow browser loses a picture here. Attachment requests its own IDR.
+			s.call.RequestVideoKeyframe()
+		}
 		enqueueFrame(video.frames, data)
 	}, video.requestKeyframe)
 	return video.token
@@ -159,6 +165,15 @@ func (v *VoiceCalls) OpenVideo(id, token string) (*domainCall.MediaStream, error
 	}
 	return &domainCall.MediaStream{
 		Receive: video.frames, Keyframe: video.keyframe, Done: a.done,
+		RequestKeyframe: func() {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			// The worker only accepts this after an answer. Bound its queue against a flood.
+			if v.current == s && (s.status.State == "active" || s.status.State == "connecting") && time.Since(video.asked) >= 200*time.Millisecond {
+				video.asked = time.Now()
+				s.call.RequestVideoKeyframe()
+			}
+		},
 		Send: func(data []byte) {
 			if len(data) < 2 || !wire.ValidVideo(data[1:], int(data[0])) {
 				return

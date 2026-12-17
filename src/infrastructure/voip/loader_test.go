@@ -1,6 +1,7 @@
 package voip
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -211,4 +212,17 @@ func TestVideoDoesNotDisruptVoice(t *testing.T) {
 	require.ErrorIs(t, p.Send(wire.Message{Op: "video", Frame: []byte{0, 0, 0, 1, 0x65, 2}}), ErrVideoDropped)
 	require.NoError(t, p.Send(wire.Message{Op: "pcm"}))
 	require.Len(t, p.commands, 3)
+}
+
+func TestDroppedVideoRequestsKeyframe(t *testing.T) {
+	p := &Process{events: make(chan wire.Message, 16), commands: make(chan wire.Message, 16), stop: make(chan struct{})}
+	var worker bytes.Buffer
+	for range 3 {
+		require.NoError(t, wire.Write(&worker, wire.Message{Op: "video", ID: "A", Frame: []byte{0, 0, 0, 1, 0x65, 2}}))
+	}
+	require.NoError(t, wire.Write(&worker, wire.Message{Op: "speaker", ID: "A"}))
+	p.receive(&worker)
+	require.Len(t, p.events, 3, "audio still follows the two queued pictures")
+	require.Equal(t, wire.Message{Op: "keyframe", ID: "A"}, <-p.commands)
+	require.Empty(t, p.commands)
 }

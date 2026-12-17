@@ -54,6 +54,8 @@ func TestVideoBrowserSession(t *testing.T) {
 	c.videoSink(data[1:], 2)
 	require.Empty(t, c.sentVideo)
 	require.Empty(t, video.Receive)
+	video.RequestKeyframe()
+	require.Zero(t, c.peerKeyframes, "the worker rejects a request before the answer")
 	c.accept()
 	video.Send(data)
 	require.Equal(t, [][]byte{data}, c.sentVideo)
@@ -61,10 +63,14 @@ func TestVideoBrowserSession(t *testing.T) {
 	require.Equal(t, data, <-video.Receive)
 	c.keyframe()
 	require.Len(t, video.Keyframe, 1)
+	video.RequestKeyframe()
+	video.RequestKeyframe()
+	require.Equal(t, 1, c.peerKeyframes, "a burst from the browser reaches the peer once")
 	for i := 0; i < 9; i++ {
 		c.videoSink(append(bytes.Clone(data[1:]), byte(i)), 3)
 	}
 	require.Len(t, video.Receive, 2)
+	require.Equal(t, 8, c.peerKeyframes, "each dropped picture asks the peer for an IDR")
 	status, err = v.Status()
 	require.NoError(t, err)
 	require.Equal(t, "active", status.State)

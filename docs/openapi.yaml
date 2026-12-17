@@ -3894,6 +3894,8 @@ paths:
         and trusted origin as /call/audio. Keep the audio socket open.
         Send the one-use video_token as the first text message within 5 seconds
         of upgrade. Wait for ready. A keyframe text message requests a new IDR.
+        Send keyframe as text after acceptance to request a new IDR from the
+        peer. These requests are rate-limited.
         In both directions each binary message contains one orientation byte
         (0 to 3 clockwise quarter turns) followed by one H.264 Annex B access
         unit of at most 184320 bytes. Send at 15 fps after acceptance.

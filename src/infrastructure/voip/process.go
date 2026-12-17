@@ -4,6 +4,7 @@ package voip
 import (
 	"context"
 	"errors"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -62,6 +63,33 @@ func (p *Process) Send(m wire.Message) error {
 	}
 }
 
+// receive forwards worker messages until the pipe closes or the queue fills.
+func (p *Process) receive(output io.Reader) {
+	for {
+		m, err := wire.Read(output)
+		if err != nil {
+			return
+		}
+		if m.Op == "video" && len(p.events) >= 2 {
+			// Later deltas depend on the dropped picture. Ask the peer for an IDR.
+			if len(p.commands) < 2 {
+				select {
+				case p.commands <- wire.Message{Op: "keyframe", ID: m.ID}:
+				default:
+				}
+			}
+			continue
+		}
+		select {
+		case p.events <- m:
+			continue
+		case <-p.stop:
+		default:
+		}
+		return
+	}
+}
+
 func launch(ctx context.Context, path, version string) (*Process, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errProcess
@@ -108,22 +136,7 @@ func launch(ctx context.Context, path, version string) (*Process, error) {
 	go func() {
 		defer close(p.done)
 		defer close(p.events)
-		for {
-			m, err := wire.Read(output)
-			if err != nil {
-				break
-			}
-			if m.Op == "video" && len(p.events) >= 2 {
-				continue
-			}
-			select {
-			case p.events <- m:
-				continue
-			case <-p.stop:
-			default:
-			}
-			break
-		}
+		p.receive(output)
 		p.Close()
 		_ = cmd.Wait()
 	}()

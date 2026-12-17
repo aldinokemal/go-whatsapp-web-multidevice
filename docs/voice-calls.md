@@ -147,7 +147,9 @@ under the same base path. Keep the call tokens out of URLs, logs and storage.
    one orientation byte (`0`, `1`, `2` or `3` clockwise
    quarter turns), followed by a single H.264 Annex B access unit of up to
    180 KiB (184,320 bytes, excluding the orientation byte). Send an IDR
-   frame when the server sends the text message `keyframe`. The dashboard
+   frame when the server sends the text message `keyframe`. Send the same
+   text when your decoder needs a new IDR from the peer. The server
+   rate-limits these requests and ignores them before acceptance. The dashboard
    uses H.264 Constrained Baseline (`avc1.42E01E`) at 640 × 360 and sends
    parameter sets in the Annex B stream.
 5. Keep both sockets open while the camera is paused. Respond to video
