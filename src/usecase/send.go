@@ -35,6 +35,7 @@ import (
 	"github.com/valyala/fasthttp"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -1693,7 +1694,37 @@ func (service *serviceSend) resolveRecipient(ctx context.Context, client *whatsm
 	if service.validateRecipient != nil {
 		return service.validateRecipient(client, phone)
 	}
-	return utils.ValidateJidWithLoginContext(ctx, client, phone)
+	jid, err := utils.ValidateJidWithLoginContext(ctx, client, phone)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	return registeredRecipient(ctx, client.Store.LIDs, client, jid)
+}
+
+type recipientLookup interface {
+	IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
+	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
+}
+
+// registeredRecipient returns the phone JID WhatsApp delivers to. Sending looks
+// the number up exactly, but the phone-number lookup also answers with the
+// spelling the account registered (Brazil's ninth digit, Mexico's 521 vs 52).
+// A number with a known LID was already found, so it costs no lookup.
+func registeredRecipient(ctx context.Context, lids store.LIDStore, lookup recipientLookup, jid types.JID) (types.JID, error) {
+	if jid.Server != types.DefaultUserServer {
+		return jid, nil
+	}
+	if lid, err := lids.GetLIDForPN(ctx, jid); err == nil && !lid.IsEmpty() {
+		return jid, nil
+	}
+	resolved, onWhatsapp, err := utils.ResolveOnWhatsapp(ctx, lookup, jid)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	if !onWhatsapp {
+		return types.EmptyJID, fmt.Errorf("%w: %s", whatsmeow.ErrRecipientNotOnWhatsApp, jid.User)
+	}
+	return resolved, nil
 }
 
 // Deduplicate before lookup and again after resolving different spellings to the same JID.
