@@ -104,7 +104,16 @@ type browserVideo struct {
 	token    string
 	frames   chan []byte
 	keyframe chan struct{}
-	asked    time.Time // last browser request forwarded to the peer
+	asked    time.Time // last request forwarded to the peer
+}
+
+// askPeerLocked keeps drops and browser requests from flooding the
+// worker's command queue, which also carries audio and control.
+func (video *browserVideo) askPeerLocked(call voiceCall) {
+	if time.Since(video.asked) >= 200*time.Millisecond {
+		video.asked = time.Now()
+		call.RequestVideoKeyframe()
+	}
 }
 
 func (video *browserVideo) requestKeyframe() {
@@ -140,7 +149,7 @@ func (v *VoiceCalls) bindVideoLocked(s *voiceSession) string {
 		copy(data[1:], frame)
 		if video.token == "" && len(video.frames) == cap(video.frames) {
 			// A slow browser loses a picture here. Attachment requests its own IDR.
-			s.call.RequestVideoKeyframe()
+			video.askPeerLocked(s.call)
 		}
 		enqueueFrame(video.frames, data)
 	}, video.requestKeyframe)
@@ -168,10 +177,9 @@ func (v *VoiceCalls) OpenVideo(id, token string) (*domainCall.MediaStream, error
 		RequestKeyframe: func() {
 			v.mu.Lock()
 			defer v.mu.Unlock()
-			// The worker only accepts this after an answer. Bound its queue against a flood.
-			if v.current == s && (s.status.State == "active" || s.status.State == "connecting") && time.Since(video.asked) >= 200*time.Millisecond {
-				video.asked = time.Now()
-				s.call.RequestVideoKeyframe()
+			// The worker only accepts this after an answer.
+			if v.current == s && (s.status.State == "active" || s.status.State == "connecting") {
+				video.askPeerLocked(s.call)
 			}
 		},
 		Send: func(data []byte) {

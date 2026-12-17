@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	b "go.mau.fi/whatsmeow/binary"
 	"testing"
+	"time"
 )
 
 func (f *fakeVoiceCall) ReceiveVideo(sink func([]byte, int), keyframe func()) {
@@ -66,11 +67,12 @@ func TestVideoBrowserSession(t *testing.T) {
 	video.RequestKeyframe()
 	video.RequestKeyframe()
 	require.Equal(t, 1, c.peerKeyframes, "a burst from the browser reaches the peer once")
+	v.current.video.asked = time.Time{}
 	for i := 0; i < 9; i++ {
 		c.videoSink(append(bytes.Clone(data[1:]), byte(i)), 3)
 	}
 	require.Len(t, video.Receive, 2)
-	require.Equal(t, 8, c.peerKeyframes, "each dropped picture asks the peer for an IDR")
+	require.Equal(t, 2, c.peerKeyframes, "seven dropped pictures ask the peer for one IDR")
 	status, err = v.Status()
 	require.NoError(t, err)
 	require.Equal(t, "active", status.State)
