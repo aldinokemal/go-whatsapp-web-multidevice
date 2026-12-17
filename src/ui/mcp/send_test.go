@@ -342,10 +342,23 @@ func TestHandleSendDispatch(t *testing.T) {
 		svc := &stubSendService{}
 		h := InitMcpSend(svc, &stubResolver{})
 		_, err := h.handleSend(deviceCtx(), callReq(map[string]any{
-			"type": "location", "phone": "628", "latitude": "-6.2", "longitude": "106.8",
+			"type": "location", "phone": "628", "latitude": "-6.2", "longitude": "106.8", "name": "Monas", "address": "Jakarta",
 		}))
 		require.NoError(t, err)
 		require.NotNil(t, svc.lastLocation)
+		assert.Equal(t, "Monas", svc.lastLocation.Name)
+		assert.Equal(t, "Jakarta", svc.lastLocation.Address)
+	})
+
+	t.Run("video note", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		_, err := h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "video", "phone": "628", "video_url": "http://x/a.mp4", "as_note": true,
+		}))
+		require.NoError(t, err)
+		require.NotNil(t, svc.lastVideo)
+		assert.True(t, svc.lastVideo.AsNote)
 	})
 
 	t.Run("contact", func(t *testing.T) {
@@ -356,6 +369,16 @@ func TestHandleSendDispatch(t *testing.T) {
 		}))
 		require.NoError(t, err)
 		require.NotNil(t, svc.lastContact)
+		assert.Empty(t, svc.lastContact.Contacts)
+
+		_, err = h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "contact", "phone": "628", "contacts": []any{map[string]any{"name": "A", "phone": "629"}, map[string]any{"name": "B", "phone": "630"}},
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, []domainSend.ContactCard{{Name: "A", Phone: "629"}, {Name: "B", Phone: "630"}}, svc.lastContact.Contacts)
+		res, err := h.handleSend(deviceCtx(), callReq(map[string]any{"type": "contact", "phone": "628", "contacts": "A"}))
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
 	})
 
 	t.Run("poll", func(t *testing.T) {

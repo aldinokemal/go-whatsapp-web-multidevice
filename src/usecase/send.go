@@ -1238,6 +1238,10 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	info := service.sendContext(ctx, dataWaRecipient, request.BaseRequest, request.ReplyMessageID)
 	info.MentionedJID = service.resolveMentions(ctx, request.Caption, request.Mentions, dataWaRecipient)
 	msg.VideoMessage.ContextInfo = withAllowReshare(info, request.AllowReshare)
+	if request.AsNote {
+		// A video note is the same VideoMessage in the PTV field; WhatsApp crops it to a circle.
+		msg = &waE2E.Message{PtvMessage: msg.VideoMessage}
+	}
 
 	caption := "🎥 Video"
 	if request.Caption != "" {
@@ -1267,20 +1271,12 @@ func (service *serviceSend) SendContact(ctx context.Context, request domainSend.
 		return response, err
 	}
 
-	contactName := strings.TrimSpace(request.ContactName)
-	contactPhone := utils.CleanPhoneForWhatsApp(request.ContactPhone)
-	msgVCard := fmt.Sprintf("BEGIN:VCARD\nVERSION:3.0\nN:;%v;;;\nFN:%v\nTEL;type=CELL;waid=%v:+%v\nEND:VCARD",
-		contactName, contactName, contactPhone, contactPhone)
-	msg := &waE2E.Message{ContactMessage: &waE2E.ContactMessage{
-		DisplayName: proto.String(contactName),
-		Vcard:       proto.String(msgVCard),
-	}}
-
-	msg.ContactMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
-
-	content := "👤 " + contactName
-	if contactPhone != "" {
-		content = fmt.Sprintf("👤 %s (+%s)", contactName, contactPhone)
+	msg, content := buildContactMessage(request)
+	info := service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
+	if msg.ContactsArrayMessage != nil {
+		msg.ContactsArrayMessage.ContextInfo = info
+	} else {
+		msg.ContactMessage.ContextInfo = info
 	}
 
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)
@@ -1291,6 +1287,37 @@ func (service *serviceSend) SendContact(ctx context.Context, request domainSend.
 	response.MessageID = ts.ID
 	response.Status = fmt.Sprintf("Contact sent to %s (server timestamp: %s)", request.BaseRequest.Phone, ts.Timestamp.String())
 	return response, nil
+}
+
+// buildContactMessage sends one card as a ContactMessage, like WhatsApp clients,
+// and several as a ContactsArrayMessage. It also returns the stored content.
+func buildContactMessage(request domainSend.ContactRequest) (*waE2E.Message, string) {
+	cards := request.Contacts
+	if len(cards) == 0 {
+		cards = []domainSend.ContactCard{{Name: request.ContactName, Phone: request.ContactPhone}}
+	}
+	contacts := make([]*waE2E.ContactMessage, len(cards))
+	for i, card := range cards {
+		name := strings.TrimSpace(card.Name)
+		phone := utils.CleanPhoneForWhatsApp(card.Phone)
+		contacts[i] = &waE2E.ContactMessage{
+			DisplayName: proto.String(name),
+			Vcard: proto.String(fmt.Sprintf("BEGIN:VCARD\nVERSION:3.0\nN:;%v;;;\nFN:%v\nTEL;type=CELL;waid=%v:+%v\nEND:VCARD",
+				name, name, phone, phone)),
+		}
+	}
+	if len(contacts) == 1 {
+		content := "👤 " + contacts[0].GetDisplayName()
+		if phone := utils.CleanPhoneForWhatsApp(cards[0].Phone); phone != "" {
+			content = fmt.Sprintf("👤 %s (+%s)", contacts[0].GetDisplayName(), phone)
+		}
+		return &waE2E.Message{ContactMessage: contacts[0]}, content
+	}
+	displayName := fmt.Sprintf("%d contacts", len(contacts))
+	return &waE2E.Message{ContactsArrayMessage: &waE2E.ContactsArrayMessage{
+		DisplayName: proto.String(displayName),
+		Contacts:    contacts,
+	}}, "👤 " + displayName
 }
 
 func (service *serviceSend) SendLink(ctx context.Context, request domainSend.LinkRequest) (response domainSend.GenericResponse, err error) {
@@ -1417,6 +1444,12 @@ func (service *serviceSend) SendLocation(ctx context.Context, request domainSend
 			DegreesLatitude:  proto.Float64(utils.StrToFloat64(request.Latitude)),
 			DegreesLongitude: proto.Float64(utils.StrToFloat64(request.Longitude)),
 		},
+	}
+	if request.Name != "" {
+		msg.LocationMessage.Name = proto.String(request.Name)
+	}
+	if request.Address != "" {
+		msg.LocationMessage.Address = proto.String(request.Address)
 	}
 
 	msg.LocationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
@@ -1661,6 +1694,7 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 	}
 
 	var presenceType types.ChatPresence
+	media := types.ChatPresenceMediaText
 	var messageID string
 	var statusMessage string
 
@@ -1669,15 +1703,19 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 		presenceType = types.ChatPresenceComposing
 		messageID = "chat-presence-start"
 		statusMessage = fmt.Sprintf("Send chat presence start typing success %s", request.Phone)
+	case "recording":
+		presenceType, media = types.ChatPresenceComposing, types.ChatPresenceMediaAudio
+		messageID = "chat-presence-recording"
+		statusMessage = fmt.Sprintf("Send chat presence start recording success %s", request.Phone)
 	case "stop":
 		presenceType = types.ChatPresencePaused
 		messageID = "chat-presence-stop"
 		statusMessage = fmt.Sprintf("Send chat presence stop typing success %s", request.Phone)
 	default:
-		return response, fmt.Errorf("invalid action: %s. Must be 'start' or 'stop'", request.Action)
+		return response, fmt.Errorf("invalid action: %s. Must be 'start', 'recording' or 'stop'", request.Action)
 	}
 
-	err = client.SendChatPresence(ctx, userJid, presenceType, types.ChatPresenceMedia(""))
+	err = client.SendChatPresence(ctx, userJid, presenceType, media)
 	if err != nil {
 		return response, err
 	}

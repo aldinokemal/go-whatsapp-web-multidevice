@@ -239,6 +239,9 @@ paths:
                       custom_link_preview:
                         type: boolean
                         description: Supports custom titles, descriptions and thumbnail URLs.
+                      video_note:
+                        type: boolean
+                        description: Supports `as_note` on /send/video. Older servers omit this field and ignore `as_note`.
                       blast_sends:
                         type: boolean
                         description: Whether the REST Blast endpoints are available. Use this to enable Blast in the dashboard.
@@ -2117,6 +2120,10 @@ paths:
                   type: boolean
                   example: false
                   description: Display video as GIF (looping, silent, autoplay)
+                as_note:
+                  type: boolean
+                  example: false
+                  description: Send as a round video note. Cannot be combined with `caption`, `view_once`, `gif_playback` or a channel recipient. Check `video_note` in `/app/info` first; older servers ignore this field and send a regular video.
                 duration:
                   type: integer
                   example: 86400
@@ -2172,11 +2179,27 @@ paths:
                 contact_name:
                   type: string
                   example: Aldino Kemal
-                  description: Contact name
+                  description: Contact name. Required unless `contacts` is set.
                 contact_phone:
                   type: string
                   example: '6289685024992'
-                  description: Contact phone number
+                  description: Contact phone number. Required unless `contacts` is set.
+                contacts:
+                  type: array
+                  minItems: 1
+                  description: Several contact cards in one message. Use this instead of `contact_name` and `contact_phone`; a single entry is sent as one contact card.
+                  items:
+                    type: object
+                    required:
+                      - name
+                      - phone
+                    properties:
+                      name:
+                        type: string
+                        example: Aldino Kemal
+                      phone:
+                        type: string
+                        example: '6289685024992'
                 is_forwarded:
                   type: boolean
                   example: false
@@ -2302,6 +2325,14 @@ paths:
                   type: string
                   example: '110.370529'
                   description: Longitude coordinate
+                name:
+                  type: string
+                  example: Tugu Yogyakarta
+                  description: Optional place name shown above the map
+                address:
+                  type: string
+                  example: Jl. Jend. Sudirman, Yogyakarta
+                  description: Optional place address shown below the name
                 is_forwarded:
                   type: boolean
                   example: false
@@ -2446,8 +2477,8 @@ paths:
       operationId: sendChatPresence
       tags:
         - send
-      summary: Send chat presence (typing indicator)
-      description: Send typing indicator to start or stop showing that you are composing a message. Presence cannot be scheduled; schedule fields (scheduled_at, timezone, recurrence, ...) are rejected with 400.
+      summary: Send chat presence (typing or recording indicator)
+      description: Show that you are typing (`start`) or recording audio (`recording`), or clear the indicator (`stop`). Presence cannot be scheduled; schedule fields (scheduled_at, timezone, recurrence, ...) are rejected with 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -2463,9 +2494,9 @@ paths:
                   description: Phone number with country code
                 action:
                   type: string
-                  enum: [start, stop]
+                  enum: [start, stop, recording]
                   example: 'start'
-                  description: Action to perform - "start" to begin typing indicator, "stop" to end typing indicator
+                  description: Action to perform - "start" to begin typing indicator, "recording" to show recording audio, "stop" to end either indicator
               required:
                 - phone
                 - action
