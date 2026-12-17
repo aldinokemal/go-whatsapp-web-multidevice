@@ -118,7 +118,12 @@ func ApplyPendingChatwootStatus(link *domainChatStorage.ChatwootMessageLink, cw 
 // applyChatwootMessageStatus PATCHes one linked outgoing message, applying the
 // same direction, config and exclusion checks to live and pending receipts.
 func applyChatwootMessageStatus(cw *chatwoot.Client, configID int64, link *domainChatStorage.ChatwootMessageLink, status string) {
-	if cw == nil || link.Direction != "outgoing" || link.ChatwootMessageID == 0 || link.ChatwootConversationID == 0 {
+	if !cw.IsConfigured() || link.Direction != "outgoing" || link.ChatwootMessageID == 0 || link.ChatwootConversationID == 0 {
+		return
+	}
+	// A config edited to another server or inbox keeps its ID; only a client
+	// of the link's inbox may address the message.
+	if link.ChatwootInboxID != 0 && link.ChatwootInboxID != cw.InboxID {
 		return
 	}
 	if !chatwootLinkMatchesClient(link, cw, configID) || chatwootJIDExcluded(link.WhatsAppChatJID) {

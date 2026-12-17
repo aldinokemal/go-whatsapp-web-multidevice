@@ -182,3 +182,29 @@ func TestPendingChatwootStatusIsBounded(t *testing.T) {
 	require.Len(t, pendingChatwootStatuses, pendingChatwootStatusMax)
 	require.Equal(t, "read", pendingChatwootStatuses[pendingChatwootStatusKey("dev", "m0")].status)
 }
+
+// A config can be edited to another server or inbox and keep its ID. A
+// pending status must then only be sent by a configured client that serves
+// the link's inbox, never to a server that does not own the message.
+func TestPendingChatwootStatusValidatesDestination(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	cw, recorded := statusTestServer(t)
+	link := statusTestLink("outgoing")
+	link.ChatwootInboxID = cw.InboxID
+
+	otherInbox := *cw
+	otherInbox.InboxID = cw.InboxID + 5
+	rememberPendingChatwootStatus("dev", "m1", "read")
+	ApplyPendingChatwootStatus(link, &otherInbox, 3)
+	require.Empty(t, *recorded, "a client of another inbox must not patch this link")
+
+	unconfigured := *cw
+	unconfigured.APIToken = ""
+	rememberPendingChatwootStatus("dev", "m1", "read")
+	ApplyPendingChatwootStatus(link, &unconfigured, 3)
+	require.Empty(t, *recorded, "an unconfigured client must not patch")
+
+	rememberPendingChatwootStatus("dev", "m1", "read")
+	ApplyPendingChatwootStatus(link, cw, 3)
+	require.Equal(t, []string{"read"}, statusesOf(*recorded))
+}
