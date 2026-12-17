@@ -252,6 +252,11 @@ func ExtractMessageTextFromProto(msg *waE2E.Message) string {
 		return doc.GetCaption()
 	}
 
+	// Check for a private group invite with caption
+	if invite := msg.GetGroupInviteMessage(); invite != nil && invite.GetCaption() != "" {
+		return invite.GetCaption()
+	}
+
 	// Check for business messages (template, interactive, buttons, list,
 	// product, order) and the button/list replies to them
 	if text := extractBusinessMessageText(msg); text != "" {
@@ -329,6 +334,10 @@ func ExtractMediaCaption(msg *waE2E.Message) string {
 	}
 	if ptv := msg.GetPtvMessage(); ptv != nil {
 		return ptv.GetCaption()
+	}
+	// A private group invite's caption is its only text.
+	if invite := msg.GetGroupInviteMessage(); invite != nil {
+		return invite.GetCaption()
 	}
 	return ""
 }

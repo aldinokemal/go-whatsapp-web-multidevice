@@ -96,7 +96,7 @@ func scopeToolFilter(ctx context.Context, tools []mcpg.Tool) []mcpg.Tool {
 // argumentScope is a second scope an argument needs: a private group invite
 // is a message, so a manage-only token cannot send one.
 func argumentScope(request mcpg.CallToolRequest) string {
-	if request.Params.Name == "whatsapp_group" && request.GetBool("send_invite", false) {
+	if request.Params.Name == "whatsapp_group" && request.GetString("action", "") == "add_participants" && request.GetBool("send_invite", false) {
 		return oauth.ScopeSend
 	}
 	return ""
