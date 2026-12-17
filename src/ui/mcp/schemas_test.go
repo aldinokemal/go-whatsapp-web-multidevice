@@ -42,6 +42,7 @@ func TestSchemas(t *testing.T) {
 		{"approval false is valid", groupSchema, `{"action":"set_settings","group_id":"123@g.us","join_approval":false}`, false},
 		{"bad member mode before other changes", groupSchema, `{"action":"set_settings","group_id":"123@g.us","locked":true,"member_add_mode":"bad"}`, true},
 		{"about needs text", userSchema, `{"action":"set_about"}`, true},
+		{"remove avatar needs nothing", userSchema, `{"action":"remove_avatar"}`, false},
 		// ---- whatsapp_send ----
 		{"send text ok", sendSchema, `{"type":"text","phone":"628","message":"hi"}`, false},
 		{"send text missing message", sendSchema, `{"type":"text","phone":"628"}`, true},
@@ -166,6 +167,11 @@ func TestSchemas(t *testing.T) {
 		// ---- whatsapp_newsletter ----
 		{"newsletter follow ok", newsletterSchema, `{"action":"follow","newsletter_id":"1@newsletter"}`, false},
 		{"newsletter follow missing id", newsletterSchema, `{"action":"follow"}`, true},
+		{"newsletter create ok", newsletterSchema, `{"action":"create","name":"News","description":"Daily"}`, false},
+		{"newsletter create missing name", newsletterSchema, `{"action":"create"}`, true},
+		{"newsletter create empty name", newsletterSchema, `{"action":"create","name":""}`, true},
+		{"newsletter mute ok", newsletterSchema, `{"action":"mute","newsletter_id":"1@newsletter"}`, false},
+		{"newsletter unmute missing id", newsletterSchema, `{"action":"unmute"}`, true},
 		{"newsletter info by id", newsletterSchema, `{"action":"info","newsletter_id":"1@newsletter"}`, false},
 		{"newsletter info by invite", newsletterSchema, `{"action":"info","invite":"0029Va"}`, false},
 		{"newsletter info missing key", newsletterSchema, `{"action":"info"}`, true},

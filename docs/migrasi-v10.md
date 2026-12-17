@@ -14,6 +14,21 @@ upgrades for `/call/video` alongside `/call/audio` and `/ws`. See the
 Chatwoot integrations can [create or reuse an inbox](chatwoot.md#creating-the-inbox-automatically)
 with `auto_create`. Existing configurations with an explicit `inbox_id` keep manual setup.
 
+## Profile photos and channels in v10.6.0
+
+Check `results` in `GET /app/info` before offering these actions. Older servers omit the flags.
+Select the account with `X-Device-Id` in REST or `device_id` in MCP. All four MCP actions require `whatsapp:manage`.
+
+| Server flag | REST request | MCP tool and action |
+| --- | --- | --- |
+| `remove_avatar` | `DELETE /user/avatar` without a body | `whatsapp_user` → `remove_avatar` |
+| `newsletter_management` | `POST /newsletter/create` with `name` and optional `description` | `whatsapp_newsletter` → `create` |
+| `newsletter_management` | `POST /newsletter/mute` with `newsletter_id` | `whatsapp_newsletter` → `mute` |
+| `newsletter_management` | `POST /newsletter/unmute` with `newsletter_id` | `whatsapp_newsletter` → `unmute` |
+
+Removing the profile photo affects the selected account. To replace it, keep using `POST /user/avatar`.
+Channel creation returns the channel JID in `results.id`. Pass that value as `newsletter_id` to change notifications without unfollowing the channel.
+
 ## Account and messaging updates
 
 **GOWA v10.5.0** adds five routes, new fields on two send routes and an account indicator on device status. For mixed deployments, read the flags under `results` in `GET /app/info`. Treat a missing flag as unavailable. The dashboard and n8n node ship separately.

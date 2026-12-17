@@ -18,6 +18,7 @@ func InitRestUser(app fiber.Router, service domainUser.IUserUsecase) User {
 	app.Get("/user/info", rest.UserInfo)
 	app.Get("/user/avatar", rest.UserAvatar)
 	app.Post("/user/avatar", rest.UserChangeAvatar)
+	app.Delete("/user/avatar", rest.UserRemoveAvatar)
 	app.Post("/user/about", rest.ChangeAbout)
 	app.Post("/user/pushname", rest.UserChangePushName)
 	app.Get("/user/my/privacy", rest.UserMyPrivacySetting)
@@ -104,6 +105,16 @@ func (controller *User) UserChangeAvatar(c fiber.Ctx) error {
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Success change avatar",
+	})
+}
+
+func (controller *User) UserRemoveAvatar(c fiber.Ctx) error {
+	utils.PanicIfNeeded(controller.Service.RemoveAvatar(c.Context()))
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Success remove avatar",
 	})
 }
 

@@ -21,6 +21,18 @@ client handles [audio and video](../voice-calls.md#browser-video-protocol).
 For [automatic Chatwoot inbox setup](../chatwoot.md#creating-the-inbox-automatically),
 set `auto_create` and omit `inbox_id` in the device configuration.
 
+## Profile photos and channels
+
+OpenAPI 10.6.0 adds these [device-scoped actions](../migrasi-v10.md#profile-photos-and-channels-in-v1060).
+Use the channel ID returned by creation to mute or unmute notifications.
+
+| Operation | Go service and method | TypeScript and PHP class and method |
+| --- | --- | --- |
+| Remove the account photo | `UserAPI.UserRemoveAvatar` | `UserApi.userRemoveAvatar` |
+| Create a channel | `NewsletterAPI.CreateNewsletter` | `NewsletterApi.createNewsletter` |
+| Mute a channel | `NewsletterAPI.MuteNewsletter` | `NewsletterApi.muteNewsletter` |
+| Unmute a channel | `NewsletterAPI.UnmuteNewsletter` | `NewsletterApi.unmuteNewsletter` |
+
 ## Account and messaging methods
 
 These methods first appeared in OpenAPI 10.5.0. Check the [server flags](../migrasi-v10.md#account-and-messaging-updates) on the deployment you use.

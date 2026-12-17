@@ -215,6 +215,12 @@ paths:
                       chatwoot_enabled:
                         type: boolean
                         description: Whether Chatwoot integration routes are registered
+                      remove_avatar:
+                        type: boolean
+                        description: Supports removing the selected account's profile photo.
+                      newsletter_management:
+                        type: boolean
+                        description: Supports creating channels and muting or unmuting their notifications.
                       profile_about:
                         type: boolean
                         description: Supports editing profile About text.
@@ -1201,6 +1207,33 @@ paths:
                   type: string
                   format: binary
                   description: Non-empty image. GOWA crops a centered square and scales it down to at most 640 pixels per side.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    delete:
+      operationId: userRemoveAvatar
+      tags:
+        - user
+      summary: Remove profile photo
+      description: Delete the profile photo of the selected account.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
       responses:
         '200':
           description: OK
@@ -5008,6 +5041,7 @@ paths:
       tags:
         - group
       summary: Set group photo
+      description: Upload `photo` to replace the group photo. Send only `group_id` to remove the current photo.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -5405,6 +5439,129 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                newsletter_id:
+                  type: string
+                  example: '120363024512399999@newsletter'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/create:
+    post:
+      operationId: createNewsletter
+      tags:
+        - newsletter
+      summary: Create newsletter
+      description: |
+        Create a channel owned by the selected account. The name cannot be blank.
+        If WhatsApp requires acceptance of the channel terms, accept them in the WhatsApp app first.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  example: 'Store Updates'
+                description:
+                  type: string
+                  example: 'News and offers from our store'
+      responses:
+        '200':
+          description: The new channel. Use results.id as newsletter_id for subsequent requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsletterInfoResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/mute:
+    post:
+      operationId: muteNewsletter
+      tags:
+        - newsletter
+      summary: Mute newsletter
+      description: Mute notifications from a followed or owned channel.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newsletter_id]
+              properties:
+                newsletter_id:
+                  type: string
+                  example: '120363024512399999@newsletter'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/unmute:
+    post:
+      operationId: unmuteNewsletter
+      tags:
+        - newsletter
+      summary: Unmute newsletter
+      description: Turn notifications from a followed or owned channel back on.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newsletter_id]
               properties:
                 newsletter_id:
                   type: string

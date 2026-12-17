@@ -152,7 +152,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   For scheduled REST sends, the key is scoped to the device slot. Repeating the key for the same recipient
   returns the original `schedule_id` and times while the schedule is retained, even after a restart or cancellation.
   Changing the recipient returns `409 IDEMPOTENCY_KEY_REUSED`. Use a fresh key for each new schedule.
-- **Newsletter channels** — Follow or unfollow channels, fetch metadata by JID or invite, query the channel directory, and download channel media.
+- **Newsletter channels** — Create channels, follow or unfollow them, mute or unmute their notifications, fetch metadata by JID or invite, query the channel directory, and download channel media.
   - Read messages with `/newsletter/messages`, refresh counters with `/newsletter/message-updates`, and manage renewable live counter subscriptions with `/newsletter/live-updates`.
   - Live subscriptions are in memory. Subscribe again after a server restart; counter events arrive as `newsletter.message` webhooks.
 - **Server metrics** — Authenticated `GET /app/metrics` reports process, memory, disk, device counts, and storage metadata without a device header as JSON.
@@ -577,8 +577,8 @@ operation:
 | `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `read`, `set_disappearing`, `request_history`                                                |
 | `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
-| `whatsapp_newsletter` | `follow`, `unfollow`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
-| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
+| `whatsapp_newsletter` | `follow`, `unfollow`, `create`, `mute`, `unmute`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
+| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
 
 [GOWA v10.5.0](docs/migrasi-v10.md#account-and-messaging-updates) adds actions to existing tools.
 For example, call `whatsapp_message` with `{"action":"poll_vote","phone":"120363025246125486@g.us","message_id":"POLL-1","options":["Sushi"]}`.
@@ -880,6 +880,7 @@ You may also fork or modify the source code.
 | ✅       | User Info                              | GET    | /user/info                          |
 | ✅       | User Avatar                            | GET    | /user/avatar                        |
 | ✅       | Change User Avatar                     | POST   | /user/avatar                        |
+| ✅       | Remove User Avatar                     | DELETE | /user/avatar                        |
 | ✅       | Change Profile About                   | POST   | /user/about                         |
 | ✅       | Change User Push Name                  | POST   | /user/pushname                      |
 | ✅       | List My Groups*                        | GET    | /user/my/groups                     |
@@ -951,7 +952,7 @@ You may also fork or modify the source code.
 | ✅       | List Group Join Requests               | GET    | /group/participant-requests         |
 | ✅       | Approve Group Join Requests            | POST   | /group/participant-requests/approve |
 | ✅       | Reject Group Join Requests             | POST   | /group/participant-requests/reject  |
-| ✅       | Set Group Photo                        | POST   | /group/photo                        |
+| ✅       | Set or Remove Group Photo              | POST   | /group/photo                        |
 | ✅       | Set Group Name                         | POST   | /group/name                         |
 | ✅       | Lock or Unlock Group Settings          | POST   | /group/locked                       |
 | ✅       | Set Group Member Add Mode              | POST   | /group/member-add-mode              |
@@ -961,6 +962,9 @@ You may also fork or modify the source code.
 | ✅       | Get Group Invite Link                  | GET    | /group/invite-link                  |
 | ✅       | Follow Newsletter                      | POST   | /newsletter/follow                  |
 | ✅       | Unfollow Newsletter                    | POST   | /newsletter/unfollow                |
+| ✅       | Create Newsletter                      | POST   | /newsletter/create                  |
+| ✅       | Mute Newsletter                        | POST   | /newsletter/mute                    |
+| ✅       | Unmute Newsletter                      | POST   | /newsletter/unmute                  |
 | ✅       | Get Newsletter Info (JID or invite)    | GET    | /newsletter/info                    |
 | ✅       | Search Newsletter Directory            | GET    | /newsletter/directory               |
 | ✅       | Get Newsletter Messages                | GET    | /newsletter/messages                |

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"unicode"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
@@ -33,6 +34,24 @@ func ValidateUnfollowNewsletter(ctx context.Context, request domainNewsletter.Un
 		return pkgError.ValidationError(err.Error())
 	}
 
+	return nil
+}
+
+func ValidateCreateNewsletter(ctx context.Context, request domainNewsletter.CreateRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Name, validation.Required),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+	return nil
+}
+
+func ValidateMuteNewsletter(ctx context.Context, request domainNewsletter.MuteRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.NewsletterID, validation.Required, validation.By(validateNewsletterJIDShape)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
 	return nil
 }
 
@@ -129,8 +148,12 @@ func validateNewsletterJIDShape(value any) error {
 		// checking on empty/non-string values here.
 		return nil
 	}
-	if !strings.HasSuffix(id, config.WhatsappTypeNewsletter) {
+	local, ok := strings.CutSuffix(id, config.WhatsappTypeNewsletter)
+	if !ok {
 		return pkgError.ValidationError("must end with " + config.WhatsappTypeNewsletter)
+	}
+	if local == "" || strings.ContainsAny(local, "@.:+") || strings.ContainsFunc(local, unicode.IsSpace) {
+		return pkgError.ValidationError("must be a valid newsletter JID")
 	}
 	return nil
 }

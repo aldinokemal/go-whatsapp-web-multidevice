@@ -121,6 +121,8 @@ func AppInfo(c fiber.Ctx) error {
 			"chatwoot_enabled":          config.ChatwootEnabled,
 			"scheduled_sends":           true,
 			"blast_sends":               true,
+			"remove_avatar":             true,
+			"newsletter_management":     true,
 			"profile_about":             true,
 			"group_membership_settings": true,
 			"poll_vote":                 true,
