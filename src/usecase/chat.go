@@ -28,6 +28,7 @@ type chatLookup interface {
 
 type chatStore interface {
 	chatLookup
+	domainChatStorage.LabelStore
 	StoreChat(*domainChatStorage.Chat) error
 	GetPrivateChatNames(deviceID string) (map[string]string, error)
 	GetChats(*domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error)
@@ -71,6 +72,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		SearchName: request.Search,
 		HasMedia:   request.HasMedia,
 		IsArchived: request.Archived,
+		LabelID:    request.LabelID,
 	}
 
 	if request.Search != "" && client != nil && client.Store != nil && client.Store.Contacts != nil {
@@ -95,6 +97,15 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		return response, err
 	}
 
+	jids := make([]string, 0, len(chats))
+	for _, chat := range chats {
+		jids = append(jids, chat.JID)
+	}
+	labels, err := service.chatStorageRepo.ListChatLabels(deviceID, jids)
+	if err != nil {
+		return response, err
+	}
+
 	// Convert entities to domain objects
 	chatInfos := make([]domainChat.ChatInfo, 0, len(chats))
 	for _, chat := range chats {
@@ -106,6 +117,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 			CreatedAt:           formatTimestamp(chat.CreatedAt),
 			UpdatedAt:           formatTimestamp(chat.UpdatedAt),
 			Archived:            chat.Archived,
+			Labels:              labels[chat.JID],
 		}
 		chatInfos = append(chatInfos, chatInfo)
 	}
