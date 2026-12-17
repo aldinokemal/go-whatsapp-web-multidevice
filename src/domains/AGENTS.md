@@ -5,6 +5,10 @@ Validation, SQL, transport parsing, and WhatsApp operations belong in other laye
 
 - Send DTOs live in `send/`; retain `BaseRequest` where chat/contact targeting uses
   it. `send/interfaces.go` composes the smaller sender interfaces into `ISendUsecase`.
+- `send.IBlastUsecase` handles multipart CSV previews, creation and slot-scoped
+  controls. Keep the account JID, request digest and managed asset paths in
+  chat storage. A paired preview exposes `sender_ref` for a conditional create.
+  Keep internal reservation and restriction states out of public results.
 - `user.IUserUsecase` includes detailed contact listing and all blocklist methods.
   Register these v10 routes unconditionally so missing methods fail at compile time.
 - Preserve JSON and form tags across REST, MCP, views, docs, and tests. Optional

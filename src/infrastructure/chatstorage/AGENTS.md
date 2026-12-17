@@ -3,8 +3,10 @@
 `sqlite_repository.go` defines the repository and constructor. Find queries by
 topic in `sqlite_repository_*.go`. Chatwoot links, configs and the retry queue
 live in `sqlite_repository_chatwoot.go`, `sqlite_repository_chatwoot_config.go`
-and `sqlite_repository_chatwoot_queue.go`. Schema changes belong in
-`sqlite_repository_migrations.go`.
+and `sqlite_repository_chatwoot_queue.go`. SQLite migrations live in
+`sqlite_repository_migrations.go`. PostgreSQL starts from the embedded
+`postgres_schema.sql`. Append PostgreSQL changes in `postgres_migrations.go`
+and keep both dialects aligned.
 For a contract change, update `domains/chatstorage.IChatStorageRepository`
 and check whether the WhatsApp wrapper needs a device-scoped override.
 
@@ -20,8 +22,29 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   the account, chat name and permissions before passing domain records to storage.
   `ApplyMessageEdit` checks authorship against the locked row and commits the
   content and edit history together. `StoreSentMessage` preserves earlier edits.
+  Use the caller’s context for both chat lookups and writes after a send. Poll
+  deletion needs the same PostgreSQL snapshot for all cleanup statements.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
+- `blasts` also uses the slot alias. Its `account` binds the original sender and
+  shares one in-flight recipient across sibling slots. Keep the account deadline
+  in `blast_cooldowns` even after the last slot is purged. The same account can
+  return before its deadline. Startup prunes expired deadlines. Compare
+  `formatMessageTime` UTC timestamps and compute deadlines in Go to keep nanoseconds.
+  A started job keeps its slot even while paused. Otherwise use the earliest
+  schedule, then creation time and ID to break ties. Recheck eligibility
+  at claim time, and update counters and recipient state in the same transaction.
+  Reserve `resolved_jid` per Blast under the active message ID. Keep the
+  reservation on unknown outcomes. Only a proven pre-dispatch release may
+  clear the reservation and restore pending, or honour concurrent cancellation.
+  If the first claim did not dispatch, return a running job to queued.
+  The internal `restricted` outcome fails the row and pauses the sending
+  account in one transaction. For restrictions from other sends or events,
+  block claims on that account until the pending pause write succeeds.
+  A writer owns only the pause it took. Keep any newer restriction queued
+  even if it arrives after SQL commit but before the writer returns. Flush
+  at the next scan and during shutdown, including HTTP or sender timeout.
+  On startup, recover interrupted sends as unknown and never retry them.
 - `scheduled_sends.pending_message_id` is the WhatsApp id of the occurrence being
   attempted: set under the lease before the first attempt, kept across retries,
   cleared when the occurrence completes or is given up (`RetryScheduledSend` with
@@ -30,7 +53,15 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - Poll occurrences persist `pending_poll_secret` atomically with the id; clear both
   when moving to a new occurrence. `legacy_attempt_unknown` marks pre-protocol
   running/retried rows for conservative skip/fail recovery, including paused retries.
-- Parameterize values in SQL; dynamic clauses use fixed fragments plus arguments.
+- Build `sqlTemplate` values from fixed SQL fragments only. Pass the template
+  with `?` or `?N` placeholders to `r.bind` once, then pass the database or
+  transaction and values separately, as in `r.bind(query).row(tx, id)`.
+  Never convert request data to `sqlTemplate`. The converter treats every question mark as a
+  placeholder. Use `scanTime` for PostgreSQL C-collated UTC timestamps that
+  must preserve nanoseconds. For SQLite times written by both drivers, use
+  `timeProjection` with `scanTime` to retain legacy offsets and fractions.
+  Keep indexed predicates and orderings on the original columns.
+  Keep `messages.has_edits` atomic with edit history.
 - `message_edits` retains append-only history while the current message updates.
 
 ## Schema and cleanup
@@ -45,16 +76,28 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - `chatwoot_forward_queue` uniqueness is `(device_id, event_name, wa_message_id)`.
   Clean up related links and retry jobs only for the partitions being purged.
 - `CreateDeviceRecord` inserts a slot with proxy and webhook settings before
-  it can be selected. `SaveDeviceRecord` updates session metadata only. Keep
-  partial webhook updates atomic and clear credentials when URLs change.
-- `PurgeDeviceData` deletes the slot, its `scheduled_sends`, Chatwoot config
+  it can be selected. Reserve `SaveDeviceRecord` upserts for startup adoption.
+  Connect and logout callbacks use `UpdateDeviceSession` with the slot's
+  original `created_at` so a delayed write cannot recreate a purged slot or
+  change its replacement. Keep that timestamp in `formatMessageTime` UTC
+  across SQLite drivers. Keep partial webhook updates atomic and clear
+  credentials when URLs change.
+- `PurgeDeviceData` deletes the slot, its `scheduled_sends`, blasts and recipients, Chatwoot config
   and unshared history in one transaction. Recheck persisted sibling slots
-  before deleting account data. Scheduled media
+  before deleting account data. Capture the deleted Blast IDs and asset metadata
+  in that transaction. Run the configured cleanup only after commit and only
+  for each removed upload generation. A reused ID may already own a new file.
+  Scheduled media
   under `storages/scheduled/<id>` is removed on completion, failure, or cancel, and
   by the startup GC.
 - Preserve device registry operations during purge/load changes. Poll definitions
-  use `(device_id, chat_jid, poll_message_id)` and must retain that scope.
+  use `(device_id, chat_jid, poll_message_id)` and must retain that scope. Commit live, sent and imported
+  poll definitions in the same transaction as their messages. Delete only standalone catalogues
+  inside both the local insertion cutoff and the acknowledged WhatsApp range.
 
-Storage tests use real SQLite with temporary or in-memory databases. For schema,
+Run PostgreSQL tests with `GOWA_TEST_POSTGRES_URI` set to a direct URL for a
+dedicated test database. Each test creates and drops its own random schema.
+Use `pgtest.Open` to share that isolated schema between connections.
+SQLite tests use real SQLite with temporary or in-memory databases. For schema,
 isolation, or cleanup changes, cover the affected query and deletion behavior with
 those fixtures; exercise CGO/purego variants when driver behavior is involved.

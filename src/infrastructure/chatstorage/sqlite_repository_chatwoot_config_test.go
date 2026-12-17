@@ -581,7 +581,15 @@ func TestSQLiteRepositoryWebhookSecretMigrationKeepsExistingConfigs(t *testing.T
 }
 
 func TestSQLiteRepositoryChatwootDeviceConfigSignature(t *testing.T) {
-	repo := newTestSQLiteRepository(t)
+	checkChatwootDeviceConfigSignature(t, newTestSQLiteRepository(t))
+}
+
+func TestPostgresChatwootDeviceConfigSignature(t *testing.T) {
+	checkChatwootDeviceConfigSignature(t, newPostgresTestRepository(t))
+}
+
+func checkChatwootDeviceConfigSignature(t *testing.T, repo *SQLRepository) {
+	t.Helper()
 	off, dash := false, " - "
 	cfg := &domainChatStorage.ChatwootDeviceConfig{
 		DeviceID: "dev", DeviceJID: "628111111111@s.whatsapp.net", ChatwootURL: "https://chat.example.com",

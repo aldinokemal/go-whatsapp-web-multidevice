@@ -10,6 +10,13 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestValidateMuteNewsletter(t *testing.T) {
+	for _, id := range []string{"", "@newsletter", "1@g.us@newsletter", "1 2@newsletter", "1:2@newsletter", "1@g.us"} {
+		assert.Error(t, ValidateMuteNewsletter(t.Context(), domainNewsletter.MuteRequest{NewsletterID: id}), id)
+	}
+	assert.NoError(t, ValidateMuteNewsletter(t.Context(), domainNewsletter.MuteRequest{NewsletterID: "123@newsletter"}))
+}
+
 func TestValidateUnfollowNewsletter(t *testing.T) {
 	type args struct {
 		request domainNewsletter.UnfollowRequest

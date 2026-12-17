@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"strings"
 	"time"
 
 	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -31,6 +31,94 @@ func NewCallService(chatStorageRepo callStore) domainCall.ICallUsecase {
 	}
 }
 
+func voiceCalls(ctx context.Context) (*whatsapp.VoiceCalls, error) {
+	device, ok := whatsapp.DeviceFromContext(ctx)
+	if !ok {
+		return nil, pkgError.ErrWaCLI
+	}
+	client := device.GetClient()
+	if client == nil {
+		return nil, pkgError.ErrWaCLI
+	}
+	if !client.IsConnected() {
+		return nil, pkgError.ErrNotConnected
+	}
+	if !client.IsLoggedIn() {
+		return nil, pkgError.ErrNotLoggedIn
+	}
+	calls := device.VoiceCalls(client)
+	if calls == nil {
+		return nil, pkgError.DeviceStateError("voice calls unavailable on this device")
+	}
+	return calls, nil
+}
+
+func (service serviceCall) StartCall(ctx context.Context, request domainCall.StartCallRequest) (domainCall.CallStatus, error) {
+	request.Target = strings.TrimSpace(request.Target)
+	if err := validations.ValidateStartCall(ctx, request); err != nil {
+		return domainCall.CallStatus{}, err
+	}
+	calls, err := voiceCalls(ctx)
+	if err != nil {
+		return domainCall.CallStatus{}, err
+	}
+	request.Target = strings.TrimPrefix(request.Target, "+")
+	return calls.Start(ctx, request)
+}
+
+func (service serviceCall) AnswerCall(ctx context.Context, request domainCall.AnswerCallRequest) (domainCall.CallStatus, error) {
+	if err := validations.ValidateAnswerCall(ctx, request); err != nil {
+		return domainCall.CallStatus{}, err
+	}
+	calls, err := voiceCalls(ctx)
+	if err != nil {
+		return domainCall.CallStatus{}, err
+	}
+	request.CallID = strings.TrimSpace(request.CallID)
+	return calls.Answer(request)
+}
+
+func (service serviceCall) OpenCallAudio(ctx context.Context, callID, token string) (*domainCall.AudioStream, error) {
+	if err := validations.ValidateCallID(ctx, callID); err != nil {
+		return nil, err
+	}
+	calls, err := voiceCalls(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return calls.OpenAudio(callID, token)
+}
+
+func (service serviceCall) OpenCallVideo(ctx context.Context, callID, token string) (*domainCall.MediaStream, error) {
+	if err := validations.ValidateCallID(ctx, callID); err != nil {
+		return nil, err
+	}
+	calls, err := voiceCalls(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return calls.OpenVideo(callID, token)
+}
+
+func (service serviceCall) HangupCall(ctx context.Context, callID string) (domainCall.CallStatus, error) {
+	if err := validations.ValidateCallID(ctx, callID); err != nil {
+		return domainCall.CallStatus{}, err
+	}
+	calls, err := voiceCalls(ctx)
+	if err != nil {
+		return domainCall.CallStatus{}, err
+	}
+	return calls.Hangup(strings.TrimSpace(callID))
+}
+
+func (service serviceCall) CallStatus(ctx context.Context) (domainCall.CallStatus, error) {
+	calls, err := voiceCalls(ctx)
+	if err != nil {
+		return domainCall.CallStatus{}, err
+	}
+	return calls.Status()
+}
+
 func (service serviceCall) RejectCall(ctx context.Context, callerJID string, callID string) error {
 	if err := validations.ValidateRejectCall(ctx, callerJID, callID); err != nil {
 		return err
@@ -45,6 +133,13 @@ func (service serviceCall) RejectCall(ctx context.Context, callerJID string, cal
 	parsedJID, err := utils.ParseJID(callerJID)
 	if err != nil {
 		return err
+	}
+
+	device, _ := whatsapp.DeviceFromContext(ctx)
+	if calls := device.VoiceCalls(client); calls != nil {
+		if handled, err := calls.RejectIfManaged(ctx, client, parsedJID, callID); handled {
+			return err
+		}
 	}
 
 	rejectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

@@ -127,6 +127,21 @@ func deviceCtx() context.Context {
 }
 
 func TestHandleSendDispatch(t *testing.T) {
+	t.Run("status and link preview fields", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		_, err := h.handleSend(deviceCtx(), callReq(map[string]any{"type": "text", "phone": "status@broadcast", "message": "Hi", "background_color": "#112233", "text_color": "#abcdef", "font": "system"}))
+		require.NoError(t, err)
+		require.Equal(t, "#112233", svc.lastText.BackgroundColor)
+		require.Equal(t, "#abcdef", svc.lastText.TextColor)
+		require.Equal(t, "system", svc.lastText.Font)
+		_, err = h.handleSend(deviceCtx(), callReq(map[string]any{"type": "link", "phone": "628", "link": "https://example.com", "caption": "Hello", "preview_title": "Daily", "preview_description": "News", "preview_thumbnail_url": "https://example.com/menu.png"}))
+		require.NoError(t, err)
+		require.Equal(t, "Daily", svc.lastLink.PreviewTitle)
+		require.Equal(t, "News", svc.lastLink.PreviewDescription)
+		require.Equal(t, "https://example.com/menu.png", svc.lastLink.PreviewThumbnailURL)
+	})
+
 	t.Run("text", func(t *testing.T) {
 		svc := &stubSendService{}
 		h := InitMcpSend(svc, &stubResolver{})

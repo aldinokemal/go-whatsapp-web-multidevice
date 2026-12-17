@@ -22,9 +22,12 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -74,7 +77,14 @@ func newWebhookBindingFixture(t *testing.T) *webhookBindingFixture {
 		f.notes.Add(1)
 		f.notePath.Store(r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":200}`))
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/contacts/search"):
+			_, _ = w.Write([]byte(`{"payload":[{"id":17,"name":"Peer","phone_number":"+628999999999"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/contacts/17/conversations"):
+			_, _ = w.Write([]byte(`{"payload":[{"id":42,"inbox_id":5,"status":"open"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"id":200}`))
+		}
 	}))
 	t.Cleanup(server.Close)
 	var err error
@@ -130,6 +140,7 @@ func newWebhookBindingFixture(t *testing.T) *webhookBindingFixture {
 	}
 	f.handler = &ChatwootHandler{SendUsecase: f.send, MessageUsecase: f.message, DeviceManager: f.manager, ChatStorageRepo: f.repo}
 	f.app = fiber.New()
+	t.Cleanup(func() { _ = f.app.Shutdown() })
 	f.app.Use("/chatwoot/webhook", ChatwootWebhookReplayGuard())
 	f.app.Post("/chatwoot/webhook", f.handler.HandleWebhook)
 	f.app.Post("/chatwoot/webhook/:device_id", f.handler.HandleDeviceWebhook)
@@ -166,6 +177,68 @@ func (f *webhookBindingFixture) post(t *testing.T, path, event, secret, override
 	}
 	defer response.Body.Close()
 	return response.StatusCode
+}
+
+func TestChatwootPreservesWhitespaceInSlotID(t *testing.T) {
+	f := newWebhookBindingFixture(t)
+	enabled, forward, events := config.ChatwootEnabled, config.ChatwootForwardRESTSends, config.ChatwootEvents
+	t.Cleanup(func() {
+		config.ChatwootEnabled, config.ChatwootForwardRESTSends, config.ChatwootEvents = enabled, forward, events
+	})
+	config.ChatwootEnabled, config.ChatwootForwardRESTSends, config.ChatwootEvents = true, true, []string{"message"}
+	const alias = " current "
+	jid := types.NewADJID("12025550102", 0, 7)
+	slot := whatsapp.NewDeviceInstance(alias, &whatsmeow.Client{Store: &store.Device{ID: &jid}}, f.repo)
+	f.manager.AddDevice(slot)
+	f.app.Put("/devices/:device_id/chatwoot/config", f.handler.UpsertChatwootConfig)
+	body := fmt.Sprintf(`{"chatwoot_url":%q,"account_id":3,"inbox_id":5,"api_token":"local","webhook_secret":"spaced-secret"}`, f.current.ChatwootURL+"/spaced")
+	response, _ := doJSON(t, f.app, http.MethodPut, "/devices/%20current%20/chatwoot/config", body)
+	response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	saved, err := f.repo.GetChatwootDeviceConfig(alias)
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	require.Equal(t, slot.JID(), saved.DeviceJID)
+
+	reg := chatwoot.GetClientRegistry()
+	current, err := reg.Resolve("current")
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	require.Equal(t, f.current.ID, current.ConfigID)
+	ctx := whatsapp.ContextForChatwootRESTSend(whatsapp.ContextWithDevice(t.Context(), slot))
+	msg := &waE2E.Message{Conversation: proto.String("acknowledged")}
+	peer, err := types.ParseJID(bindingPeer)
+	require.NoError(t, err)
+	mirror := whatsapp.PrepareRESTSendMirror(ctx, peer, msg, whatsmeow.SendResponse{ID: "sent-1"}, nil)
+	require.NotNil(t, mirror)
+	mirror()
+	require.Equal(t, "/current/spaced/api/v1/accounts/3/conversations/42/messages", f.notePath.Load())
+	link, err := f.repo.GetChatwootMessageLinkByWhatsAppID(slot.JID(), "sent-1")
+	require.NoError(t, err)
+	require.NotNil(t, link)
+	require.Equal(t, saved.ID, link.ChatwootConfigID)
+
+	const path = "/chatwoot/webhook/%20current%20"
+	require.Equal(t, 401, f.post(t, path, "message_created", "current-secret", "", 10))
+	require.Equal(t, 200, f.post(t, path, "message_created", "spaced-secret", "", 10))
+	require.Equal(t, 200, f.post(t, "/chatwoot/webhook", "message_created", "spaced-secret", alias, 11))
+	require.Equal(t, []string{alias + " -> 628999999999", alias + " -> 628999999999"}, f.send.taken())
+
+	byJID, err := reg.Resolve(slot.JID())
+	require.NoError(t, err)
+	require.NotNil(t, byJID)
+	require.Equal(t, saved.ID, byJID.ConfigID)
+	changed, err := f.repo.UpdateChatwootDeviceConfigJID(alias, "12025550166@s.whatsapp.net")
+	require.NoError(t, err)
+	require.True(t, changed)
+	reg.Invalidate(alias)
+	stale, err := reg.Resolve(slot.JID())
+	require.NoError(t, err)
+	require.Nil(t, stale)
+	other, err := f.repo.GetChatwootDeviceConfig("current")
+	require.NoError(t, err)
+	require.NotNil(t, other)
+	require.Equal(t, bindingOldJID, other.DeviceJID)
 }
 
 func TestChatwootWebhookBindsConfigToLiveDevice(t *testing.T) {
@@ -220,8 +293,9 @@ func TestChatwootWebhookBindsConfigToLiveDevice(t *testing.T) {
 						f.save(t, f.old)
 					}
 					if tc.movedInbox {
-						f.current.AccountID, f.current.InboxID = 4, 6
-						f.save(t, f.current)
+						// Simulate an out-of-band change. A normal save now rejects this rebind.
+						_, err := f.db.Exec("UPDATE chatwoot_device_configs SET account_id = 4, inbox_id = 6 WHERE id = ?", f.current.ID)
+						require.NoError(t, err)
 					}
 					if tc.missing {
 						f.manager.RemoveDevice("current")

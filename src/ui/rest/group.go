@@ -39,6 +39,8 @@ func InitRestGroup(app fiber.Router, service domainGroup.IGroupUsecase) Group {
 	app.Post("/group/photo", rest.SetGroupPhoto)
 	app.Post("/group/name", rest.SetGroupName)
 	app.Post("/group/locked", rest.SetGroupLocked)
+	app.Post("/group/member-add-mode", rest.SetGroupMemberAddMode)
+	app.Post("/group/join-approval", rest.SetGroupJoinApproval)
 	app.Post("/group/announce", rest.SetGroupAnnounce)
 	app.Post("/group/topic", rest.SetGroupTopic)
 	app.Get("/group/invite-link", rest.GetGroupInviteLink)
@@ -465,4 +467,20 @@ func (controller *Group) GetGroupInviteLink(c fiber.Ctx) error {
 		Message: "Success get group invite link",
 		Results: response,
 	})
+}
+
+func (controller *Group) SetGroupMemberAddMode(c fiber.Ctx) error {
+	var request domainGroup.SetGroupMemberAddModeRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	utils.SanitizePhone(&request.GroupID)
+	utils.PanicIfNeeded(controller.Service.SetGroupMemberAddMode(c.Context(), request))
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Group member add mode updated"})
+}
+
+func (controller *Group) SetGroupJoinApproval(c fiber.Ctx) error {
+	var request domainGroup.SetGroupJoinApprovalRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	utils.SanitizePhone(&request.GroupID)
+	utils.PanicIfNeeded(controller.Service.SetGroupJoinApproval(c.Context(), request))
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Group join approval updated"})
 }

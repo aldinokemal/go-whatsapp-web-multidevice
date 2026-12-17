@@ -439,7 +439,7 @@ type renameBeforeInsertRepo struct {
 	stored string
 }
 
-func (r *renameBeforeInsertRepo) StoreChat(chat *domainChatStorage.Chat) error {
+func (r *renameBeforeInsertRepo) StoreChatContext(_ context.Context, chat *domainChatStorage.Chat) error {
 	if r.stored == "" {
 		r.stored = chat.Name
 	}

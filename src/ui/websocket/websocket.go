@@ -228,21 +228,7 @@ func RegisterRoutes(app fiber.Router, service deviceReader) {
 		if resolved, ok := c.Locals("device_id").(string); ok && selected != "" && selected != resolved {
 			return c.SendStatus(fiber.StatusBadRequest)
 		}
-		// Reject before the upgrade so an untrusted browser never joins the hub.
-		// The upgrader repeats the same allowlist, and non-browser clients that
-		// omit Origin stay allowed.
-		if !config.BrowserSourceAllowed(c.Host(), c.Get(fiber.HeaderOrigin), c.Get(fiber.HeaderReferer), c.Get("Sec-Fetch-Site")) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-				"code":    "CROSS_SITE_REQUEST_BLOCKED",
-				"message": "browser request origin is not allowed",
-			})
-		}
-		origins := config.TrustedBrowserOrigins(c.Host())
-		if len(origins) == 0 {
-			// An empty list makes the adapter allow every origin.
-			origins = []string{"http://127.0.0.1"}
-		}
-		return websocket.New(func(conn *websocket.Conn) {
+		return upgrade(c, func(conn *websocket.Conn) {
 			sub := newSubscriber(conn)
 			sub.deviceID = conn.Query("device_id")
 			defer func() {
@@ -279,9 +265,28 @@ func RegisterRoutes(app fiber.Router, service deviceReader) {
 					logrus.Println("unsupported message type:", messageType)
 				}
 			}
-		}, websocket.Config{
-			Origins:          origins,
-			AllowEmptyOrigin: true,
-		})(c)
+		})
 	})
+}
+
+// Share the browser origin policy across control and audio sockets.
+func upgrade(c fiber.Ctx, handler func(*websocket.Conn)) error {
+	// Reject before the upgrade so an untrusted browser never joins the hub.
+	// The upgrader repeats the same allowlist, and non-browser clients that
+	// omit Origin stay allowed.
+	if !config.BrowserSourceAllowed(c.Host(), c.Get(fiber.HeaderOrigin), c.Get(fiber.HeaderReferer), c.Get("Sec-Fetch-Site")) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"code":    "CROSS_SITE_REQUEST_BLOCKED",
+			"message": "browser request origin is not allowed",
+		})
+	}
+	origins := config.TrustedBrowserOrigins(c.Host())
+	if len(origins) == 0 {
+		// An empty list makes the adapter allow every origin.
+		origins = []string{"http://127.0.0.1"}
+	}
+	return websocket.New(handler, websocket.Config{
+		Origins:          origins,
+		AllowEmptyOrigin: true,
+	})(c)
 }

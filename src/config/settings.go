@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	AppVersion             = "v10.0.1"
+	AppVersion             = "v10.6.1"
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
@@ -15,6 +15,7 @@ var (
 	DeviceName             = AppOs + " " + AppVersion
 	AppPlatform            = waCompanionReg.DeviceProps_PlatformType(1)
 	AppBasicAuthCredential []string
+	AppStaticsRequireAuth  = false
 	// AppAllowUnauthenticated exposes device admin, send, logout, and MCP
 	// routes without Basic Auth. It is required when credentials are empty and
 	// AppHost is not a loopback address (the default 0.0.0.0). Loopback binds
@@ -51,6 +52,7 @@ var (
 	PathQrCode    = "statics/qrcode"
 	PathSendItems = "statics/senditems"
 	PathMedia     = "statics/media"
+	MediaStorage  = "local"
 	PathStorages  = "storages"
 	PathUICache   = "storages/ui"
 
@@ -73,10 +75,11 @@ var (
 	WhatsappWebhookIncludeOutgoing    = false                    // Forward messages sent through the API as message events with source "api"
 	WhatsappWebhookDeviceMergeGlobal  = false                    // Per-device webhook adds to the global WHATSAPP_WEBHOOK targets instead of replacing them
 	WhatsappWebhookMaxAttempts        = 5                        // Delivery attempts per webhook URL, including the first
-	WhatsappWebhookRetryDelay         = 1 * time.Second          // Wait before the second attempt; doubles after each failure, capped at one minute
 	WhatsappWebhookTimeout            = 10 * time.Second         // HTTP timeout of one delivery attempt
 	WhatsappWebhookHeaders            map[string]string          // Extra headers sent to the global WHATSAPP_WEBHOOK URLs only
 	WhatsappAutoRejectCall                               = false // Auto-reject incoming calls
+	WhatsappVoIPEnabled                                  = false // Optional direct voice plugin
+	WhatsappVoIPPluginPath                               = ""
 	WhatsappLogLevel                                     = "ERROR"
 	WhatsappSettingMaxImageSize       int64              = 20000000  // 20MB
 	WhatsappSettingMaxFileSize        int64              = 50000000  // 50MB
@@ -86,7 +89,6 @@ var (
 	WhatsappTypeGroup                                    = "@g.us"
 	WhatsappTypeLid                                      = "@lid"
 	WhatsappTypeNewsletter                               = "@newsletter"
-	WhatsappAccountValidation                            = true
 	WhatsappPresenceOnConnect                            = "unavailable" // Presence to send on connect: "available", "unavailable", or "none"
 	WhatsappPresencePulseEnabled                         = true          // Periodically pulse presence available, then unavailable
 	WhatsappPresencePulseInterval                        = 24 * time.Hour
@@ -100,10 +102,11 @@ var (
 	// to the WhatsApp WebSocket dialer.
 	WhatsappProxy = ""
 
-	ChatStorageURI               = "file:storages/chatstorage.db"
+	// Blank keeps the existing chat file or follows a PostgreSQL DBURI on fresh installs.
+	ChatStorageURI               string
 	ChatStorageEnableForeignKeys = true
 	ChatStorageEnableWAL         = true
-	ChatStorageMaxOpenConns      = 5 // Max concurrent SQLite connections for chat storage (WAL allows concurrent readers + 1 writer)
+	ChatStorageMaxOpenConns      = 5 // Application pool only. WhatsApp and OAuth own their connections.
 
 	ChatwootEnabled   = false
 	ChatwootURL       = ""

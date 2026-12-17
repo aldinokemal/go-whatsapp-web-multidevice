@@ -72,7 +72,8 @@ func (r *ClientRegistry) Resolve(identifier string) (*ResolvedConfig, error) {
 	// DeviceID). Callers on the fiber paths hand us c.Params()/body-derived
 	// strings whose backing buffer fasthttp recycles after the request — without
 	// a copy the cached key's bytes would silently mutate under the next request.
-	identifier = strings.Clone(strings.TrimSpace(identifier))
+	// Slot IDs are exact keys. Leading and trailing spaces can distinguish devices.
+	identifier = strings.Clone(identifier)
 
 	// Load outside the lock, then cache only if Invalidate has not run since
 	// the load started. A result that lost that race is discarded and the
@@ -180,7 +181,6 @@ func resolveStoredConfig(cfg *domainChatStorage.ChatwootDeviceConfig) *ResolvedC
 // env inbox after the first per-device config is written — exactly the
 // mis-delivery the fail-fast contract exists to prevent.
 func (r *ClientRegistry) Invalidate(deviceID string) {
-	deviceID = strings.TrimSpace(deviceID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// Bump even when the cache is empty so a load already in flight cannot

@@ -17,6 +17,9 @@ func InitRestNewsletter(app fiber.Router, service domainNewsletter.INewsletterUs
 	rest := Newsletter{Service: service}
 	app.Post("/newsletter/follow", rest.Follow)
 	app.Post("/newsletter/unfollow", rest.Unfollow)
+	app.Post("/newsletter/create", rest.Create)
+	app.Post("/newsletter/mute", rest.setMute(true, "Success mute newsletter"))
+	app.Post("/newsletter/unmute", rest.setMute(false, "Success unmute newsletter"))
 	app.Get("/newsletter/info", rest.GetInfo)
 	app.Get("/newsletter/directory", rest.Directory)
 	app.Get("/newsletter/messages", rest.GetMessages)
@@ -41,6 +44,34 @@ func (controller *Newsletter) Follow(c fiber.Ctx) error {
 		Code:    "SUCCESS",
 		Message: "Success follow newsletter",
 	})
+}
+
+func (controller *Newsletter) Create(c fiber.Ctx) error {
+	var request domainNewsletter.CreateRequest
+	if err := c.Bind().Body(&request); err != nil {
+		panic(pkgError.ValidationError("Invalid newsletter request body"))
+	}
+
+	response, err := controller.Service.Create(c.Context(), request)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Success create newsletter",
+		Results: response,
+	})
+}
+
+func (controller *Newsletter) setMute(mute bool, message string) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		var request domainNewsletter.MuteRequest
+		if err := c.Bind().Body(&request); err != nil {
+			panic(pkgError.ValidationError("Invalid newsletter request body"))
+		}
+		utils.PanicIfNeeded(controller.Service.SetMute(c.Context(), request, mute))
+		return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: message})
+	}
 }
 
 func (controller *Newsletter) GetInfo(c fiber.Ctx) error {

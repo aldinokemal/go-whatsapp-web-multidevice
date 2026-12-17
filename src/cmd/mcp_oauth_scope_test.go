@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A read-only OAuth token sees and calls only read actions; Basic Auth keeps full access.
+// OAuth clients can only use the actions they were granted. Basic Auth keeps full access.
 func TestMcpOAuthScopesLimitTools(t *testing.T) {
 	oldMCP, oldOAuth, oldURI := config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI
 	oldIssuer, oldResource := config.McpOAuthIssuerURL, config.McpOAuthResourceURL
@@ -86,6 +86,17 @@ func TestMcpOAuthScopesLimitTools(t *testing.T) {
 	status := call(bearer, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"whatsapp_app","arguments":{"action":"status"}}}`)
 	text := status["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"]
 	assert.NotContains(t, text, "insufficient scope", "a read action passes the scope check")
+
+	// Existing message deletion grants must never gain permission to erase a chat.
+	token = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:read", "whatsapp:delete"}, "all_devices": {"1"}}, "whatsapp:read whatsapp:delete")
+	const deleteChat = `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"whatsapp_chat","arguments":{"action":"delete","chat_jid":"123@g.us"}}}`
+	result = call(bearer, deleteChat)["result"].(map[string]any)
+	assert.Equal(t, true, result["isError"])
+	assert.Contains(t, result["content"].([]any)[0].(map[string]any)["text"], "whatsapp_chat delete requires whatsapp:delete_chat")
+
+	token = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:delete_chat"}, "all_devices": {"1"}}, "whatsapp:delete_chat")
+	result = call(bearer, deleteChat)["result"].(map[string]any)
+	assert.Contains(t, result["content"].([]any)[0].(map[string]any)["text"], "device identification required", "only the explicit grant reaches the chat handler")
 }
 
 // A token limited to one device cannot act on another, whether chosen by device_id or X-Device-Id.

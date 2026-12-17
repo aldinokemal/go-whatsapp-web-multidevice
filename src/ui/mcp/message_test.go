@@ -5,18 +5,23 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type stubMessageService struct {
 	domainMessage.IMessageUsecase
+	voted      *domainMessage.PollVoteRequest
 	reacted    *domainMessage.ReactionRequest
 	updated    *domainMessage.UpdateMessageRequest
 	revoked    *domainMessage.RevokeRequest
@@ -66,6 +71,11 @@ func (s *stubMessageService) DownloadMedia(_ context.Context, r domainMessage.Do
 	return s.media, nil
 }
 
+func (s *stubMessageService) PollVote(_ context.Context, r domainMessage.PollVoteRequest) (domainMessage.GenericResponse, error) {
+	s.voted = &r
+	return domainMessage.GenericResponse{MessageID: "V1"}, nil
+}
+
 func TestHandleMessageDispatch(t *testing.T) {
 	base := map[string]any{"phone": "628", "message_id": "M1"}
 	withAction := func(action string, extra map[string]any) map[string]any {
@@ -78,6 +88,20 @@ func TestHandleMessageDispatch(t *testing.T) {
 		}
 		return m
 	}
+
+	t.Run("vote requires an explicit selection", func(t *testing.T) {
+		svc := &stubMessageService{}
+		h := InitMcpMessage(svc, &stubResolver{})
+		for _, options := range []any{nil, []any{1}, "Lunch"} {
+			res, err := h.handleMessage(deviceCtx(), callReq(withAction("poll_vote", map[string]any{"options": options})))
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			require.Nil(t, svc.voted)
+		}
+		_, err := h.handleMessage(deviceCtx(), callReq(withAction("poll_vote", map[string]any{"options": []any{}})))
+		require.NoError(t, err)
+		require.Equal(t, &domainMessage.PollVoteRequest{Phone: "628@s.whatsapp.net", MessageID: "M1", Options: []string{}}, svc.voted)
+	})
 
 	t.Run("react", func(t *testing.T) {
 		svc := &stubMessageService{}
@@ -192,6 +216,38 @@ func TestHandleMessageDispatch(t *testing.T) {
 		require.True(t, result.IsError)
 		require.Nil(t, svc.pinned)
 	})
+}
+
+func TestS3InlineMedia(t *testing.T) {
+	t.Chdir(t.TempDir())
+	previous := mediastore.Remote
+	t.Cleanup(func() { mediastore.Remote = previous })
+	data := []byte("\x89PNG\r\n\x1a\nimage")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/bucket/gowa/media/123/photo.png", r.URL.Path)
+		http.ServeContent(w, r, "photo.png", time.Time{}, bytes.NewReader(data))
+	}))
+	defer server.Close()
+	remote, err := mediastore.NewS3(mediastore.S3Config{
+		Endpoint: server.URL, Bucket: "bucket", AccessKeyID: "id", SecretAccessKey: "secret", ForcePathStyle: true,
+	})
+	require.NoError(t, err)
+	mediastore.Remote = remote
+	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{
+		MediaType: "image", Filename: "photo.png", FilePath: "statics/media/123/photo.png",
+	}}
+	h := InitMcpMessage(svc, &stubResolver{})
+	ctx := context.WithValue(deviceCtx(), inlineMediaAuthKey{}, true)
+	res, err := h.handleMessage(ctx, callReq(map[string]any{
+		"action": "download_media", "phone": "628", "message_id": "M1", "return": "content",
+	}))
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(t, res))
+	wire, err := json.Marshal(res)
+	require.NoError(t, err)
+	require.Contains(t, string(wire), base64.StdEncoding.EncodeToString(data))
+	require.NotContains(t, string(wire), "statics/")
+	require.NotContains(t, string(wire), server.URL)
 }
 
 func TestDownloadMediaResult(t *testing.T) {

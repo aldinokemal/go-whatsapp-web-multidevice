@@ -22,7 +22,14 @@ to drain pending writes before shutdown.
   Never resend after an ambiguous WhatsApp acknowledgement.
 - `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
-  Async persistence keeps the sending account and its slot's webhook policy.
+  Persist the acknowledged poll with its options before releasing the idempotency key.
+  On a failed transaction, keep the message ID and warn that local voting data is
+  unavailable. A same-key retry repairs storage only. Other sends persist asynchronously.
+  Keep the sending account and its slot's webhook policy for both paths.
+  Capture the outgoing policy before dispatch and skip the callback if the
+  policy later changes or cannot be confirmed. Do not log endpoint URLs.
+  Use the paired sender snapshot for idempotency, poll secrets and scheduled
+  IDs. Resolve unique mentions within the parent send deadline.
   After HTTP requests and the scheduler finish, drain the base sender with
   `Wait` before closing storage.
   `sendAndStore` also applies an `Idempotency-Key` from the context
@@ -52,6 +59,24 @@ to drain pending writes before shutdown.
   the pinned id.
   Polls also persist `pending_poll_secret` with the id and reuse it in the builder.
   Legacy unknown attempts are skipped/failed; no exactly-once delivery is promised.
+- `blast.go` and `blast_worker.go` use the undecorated sender. Store one rendered
+  row per recipient and one shared upload. The registry and full preview
+  share a `sender_ref` bound to the confirmed account and persisted slot
+  creation time. Check it on create when supplied. A legacy key can replay
+  an existing receipt only. Purge must invalidate old URLs and references.
+  Recheck slot ownership under the login gate at insert and claim, and read
+  the current asset there. Release the gate before network I/O. The admitted
+  sender protects the claim and its asynchronous writes from purge.
+  Reserve the resolved destination before `SendMessage`. Return a claim to
+  pending only when dispatch provably did not happen. An uncertain ACK stays
+  unknown. A Blast 463 pauses the account in the outcome transaction.
+  Cancellation affects pending rows immediately and leaves the current attempt
+  to settle. Preserve the account cooldown after every attempt across blasts.
+  For private sends, the pinned client can fail while filling its LID cache
+  before assigning the response chat. Only release a proven pre-frame
+  disconnect. A disconnect after dispatch remains unknown.
+  Flush account pauses during shutdown and again on exit, including a drain
+  timeout. Shutdown may retry a known outcome but must never resend it.
 - `chat.go` owns history queries; `message.go` owns reactions, revokes, edits, and
   other message actions. Message actions read the calling device's own stored copy
   in the requested chat; a lookup by ID alone can return another device's row,
@@ -60,6 +85,16 @@ to drain pending writes before shutdown.
   that read when it is empty. Pin, star and delete-for-me use `storedMessageKey`
   to resolve PN/LID aliases and the original sender. Reject missing targets
   before sending a patch or deleting local data.
+- Poll votes require a device- and chat-scoped message and poll definition.
+  Preserve the poll creator in the original message key. For a group poll
+  created under a phone JID, refresh group info before voting. Use the
+  current group addressing mode for the voter, including withdrawals.
+  Direct votes use the paired LID. Only whatsmeow writes the actual poll ID in the
+  message secret store. Reserve keyed retries under `gowa-poll-retry:` so
+  a phone alias cannot mask the original LID. An explicit empty option
+  list withdraws a vote. Never infer a missing list.
+  Chat deletion uses the latest message across phone and LID aliases. Clean up
+  only the acknowledged range, after `SendAppState` succeeds.
 - `group.go` handles participant JIDs and group settings, `user.go` account/contact
   operations, and `device.go` delegates pairing, logout, reconnect and status
   to the same app service as MCP. App and device services use an injected

@@ -1,17 +1,19 @@
 package cmd
 
 import (
+	"bufio"
+	"errors"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"unicode"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -35,6 +37,9 @@ func storedStaticPrefix() string {
 }
 
 func serveStoredStatic(c fiber.Ctx) error {
+	if config.AppStaticsRequireAuth {
+		c.Set(fiber.HeaderCacheControl, "private, no-store")
+	}
 	if c.Method() != fiber.MethodGet && c.Method() != fiber.MethodHead {
 		return c.SendStatus(fiber.StatusMethodNotAllowed)
 	}
@@ -42,52 +47,49 @@ func serveStoredStatic(c fiber.Ctx) error {
 	if !ok {
 		return c.SendStatus(fiber.StatusNotFound)
 	}
-	root, err := filepath.Abs(storedStaticRoot)
+	file, err := mediastore.OpenStatic(c.Context(), storedStaticRoot, rel)
 	if err != nil {
-		return c.SendStatus(fiber.StatusNotFound)
+		if errors.Is(err, mediastore.ErrPublicReadLimit) {
+			c.Set(fiber.HeaderRetryAfter, "1")
+			return c.SendStatus(fiber.StatusTooManyRequests)
+		}
+		if _, local := errors.AsType[*fs.PathError](err); local || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrInvalid) {
+			return c.SendStatus(fiber.StatusNotFound)
+		}
+		return c.SendStatus(fiber.StatusBadGateway)
 	}
-	full := filepath.Join(root, filepath.FromSlash(rel))
-	full, err = filepath.Abs(full)
-	if err != nil || (full != root && !strings.HasPrefix(full, root+string(os.PathSeparator))) {
-		return c.SendStatus(fiber.StatusNotFound)
-	}
-	info, err := os.Stat(full)
-	if err != nil || info.IsDir() {
-		return c.SendStatus(fiber.StatusNotFound)
-	}
-	c.Set(fiber.HeaderLastModified, info.ModTime().UTC().Format(http.TimeFormat))
-	if c.Fresh() {
-		return c.SendStatus(fiber.StatusNotModified)
-	}
-	file, err := os.Open(full)
-	if err != nil {
-		return c.SendStatus(fiber.StatusNotFound)
+	if !file.ModTime.IsZero() {
+		c.Set(fiber.HeaderLastModified, file.ModTime.UTC().Format(http.TimeFormat))
+		if c.Fresh() {
+			file.Close()
+			return c.SendStatus(fiber.StatusNotModified)
+		}
 	}
 
-	header := make([]byte, 512)
-	n, readErr := io.ReadFull(file, header)
-	if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
-		_ = file.Close()
-		return c.SendStatus(fiber.StatusInternalServerError)
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
+	// Peek without seeking so non-seekable S3 bodies use the same policy.
+	reader := bufio.NewReader(file)
+	header, err := reader.Peek(int(min(file.Size, 512)))
+	if err != nil {
 		_ = file.Close()
 		return c.SendStatus(fiber.StatusInternalServerError)
 	}
 
 	c.Set(fiber.HeaderXContentTypeOptions, "nosniff")
-	if imageType, inline := inlineImageType(rel, header[:n]); inline {
+	if imageType, inline := inlineImageType(rel, header); inline {
 		c.Set(fiber.HeaderContentType, imageType)
 		c.Set(fiber.HeaderContentDisposition, "inline")
 	} else {
 		// Never let a stored document execute as this origin. HTML, SVG,
 		// scripts, and unrecognized bytes are downloads.
 		c.Set(fiber.HeaderContentType, "application/octet-stream")
-		c.Set(fiber.HeaderContentDisposition, attachmentDisposition(info.Name()))
+		c.Set(fiber.HeaderContentDisposition, attachmentDisposition(path.Base(rel)))
 	}
 	// fasthttp closes the stream after writing the response. A HEAD response
 	// keeps the Content-Length and skips the body.
-	return c.SendStream(file, int(info.Size()))
+	return c.SendStream(struct {
+		io.Reader
+		io.Closer
+	}{reader, file}, int(file.Size))
 }
 
 func storedStaticRelative(requestPath string) (string, bool) {

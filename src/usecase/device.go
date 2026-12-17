@@ -161,9 +161,9 @@ func (s *serviceDevice) ReconnectDevice(ctx context.Context, deviceID string) er
 	return s.app.Reconnect(ctx, deviceID)
 }
 
-func (s *serviceDevice) GetStatus(ctx context.Context, deviceID string) (bool, bool, error) {
+func (s *serviceDevice) GetStatus(ctx context.Context, deviceID string) (domainApp.StatusResponse, error) {
 	if s.app == nil {
-		return false, false, fmt.Errorf("app usecase not initialized")
+		return domainApp.StatusResponse{}, fmt.Errorf("app usecase not initialized")
 	}
 	return s.app.Status(ctx, deviceID)
 }
@@ -209,7 +209,8 @@ func convertInstance(inst *whatsapp.DeviceInstance) domainDevice.Device {
 		DisplayName: name,
 		State:       state,
 		JID:         jid,
-		CreatedAt:   inst.CreatedAt(),
+		SenderRef:   blastSenderRef(inst, jid),
+		CreatedAt:   inst.CreatedAt().UTC(),
 	}
 }
 

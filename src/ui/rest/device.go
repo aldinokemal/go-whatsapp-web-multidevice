@@ -3,6 +3,7 @@ package rest
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -46,6 +47,15 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 func (handler *Device) ListDevices(c fiber.Ctx) error {
 	devices, err := handler.Service.ListDevices(c.Context(), pageRequest(c))
 	utils.PanicIfNeeded(err)
+
+	// The v10.2 Go SDK rejects unknown fields in paged results. Only expose
+	// sender references to callers that explicitly request them for Blast.
+	if c.Query("include_sender_ref") != "true" {
+		devices.Data = slices.Clone(devices.Data)
+		for i := range devices.Data {
+			devices.Data[i].SenderRef = ""
+		}
+	}
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
@@ -178,24 +188,14 @@ func (handler *Device) ReconnectDevice(c fiber.Ctx) error {
 }
 
 func (handler *Device) Status(c fiber.Ctx) error {
-	deviceID := pathDeviceID(c)
-	isConnected, isLoggedIn, err := handler.Service.GetStatus(c.Context(), deviceID)
+	status, err := handler.Service.GetStatus(c.Context(), pathDeviceID(c))
 	utils.PanicIfNeeded(err)
-	jid := ""
-	if device, err := handler.Service.GetDevice(c.Context(), deviceID); err == nil && device != nil {
-		jid = device.JID
-	}
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Device status",
-		Results: map[string]any{
-			"device_id":    deviceID,
-			"is_connected": isConnected,
-			"is_logged_in": isLoggedIn,
-			"jid":          jid,
-		},
+		Results: status,
 	})
 }
 

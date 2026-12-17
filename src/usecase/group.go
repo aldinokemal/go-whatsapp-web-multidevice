@@ -159,15 +159,8 @@ func (service serviceGroup) ManageParticipant(ctx context.Context, request domai
 	return participantStatuses(participants, string(request.Action)), nil
 }
 
-func groupListJID(client *whatsmeow.Client, groupID string) (types.JID, error) {
-	if client == nil {
-		return types.EmptyJID, pkgError.ErrWaCLI
-	}
-	return utils.ValidateJidWithLogin(client, groupID)
-}
-
 func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID string) (*types.GroupInfo, error) {
-	jid, err := groupListJID(client, groupID)
+	jid, err := utils.ValidateJidWithLogin(client, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +168,7 @@ func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID strin
 }
 
 func fetchJoinRequests(ctx context.Context, client *whatsmeow.Client, groupID string) ([]types.GroupParticipantRequest, error) {
-	jid, err := groupListJID(client, groupID)
+	jid, err := utils.ValidateJidWithLogin(client, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +193,7 @@ func (service serviceGroup) GetGroupParticipants(ctx context.Context, request do
 	response.GroupID = group.JID.String()
 	response.Name = group.Name
 	response.Pagination = page.Pagination
-	response.Data = groupParticipantRows(ctx, client, page.Data)
+	response.Data = groupParticipantRowsWithNames(ctx, client, page.Data)
 	return response, nil
 }
 
@@ -215,23 +208,30 @@ func (service serviceGroup) ExportGroupParticipants(ctx context.Context, groupID
 	}
 	return domainGroup.GroupParticipantsExport{
 		GroupID:      group.JID.String(),
-		Participants: groupParticipantRows(ctx, client, group.Participants),
+		Participants: groupParticipantRowsWithNames(ctx, client, group.Participants),
 	}, nil
 }
 
 func groupParticipantRows(ctx context.Context, client *whatsmeow.Client, participants []types.GroupParticipant) []domainGroup.GroupParticipant {
 	result := make([]domainGroup.GroupParticipant, 0, len(participants))
-	userInfo := userInfoMapForJIDs(ctx, client, jidsForGetUserInfoGroup(ctx, client, participants))
 	for _, participant := range participants {
-		lookupJID := groupParticipantPhoneJID(ctx, client, participant)
 		result = append(result, domainGroup.GroupParticipant{
 			JID:          participant.JID.String(),
 			PhoneNumber:  groupParticipantPhoneUser(ctx, client, participant),
 			LID:          participant.LID.String(),
-			DisplayName:  resolveParticipantDisplayName(ctx, client, participant.DisplayName, lookupJID, participant.JID, userInfo),
 			IsAdmin:      participant.IsAdmin,
 			IsSuperAdmin: participant.IsSuperAdmin,
 		})
+	}
+	return result
+}
+
+func groupParticipantRowsWithNames(ctx context.Context, client *whatsmeow.Client, participants []types.GroupParticipant) []domainGroup.GroupParticipant {
+	result := groupParticipantRows(ctx, client, participants)
+	userInfo := userInfoMapForJIDs(ctx, client, jidsForGetUserInfoGroup(ctx, client, participants))
+	for i, participant := range participants {
+		lookupJID := groupParticipantPhoneJID(ctx, client, participant)
+		result[i].DisplayName = resolveParticipantDisplayName(ctx, client, participant.DisplayName, lookupJID, participant.JID, userInfo)
 	}
 	return result
 }
@@ -327,7 +327,7 @@ func (service serviceGroup) participantToJID(ctx context.Context, participants [
 			return nil, pkgError.ErrUserNotRegistered
 		}
 
-		participantJID, onWhatsapp, err := utils.ResolveOnWhatsapp(client, participantJID)
+		participantJID, onWhatsapp, err := utils.ResolveOnWhatsapp(ctx, client, participantJID)
 		if err != nil {
 			return nil, err
 		}
@@ -446,6 +446,30 @@ func (service serviceGroup) SetGroupAnnounce(ctx context.Context, request domain
 	}
 
 	return client.SetGroupAnnounce(ctx, groupJID, request.Announce)
+}
+
+func (service serviceGroup) SetGroupMemberAddMode(ctx context.Context, request domainGroup.SetGroupMemberAddModeRequest) error {
+	if err := validations.ValidateSetGroupMemberAddMode(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	jid, err := utils.ValidateJidWithLogin(client, request.GroupID)
+	if err != nil {
+		return err
+	}
+	return client.SetGroupMemberAddMode(ctx, jid, types.GroupMemberAddMode(request.MemberAddMode))
+}
+
+func (service serviceGroup) SetGroupJoinApproval(ctx context.Context, request domainGroup.SetGroupJoinApprovalRequest) error {
+	if err := validations.ValidateSetGroupJoinApproval(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	jid, err := utils.ValidateJidWithLogin(client, request.GroupID)
+	if err != nil {
+		return err
+	}
+	return client.SetGroupJoinApprovalMode(ctx, jid, *request.JoinApproval)
 }
 
 func (service serviceGroup) SetGroupTopic(ctx context.Context, request domainGroup.SetGroupTopicRequest) (err error) {

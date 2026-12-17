@@ -22,7 +22,7 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 		"whatsapp_webhook_secret":              "super-secret-key",
 		"whatsapp_webhook_headers":             "Authorization: Bearer test-access-key,X-Tenant: 42",
 		"whatsapp_webhook_events":              "message,message.ack",
-		"whatsapp_account_validation":          "true",
+		"whatsapp_auto_reject_call":            "true",
 		"whatsapp_proxy":                       "socks5://user:pass@proxy.internal:1080",
 		"chatwoot_url":                         "https://app.chatwoot.com",
 		"chatwoot_api_token":                   "cw_token_value",
@@ -31,6 +31,9 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 		"chatwoot_webhook_secret":              "cw-wh-secret",
 		"chatwoot_webhook_signature_tolerance": "5m",
 		"API_KEY":                              "plain-api-key",
+		"S3_ACCESS_KEY_ID":                     "fixture-access",
+		"S3_SECRET_ACCESS_KEY":                 "fixture-secret",
+		"S3_SESSION_TOKEN":                     "fixture-token",
 		"service_password":                     "hunter2",
 	}
 	originalBasic := in["app_basic_auth"]
@@ -57,8 +60,8 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 	if got["app_trusted_proxies"] != "10.0.0.0/8" {
 		t.Fatalf("trusted proxy list should stay visible, got %#v", got["app_trusted_proxies"])
 	}
-	if got["whatsapp_account_validation"] != "true" {
-		t.Fatalf("account validation should stay visible, got %#v", got["whatsapp_account_validation"])
+	if got["whatsapp_auto_reject_call"] != "true" {
+		t.Fatalf("auto reject call should stay visible, got %#v", got["whatsapp_auto_reject_call"])
 	}
 	if got["whatsapp_webhook_events"] != "message,message.ack" {
 		t.Fatalf("webhook event list should stay visible, got %#v", got["whatsapp_webhook_events"])
@@ -85,6 +88,9 @@ func TestRedactSettingsHidesSecretsAndKeepsPortHost(t *testing.T) {
 		"chatwoot_import_db_uri",
 		"chatwoot_webhook_secret",
 		"API_KEY",
+		"S3_ACCESS_KEY_ID",
+		"S3_SECRET_ACCESS_KEY",
+		"S3_SESSION_TOKEN",
 		"service_password",
 	} {
 		if got[key] != redactedSecret {

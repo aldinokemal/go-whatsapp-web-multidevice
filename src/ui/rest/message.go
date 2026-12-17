@@ -22,6 +22,7 @@ func InitRestMessage(app fiber.Router, service domainMessage.IMessageUsecase, se
 	rest := Message{Service: service, SendService: sendService}
 
 	// Message action endpoints
+	app.Post("/message/:message_id/poll-vote", rest.PollVote)
 	app.Post("/message/:message_id/reaction", rest.ReactMessage)
 	app.Post("/message/:message_id/revoke", rest.RevokeMessage)
 	app.Post("/message/:message_id/delete", rest.DeleteMessage)
@@ -92,6 +93,20 @@ func (controller *Message) UpdateMessage(c fiber.Ctx) error {
 		Message: response.Status,
 		Results: response,
 	})
+}
+
+func (controller *Message) PollVote(c fiber.Ctx) error {
+	var request domainMessage.PollVoteRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	id, err := url.PathUnescape(messageIDParam(c))
+	if err != nil {
+		return utils.ResponseError(c, "Invalid message ID")
+	}
+	request.MessageID = id
+	utils.SanitizePhone(&request.Phone)
+	response, err := controller.Service.PollVote(c.Context(), request)
+	utils.PanicIfNeeded(err)
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: response.Status, Results: response})
 }
 
 func (controller *Message) ReactMessage(c fiber.Ctx) error {

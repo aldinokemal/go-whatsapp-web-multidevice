@@ -155,8 +155,17 @@ func (s *ScheduleService) Create(ctx context.Context, messageType, phone, summar
 		Status:          scheduleStatusActive,
 	}
 	if err := s.repo.CreateScheduledSend(job); err != nil {
-		if key != "" {
-			if prior, _ := s.repo.GetScheduledSend(deviceID, jobID); prior != nil {
+		if key != "" || upload != nil {
+			// The insert may have committed before the connection failed.
+			// Keep this upload if the stored job owns it or cannot be checked.
+			prior, readErr := s.repo.GetScheduledSend(deviceID, jobID)
+			switch {
+			case readErr != nil:
+				cleanupOnError = false
+			case prior != nil && upload != nil && prior.AssetsJSON == job.AssetsJSON:
+				cleanupOnError = false
+				return scheduleReceipt(prior), nil
+			case prior != nil && key != "":
 				return replayScheduledSend(prior, phone)
 			}
 		}
@@ -374,14 +383,19 @@ func (s *ScheduleService) Done() <-chan struct{} {
 // garbageCollectAssets removes media directories no live job owns. If the live
 // set cannot be read it deletes nothing.
 func (s *ScheduleService) garbageCollectAssets() {
-	root := filepath.Join(s.mediaRoot, "scheduled")
+	garbageCollectSendAssets(filepath.Join(s.mediaRoot, "scheduled"), s.repo.ListScheduledSendIDs, func(root, id string) {
+		_ = os.RemoveAll(filepath.Join(root, id))
+	})
+}
+
+func garbageCollectSendAssets(root string, liveIDs func() ([]string, error), removeOrphan func(root, id string)) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
-	ids, err := s.repo.ListScheduledSendIDs()
+	ids, err := liveIDs()
 	if err != nil {
-		logrus.WithError(err).Warn("scheduled send media cleanup skipped")
+		logrus.WithError(err).Warn("send media cleanup skipped")
 		return
 	}
 	known := make(map[string]struct{}, len(ids))
@@ -393,7 +407,7 @@ func (s *ScheduleService) garbageCollectAssets() {
 			continue
 		}
 		if _, ok := known[entry.Name()]; !ok {
-			_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+			removeOrphan(root, entry.Name())
 		}
 	}
 }
@@ -489,6 +503,14 @@ func (s *ScheduleService) processJob(parent context.Context, job *domainChatStor
 // The identity and poll secret are stored together before dispatch. Every retry
 // reuses them, including after a crash, without claiming exactly-once delivery.
 func (s *ScheduleService) pinOccurrenceMessageID(ctx context.Context, job *domainChatStorage.ScheduledSend) (context.Context, error) {
+	// Use the same paired client for ID generation and dispatch. Remote
+	// logout can clear Store.ID while the slot is still being reset.
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	sender := slot.PairedSender()
+	if sender == nil {
+		return ctx, pkgError.ErrNotLoggedIn
+	}
+	ctx = whatsapp.ContextWithDevice(ctx, sender)
 	messageID, pollSecret := job.PendingMessageID, job.PendingPollSecret
 	if messageID == "" {
 		messageID = s.newMessageID(ctx)
@@ -517,12 +539,8 @@ var errScheduleLeaseLost = errors.New("scheduled send is no longer claimed by th
 
 // newScheduledMessageID returns a fresh WhatsApp message id for an occurrence.
 func newScheduledMessageID(ctx context.Context) string {
-	if client := whatsapp.ClientFromContext(ctx); client != nil {
-		return string(client.GenerateMessageID())
-	}
-	random := make([]byte, 9)
-	_, _ = rand.Read(random)
-	return "3EB0" + strings.ToUpper(hex.EncodeToString(random))
+	sender, _ := whatsapp.DeviceFromContext(ctx)
+	return sender.GenerateMessageID()
 }
 
 func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.ScheduledSend) error {

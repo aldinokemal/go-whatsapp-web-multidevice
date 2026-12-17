@@ -228,9 +228,13 @@ func TestGroupListsAcrossTransports(t *testing.T) {
 				}
 			}
 			if tc.action == "my_groups" {
-				byID := tc.read(t, app, "office", map[string]any{"search": groupFixtureJID(25).String()})
+				byID := tc.read(t, app, "office", map[string]any{"search": groupFixtureJID(25).String(), "participants": true})
 				require.Len(t, byID["data"], 1)
-				require.Equal(t, groupFixtureJID(25).String(), byID["data"].([]any)[0].(map[string]any)["jid"])
+				row := byID["data"].([]any)[0].(map[string]any)
+				require.Equal(t, groupFixtureJID(25).String(), row["jid"])
+				members := row["participants"].([]any)
+				require.Len(t, members, rosterSize)
+				require.NotContains(t, members[0], "display_name")
 				require.Equal(t, []any{}, tc.read(t, app, "sales", nil)["data"])
 			}
 		})

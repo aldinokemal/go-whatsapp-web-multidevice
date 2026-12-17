@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.0.0"
+  version: "10.6.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -32,7 +32,7 @@ tags:
   - name: message
     description: Message manipulation (revoke/react/update).
   - name: call
-    description: Call management (reject incoming calls)
+    description: Incoming call logs, rejection and optional experimental voice and video controls
   - name: chat
     description: Chat conversations and messaging
   - name: group
@@ -97,7 +97,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.0.0 }
+                      version: { type: string, example: v10.6.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -110,7 +110,7 @@ paths:
                         properties:
                           started_at: { type: string, format: date-time }
                           uptime_seconds: { type: integer, example: 3600 }
-                          go_version: { type: string, example: go1.26.9 }
+                          go_version: { type: string, example: go1.27.5 }
                           cpu_seconds: { type: number, nullable: true, example: 17.9 }
                           memory:
                             type: object
@@ -186,13 +186,17 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.0.0'
+                        example: 'v10.6.0'
                       os:
                         type: string
                         example: 'GOWA'
                       base_path:
                         type: string
                         example: ''
+                      statics_require_auth:
+                        type: boolean
+                        default: false
+                        description: When true, GET and HEAD requests for QR images and files under /statics require the same Basic Auth credentials as the API. Older servers omit this field.
                       max_file_size:
                         type: integer
                         format: int64
@@ -211,6 +215,34 @@ paths:
                       chatwoot_enabled:
                         type: boolean
                         description: Whether Chatwoot integration routes are registered
+                      remove_avatar:
+                        type: boolean
+                        description: Supports removing the selected account's profile photo.
+                      newsletter_management:
+                        type: boolean
+                        description: Supports creating channels and muting or unmuting their notifications.
+                      profile_about:
+                        type: boolean
+                        description: Supports editing profile About text.
+                      group_membership_settings:
+                        type: boolean
+                        description: Supports member add mode and join approval changes.
+                      poll_vote:
+                        type: boolean
+                        description: Supports voting on stored polls.
+                      delete_chat:
+                        type: boolean
+                        description: Supports deleting a chat and its local history.
+                      status_styling:
+                        type: boolean
+                        description: Supports colors and fonts for text statuses.
+                      custom_link_preview:
+                        type: boolean
+                        description: Supports custom titles, descriptions and thumbnail URLs.
+                      blast_sends:
+                        type: boolean
+                        description: Whether the REST Blast endpoints are available. Use this to enable Blast in the dashboard.
+                        example: true
                       scheduled_sends:
                         type: boolean
                         description: Whether send endpoints accept schedule fields and the /send/schedules routes exist
@@ -220,6 +252,32 @@ paths:
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
+                      voip:
+                        type: object
+                        description: Optional voice worker status. Native call logs and rejection remain independent.
+                        properties:
+                          enabled:
+                            type: boolean
+                          available:
+                            type: boolean
+                          state:
+                            type: string
+                            enum: [disabled, checking, downloading, available, unavailable, incompatible, failed]
+                          version:
+                            type: string
+                            example: "0.2.0"
+                      voice_calls:
+                        type: boolean
+                        default: false
+                        description: Direct voice controls and browser audio are available on this server. Each device must also meet the proxy and login requirements.
+                      video_calls:
+                        type: boolean
+                        default: false
+                        description: The server and verified worker support experimental 1:1 browser video. A missing or false flag means video is unavailable.
+                      call_media:
+                        type: boolean
+                        default: false
+                        description: Playback and recording are available for opted-in calls.
                       webhook_headers:
                         type: boolean
                         description: Whether device webhooks accept webhook_headers and several comma-separated URLs. Absent before v10.
@@ -241,6 +299,9 @@ paths:
         Returns registered slots and their connection state, including slots
         that have never been paired. This management route requires no device selector.
         Slots are ordered by creation time, oldest first, then by device ID.
+        The default list omits `sender_ref` for compatibility with older clients.
+        Request `GET /devices?include_sender_ref=true` to include it for paired slots,
+        or use `GET /devices/{device_id}` to check one sender.
       parameters:
         - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
@@ -1165,6 +1226,78 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+    delete:
+      operationId: userRemoveAvatar
+      tags:
+        - user
+      summary: Remove profile photo
+      description: Delete the profile photo of the selected account.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /user/about:
+    post:
+      operationId: userChangeAbout
+      tags:
+        - user
+      summary: Update profile About
+      description: Change the profile text for the selected account. This does not post a status update.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [about]
+              properties:
+                about:
+                  type: string
+                  minLength: 1
+                  maxLength: 139
+                  pattern: '\S'
+                  example: 'Available on weekdays'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Profile About updated
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
   /user/pushname:
     post:
       operationId: userChangePushName
@@ -1249,6 +1382,15 @@ paths:
             type: string
         - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
+        - name: participants
+          in: query
+          description: |
+            Add each group's `participants` (`jid`, `phone_number`, `lid`, `is_admin`,
+            `is_super_admin`). They come from the same WhatsApp query, so this costs no
+            request per group. `display_name` is left out.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: OK
@@ -1545,6 +1687,7 @@ paths:
       tags:
         - send
       summary: Send Message
+      description: Send text to a phone or chat. Only text sent to status@broadcast accepts background_color, text_color and font.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1584,6 +1727,20 @@ paths:
                   description: |
                     List of phone numbers to mention (ghost mentions - no @ required in message text).
                     Use special keyword "@everyone" to mention all group participants.
+                background_color:
+                  type: string
+                  pattern: '^#[0-9a-fA-F]{6}$'
+                  example: '#14532D'
+                  description: Background color for text sent to status@broadcast only.
+                text_color:
+                  type: string
+                  pattern: '^#[0-9a-fA-F]{6}$'
+                  example: '#FFFFFF'
+                  description: Text color for status@broadcast only.
+                font:
+                  type: string
+                  enum: [system, system_text, fb_script, system_bold, morningbreeze_regular, calistoga_regular, exo2_extrabold, courierprime_bold]
+                  description: Text status font. Only valid for status@broadcast.
                 allow_reshare:
                   type: boolean
                   example: false
@@ -2053,6 +2210,7 @@ paths:
       tags:
         - send
       summary: Send Link
+      description: Supply phone, link and caption. GOWA fetches page metadata when all three preview fields are empty or omitted. Any nonempty preview field skips page lookup and uses only the supplied preview values.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2072,6 +2230,18 @@ paths:
                   type: string
                   example: "https://google.com"
                   description: Link to send
+                preview_title:
+                  type: string
+                  maxLength: 512
+                  description: A nonempty preview field replaces automatic metadata. Leave all three empty or omit them for automatic previews.
+                preview_description:
+                  type: string
+                  maxLength: 2048
+                  description: Description for a custom link preview.
+                preview_thumbnail_url:
+                  type: string
+                  format: uri
+                  description: Public HTTP or HTTPS URL for a JPEG, PNG or WebP thumbnail. URLs with user information require HTTPS.
                 caption:
                   type: string
                   example: 'Halo ini contoh caption'
@@ -2164,7 +2334,10 @@ paths:
       operationId: sendPoll
       tags:
         - send
-      summary: Send Poll / Vote
+      summary: Create a poll
+      description: >-
+        Create a new poll. To vote on an existing poll or withdraw a vote,
+        use POST /message/{message_id}/poll-vote with the original poll ID.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2503,6 +2676,303 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+  /send/blasts/preview:
+    post:
+      operationId: previewBlast
+      x-codeSamples:
+        - lang: bash
+          label: cURL
+          source: |
+            curl -u "$APP_BASIC_AUTH" http://localhost:3000/send/blasts/preview \
+              -H "X-Device-Id: my-device" \
+              -F "recipients_csv=@recipients.csv;type=text/csv" \
+              -F "name=Appointments" \
+              -F "message_type=text" \
+              -F "template=Hi {{name}}, see you at {{time}}." \
+              -F "interval_seconds=5"
+      tags:
+        - send
+      summary: Preview a Blast
+      description: |
+        Check the CSV and discover template variables, or validate the full Blast
+        request before creating it. Send only `recipients_csv` for the initial
+        check. This mode uses the default interval and returns an empty `previews`
+        array. A full preview renders the first three valid rows at most and
+        validates every row, including rows outside the preview. Preview checks
+        the number format without contacting WhatsApp or storing the upload.
+        Before confirming consent, compare the full preview's `sender_ref` with
+        the selected device's value from `GET /devices?include_sender_ref=true` or `GET /devices/{device_id}`.
+        If either is missing or they differ, refresh the device and preview again.
+        GOWA checks that it can decode images or extract a video frame.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/BlastUpload'
+            encoding:
+              recipients_csv:
+                contentType: text/csv
+              image:
+                contentType: 'image/jpeg, image/jpg, image/png'
+              video:
+                contentType: 'video/mp4, video/x-matroska, video/avi, video/x-msvideo'
+      responses:
+        '200':
+          description: Counts, variables, up to three rendered messages, and up to twenty row errors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastPreviewResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastDeviceNotFound'
+        '413':
+          $ref: '#/components/responses/BlastTooLarge'
+        '500':
+          $ref: '#/components/responses/BlastProcessingError'
+        '504':
+          $ref: '#/components/responses/BlastTimeout'
+  /send/blasts:
+    post:
+      operationId: createBlast
+      x-codeSamples:
+        - lang: bash
+          label: cURL
+          source: |
+            curl -u "$APP_BASIC_AUTH" http://localhost:3000/send/blasts \
+              -H "X-Device-Id: my-device" \
+              -H "Idempotency-Key: api-blast-appointments-01" \
+              -F "recipients_csv=@recipients.csv;type=text/csv" \
+              -F "name=Appointments" \
+              -F "message_type=text" \
+              -F "template=Hi {{name}}, see you at {{time}}." \
+              -F "interval_seconds=5"
+      tags:
+        - send
+      summary: Create a Blast
+      description: |
+        Queue a one-time Blast to private WhatsApp recipients who have consented
+        to receive the message. The server revalidates the entire request and
+        rejects it if any row is invalid or if there are no valid recipients.
+        Sends start when due and the original account is online. The original
+        CSV file is discarded after processing. Pass the `sender_ref` returned
+        by a full preview to require the same sending account. Without it,
+        direct REST creation uses the account paired at submission time.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/BlastCreateUpload'
+            encoding:
+              recipients_csv:
+                contentType: text/csv
+              image:
+                contentType: 'image/jpeg, image/jpg, image/png'
+              video:
+                contentType: 'video/mp4, video/x-matroska, video/avi, video/x-msvideo'
+      responses:
+        '200':
+          description: Blast queued, or the existing Blast returned for an identical replay
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastSummaryResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          description: |
+            DEVICE_NOT_FOUND for an unknown slot. NOT_FOUND if the slot changes
+            during submission without a `sender_ref` precondition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: |
+            DEVICE_NOT_READY if the slot is unpaired or the supplied `sender_ref`
+            no longer matches. IDEMPOTENCY_KEY_REUSED if a stored Blast in this
+            slot uses the key for another account or different content.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastConflictError'
+        '413':
+          $ref: '#/components/responses/BlastTooLarge'
+        '500':
+          $ref: '#/components/responses/BlastProcessingError'
+        '504':
+          $ref: '#/components/responses/BlastTimeout'
+    get:
+      operationId: listBlasts
+      tags:
+        - send
+      summary: List Blasts
+      description: Lists Blasts for the selected device slot.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: status
+          in: query
+          description: Filter by Blast status.
+          schema:
+            $ref: '#/components/schemas/BlastStatus'
+        - $ref: '#/components/parameters/BlastPageLimit'
+        - $ref: '#/components/parameters/PageOffset'
+      responses:
+        '200':
+          description: Page of Blasts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastListResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '404':
+          $ref: '#/components/responses/BlastDeviceNotFound'
+  /send/blasts/{id}:
+    get:
+      operationId: getBlast
+      tags:
+        - send
+      summary: Get a Blast
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          description: Blast summary including counts by recipient status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastSummaryResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/recipients:
+    get:
+      operationId: listBlastRecipients
+      tags:
+        - send
+      summary: List Blast recipients
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+        - name: status
+          in: query
+          description: Filter by recipient status.
+          schema:
+            $ref: '#/components/schemas/BlastRecipientStatus'
+        - $ref: '#/components/parameters/BlastPageLimit'
+        - $ref: '#/components/parameters/PageOffset'
+      responses:
+        '200':
+          description: Page of recipient messages and outcomes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastRecipientListResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/pause:
+    post:
+      operationId: pauseBlast
+      tags:
+        - send
+      summary: Pause a Blast
+      description: |
+        Pauses a queued or running Blast. A send already in flight can finish.
+        Once due, a paused Blast at the head of the queue blocks the next due
+        Blast in the same slot until it is resumed or cancelled.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/resume:
+    post:
+      operationId: resumeBlast
+      tags:
+        - send
+      summary: Resume a Blast
+      description: Resumes a paused Blast for the original sending account.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+        '409':
+          description: The original account is no longer paired in this slot (DEVICE_NOT_READY)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastConflictError'
+  /send/blasts/{id}/cancel:
+    post:
+      operationId: cancelBlast
+      tags:
+        - send
+      summary: Cancel a Blast
+      description: |
+        Cancels a queued, running, or paused Blast and marks pending rows
+        cancelled immediately. A row already marked `sending` can still finish,
+        even if its attachment is still uploading. Poll the summary until
+        `sending` reaches zero.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
   /message/{message_id}/revoke:
     post:
       operationId: revokeMessage
@@ -2515,6 +2985,10 @@ paths:
         the original sender is resolved automatically so a group-admin bot can revoke
         other members' messages (anti-spam use case). The WhatsApp server rejects the
         request if the bot is not a group admin.
+
+        To delete one of your own status posts, set `phone` to `status@broadcast` and use
+        the message ID returned when the status was sent. The deletion reaches the
+        contacts that your current status privacy setting includes.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -2532,7 +3006,7 @@ paths:
                 phone:
                   type: string
                   example: '6289685024051@s.whatsapp.net'
-                  description: Phone number with country code
+                  description: Phone number with country code, group JID, or `status@broadcast` to delete a status post
       responses:
         '200':
           description: OK
@@ -2586,6 +3060,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /message/{message_id}/poll-vote:
+    post:
+      operationId: voteInPoll
+      tags:
+        - message
+      summary: Vote in a poll
+      description: Use the original poll ID and the same chat. The selected account needs the stored poll, its options and its encryption secret. For a group poll created with a phone number, GOWA checks the current group addressing mode before voting. The response contains the new vote message ID.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: message_id
+          required: true
+          schema:
+            type: string
+          description: Poll creation message ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, options]
+              properties:
+                phone:
+                  type: string
+                  example: '120363024512399999@g.us'
+                options:
+                  type: array
+                  description: Exact option names, up to the poll selection limit. An empty array withdraws the vote.
+                  uniqueItems: true
+                  items:
+                    type: string
+                    minLength: 1
+                  example: ["Sushi"]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PollVoteResponse'
         '400':
           description: Bad Request
           content:
@@ -2676,12 +3203,12 @@ paths:
                 link:
                   type: string
                   example: 'https://example.com/page'
-                  description: Optional URL. When set, the edit is sent with a rich link preview (title, description, thumbnail) like /send/link. Appended to the message if not already present.
+                  description: Optional URL. When set, the edit is sent with a rich link preview (title, description, thumbnail) like /send/link. Appended to the message if not already present. On a channel (@newsletter) the edit replaces the whole post, including any image.
                 media_type:
                   type: string
                   enum: [image, document]
                   example: 'image'
-                  description: Set when message_id is an image or document message; the edit replaces its caption. WhatsApp ignores a plain-text edit of a media message. Rejected when it differs from the stored message's type. Cannot be combined with link.
+                  description: Set when message_id is an image or document message; the edit replaces its caption. WhatsApp ignores a plain-text edit of a media message. Rejected when it differs from the stored message's type. Cannot be combined with link. Optional for channels (@newsletter), where an edit copies the original message from one of the channel's latest 100 messages and replaces only its text or caption.
               required:
                 - phone
                 - message
@@ -3000,7 +3527,7 @@ paths:
         - message
       summary: Forward Message
       description: |
-        Forward a message that exists in local chat storage to another chat by message ID.
+        Forward a message that exists in GOWA's chat storage to another chat by message ID.
         Text and standard media types (image, video, video note, audio, document, sticker) are supported.
         Media references are reused by default. Set `force_reupload` before sending if the references are stale.
         Forwarding media to a newsletter always re-uploads it. The forward handler does not retry with a new message ID after a missing acknowledgement.
@@ -3111,11 +3638,11 @@ paths:
                         example: audio.ogg
                       file_path:
                         type: string
-                        description: Local server file path where the media was saved
+                        description: Relative GOWA path under statics/media for local or S3 storage. Use file_url to fetch the file.
                         example: statics/media/6289685028129/2026-06-09/audio.ogg
                       file_url:
                         type: string
-                        description: Public URL for downloading the saved media when it is stored under the served statics directory
+                        description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
                         example: http://localhost:3000/statics/media/6289685028129/2026-06-09/audio.ogg
                       file_size:
                         type: integer
@@ -3138,6 +3665,302 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+
+  /call/start:
+    post:
+      operationId: startVoiceCall
+      tags: [call]
+      summary: Start a 1:1 voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true and a direct connection.
+        Only one call can run per device. A successful response does not
+        guarantee acceptance or two-way audio. Check /call/status before retrying.
+        When /app/info reports video_calls=true, set video=true and
+        browser_audio=true to start with video. Attach both /call/audio and
+        /call/video. A voice call cannot switch to video later.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                target:
+                  type: string
+                  description: International phone number, phone JID or LID for one person
+                  example: '+15550100101'
+                test_tone:
+                  $ref: '#/components/schemas/CallTestTone'
+                browser_audio:
+                  $ref: '#/components/schemas/BrowserCallAudio'
+                video:
+                  $ref: '#/components/schemas/BrowserCallVideo'
+                media_control:
+                  $ref: '#/components/schemas/CallMediaControl'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid target, incompatible media options or missing device selection
+        '409':
+          description: Device busy or requested call mode unavailable
+        '500':
+          description: Could not send the offer
+
+  /call/answer:
+    post:
+      operationId: answerVoiceCall
+      tags: [call]
+      summary: Answer a ringing 1:1 voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true. Use the call_id from the
+        selected device's call.offer webhook or ringing status. Auto-reject
+        takes precedence when enabled. Match video to the ringing call's
+        video flag in /call/status. For a video offer, explicitly set video=true
+        and browser_audio=true and attach both /call/audio and /call/video.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [call_id]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+                test_tone:
+                  $ref: '#/components/schemas/CallTestTone'
+                browser_audio:
+                  $ref: '#/components/schemas/BrowserCallAudio'
+                video:
+                  $ref: '#/components/schemas/BrowserCallVideo'
+                media_control:
+                  $ref: '#/components/schemas/CallMediaControl'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid call ID, incompatible media options or missing device selection
+        '404':
+          description: No matching call on this device
+        '409':
+          description: Device unavailable, call no longer ringing or requested mode does not match the offer
+        '500':
+          description: Could not send the answer
+
+  /call/hangup:
+    post:
+      operationId: hangupVoiceCall
+      tags: [call]
+      summary: End an answered call or cancel an outgoing call (beta)
+      description: Requires WHATSAPP_VOIP_ENABLED=true. Use /call/reject for an unanswered incoming call.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [call_id]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid call ID or missing device selection
+        '404':
+          description: No matching call on this device
+        '409':
+          description: Device unavailable or call cannot be ended in its current state
+        '500':
+          description: Local media stopped but the termination signal failed
+
+  /call/status:
+    get:
+      operationId: getVoiceCallStatus
+      tags: [call]
+      summary: Inspect the current or last ended voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true. Returns idle when no call
+        is known. Check video before answering. Call state and media counters
+        are cleared on device disconnect. Status never includes attach tokens.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Missing device selection
+        '409':
+          description: Device unavailable for calls
+
+  /call/media:
+    post:
+      operationId: controlCallMedia
+      tags: [call]
+      summary: Play audio or control recording on an opted-in call (beta)
+      description: |
+        Use the media_token from start or answer with media_control=true.
+        Playback and recording only handle audio, including on video calls.
+        Send play as multipart with one audio upload. Other actions accept JSON
+        or multipart. Recording requires consent=true and starts after acceptance.
+        A completed recording can be discarded even after hangup.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/CallToken'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [call_id, action]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+                action:
+                  type: string
+                  enum: [play, stop_playback, start_recording, stop_recording, discard_recording]
+                audio:
+                  type: string
+                  format: binary
+                  description: Required for play. WAV or MP3, up to 8 MiB and 120 seconds.
+                consent:
+                  type: boolean
+                  description: Must be true for start_recording after everyone agrees.
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallMediaCommand'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid action, upload or consent
+        '404':
+          description: No matching call or media token
+        '409':
+          description: Device or call unavailable for this action
+        '500':
+          description: FFmpeg unavailable for playback
+
+  /call/recording:
+    get:
+      operationId: downloadCallRecording
+      tags: [call]
+      summary: Download the completed recording as stereo WAV (beta)
+      description: |
+        The left channel is local audio and the right channel is the peer.
+        One completed recording is held in memory per client for up to 10 minutes.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/CallToken'
+        - in: query
+          name: call_id
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '200':
+          description: 16 kHz PCM16 stereo WAV
+          content:
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Invalid call ID or missing device selection
+        '404':
+          description: Recording unavailable or wrong token
+        '409':
+          description: Device unavailable
+
+  /call/audio:
+    get:
+      operationId: openVoiceCallAudio
+      tags: [call]
+      summary: Upgrade to a bidirectional voice WebSocket (beta)
+      description: |
+        Requires a start or answer response with browser_audio enabled.
+        Use the dashboard WebSocket authentication and trusted origin rules.
+        Send the one-use audio_token as the first text frame within 5 seconds.
+        After the server replies ready, exchange binary mono PCM at 16 kHz,
+        signed 16-bit little-endian. Send 960 samples (1920 bytes) per message.
+        Closing the audio socket ends the call. See docs/voice-calls.md.
+      parameters:
+        - in: query
+          name: device_id
+          required: true
+          description: Exact device slot that started or answered this call
+          schema:
+            type: string
+        - in: query
+          name: call_id
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '101':
+          description: WebSocket upgraded, waiting for the one-use token
+        '400':
+          description: Missing call or mismatched device selection
+        '401':
+          description: Authentication required
+        '403':
+          description: Browser origin is not trusted
+        '426':
+          description: A WebSocket upgrade is required
+
+  /call/video:
+    get:
+      operationId: openCallVideo
+      tags: [call]
+      summary: Upgrade to a bidirectional video WebSocket (experimental)
+      description: |
+        Use a WebSocket client. Generated HTTP methods only describe the upgrade
+        request and cannot stream video.
+        Requires a start or answer response with video=true and browser_audio=true.
+        Attach within 15 seconds using the same device, call, authentication
+        and trusted origin as /call/audio. Keep the audio socket open.
+        Send the one-use video_token as the first text message within 5 seconds
+        of upgrade. Wait for ready. When GOWA sends the text message keyframe,
+        send a new IDR. After acceptance, send keyframe as text to request a new
+        IDR from the peer. These requests are rate-limited.
+        In both directions each binary message contains one orientation byte
+        (0 to 3 clockwise quarter turns) followed by one H.264 Annex B access
+        unit of at most 184320 bytes. Send at 15 fps after acceptance.
+        Keep the socket open while the camera is paused and respond to
+        WebSocket pings. Closing either socket ends the call.
+      parameters:
+        - in: query
+          name: device_id
+          required: true
+          description: Exact device slot that started or answered this call
+          schema:
+            type: string
+        - in: query
+          name: call_id
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '101':
+          description: WebSocket upgraded, waiting for the one-use video token
+        '400':
+          description: Missing call or mismatched device selection
+        '401':
+          description: Authentication required
+        '403':
+          description: Browser origin is not trusted
+        '426':
+          description: A WebSocket upgrade is required
 
   /call/reject:
     post:
@@ -3383,7 +4206,7 @@ paths:
       description: >-
         Asks the phone for older messages of a chat on demand (what WhatsApp
         Web does when you scroll up / "load older messages"). The request is
-        anchored at the oldest message currently stored locally for that
+        anchored at the oldest message currently stored by GOWA for that
         chat, so the chat must already have at least one stored message. The
         phone answers asynchronously with a history sync event that gets
         persisted into chat storage; this endpoint only confirms the request
@@ -3603,6 +4426,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /chat/{chat_jid}/delete:
+    post:
+      operationId: deleteChat
+      tags:
+        - chat
+      summary: Delete a chat
+      description: Delete this chat for the selected account across linked devices. After WhatsApp accepts the request, GOWA removes local history through the last stored message. Downloaded files, call records and scheduled sends remain. Other participants keep their copies.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: chat_jid
+          required: true
+          schema:
+            type: string
+          description: User, LID or group JID. Percent encoding is accepted.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Chat deleted
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/read:
     post:
       operationId: markChatAsRead
@@ -4181,6 +5041,7 @@ paths:
       tags:
         - group
       summary: Set group photo
+      description: Upload `photo` to replace the group photo. Send only `group_id` to remove the current photo.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -4296,6 +5157,97 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /group/member-add-mode:
+    post:
+      operationId: setGroupMemberAddMode
+      tags:
+        - group
+      summary: Set group member add mode
+      description: Choose who can add members to this group. Requires group administrator permissions.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [group_id, member_add_mode]
+              properties:
+                group_id:
+                  type: string
+                  example: '120363024512399999@g.us'
+                member_add_mode:
+                  type: string
+                  enum: [admin_add, all_member_add]
+                  example: admin_add
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Group member add mode updated
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /group/join-approval:
+    post:
+      operationId: setGroupJoinApproval
+      tags:
+        - group
+      summary: Set group join approval
+      description: Require administrator approval for new members or turn it off. This setting does not act on pending requests.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [group_id, join_approval]
+              properties:
+                group_id:
+                  type: string
+                  example: '120363024512399999@g.us'
+                join_approval:
+                  type: boolean
+                  example: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Group join approval updated
         '400':
           description: Bad Request
           content:
@@ -4487,6 +5439,129 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                newsletter_id:
+                  type: string
+                  example: '120363024512399999@newsletter'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/create:
+    post:
+      operationId: createNewsletter
+      tags:
+        - newsletter
+      summary: Create newsletter
+      description: |
+        Create a channel owned by the selected account. The name cannot be blank.
+        If WhatsApp requires acceptance of the channel terms, accept them in the WhatsApp app first.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  example: 'Store Updates'
+                description:
+                  type: string
+                  example: 'News and offers from our store'
+      responses:
+        '200':
+          description: The new channel. Use results.id as newsletter_id for subsequent requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsletterInfoResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/mute:
+    post:
+      operationId: muteNewsletter
+      tags:
+        - newsletter
+      summary: Mute newsletter
+      description: Mute notifications from a followed or owned channel.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newsletter_id]
+              properties:
+                newsletter_id:
+                  type: string
+                  example: '120363024512399999@newsletter'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/unmute:
+    post:
+      operationId: unmuteNewsletter
+      tags:
+        - newsletter
+      summary: Unmute newsletter
+      description: Turn notifications from a followed or owned channel back on.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newsletter_id]
               properties:
                 newsletter_id:
                   type: string
@@ -4871,8 +5946,8 @@ paths:
       summary: Download media from a newsletter message
       description: |
         Fetches one newsletter message directly from WhatsApp by server ID,
-        downloads its media to the server's statics directory, and returns the
-        saved file metadata and public URL. Supported media types are images,
+        saves its media to the configured local or S3 storage, and returns the
+        saved file metadata and download URL. Supported media types are images,
         videos, video notes, audio, documents, and stickers.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
@@ -5193,6 +6268,11 @@ paths:
         keeps the stored token. Changing the routing identity (url/account/inbox) is
         rejected with 409 once the config has linked conversations; delete and
         recreate the config to rebind.
+        With `auto_create` and no `inbox_id`, GOWA reuses the API-channel inbox whose
+        webhook points at this device's webhook URL or creates one, then stores its id
+        and signing secret. Set CHATWOOT_WEBHOOK_URL to a public HTTP(S) URL.
+        Supply a new token when provisioning on a different server. An explicit
+        `inbox_id` always selects manual setup.
       parameters:
         - $ref: '#/components/parameters/ChatwootConfigDeviceId'
       requestBody:
@@ -5204,7 +6284,6 @@ paths:
               required:
                 - chatwoot_url
                 - account_id
-                - inbox_id
               properties:
                 chatwoot_url:
                   type: string
@@ -5214,18 +6293,35 @@ paths:
                   example: 1
                 inbox_id:
                   type: integer
+                  description: Required unless `auto_create` is true.
                   example: 5
+                auto_create:
+                  type: boolean
+                  default: false
+                  description: |
+                    Find or create this device's API-channel inbox when `inbox_id` is omitted.
+                    A config already bound on the same server and account keeps its inbox.
+                inbox_name:
+                  type: string
+                  description: Name for an inbox created by `auto_create`. Defaults to `WhatsApp <number>`.
+                  example: 'WhatsApp Sales'
                 api_token:
                   type: string
-                  description: Chatwoot agent/bot API token. Required on create; empty (or the masked value) keeps the stored token on update.
+                  description: |
+                    Required on create and when provisioning on a different server. Otherwise
+                    an empty or masked value keeps the stored token. Creating an inbox and
+                    reading its signing secret require administrator access.
                 webhook_secret:
                   type: string
                   description: |
                     Webhook secret of this inbox's API channel. When set it protects every
                     webhook routed to this device (on `/chatwoot/webhook/{device_id}` and on
                     the shared `/chatwoot/webhook`) instead of
-                    CHATWOOT_WEBHOOK_SECRET. Omit to keep the stored value; send an empty
-                    string to remove it. Never returned by the API.
+                    CHATWOOT_WEBHOOK_SECRET. Omit to keep an existing binding's secret or
+                    use the resolved inbox secret during automatic setup. If Chatwoot omits
+                    that secret, supply it explicitly or the save fails with CHATWOOT_UNAUTHORIZED.
+                    An empty string clears the device secret and requires a configured global
+                    secret during automatic setup. Never returned by the API.
                 sign_msg:
                   type: boolean
                   nullable: true
@@ -5262,7 +6358,7 @@ paths:
                   results:
                     $ref: '#/components/schemas/ChatwootDeviceConfig'
         '400':
-          description: Invalid request (INVALID_REQUEST) or rejected URL (INVALID_CHATWOOT_URL)
+          description: Invalid request (INVALID_REQUEST), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
           content:
             application/json:
               schema:
@@ -5275,6 +6371,12 @@ paths:
                 $ref: '#/components/schemas/ErrorBadRequest'
         '409':
           description: Routing identity change rejected while linked conversations exist (CONFIG_HAS_LINKED_CONVERSATIONS)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '502':
+          description: Chatwoot failed to resolve the inbox (CHATWOOT_UNAVAILABLE)
           content:
             application/json:
               schema:
@@ -5360,12 +6462,87 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
 components:
+  responses:
+    BlastUpdated:
+      description: Updated Blast summary
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BlastSummaryResponse'
+    BlastBadRequest:
+      description: |
+        DEVICE_ID_REQUIRED when GOWA cannot select a single slot. INVALID_IDEMPOTENCY_KEY
+        for an invalid header. VALIDATION_ERROR for invalid input or an unavailable action.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BlastValidationError'
+    BlastUnauthorized:
+      description: Basic Auth credentials are missing or invalid.
+      content:
+        text/plain:
+          schema: { type: string, example: Unauthorized }
+    BlastForbidden:
+      description: The browser origin is not allowed (CROSS_SITE_REQUEST_BLOCKED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorForbidden'
+          example:
+            code: CROSS_SITE_REQUEST_BLOCKED
+            message: browser request origin is not allowed
+    BlastDeviceNotFound:
+      description: The requested device slot does not exist (DEVICE_NOT_FOUND).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorNotFound'
+          example:
+            code: DEVICE_NOT_FOUND
+            message: device not found
+            results: { device_id: my-device }
+    BlastNotFound:
+      description: |
+        DEVICE_NOT_FOUND for an unknown device slot. NOT_FOUND when the selected
+        slot has no Blast with this ID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorNotFound'
+          example:
+            code: NOT_FOUND
+            message: blast not found
+    BlastTooLarge:
+      description: The entire multipart body exceeds `max_video_size` in bytes.
+      content:
+        text/plain:
+          schema: { type: string }
+    BlastProcessingError:
+      description: Storage or media processing failure, including missing FFmpeg.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorInternalServer'
+          example:
+            code: INTERNAL_SERVER_ERROR
+            message: ffmpeg not installed
+    BlastTimeout:
+      description: The request deadline expired (GATEWAY_TIMEOUT). Retry an identical submission with the same key.
+    VoiceCallStatus:
+      description: Direct voice or video call status for the selected device
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/VoiceCallResponse'
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
       in: header
       required: false
       description: |
+        Omit this header or send it once. For compatibility, one empty value
+        counts as omitted and identical nonempty values count as one key.
+        Conflicting values or repeated empty headers return 400 INVALID_IDEMPOTENCY_KEY.
         Makes an immediate send safe to repeat. GOWA derives the WhatsApp message id from the key (1-255 printable
         ASCII characters) and the sending account, so a repeat with the same key returns the first send's `message_id`
         without sending again. The id is not the key itself. Reusing a key for a send to a different recipient within the 24-hour
@@ -5404,6 +6581,13 @@ components:
         format: int64
         minimum: 0
         default: 0
+    CallToken:
+      in: header
+      name: X-Call-Token
+      required: true
+      description: Private media_token issued to this call's controller
+      schema:
+        type: string
     DeviceIdHeader:
       name: X-Device-Id
       in: header
@@ -5411,10 +6595,47 @@ components:
       description: |
         Device identifier for multi-device support. Required when multiple devices are registered.
         If only one device is registered, it will be used as the default.
-        Can also be provided as `device_id` query parameter.
+        The header takes precedence over the `device_id` query parameter.
+        Use `%20` for a space and `%2B` for a plus in both the header and query.
+        A raw `+` in the header means a space on existing REST routes and
+        a literal plus on `/send/blasts` and its subroutes. Query strings
+        always interpret a raw `+` as a space.
       schema:
         type: string
         example: 'my-device-id'
+    BlastIdPath:
+      name: id
+      in: path
+      required: true
+      description: ID returned in the Blast summary.
+      schema:
+        type: string
+    BlastIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: |
+        Omit this header or send it once with 1 to 255 printable ASCII characters.
+        Empty or repeated headers return 400 INVALID_IDEMPOTENCY_KEY.
+        Retrying the same request with the same key, account and slot returns the
+        stored Blast even after a restart, cancellation or the scheduled time.
+        Deleting the slot clears this record and invalidates old Blast IDs and
+        sender references even if you reuse the alias. An unpaired slot returns 409 DEVICE_NOT_READY.
+        Reusing the key in that slot with different content or a different
+        paired account returns 409 IDEMPOTENCY_KEY_REUSED.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+      example: sdk-blast-appointments-01
+    BlastPageLimit:
+      name: limit
+      in: query
+      description: Maximum number of matching items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 25
     ScheduleIdPath:
       name: schedule_id
       in: path
@@ -5524,6 +6745,10 @@ components:
             type: string
           description: This device's own ignore list, applied in addition to CHATWOOT_IGNORE_JIDS
           example: ['120363000000000001@g.us']
+        inbox_created:
+          type: boolean
+          description: Only on a PUT with `auto_create` that resolved the inbox; true when a new inbox was created
+          example: true
         created_at:
           type: string
           format: date-time
@@ -5727,6 +6952,11 @@ components:
         created_at:
           type: string
           format: date-time
+        participants:
+          type: array
+          description: Only with `participants=true`. Omits `display_name`.
+          items:
+            $ref: '#/components/schemas/GroupParticipantItem'
 
     UserGroupResponse:
       type: object
@@ -5863,6 +7093,24 @@ components:
             read_receipts:
               type: string
               example: all
+    PollVoteResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Poll vote sent
+        results:
+          type: object
+          properties:
+            message_id:
+              type: string
+              example: 'VOTE-1'
+            status:
+              type: string
+              example: Poll vote sent
     SendResponse:
       type: object
       properties:
@@ -5889,16 +7137,356 @@ components:
             scheduled_at:
               type: string
               format: date-time
-              example: '2026-10-01T02:00:00Z'
+              example: '2027-10-01T02:00:00Z'
               description: Scheduled sends only. The first send time.
             next_run_at:
               type: string
               format: date-time
-              example: '2026-10-01T02:00:00Z'
+              example: '2027-10-01T02:00:00Z'
               description: Scheduled sends only. When the worker sends next.
+    BlastCreateUpload:
+      type: object
+      description: |
+        Uses the same CSV, template, media and size rules as BlastUpload.
+        The name and message type are always required when queuing.
+        Set the correct image or video part Content-Type. `application/octet-stream`
+        returns HTTP 400 for these parts. Videos require FFmpeg on the server.
+      required: [recipients_csv, name, message_type]
+      properties:
+        recipients_csv: {type: string, format: binary}
+        sender_ref:
+          type: string
+          minLength: 1
+          description: Optional sender check. Copy `results.sender_ref` from the full preview unchanged.
+        name: {type: string}
+        message_type: {type: string, enum: [text, image, video, file]}
+        template: {type: string}
+        interval_seconds: {type: integer, minimum: 2, maximum: 60, default: 2}
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Future RFC 3339 start time through year 9999 UTC. Omit to queue for sending now.
+        timezone: {type: string}
+        image: {type: string, format: binary}
+        video: {type: string, format: binary}
+        file: {type: string, format: binary}
+    BlastUpload:
+      type: object
+      description: |
+        The CSV, Blast name and template must be UTF-8 without NUL bytes.
+        The entire multipart body, including the CSV, shared attachment, form
+        fields, and multipart framing, must fit within the `max_video_size` in
+        bytes reported by `GET /app/info`.
+        Set the correct image or video part Content-Type. `application/octet-stream`
+        returns HTTP 400 for these parts. Videos require FFmpeg on the server.
+      required: [recipients_csv]
+      properties:
+        recipients_csv:
+          type: string
+          format: binary
+          description: |
+            Comma-delimited UTF-8 CSV, up to 10 MiB. A UTF-8 BOM and quoted
+            multiline fields are accepted. A `phone` header is required.
+            Use international private numbers with 4 to 15 digits, a nonzero
+            first digit and an optional leading plus. Duplicate digit strings
+            are invalid.
+            Limits are 100,000 recipient rows, 256 columns, and 256 KiB per record.
+        name:
+          type: string
+          description: Blast name. Required for a full preview and for creation.
+          example: Sample appointment reminders
+        message_type:
+          type: string
+          enum: [text, image, video, file]
+          description: Required for a full preview and for creation.
+          example: text
+        template:
+          type: string
+          description: |
+            Required for text, optional caption for media. Refer to CSV headers
+            using `{{name}}` or `{{phone}}`. Substitution runs once for each
+            recipient. The template and each rendered message are limited to
+            64 KiB. The total rendered content is limited to 32 MiB.
+          example: 'Hi {{name}}, your appointment is at {{time}}.'
+        interval_seconds:
+          type: integer
+          minimum: 2
+          maximum: 60
+          description: |
+            Minimum seconds before the next attempt (default 2), measured from the end of
+            the previous attempt, including failures. That attempt's interval
+            applies even if the next Blast uses a different interval. The
+            sending account shares this timing across Blasts and sibling slots.
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Future RFC 3339 start time through year 9999 UTC. Omit to queue for sending now.
+          example: '2027-01-15T09:00:00+07:00'
+        timezone:
+          type: string
+          description: IANA timezone required when scheduling a Blast.
+          example: Asia/Jakarta
+        image:
+          type: string
+          format: binary
+          description: One shared upload, required for image Blasts.
+        video:
+          type: string
+          format: binary
+          description: One shared upload, required for video Blasts.
+        file:
+          type: string
+          format: binary
+          description: One shared upload, required for file Blasts.
+    BlastPreview:
+      type: object
+      required: [total, valid, invalid, estimated_duration_seconds, variables, previews, errors]
+      properties:
+        sender_ref:
+          type: string
+          description: Opaque reference to the sending account in this slot. Only a full preview on a paired slot returns it. It grants no access.
+        total:
+          type: integer
+          minimum: 0
+          example: 2
+        valid:
+          type: integer
+          minimum: 0
+          example: 2
+        invalid:
+          type: integer
+          minimum: 0
+          example: 0
+        estimated_duration_seconds:
+          type: integer
+          minimum: 0
+          description: |
+            Minimum estimate from intervals alone, calculated as
+            `max(0, valid - 1) * interval_seconds`.
+          example: 5
+        variables:
+          type: array
+          description: CSV headers available as template variables, including phone.
+          items:
+            type: string
+          example: [phone, name, time]
+        previews:
+          type: array
+          maxItems: 3
+          description: Rendered messages for the first valid rows. Empty for a CSV-only preview.
+          items:
+            type: object
+            required: [phone, message]
+            properties:
+              phone:
+                type: string
+                example: '12025550101'
+              message:
+                type: string
+                example: Hi Sam, your appointment is at 09:30.
+        errors:
+          type: array
+          maxItems: 20
+          description: First 20 row errors. All invalid rows count toward `invalid`.
+          items:
+            type: object
+            required: [row, message]
+            properties:
+              row:
+                type: integer
+                minimum: 1
+                description: The physical CSV line where the row starts.
+                example: 2
+              message:
+                type: string
+                example: invalid phone number
+    BlastPreviewResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              $ref: '#/components/schemas/BlastPreview'
+    BlastStatus:
+      type: string
+      enum: [queued, running, paused, completed, cancelled]
+      x-enum-varnames: [BLAST_QUEUED, BLAST_RUNNING, BLAST_PAUSED, BLAST_COMPLETED, BLAST_CANCELLED]
+      description: A completed Blast can include failed or unknown recipient outcomes.
+    BlastRecipientStatus:
+      type: string
+      enum: [pending, sending, sent, failed, unknown, cancelled]
+      x-enum-varnames: [RECIPIENT_PENDING, RECIPIENT_SENDING, RECIPIENT_SENT, RECIPIENT_FAILED, RECIPIENT_UNKNOWN, RECIPIENT_CANCELLED]
+      description: |
+        `sent` means the WhatsApp server acknowledged the send. `unknown` means
+        the outcome could not be confirmed. Unknown rows are never resent
+        automatically.
+    BlastSummary:
+      type: object
+      required: [id, name, message_type, interval_seconds, scheduled_at, created_at, updated_at, status, total, pending, sending, sent, failed, unknown, cancelled]
+      properties:
+        id:
+          type: string
+          example: '18df7328-9209-46d1-8bf5-220cb1312098'
+        name:
+          type: string
+          example: Sample appointment reminders
+        message_type:
+          type: string
+          enum: [text, image, video, file]
+          example: text
+        interval_seconds:
+          type: integer
+          minimum: 2
+          maximum: 60
+          example: 5
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Scheduled start time, or creation time when queued to send now.
+          example: '2027-01-15T02:00:00Z'
+        created_at:
+          type: string
+          format: date-time
+          example: '2027-01-12T03:00:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          example: '2027-01-12T03:00:00Z'
+        status:
+          $ref: '#/components/schemas/BlastStatus'
+        total: { type: integer, minimum: 0, example: 2 }
+        pending: { type: integer, minimum: 0, example: 2 }
+        sending: { type: integer, minimum: 0, example: 0 }
+        sent: { type: integer, minimum: 0, example: 0 }
+        failed: { type: integer, minimum: 0, example: 0 }
+        unknown: { type: integer, minimum: 0, example: 0 }
+        cancelled: { type: integer, minimum: 0, example: 0 }
+        last_error:
+          type: string
+          description: Most recent error associated with the Blast, when present.
+    BlastRecipient:
+      type: object
+      required: [row, phone, message, status]
+      properties:
+        row:
+          type: integer
+          minimum: 1
+          description: The physical CSV line where the row starts.
+          example: 2
+        phone:
+          type: string
+          description: International phone number normalized to digits.
+          example: '12025550101'
+        message:
+          type: string
+          description: Rendered message or caption.
+          example: Hi Sam, your appointment is at 09:30.
+        status:
+          $ref: '#/components/schemas/BlastRecipientStatus'
+        message_id:
+          type: string
+          description: WhatsApp message ID, when available.
+        last_error:
+          type: string
+          description: Most recent recipient error, when present.
+        sent_at:
+          type: string
+          format: date-time
+          description: UTC time on the GOWA server when the send finished with a WhatsApp acknowledgement. Only present for `sent` rows. Delivery and read receipts are separate.
+    BlastPagination:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of matching results across all pages.
+          example: 2
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          example: 25
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 0
+    BlastSuccess:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [SUCCESS]
+        message:
+          type: string
+    BlastSummaryResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              $ref: '#/components/schemas/BlastSummary'
+    BlastListResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              type: object
+              required: [data, pagination]
+              properties:
+                data:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/BlastSummary'
+                pagination:
+                  $ref: '#/components/schemas/BlastPagination'
+    BlastRecipientListResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              type: object
+              required: [data, pagination]
+              properties:
+                data:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/BlastRecipient'
+                pagination:
+                  $ref: '#/components/schemas/BlastPagination'
+    BlastValidationError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [VALIDATION_ERROR, DEVICE_ID_REQUIRED, INVALID_IDEMPOTENCY_KEY]
+          example: VALIDATION_ERROR
+        message:
+          type: string
+          example: 'cannot start blast: 1 valid, 1 invalid recipients. Check the CSV preview'
+    BlastConflictError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [DEVICE_NOT_READY, IDEMPOTENCY_KEY_REUSED]
+        message:
+          type: string
     ScheduleOptions:
       type: object
       description: |
+        After conversion to UTC, the year of `scheduled_at` and `end_at` must not exceed 9999.
         Optional fields that schedule the message instead of sending it now. Set
         `scheduled_at` to schedule; without it the message is sent immediately.
         A background worker sends it at the scheduled time, retrying while the
@@ -5910,7 +7498,7 @@ components:
         scheduled_at:
           type: string
           format: date-time
-          example: '2026-10-01T09:00:00+07:00'
+          example: '2027-10-01T09:00:00+07:00'
           description: RFC3339 time of the first send. Must be in the future. The first send always happens at this time, even if it falls outside `weekdays` or `day_of_month`; those set the repeats that follow.
         timezone:
           type: string
@@ -5939,7 +7527,7 @@ components:
         end_at:
           type: string
           format: date-time
-          example: '2026-12-31T23:59:59+07:00'
+          example: '2027-12-31T23:59:59+07:00'
           description: Recurring only. No sends happen after this time; must be after scheduled_at.
         occurrence_limit:
           type: integer
@@ -5977,11 +7565,11 @@ components:
         scheduled_at:
           type: string
           format: date-time
-          example: '2026-10-01T02:00:00Z'
+          example: '2027-10-01T02:00:00Z'
         next_run_at:
           type: string
           format: date-time
-          example: '2026-10-01T02:00:00Z'
+          example: '2027-10-01T02:00:00Z'
           description: Omitted when no run is left
         timezone:
           type: string
@@ -6194,6 +7782,14 @@ components:
               type: string
               description: WhatsApp JID of the paired account; empty until the device is paired
               example: '6289685028129@s.whatsapp.net'
+            is_business:
+              type: boolean
+              description: >-
+                True when the logged-in account has a WhatsApp Business platform
+                identifier or a non-blank business name from pairing. False before
+                login or when neither signal is available. A false value alone
+                does not prove the account is personal.
+              example: true
     DeviceLoginResponse:
       type: object
       properties:
@@ -6211,7 +7807,8 @@ components:
               example: 'my-device-id'
             qr_link:
               type: string
-              example: 'http://localhost:3000/statics/images/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
+              description: QR image URL. Send Basic Auth when /app/info reports statics_require_auth as true.
+              example: 'http://localhost:3000/statics/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
             qr_duration:
               type: integer
               example: 30
@@ -6252,9 +7849,16 @@ components:
         jid:
           type: string
           example: '628123456789@s.whatsapp.net'
+        sender_ref:
+          type: string
+          description: |
+            Opaque reference to the confirmed sending account in this slot.
+            Matches the full Blast preview and survives restarts. Omitted when
+            the sender is unconfirmed. Deleting the slot invalidates the reference.
         created_at:
           type: string
           format: date-time
+          description: Slot creation time, preserved across server restarts.
           example: '2024-01-01T00:00:00Z'
 
     PasskeyStatusResponse:
@@ -6751,11 +8355,11 @@ components:
               example: image.jpg
             file_path:
               type: string
-              description: Local server path where the downloaded media was saved
+              description: Relative GOWA path under statics/media for local or S3 storage. Use file_url to fetch the file.
               example: statics/media/120363024512399999/2026-08-28/image.jpg
             file_url:
               type: string
-              description: Public URL for the saved media file
+              description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
               example: http://localhost:3000/statics/media/120363024512399999/2026-08-28/image.jpg
             file_size:
               type: integer
@@ -7027,6 +8631,104 @@ components:
                   close_time:
                     type: string
                     example: '18:00'
+
+    VoiceCallID:
+      type: string
+      minLength: 1
+      maxLength: 128
+      example: ABC123DEF456
+    CallTestTone:
+      type: boolean
+      default: false
+      description: Play two short beeps after acceptance. Mutually exclusive with browser_audio and media_control.
+    CallMediaControl:
+      type: boolean
+      default: false
+      description: Request a private media_token for playback and recording. May be used with browser_audio.
+    CallMediaCommand:
+      type: object
+      required: [call_id, action]
+      properties:
+        call_id:
+          $ref: '#/components/schemas/VoiceCallID'
+        action:
+          type: string
+          enum: [stop_playback, start_recording, stop_recording, discard_recording]
+        consent:
+          type: boolean
+          description: Must be true for start_recording after everyone agrees
+    BrowserCallAudio:
+      type: boolean
+      default: false
+      description: Request a one-use audio_token and attach the browser within 15 seconds. Mutually exclusive with test_tone.
+    BrowserCallVideo:
+      type: boolean
+      default: false
+      description: Request experimental browser video and a separate one-use video_token. Requires video_calls, browser_audio=true and test_tone=false. Must match the offer when answering.
+    VoiceCallResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Voice call status
+        results:
+          type: object
+          required: [state, received_frames, audio_detected]
+          properties:
+            call_id:
+              $ref: '#/components/schemas/VoiceCallID'
+            peer_jid:
+              type: string
+              description: JID of the other participant
+            video:
+              type: boolean
+              default: false
+              description: Whether this call or incoming offer includes video
+            audio_token:
+              type: string
+              readOnly: true
+              description: Only returned on start or answer with browser_audio enabled. Never logged or returned by status.
+            video_token:
+              type: string
+              readOnly: true
+              description: Only returned on start or answer with video enabled. Send once as the first text message on /call/video.
+            media_token:
+              type: string
+              readOnly: true
+              description: Returned only on start or answer with media_control enabled. Use as X-Call-Token.
+            playing:
+              type: boolean
+              default: false
+              description: Audio clip queued or playing
+            recording:
+              type: boolean
+              default: false
+              description: Currently capturing both channels
+            recording_ready:
+              type: boolean
+              default: false
+              description: The completed WAV is available to the media token holder
+            direction:
+              type: string
+              enum: [incoming, outgoing]
+            state:
+              type: string
+              enum: [idle, calling, ringing, connecting, active, ended]
+              description: Connecting means acceptance. Active means GOWA has received decoded audio or an H.264 access unit.
+            received_frames:
+              type: integer
+              minimum: 0
+              description: Decoded audio frames delivered after acceptance
+            received_video_frames:
+              type: integer
+              minimum: 0
+              description: Received H.264 access units. This count does not confirm browser decoding or display.
+            audio_detected:
+              type: boolean
+              description: A sample exceeded 1% of full scale. Background noise can also trigger this.
 
     CallLogListResponse:
       type: object

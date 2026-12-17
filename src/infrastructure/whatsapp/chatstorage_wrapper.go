@@ -55,6 +55,10 @@ func (r *deviceChatStorage) StoreChat(chat *domainChatStorage.Chat) error {
 	return r.IChatStorageRepository.StoreChat(r.withDeviceChat(chat))
 }
 
+func (r *deviceChatStorage) StoreChatContext(ctx context.Context, chat *domainChatStorage.Chat) error {
+	return r.IChatStorageRepository.StoreChatContext(ctx, r.withDeviceChat(chat))
+}
+
 func (r *deviceChatStorage) UpdateGroupSubject(deviceID, groupJID, subject string) (bool, error) {
 	return r.IChatStorageRepository.UpdateGroupSubject(cmp.Or(deviceID, r.deviceID), groupJID, subject)
 }
@@ -65,6 +69,10 @@ func (r *deviceChatStorage) FillGroupSubject(deviceID, groupJID, subject string)
 
 func (r *deviceChatStorage) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
 	return r.IChatStorageRepository.GetChatByDevice(cmp.Or(deviceID, r.deviceID), jid)
+}
+
+func (r *deviceChatStorage) GetChatByDeviceContext(ctx context.Context, deviceID, jid string) (*domainChatStorage.Chat, error) {
+	return r.IChatStorageRepository.GetChatByDeviceContext(ctx, cmp.Or(deviceID, r.deviceID), jid)
 }
 
 func (r *deviceChatStorage) GetPrivateChatNames(deviceID string) (map[string]string, error) {

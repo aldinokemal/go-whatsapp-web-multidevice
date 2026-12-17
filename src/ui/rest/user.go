@@ -18,6 +18,8 @@ func InitRestUser(app fiber.Router, service domainUser.IUserUsecase) User {
 	app.Get("/user/info", rest.UserInfo)
 	app.Get("/user/avatar", rest.UserAvatar)
 	app.Post("/user/avatar", rest.UserChangeAvatar)
+	app.Delete("/user/avatar", rest.UserRemoveAvatar)
+	app.Post("/user/about", rest.ChangeAbout)
 	app.Post("/user/pushname", rest.UserChangePushName)
 	app.Get("/user/my/privacy", rest.UserMyPrivacySetting)
 	app.Get("/user/my/groups", rest.UserMyListGroups)
@@ -106,6 +108,16 @@ func (controller *User) UserChangeAvatar(c fiber.Ctx) error {
 	})
 }
 
+func (controller *User) UserRemoveAvatar(c fiber.Ctx) error {
+	utils.PanicIfNeeded(controller.Service.RemoveAvatar(c.Context()))
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Success remove avatar",
+	})
+}
+
 func (controller *User) UserMyPrivacySetting(c fiber.Ctx) error {
 	response, err := controller.Service.MyPrivacySetting(c.Context())
 	utils.PanicIfNeeded(err)
@@ -137,10 +149,12 @@ func (controller *User) UserSubscribePresence(c fiber.Ctx) error {
 }
 
 func (controller *User) UserMyListGroups(c fiber.Ctx) error {
+	participants := optionalQueryBool(c, "participants")
 	response, err := controller.Service.MyListGroups(c.Context(), domainUser.MyListGroupsRequest{
-		Search: c.Query("search"),
-		Limit:  queryInt(c, "limit"),
-		Offset: queryInt(c, "offset"),
+		Search:       c.Query("search"),
+		Limit:        queryInt(c, "limit"),
+		Offset:       queryInt(c, "offset"),
+		Participants: participants != nil && *participants,
 	})
 	utils.PanicIfNeeded(err)
 
@@ -235,4 +249,11 @@ func (controller *User) UserBusinessProfile(c fiber.Ctx) error {
 		Message: "Success get business profile",
 		Results: response,
 	})
+}
+
+func (controller *User) ChangeAbout(c fiber.Ctx) error {
+	var request domainUser.ChangeAboutRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	utils.PanicIfNeeded(controller.Service.ChangeAbout(c.Context(), request))
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Profile About updated"})
 }

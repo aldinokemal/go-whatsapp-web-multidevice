@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	defaultStorageURI    = "file:storages/oauth.db"
+	// DefaultStorageURI is the original dedicated SQLite store for MCP OAuth.
+	DefaultStorageURI    = "file:storages/oauth.db"
 	codeTTL              = 5 * time.Minute
 	accessTokenTTL       = time.Hour
 	refreshTokenTTL      = 30 * 24 * time.Hour

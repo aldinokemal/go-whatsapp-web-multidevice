@@ -32,6 +32,12 @@ func (err DeviceAlreadyExistsError) Error() string   { return string(err) }
 func (err DeviceAlreadyExistsError) ErrCode() string { return "DEVICE_ALREADY_EXISTS" }
 func (err DeviceAlreadyExistsError) StatusCode() int { return http.StatusConflict }
 
+type CallStateError string
+
+func (err CallStateError) Error() string   { return string(err) }
+func (err CallStateError) ErrCode() string { return "CALL_STATE_CONFLICT" }
+func (err CallStateError) StatusCode() int { return http.StatusConflict }
+
 type qrChannelError string
 
 func (err qrChannelError) Error() string {
@@ -106,5 +112,7 @@ var (
 	ErrQrChannel             = qrChannelError("QR channel error")
 	ErrSessionSaved          = sessionSavedError("your session have been saved, please wait to connect 2 second and refresh again")
 	ErrDeviceNotFound        = notFoundError("device not found")
+	ErrCallNotFound          = notFoundError("no matching call on this device")
+	ErrBlastNotFound         = notFoundError("blast not found")
 	ErrScheduledSendNotFound = notFoundError("scheduled send not found")
 )
