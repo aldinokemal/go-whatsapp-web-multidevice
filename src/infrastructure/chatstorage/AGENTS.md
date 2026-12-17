@@ -24,6 +24,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   content and edit history together. `StoreSentMessage` preserves earlier edits.
   Use the caller’s context for both chat lookups and writes after a send. Poll
   deletion needs the same PostgreSQL snapshot for all cleanup statements.
+- `labels` and `chat_labels` are keyed by the storage JID (`ToNonAD()` of the paired
+  account), unlike the slot-keyed tables below. Deleted labels stay as tombstones that
+  keep their ID taken. Both tables are purged with the account's chat data.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `blasts` also uses the slot alias. Its `account` binds the original sender and

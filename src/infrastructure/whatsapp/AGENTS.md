@@ -92,6 +92,10 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   waiting for it; `media_recovery.go` is the recovery shared by stored-media
   download paths. It waits up to `DefaultMediaRetryTimeout` for the phone, so call
   it from request or worker goroutines, never from an event handler.
+- Labels: `labels.go` reads existing labels by decoding `WAPatchRegular` through an
+  in-memory store. Never touch the session's app state versions or MACs in
+  `client.Store.AppState`. Writes hold `LockLabels`, which first applies newer
+  patches through `FetchAppState`.
 - History: `history_sync.go` reads group subjects from `Conversation.Name` before
   `DisplayName`. Only a rename event may replace a saved subject. Joins and
   `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.
