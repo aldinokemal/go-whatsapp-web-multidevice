@@ -91,7 +91,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 ### v10.6.0
 
-- **Account validation removed** — Remove `--account-validation` before upgrading. The server rejects this flag and ignores `WHATSAPP_ACCOUNT_VALIDATION`. A send looks a number up only when GOWA has no WhatsApp account recorded for it. It then sends to the spelling WhatsApp registered (Brazil's ninth digit, Mexico's 521 or 52) and rejects an unregistered number with `400 INVALID_JID`. v10.6.0 skipped this lookup and sent to the number as typed. Use `GET /user/check` to check a number explicitly.
+- **Account validation removed** — Remove `--account-validation` before upgrading. The server rejects this flag and ignores `WHATSAPP_ACCOUNT_VALIDATION`. From v10.6.1, a send looks a number up only when GOWA has no WhatsApp account recorded for it. It then sends to the spelling WhatsApp registered (Brazil's ninth digit, Mexico's 521 or 52) and rejects an unregistered number with `400 INVALID_JID`. v10.6.0 skipped this lookup and sent to the number as typed. Use `GET /user/check` to check a number explicitly.
 
 ### v10.4.0
 
