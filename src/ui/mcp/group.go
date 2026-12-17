@@ -24,7 +24,7 @@ func InitMcpGroup(groupService domainGroup.IGroupUsecase, resolver deviceResolve
 
 func (h *GroupHandler) AddGroupTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_group",
-		mcpg.WithDescription("Manage WhatsApp groups: create, join_with_link, info_from_link (preview without joining), leave, info, participants (paged roster), add/remove/promote/demote participants, invite_link, set_name, set_topic, set_settings (announce, locked, member_add_mode, join_approval), set_photo (from URL), remove_photo, join_requests (paged), manage_join_requests."),
+		mcpg.WithDescription("Manage WhatsApp groups: create, join_with_link, info_from_link (preview without joining), leave, info, participants (paged roster), add/remove/promote/demote participants, invite_link, set_name, set_topic, set_settings (announce, locked, member_add_mode, join_approval), set_photo (from URL), remove_photo, join_requests (paged), manage_join_requests, sub_groups (a community's groups, paged), link_group, unlink_group. create with is_community creates a community; with community_id it creates a group inside one. add_participants with send_invite privately invites people whose privacy settings refuse the add."),
 		mcpg.WithTitleAnnotation("Group Management"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -47,6 +47,8 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 
 	groupID := strings.TrimSpace(request.GetString("group_id", ""))
 	utils.SanitizePhone(&groupID)
+	communityID := strings.TrimSpace(request.GetString("community_id", ""))
+	utils.SanitizePhone(&communityID)
 	participants := trimAll(request.GetStringSlice("participants", nil))
 
 	switch action {
@@ -54,6 +56,7 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 		title := strings.TrimSpace(request.GetString("title", ""))
 		newGroupID, err := h.groupService.CreateGroup(ctx, domainGroup.CreateGroupRequest{
 			Title: title, Participants: participants,
+			IsCommunity: request.GetBool("is_community", false), CommunityID: communityID,
 		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
@@ -106,6 +109,7 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 		}[action]
 		result, err := h.groupService.ManageParticipant(ctx, domainGroup.ParticipantRequest{
 			GroupID: groupID, Participants: participants, Action: change,
+			SendInvite: request.GetBool("send_invite", false), InviteCaption: request.GetString("invite_caption", ""),
 		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
@@ -214,6 +218,25 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
 		return mcpg.NewToolResultStructured(result, fmt.Sprintf("Applied %s to %d pending requests for %s", request.GetString("request_action", ""), len(participants), groupID)), nil
+	case "sub_groups":
+		resp, err := h.groupService.GetCommunitySubGroups(ctx, domainGroup.GetCommunitySubGroupsRequest{
+			CommunityID: communityID,
+			Limit:       request.GetInt("limit", 0),
+			Offset:      request.GetInt("offset", 0),
+		})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructuredOnly(resp), nil
+	case "link_group", "unlink_group":
+		link, message := h.groupService.LinkGroup, "Linked group %s to community %s"
+		if action == "unlink_group" {
+			link, message = h.groupService.UnlinkGroup, "Unlinked group %s from community %s"
+		}
+		if err := link(ctx, domainGroup.CommunityGroupRequest{CommunityID: communityID, GroupID: groupID}); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultText(fmt.Sprintf(message, groupID, communityID)), nil
 	default:
 		return mcpg.NewToolResultError(fmt.Sprintf("unknown group action: %s", action)), nil
 	}

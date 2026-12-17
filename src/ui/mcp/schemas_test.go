@@ -245,6 +245,14 @@ func TestSchemas(t *testing.T) {
 		{"group manage_join_requests ok", groupSchema, `{"action":"manage_join_requests","group_id":"123@g.us","participants":["628"],"request_action":"approve"}`, false},
 		{"group manage_join_requests bad verb", groupSchema, `{"action":"manage_join_requests","group_id":"123@g.us","participants":["628"],"request_action":"ban"}`, true},
 		{"group manage_join_requests missing verb", groupSchema, `{"action":"manage_join_requests","group_id":"123@g.us","participants":["628"]}`, true},
+		{"group create community without participants", groupSchema, `{"action":"create","title":"C","is_community":true}`, false},
+		{"group create inside community", groupSchema, `{"action":"create","title":"G","participants":["628"],"community_id":"1@g.us"}`, false},
+		{"group create not community still needs participants", groupSchema, `{"action":"create","title":"G","is_community":false}`, true},
+		{"group sub_groups ok", groupSchema, `{"action":"sub_groups","community_id":"1@g.us","limit":10}`, false},
+		{"group sub_groups missing community", groupSchema, `{"action":"sub_groups"}`, true},
+		{"group link ok", groupSchema, `{"action":"link_group","community_id":"1@g.us","group_id":"2@g.us"}`, false},
+		{"group unlink missing group", groupSchema, `{"action":"unlink_group","community_id":"1@g.us"}`, true},
+		{"group add with invite", groupSchema, `{"action":"add_participants","group_id":"123@g.us","participants":["628"],"send_invite":true,"invite_caption":"Hi"}`, false},
 
 		// ---- whatsapp_app ----
 		{"app status ok", appSchema, `{"action":"status"}`, false},

@@ -947,7 +947,7 @@ func initApp(ctx context.Context) services {
 			Schedule:   scheduler,
 			User:       usecase.NewUserService(repo),
 			Message:    usecase.NewMessageService(repo),
-			Group:      usecase.NewGroupService(),
+			Group:      usecase.NewGroupService(send),
 			Newsletter: usecase.NewNewsletterService(),
 		},
 		Call:            usecase.NewCallService(repo),

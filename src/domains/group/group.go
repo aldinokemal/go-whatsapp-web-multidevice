@@ -21,19 +21,57 @@ type LeaveGroupRequest struct {
 type CreateGroupRequest struct {
 	Title        string   `json:"title" form:"title"`
 	Participants []string `json:"participants" form:"participants"`
+	// IsCommunity creates a community; WhatsApp adds its announcement group.
+	IsCommunity bool `json:"is_community" form:"is_community"`
+	// CommunityID creates the group inside this community.
+	CommunityID string `json:"community_id" form:"community_id"`
 }
 
 type ParticipantRequest struct {
 	GroupID      string                      `json:"group_id" form:"group_id"`
 	Participants []string                    `json:"participants" form:"participants"`
 	Action       whatsmeow.ParticipantChange `json:"action" form:"action"`
+	// SendInvite messages a private invite to each participant whose privacy
+	// settings refused the add.
+	SendInvite    bool   `json:"send_invite" form:"send_invite"`
+	InviteCaption string `json:"invite_caption" form:"invite_caption"`
 }
 
 type ParticipantStatus struct {
-	Participant string `json:"participant"`
-	Status      string `json:"status"`
-	Message     string `json:"message"`
+	Participant string                 `json:"participant"`
+	Status      string                 `json:"status"`
+	Message     string                 `json:"message"`
+	AddRequest  *ParticipantAddRequest `json:"add_request,omitempty"`
 }
+
+// ParticipantAddRequest is the private invite WhatsApp issues when a
+// participant's privacy settings refuse an add.
+type ParticipantAddRequest struct {
+	Code            string    `json:"code"`
+	Expiration      time.Time `json:"expiration"`
+	InviteSent      bool      `json:"invite_sent"`
+	InviteMessageID string    `json:"invite_message_id,omitempty"`
+	InviteError     string    `json:"invite_error,omitempty"`
+}
+
+type CommunityGroupRequest struct {
+	CommunityID string `json:"community_id" form:"community_id"`
+	GroupID     string `json:"group_id" form:"group_id"`
+}
+
+type GetCommunitySubGroupsRequest struct {
+	CommunityID string `json:"community_id" query:"community_id"`
+	Limit       int    `json:"limit" query:"limit"`
+	Offset      int    `json:"offset" query:"offset"`
+}
+
+type CommunitySubGroup struct {
+	JID               string `json:"jid"`
+	Name              string `json:"name"`
+	IsDefaultSubGroup bool   `json:"is_default_sub_group"`
+}
+
+type CommunitySubGroupsResponse = pagination.Page[CommunitySubGroup]
 
 type GetGroupParticipantsRequest struct {
 	GroupID string `json:"group_id" query:"group_id"`

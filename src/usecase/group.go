@@ -9,7 +9,9 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
@@ -23,12 +25,15 @@ import (
 type serviceGroup struct {
 	fetchGroupInfo    func(context.Context, *whatsmeow.Client, string) (*types.GroupInfo, error)
 	fetchJoinRequests func(context.Context, *whatsmeow.Client, string) ([]types.GroupParticipantRequest, error)
+	// sendMessage is the send service's stored send, used for private invites.
+	sendMessage func(context.Context, *whatsmeow.Client, types.JID, *waE2E.Message, string, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 }
 
-func NewGroupService() domainGroup.IGroupUsecase {
+func NewGroupService(send *serviceSend) domainGroup.IGroupUsecase {
 	return &serviceGroup{
 		fetchGroupInfo:    fetchGroupInfo,
 		fetchJoinRequests: fetchJoinRequests,
+		sendMessage:       send.wrapSendMessage,
 	}
 }
 
@@ -79,16 +84,17 @@ func (service serviceGroup) CreateGroup(ctx context.Context, request domainGroup
 	}
 	utils.MustLogin(client)
 
-	participantsJID, err := service.participantToJID(ctx, request.Participants)
-	if err != nil {
-		return
-	}
-
 	groupConfig := whatsmeow.ReqCreateGroup{
-		Name:              request.Title,
-		Participants:      participantsJID,
-		GroupParent:       types.GroupParent{},
-		GroupLinkedParent: types.GroupLinkedParent{},
+		Name:        request.Title,
+		GroupParent: types.GroupParent{IsParent: request.IsCommunity},
+	}
+	if request.CommunityID != "" {
+		if groupConfig.LinkedParentJID, err = utils.ValidateJidWithLogin(client, request.CommunityID); err != nil {
+			return
+		}
+	}
+	if groupConfig.Participants, err = service.participantToJID(ctx, request.Participants); err != nil {
+		return
 	}
 
 	groupInfo, err := client.CreateGroup(ctx, groupConfig)
@@ -156,7 +162,54 @@ func (service serviceGroup) ManageParticipant(ctx context.Context, request domai
 		return result, err
 	}
 
-	return participantStatuses(participants, string(request.Action)), nil
+	result = participantStatuses(participants, string(request.Action))
+	if request.SendInvite {
+		service.sendAddInvites(ctx, client, groupJID, participants, result, request.InviteCaption)
+	}
+	return result, nil
+}
+
+const defaultGroupInviteCaption = "You have been invited to join this WhatsApp group."
+
+// sendAddInvites sends the private invite the official apps offer after an add
+// is refused, using the code WhatsApp returned for that participant.
+func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeow.Client, groupJID types.JID, participants []types.GroupParticipant, result []domainGroup.ParticipantStatus, caption string) {
+	caption = cmp.Or(caption, defaultGroupInviteCaption)
+	var group *types.GroupInfo
+	for i, participant := range participants {
+		addRequest := result[i].AddRequest
+		if addRequest == nil {
+			continue
+		}
+		if group == nil {
+			// The name and community type only label the invite; send it without them.
+			if group, _ = service.fetchGroupInfo(ctx, client, groupJID.String()); group == nil {
+				group = &types.GroupInfo{}
+			}
+		}
+		invite := &waE2E.GroupInviteMessage{
+			GroupJID:         proto.String(groupJID.String()),
+			InviteCode:       proto.String(addRequest.Code),
+			InviteExpiration: proto.Int64(addRequest.Expiration.Unix()),
+			GroupName:        proto.String(group.Name),
+			Caption:          proto.String(caption),
+		}
+		if group.IsParent {
+			invite.GroupType = waE2E.GroupInviteMessage_PARENT.Enum()
+		}
+		sendCtx := ctx
+		if key := whatsapp.IdempotencyKeyFromContext(ctx); key != "" {
+			// One request key covers several invites; scope it per recipient so a retry resends none.
+			sendCtx = whatsapp.ContextWithIdempotencyKey(ctx, key+"\x00group-invite\x00"+participant.JID.String())
+		}
+		resp, err := service.sendMessage(sendCtx, client, participant.JID, &waE2E.Message{GroupInviteMessage: invite}, caption)
+		if err != nil {
+			addRequest.InviteError = err.Error()
+			continue
+		}
+		addRequest.InviteSent = true
+		addRequest.InviteMessageID = resp.ID
+	}
 }
 
 func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID string) (*types.GroupInfo, error) {
@@ -306,6 +359,9 @@ func participantStatuses(participants []types.GroupParticipant, action string) [
 		if participant.Error != 0 {
 			result[i].Status = "error"
 			result[i].Message = fmt.Sprintf("Action %s failed (code %d)", action, participant.Error)
+			if request := participant.AddRequest; request != nil && request.Code != "" && !request.Expiration.IsZero() {
+				result[i].AddRequest = &domainGroup.ParticipantAddRequest{Code: request.Code, Expiration: request.Expiration}
+			}
 		} else {
 			result[i].Status = "success"
 			result[i].Message = fmt.Sprintf("Action %s success", action)
@@ -713,4 +769,53 @@ func groupInfoResponse(info *types.GroupInfo) domainGroup.GroupInfoResponse {
 		IsDefaultSubGroup:      info.IsDefaultSubGroup,
 		IsSuspended:            info.Suspended,
 	}
+}
+
+func (service serviceGroup) LinkGroup(ctx context.Context, request domainGroup.CommunityGroupRequest) error {
+	community, group, err := communityGroupJIDs(ctx, request)
+	if err != nil {
+		return err
+	}
+	return whatsapp.ClientFromContext(ctx).LinkGroup(ctx, community, group)
+}
+
+func (service serviceGroup) UnlinkGroup(ctx context.Context, request domainGroup.CommunityGroupRequest) error {
+	community, group, err := communityGroupJIDs(ctx, request)
+	if err != nil {
+		return err
+	}
+	return whatsapp.ClientFromContext(ctx).UnlinkGroup(ctx, community, group)
+}
+
+func communityGroupJIDs(ctx context.Context, request domainGroup.CommunityGroupRequest) (community, group types.JID, err error) {
+	if err = validations.ValidateCommunityGroup(ctx, request); err != nil {
+		return
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if community, err = utils.ValidateJidWithLogin(client, request.CommunityID); err != nil {
+		return
+	}
+	group, err = utils.ValidateJidWithLogin(client, request.GroupID)
+	return
+}
+
+func (service serviceGroup) GetCommunitySubGroups(ctx context.Context, request domainGroup.GetCommunitySubGroupsRequest) (result domainGroup.CommunitySubGroupsResponse, err error) {
+	if err = validations.ValidateGetCommunitySubGroups(ctx, request); err != nil {
+		return result, err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	community, err := utils.ValidateJidWithLogin(client, request.CommunityID)
+	if err != nil {
+		return result, err
+	}
+	groups, err := client.GetSubGroups(ctx, community)
+	if err != nil {
+		return result, err
+	}
+	rows := make([]domainGroup.CommunitySubGroup, 0, len(groups))
+	for _, group := range groups {
+		rows = append(rows, domainGroup.CommunitySubGroup{JID: group.JID.String(), Name: group.Name, IsDefaultSubGroup: group.IsDefaultSubGroup})
+	}
+	slices.SortFunc(rows, func(a, b domainGroup.CommunitySubGroup) int { return cmp.Compare(a.JID, b.JID) })
+	return pagination.Slice(rows, request.Limit, request.Offset), nil
 }

@@ -123,6 +123,7 @@ func AppInfo(c fiber.Ctx) error {
 			"blast_sends":               true,
 			"remove_avatar":             true,
 			"newsletter_management":     true,
+			"communities":               true,
 			"profile_about":             true,
 			"group_membership_settings": true,
 			"poll_vote":                 true,
