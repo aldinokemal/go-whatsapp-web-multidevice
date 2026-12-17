@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -595,10 +596,13 @@ func (h *ChatwootHandler) deliverChatwootReply(c fiber.Ctx, payload chatwoot.Web
 	// The Chatwoot server, account and inbox the reply belongs to, captured
 	// before sending: the link is stored only if the config still points there.
 	// The env route (ConfigID 0) cannot change while the process runs.
-	chatwootTarget := ""
+	var chatwootTarget chatwootReplyTarget
 	if route.ConfigID != 0 {
-		cw, _ := h.chatwootClientForRoute(route, storageDeviceID, payload)
-		chatwootTarget = chatwootDestination(cw)
+		cw, routeKey, err := h.chatwootClientForRoute(route, storageDeviceID, payload)
+		if err != nil {
+			logrus.Warnf("Chatwoot Webhook: Could not read the Chatwoot config of message %d before sending: %v", payload.ID, err)
+		}
+		chatwootTarget = chatwootReplyTarget{client: cw, routeKey: routeKey}
 	}
 
 	// Send and read usecases require the routed device on c.Context().
@@ -821,28 +825,60 @@ func (h *ChatwootHandler) handleDeletedChatwootMessage(c fiber.Ctx, payload chat
 	return c.SendStatus(fiber.StatusOK)
 }
 
-// discardPendingChatwootStatus drops a buffered receipt status. A seam for tests.
-var discardPendingChatwootStatus = whatsapp.DiscardPendingChatwootStatus
+// discardPendingChatwootStatus and applyPendingChatwootStatus act on buffered
+// receipt statuses. Seams for tests.
+var (
+	discardPendingChatwootStatus = whatsapp.DiscardPendingChatwootStatus
+	applyPendingChatwootStatus   = whatsapp.ApplyPendingChatwootStatus
+	// chatwootConfigReadRetryDelay is the pause before the one retry of a
+	// failed config read when an agent reply's link is stored.
+	chatwootConfigReadRetryDelay = 100 * time.Millisecond
+)
+
+// chatwootReplyTarget is the Chatwoot client an agent reply's route resolved
+// to before the send, and the identifier a status retry resolves it by. A
+// zero value means nothing was captured.
+type chatwootReplyTarget struct {
+	client   *chatwoot.Client
+	routeKey string
+}
 
 // storeChatwootOutboundLink stores the link of a delivered agent reply.
-// chatwootTarget is the route's Chatwoot destination captured before the send.
-// If the config was moved to another server, account or inbox meanwhile (same
-// config ID), the reply's Chatwoot IDs belong to the old destination: no link
-// is stored and its pending status is dropped, so no receipt reaches the new
-// server with them. The check reads the config again right before the write.
-func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, chatwootTarget, deviceID, chatJID string, payload chatwoot.WebhookPayload, waMessageID string) {
+// target is the route's Chatwoot destination captured before the send. The
+// config is read again right before the write:
+//   - same server, account and inbox: the link is stored;
+//   - another destination, or the config is gone or disabled (same config ID):
+//     the reply's Chatwoot IDs belong to the old destination, so no link is
+//     stored and the pending status is dropped;
+//   - the read fails, also on its one retry: nothing shows the destination
+//     changed and the reply was delivered, so the link is stored with the
+//     captured destination and a warning is logged.
+func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, target chatwootReplyTarget, deviceID, chatJID string, payload chatwoot.WebhookPayload, waMessageID string) {
 	if h.ChatStorageRepo == nil || deviceID == "" || chatJID == "" || payload.ID == 0 || waMessageID == "" {
 		return
 	}
 	var cw *chatwoot.Client
 	var routeKey string
-	if chatwootTarget != "" || config.ChatwootMessageStatus {
-		cw, routeKey = h.chatwootClientForRoute(route, deviceID, payload)
+	var err error
+	if target.client != nil || config.ChatwootMessageStatus {
+		cw, routeKey, err = h.chatwootClientForRoute(route, deviceID, payload)
+		if err != nil {
+			time.Sleep(chatwootConfigReadRetryDelay)
+			cw, routeKey, err = h.chatwootClientForRoute(route, deviceID, payload)
+		}
 	}
-	if chatwootTarget != "" && chatwootDestination(cw) != chatwootTarget {
-		logrus.Warnf("Chatwoot Webhook: Not linking Chatwoot message %d to WhatsApp %s: its config now points to another Chatwoot server, account or inbox", payload.ID, waMessageID)
-		discardPendingChatwootStatus(deviceID, waMessageID)
-		return
+	if target.client != nil {
+		switch {
+		case err != nil:
+			logrus.Warnf("Chatwoot Webhook: Could not confirm the Chatwoot destination of message %d (%v); linking WhatsApp %s to the destination it was sent from", payload.ID, err, waMessageID)
+			cw, routeKey = target.client, target.routeKey
+		case chatwootDestination(cw) != chatwootDestination(target.client):
+			logrus.Warnf("Chatwoot Webhook: Not linking Chatwoot message %d to WhatsApp %s: its config now points to another Chatwoot server, account or inbox", payload.ID, waMessageID)
+			discardPendingChatwootStatus(deviceID, waMessageID)
+			return
+		}
+	} else if err != nil {
+		logrus.Warnf("Chatwoot Webhook: Could not read the Chatwoot config of message %d: %v", payload.ID, err)
 	}
 	// Record the Chatwoot scope (config/account/inbox) this reply belongs to so
 	// future reverse lookups are account-scoped. Fall back to the payload's inbox
@@ -873,7 +909,7 @@ func (h *ChatwootHandler) storeChatwootOutboundLink(route chatwootWebhookRoute, 
 	// A delivered receipt can arrive before the link exists; apply it now with
 	// the client of the route that stored the link.
 	if config.ChatwootMessageStatus && cw != nil {
-		whatsapp.ApplyPendingChatwootStatus(link, cw, route.ConfigID, routeKey, h.ChatStorageRepo)
+		applyPendingChatwootStatus(link, cw, route.ConfigID, routeKey, h.ChatStorageRepo)
 	}
 }
 
@@ -890,13 +926,16 @@ func chatwootDestination(cw *chatwoot.Client) string {
 // the identifier a status retry resolves that config by. It tries the route's
 // own slot, then the storage device, then the payload's account and inbox.
 // Companion slots sharing an account JID make the JID ambiguous, so the slot
-// is tried first. It returns nil when none belongs to the route, so a pending
-// status is never sent to another config's server.
-func (h *ChatwootHandler) chatwootClientForRoute(route chatwootWebhookRoute, deviceID string, payload chatwoot.WebhookPayload) (*chatwoot.Client, string) {
+// is tried first. It returns a nil client when none belongs to the route, so a
+// pending status is never sent to another config's server. The error is set
+// only when no lookup matched and one of them failed, so the caller can tell
+// "no such config" from "could not read it".
+func (h *ChatwootHandler) chatwootClientForRoute(route chatwootWebhookRoute, deviceID string, payload chatwoot.WebhookPayload) (*chatwoot.Client, string, error) {
 	belongs := func(rc *chatwoot.ResolvedConfig) bool {
 		return rc != nil && rc.Client != nil && rc.ConfigID == route.ConfigID &&
 			(route.AccountID == 0 || rc.Client.AccountID == route.AccountID)
 	}
+	var readErr error
 	reg := chatwoot.GetClientRegistry()
 	if reg != nil {
 		// Read the stored config, not the cache: a config written a moment
@@ -905,18 +944,26 @@ func (h *ChatwootHandler) chatwootClientForRoute(route chatwootWebhookRoute, dev
 			if id == "" {
 				continue
 			}
-			if rc, err := reg.ResolveFresh(id); err == nil && belongs(rc) {
-				return rc.Client, whatsapp.ChatwootStatusRouteKey(rc, id)
+			rc, err := reg.ResolveFresh(id)
+			if err != nil {
+				readErr = errors.Join(readErr, err)
+				continue
+			}
+			if belongs(rc) {
+				return rc.Client, whatsapp.ChatwootStatusRouteKey(rc, id), nil
 			}
 		}
-		if rc, err := reg.ResolveByInbox(payload.Account.ID, payload.Conversation.InboxID); err == nil && belongs(rc) {
-			return rc.Client, whatsapp.ChatwootStatusRouteKey(rc, deviceID)
+		rc, err := reg.ResolveByInbox(payload.Account.ID, payload.Conversation.InboxID)
+		if err != nil {
+			readErr = errors.Join(readErr, err)
+		} else if belongs(rc) {
+			return rc.Client, whatsapp.ChatwootStatusRouteKey(rc, deviceID), nil
 		}
 	}
 	if route.ConfigID == 0 && h.legacyChatwootMode() {
-		return chatwoot.NewClient(), deviceID
+		return chatwoot.NewClient(), deviceID, nil
 	}
-	return nil, ""
+	return nil, "", readErr
 }
 
 func (h *ChatwootHandler) markLatestInboundAsRead(c fiber.Ctx, deviceID, chatJID string) {
