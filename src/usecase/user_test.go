@@ -123,10 +123,10 @@ func TestAccountActionsReturnDeviceErrors(t *testing.T) {
 			return NewUserService(nil).ChangeAbout(ctx, domainUser.ChangeAboutRequest{About: "Available"})
 		},
 		"member add": func(ctx context.Context) error {
-			return NewGroupService().SetGroupMemberAddMode(ctx, domainGroup.SetGroupMemberAddModeRequest{GroupID: group, MemberAddMode: "admin_add"})
+			return NewGroupService(nil).SetGroupMemberAddMode(ctx, domainGroup.SetGroupMemberAddModeRequest{GroupID: group, MemberAddMode: "admin_add"})
 		},
 		"join approval": func(ctx context.Context) error {
-			return NewGroupService().SetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group, JoinApproval: new(false)})
+			return NewGroupService(nil).SetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group, JoinApproval: new(false)})
 		},
 		"delete chat": func(ctx context.Context) error {
 			return NewChatService(nil).DeleteChat(ctx, domainChat.DeleteChatRequest{ChatJID: group})

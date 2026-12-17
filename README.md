@@ -608,7 +608,7 @@ operation:
 | `whatsapp_schedule` | `list`, `get`, `pause`, `resume`, `cancel`                                                                                                                    |
 | `whatsapp_message` | `react`, `poll_vote`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
 | `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `mute`, `read`, `set_disappearing`, `request_history`                                        |
-| `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
+| `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests`, `sub_groups`, `link_group`, `unlink_group` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
 | `whatsapp_newsletter` | `follow`, `unfollow`, `create`, `mute`, `unmute`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
 | `whatsapp_user`    | `info`, `check`, `lid`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `set_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
@@ -995,6 +995,9 @@ You may also fork or modify the source code.
 | ✅       | Set Group Announcement Mode            | POST   | /group/announce                     |
 | ✅       | Set Group Topic                        | POST   | /group/topic                        |
 | ✅       | Get Group Invite Link                  | GET    | /group/invite-link                  |
+| ✅       | List Community Groups                  | GET    | /group/community/sub-groups         |
+| ✅       | Link Group to Community                | POST   | /group/community/link               |
+| ✅       | Unlink Group from Community            | POST   | /group/community/unlink             |
 | ✅       | Follow Newsletter                      | POST   | /newsletter/follow                  |
 | ✅       | Unfollow Newsletter                    | POST   | /newsletter/unfollow                |
 | ✅       | Create Newsletter                      | POST   | /newsletter/create                  |

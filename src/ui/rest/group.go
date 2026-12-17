@@ -44,6 +44,9 @@ func InitRestGroup(app fiber.Router, service domainGroup.IGroupUsecase) Group {
 	app.Post("/group/announce", rest.SetGroupAnnounce)
 	app.Post("/group/topic", rest.SetGroupTopic)
 	app.Get("/group/invite-link", rest.GetGroupInviteLink)
+	app.Get("/group/community/sub-groups", rest.ListCommunitySubGroups)
+	app.Post("/group/community/link", rest.LinkCommunityGroup)
+	app.Post("/group/community/unlink", rest.UnlinkCommunityGroup)
 	return rest
 }
 
@@ -102,6 +105,7 @@ func (controller *Group) CreateGroup(c fiber.Ctx) error {
 	var request domainGroup.CreateGroupRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	utils.SanitizePhone(&request.CommunityID)
 
 	groupID, err := controller.Service.CreateGroup(c.Context(), request)
 	utils.PanicIfNeeded(err)
@@ -483,4 +487,33 @@ func (controller *Group) SetGroupJoinApproval(c fiber.Ctx) error {
 	utils.SanitizePhone(&request.GroupID)
 	utils.PanicIfNeeded(controller.Service.SetGroupJoinApproval(c.Context(), request))
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Group join approval updated"})
+}
+
+func (controller *Group) ListCommunitySubGroups(c fiber.Ctx) error {
+	var request domainGroup.GetCommunitySubGroupsRequest
+	utils.PanicIfNeeded(c.Bind().Query(&request))
+	utils.SanitizePhone(&request.CommunityID)
+	result, err := controller.Service.GetCommunitySubGroups(c.Context(), request)
+	utils.PanicIfNeeded(err)
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Success getting community groups", Results: result})
+}
+
+func (controller *Group) LinkCommunityGroup(c fiber.Ctx) error {
+	request := controller.communityGroupRequest(c)
+	utils.PanicIfNeeded(controller.Service.LinkGroup(c.Context(), request))
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Group linked to community"})
+}
+
+func (controller *Group) UnlinkCommunityGroup(c fiber.Ctx) error {
+	request := controller.communityGroupRequest(c)
+	utils.PanicIfNeeded(controller.Service.UnlinkGroup(c.Context(), request))
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Group unlinked from community"})
+}
+
+func (controller *Group) communityGroupRequest(c fiber.Ctx) domainGroup.CommunityGroupRequest {
+	var request domainGroup.CommunityGroupRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	utils.SanitizePhone(&request.CommunityID)
+	utils.SanitizePhone(&request.GroupID)
+	return request
 }

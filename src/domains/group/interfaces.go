@@ -34,9 +34,17 @@ type IGroupSettings interface {
 	SetGroupTopic(ctx context.Context, request SetGroupTopicRequest) (err error)
 }
 
+// IGroupCommunity links groups to communities and lists them
+type IGroupCommunity interface {
+	LinkGroup(ctx context.Context, request CommunityGroupRequest) error
+	UnlinkGroup(ctx context.Context, request CommunityGroupRequest) error
+	GetCommunitySubGroups(ctx context.Context, request GetCommunitySubGroupsRequest) (CommunitySubGroupsResponse, error)
+}
+
 // IGroupUsecase combines all group interfaces for backward compatibility
 type IGroupUsecase interface {
 	IGroupManagement
 	IGroupParticipants
 	IGroupSettings
+	IGroupCommunity
 }

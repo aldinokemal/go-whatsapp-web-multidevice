@@ -52,4 +52,16 @@ func TestEveryToolActionHasAScope(t *testing.T) {
 		assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_newsletter", action))
 	}
 	assert.Equal(t, "unmapped:whatsapp_chat/nope", requiredScope("whatsapp_chat", "nope"), "unmapped actions fail closed")
+	assert.Equal(t, oauth.ScopeRead, requiredScope("whatsapp_group", "sub_groups"))
+	assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_group", "link_group"))
+}
+
+// A private invite is a message: it needs the send scope on top of manage.
+func TestSendInviteNeedsSendScope(t *testing.T) {
+	invite := callReq(map[string]any{"action": "add_participants", "send_invite": true})
+	invite.Params.Name = "whatsapp_group"
+	assert.Equal(t, oauth.ScopeSend, argumentScope(invite))
+	plain := callReq(map[string]any{"action": "add_participants"})
+	plain.Params.Name = "whatsapp_group"
+	assert.Empty(t, argumentScope(plain))
 }
