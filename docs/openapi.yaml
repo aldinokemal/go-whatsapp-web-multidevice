@@ -3208,7 +3208,7 @@ paths:
                   type: string
                   enum: [image, document]
                   example: 'image'
-                  description: Set when message_id is an image or document message; the edit replaces its caption. WhatsApp ignores a plain-text edit of a media message. Rejected when it differs from the stored message's type. Cannot be combined with link. Optional for channels (@newsletter): a channel edit copies the original message from one of the channel's latest 100 messages and replaces only its text or caption.
+                  description: Set when message_id is an image or document message; the edit replaces its caption. WhatsApp ignores a plain-text edit of a media message. Rejected when it differs from the stored message's type. Cannot be combined with link. Optional for channels (@newsletter), where an edit copies the original message from one of the channel's latest 100 messages and replaces only its text or caption.
               required:
                 - phone
                 - message
