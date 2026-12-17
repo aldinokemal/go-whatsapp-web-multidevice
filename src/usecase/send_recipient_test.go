@@ -96,3 +96,12 @@ func TestRegisteredRecipient(t *testing.T) {
 		})
 	}
 }
+
+func TestKeepMentionAfterLookupError(t *testing.T) {
+	require.True(t, keepMentionAfterLookupError(t.Context(), errors.New("lookup timed out")))
+	require.False(t, keepMentionAfterLookupError(t.Context(), whatsmeow.ErrRecipientNotOnWhatsApp))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.False(t, keepMentionAfterLookupError(ctx, errors.New("lookup timed out")))
+}

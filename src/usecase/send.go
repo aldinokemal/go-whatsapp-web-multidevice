@@ -1688,15 +1688,26 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 }
 
 func (service *serviceSend) resolveRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {
+	jid, err := service.parseRecipient(ctx, client, phone)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	return service.registerRecipient(ctx, client, jid)
+}
+
+func (service *serviceSend) parseRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {
 	if err := ctx.Err(); err != nil {
 		return types.EmptyJID, err
 	}
 	if service.validateRecipient != nil {
 		return service.validateRecipient(client, phone)
 	}
-	jid, err := utils.ValidateJidWithLoginContext(ctx, client, phone)
-	if err != nil {
-		return types.EmptyJID, err
+	return utils.ValidateJidWithLoginContext(ctx, client, phone)
+}
+
+func (service *serviceSend) registerRecipient(ctx context.Context, client *whatsmeow.Client, jid types.JID) (types.JID, error) {
+	if service.validateRecipient != nil {
+		return jid, nil
 	}
 	return registeredRecipient(ctx, client.Store.LIDs, client, jid)
 }
@@ -1755,12 +1766,24 @@ func (service *serviceSend) resolveMentions(ctx context.Context, text string, me
 			continue
 		}
 
-		// Validate phone number/JID with WhatsApp check
-		if dataWaRecipient, err := service.resolveRecipient(ctx, client, mention); err == nil {
-			result = append(result, dataWaRecipient.String())
+		jid, err := service.parseRecipient(ctx, client, mention)
+		if err != nil {
+			continue
 		}
+		if registered, err := service.registerRecipient(ctx, client, jid); err == nil {
+			jid = registered
+		} else if !keepMentionAfterLookupError(ctx, err) {
+			continue
+		}
+		result = append(result, jid.String())
 	}
 	return utils.UniqueStrings(result)
+}
+
+// A mention only tags someone, so a failed lookup keeps it as typed. A number
+// WhatsApp reports as unregistered, or a cancelled request, still drops it.
+func keepMentionAfterLookupError(ctx context.Context, err error) bool {
+	return !errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) && ctx.Err() == nil
 }
 
 const animatedStickerContent = "🎨 Animated Sticker"
