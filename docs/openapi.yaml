@@ -2952,6 +2952,10 @@ paths:
         the original sender is resolved automatically so a group-admin bot can revoke
         other members' messages (anti-spam use case). The WhatsApp server rejects the
         request if the bot is not a group admin.
+
+        To delete one of your own status posts, set `phone` to `status@broadcast` and use
+        the message ID returned when the status was sent. The deletion reaches the
+        contacts that your current status privacy setting includes.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -2969,7 +2973,7 @@ paths:
                 phone:
                   type: string
                   example: '6289685024051@s.whatsapp.net'
-                  description: Phone number with country code
+                  description: Phone number with country code, group JID, or `status@broadcast` to delete a status post
       responses:
         '200':
           description: OK

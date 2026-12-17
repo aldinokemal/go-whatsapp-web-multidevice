@@ -160,3 +160,13 @@ func TestResolveOnWhatsapp(t *testing.T) {
 		})
 	}
 }
+
+// status@broadcast is not a phone number: account validation must pass it
+// through without a lookup so status posts can be sent and revoked.
+func TestResolveOnWhatsappSkipsStatusBroadcast(t *testing.T) {
+	lookup := &fakeWhatsappLookup{}
+	got, ok, err := resolveOnWhatsapp(t.Context(), lookup, types.StatusBroadcastJID)
+	if err != nil || !ok || got != types.StatusBroadcastJID || lookup.phones != nil {
+		t.Fatalf("resolveOnWhatsapp(status@broadcast) = %v, %v, %v; lookups %v", got, ok, err, lookup.phones)
+	}
+}

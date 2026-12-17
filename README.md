@@ -120,7 +120,11 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 - **Ghost mentions (mention all)** — Mention group participants without showing `@phone` in the message text.
   - Pass phone numbers in the `mentions` field to mention users without a visible `@` in the message.
   - Use the special keyword `@everyone` to automatically mention all group participants.
-- Post WhatsApp status updates.
+- **Status updates** — Post and delete WhatsApp status updates.
+  - Send text, image, video or audio with `phone` set to `status@broadcast`. Text statuses accept `background_color`,
+    `text_color` and `font`; text, image and video accept `allow_reshare`.
+  - Delete a status with `POST /message/{message_id}/revoke` and `{"phone":"status@broadcast"}`, using the ID returned
+    by the send. Recipients follow your WhatsApp status privacy setting.
 - Mark incoming audio messages and voice notes as played.
 - **Scheduled sends** — Schedule supported send types once or on a daily, weekly, or monthly repeat.
   - Add `scheduled_at` (RFC3339) and `timezone` (IANA) to a send request; `recurrence`, `weekdays`, `day_of_month`,
