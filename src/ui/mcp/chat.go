@@ -31,7 +31,7 @@ func InitMcpChat(chatService domainChat.IChatUsecase, userService contactLister,
 
 func (h *ChatHandler) AddChatTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_chat",
-		mcpg.WithDescription("Query and manage WhatsApp chats and contacts: list_chats, list_contacts, get_messages (chat history with filters), archive/unarchive, delete (remove this account’s chat and local history), pin/unpin, read (mark the chat as read or unread, without read receipts), set_disappearing (disappearing-message timer), or request_history (ask the phone to sync older messages of a chat)."),
+		mcpg.WithDescription("Query and manage WhatsApp chats and contacts: list_chats, list_contacts, get_messages (chat history with filters), archive/unarchive, delete (remove this account’s chat and local history), pin/unpin, mute/unmute, read (mark the chat as read or unread, without read receipts), set_disappearing (disappearing-message timer), or request_history (ask the phone to sync older messages of a chat)."),
 		mcpg.WithTitleAnnotation("Chat Management"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -129,6 +129,21 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 		resp, err := h.chatService.PinChat(ctx, domainChat.PinChatRequest{
 			ChatJID: chatJID,
 			Pinned:  request.GetBool("pinned", false),
+		})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructured(resp, resp.Message), nil
+	case "mute":
+		// Check the range before converting, as for set_disappearing: a wrapped value would change the mute end.
+		duration := request.GetInt("duration_seconds", 0)
+		if duration < 0 || int64(duration) > math.MaxUint32 {
+			return mcpg.NewToolResultError("duration_seconds must be between 0 and 4294967295"), nil
+		}
+		resp, err := h.chatService.MuteChat(ctx, domainChat.MuteChatRequest{
+			ChatJID:         chatJID,
+			Muted:           request.GetBool("muted", false),
+			DurationSeconds: uint32(duration),
 		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil

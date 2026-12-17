@@ -129,6 +129,19 @@ func ValidateArchiveChat(ctx context.Context, request *domainChat.ArchiveChatReq
 	return nil
 }
 
+func ValidateMuteChat(ctx context.Context, request *domainChat.MuteChatRequest) error {
+	err := validation.ValidateStructWithContext(ctx, request,
+		validation.Field(&request.ChatJID, validation.Required),
+		validation.Field(&request.DurationSeconds, validation.When(!request.Muted, validation.Empty.Error("must be omitted when muted is false"))),
+	)
+
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	return nil
+}
+
 var deletableChat = regexp.MustCompile(`^([1-9][0-9]{0,14}@s\.whatsapp\.net|[0-9]+@lid|[0-9]+(-[0-9]+)?@g\.us)$`)
 
 func ValidateDeleteChat(ctx context.Context, request domainChat.DeleteChatRequest) error {

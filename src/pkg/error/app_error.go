@@ -115,4 +115,5 @@ var (
 	ErrCallNotFound          = notFoundError("no matching call on this device")
 	ErrBlastNotFound         = notFoundError("blast not found")
 	ErrScheduledSendNotFound = notFoundError("scheduled send not found")
+	ErrLIDNotFound           = notFoundError("no LID and phone number pair is known for this contact")
 )

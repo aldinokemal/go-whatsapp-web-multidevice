@@ -20,6 +20,7 @@ type stubChatService struct {
 	fetched  *domainChat.GetChatMessagesRequest
 	archived *domainChat.ArchiveChatRequest
 	pinned   *domainChat.PinChatRequest
+	muted    *domainChat.MuteChatRequest
 	read     *domainChat.MarkChatAsReadRequest
 	timer    *domainChat.SetDisappearingTimerRequest
 	history  *domainChat.RequestChatHistoryRequest
@@ -43,6 +44,10 @@ func (s *stubChatService) ArchiveChat(_ context.Context, r domainChat.ArchiveCha
 func (s *stubChatService) PinChat(_ context.Context, r domainChat.PinChatRequest) (domainChat.PinChatResponse, error) {
 	s.pinned = &r
 	return domainChat.PinChatResponse{Message: "pinned"}, s.err
+}
+func (s *stubChatService) MuteChat(_ context.Context, r domainChat.MuteChatRequest) (domainChat.MuteChatResponse, error) {
+	s.muted = &r
+	return domainChat.MuteChatResponse{Message: "muted"}, s.err
 }
 func (s *stubChatService) MarkChatAsRead(_ context.Context, r domainChat.MarkChatAsReadRequest) (domainChat.MarkChatAsReadResponse, error) {
 	s.read = &r
@@ -170,6 +175,30 @@ func TestHandleChatDispatch(t *testing.T) {
 		require.NotNil(t, cs.pinned)
 		assert.Equal(t, "628@s.whatsapp.net", cs.pinned.ChatJID)
 		assert.True(t, cs.pinned.Pinned)
+	})
+
+	t.Run("mute", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		res, err := h.handleChat(deviceCtx(), callReq(map[string]any{
+			"action": "mute", "chat_jid": "628", "muted": true, "duration_seconds": 28800,
+		}))
+		require.NoError(t, err)
+		assert.False(t, res.IsError)
+		assert.Equal(t, &domainChat.MuteChatRequest{ChatJID: "628@s.whatsapp.net", Muted: true, DurationSeconds: 28800}, cs.muted)
+	})
+
+	t.Run("mute rejects a duration that would wrap", func(t *testing.T) {
+		for _, duration := range []float64{-1, 4294967296} {
+			cs := &stubChatService{}
+			h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+			res, err := h.handleChat(deviceCtx(), callReq(map[string]any{
+				"action": "mute", "chat_jid": "628@s.whatsapp.net", "muted": true, "duration_seconds": duration,
+			}))
+			require.NoError(t, err)
+			assert.True(t, res.IsError)
+			assert.Nil(t, cs.muted)
+		}
 	})
 
 	t.Run("read", func(t *testing.T) {
