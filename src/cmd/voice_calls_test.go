@@ -40,11 +40,12 @@ func TestVoiceRoutes(t *testing.T) {
 		res.Body.Close()
 		require.Equal(t, on, data.Results["voip"].(map[string]any)["enabled"])
 		require.Equal(t, false, data.Results["voice_calls"])
+		require.Equal(t, false, data.Results["video_calls"])
 		require.Equal(t, false, data.Results["call_media"])
 		check := func(action, body, slot string, auth bool, want int) {
 			t.Helper()
 			method := "POST"
-			if action == "status" || action == "logs" || action == "audio" || action == "recording" {
+			if action == "status" || action == "logs" || action == "audio" || action == "video" || action == "recording" {
 				method = "GET"
 			}
 			req := httptest.NewRequest(method, "/call/"+action, strings.NewReader(body))
@@ -68,6 +69,11 @@ func TestVoiceRoutes(t *testing.T) {
 			check("media", `{"call_id":"abc","action":"start_recording","consent":true}`, "sales", true, 409)
 			check("media", `{"call_id":"abc","action":"play"}`, "sales", true, 400)
 			check("start", `{"target":"15550000001","media_control":true,"test_tone":true}`, "sales", true, 400)
+			check("video", "", "sales", false, 401)
+			check("video", "", "sales", true, 426)
+			check("video", "", "", true, 400)
+			check("start", `{"target":"15550000001","video":true}`, "sales", true, 400)
+			check("answer", `{"call_id":"one","video":true}`, "sales", true, 400)
 			check("audio", "", "sales", false, 401)
 			check("audio", "", "sales", true, 426)
 			check("start", `{"target":"15550000001","browser_audio":true,"test_tone":true}`, "sales", true, 400)
@@ -76,6 +82,7 @@ func TestVoiceRoutes(t *testing.T) {
 			check("media", "{}", "sales", true, 404)
 			check("recording", "", "sales", true, 404)
 			check("audio", "", "sales", true, 404)
+			check("video", "", "sales", true, 404)
 		}
 		for _, action := range []string{"start", "answer", "hangup", "status"} {
 			if !on {

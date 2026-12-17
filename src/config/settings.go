@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	AppVersion             = "v10.5.0"
+	AppVersion             = "v10.6.0"
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
@@ -89,7 +89,6 @@ var (
 	WhatsappTypeGroup                                    = "@g.us"
 	WhatsappTypeLid                                      = "@lid"
 	WhatsappTypeNewsletter                               = "@newsletter"
-	WhatsappAccountValidation                            = true
 	WhatsappPresenceOnConnect                            = "unavailable" // Presence to send on connect: "available", "unavailable", or "none"
 	WhatsappPresencePulseEnabled                         = true          // Periodically pulse presence available, then unavailable
 	WhatsappPresencePulseInterval                        = 24 * time.Hour

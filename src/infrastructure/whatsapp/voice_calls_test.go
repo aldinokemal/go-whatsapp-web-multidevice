@@ -26,6 +26,10 @@ type fakeVoiceCall struct {
 	onAnswer                          func()
 	sink                              voiceSink
 	source                            voiceSource
+	videoSink                         func([]byte, int)
+	keyframe                          func()
+	sentVideo                         [][]byte
+	peerKeyframes                     int
 	answers, rejects, hangups, aborts int
 }
 
@@ -260,6 +264,9 @@ func TestVoiceClientFollowsStartupAdoption(t *testing.T) {
 		require.False(t, client.DangerousInternals().DispatchEvent(ev.event))
 		body := recvWebhook(t, got).body
 		require.Equal(t, ev.name, body["event"])
+		if ev.name == "call.offer" {
+			require.Equal(t, true, body["payload"].(map[string]any)["video"])
+		}
 		require.Equal(t, "sales", body["device_id"])
 	}
 	config.WhatsappProxy = "http://localhost:1234"
@@ -272,7 +279,7 @@ func TestVoiceClientFollowsStartupAdoption(t *testing.T) {
 }
 
 func (v *VoiceCalls) incoming(call voiceCall, peer string) {
-	if s := v.reserveIncoming(call, peer, v.generation); s != nil {
+	if s := v.reserveIncoming(call, peer, v.generation, false); s != nil {
 		v.mu.Lock()
 		s.busy = false
 		v.mu.Unlock()
@@ -283,6 +290,6 @@ func TestVoiceDisconnectRevokesPendingOffer(t *testing.T) {
 	old := v.generation
 	v.Disconnect()
 	c := &fakeVoiceCall{id: "old"}
-	require.Nil(t, v.reserveIncoming(c, "peer", old))
+	require.Nil(t, v.reserveIncoming(c, "peer", old, false))
 	require.Equal(t, 1, c.aborts)
 }

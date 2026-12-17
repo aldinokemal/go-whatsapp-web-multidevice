@@ -205,9 +205,11 @@ const newsletterSchema = `{
   "type": "object",
   "required": ["action"],
   "properties": {
-    "action": {"type": "string", "enum": ["follow","unfollow","info","directory","messages","message_updates","live_updates_subscribe","live_updates_unsubscribe","live_updates_list"], "description": "Channel operation"},
+    "action": {"type": "string", "enum": ["follow","unfollow","create","mute","unmute","info","directory","messages","message_updates","live_updates_subscribe","live_updates_unsubscribe","live_updates_list"], "description": "Channel operation"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "newsletter_id": {"type": "string", "description": "Channel JID ending with @newsletter"},
+    "name": {"type": "string", "minLength": 1, "description": "create: channel name"},
+    "description": {"type": "string", "description": "create: channel description"},
     "invite": {"type": "string", "description": "info: channel invite link (https://whatsapp.com/channel/...) or code, instead of newsletter_id"},
     "view": {"type": "string", "enum": ["RECOMMENDED","TRENDING","POPULAR","NEW","FEATURED"], "description": "directory: list to browse (default RECOMMENDED)"},
     "search_text": {"type": "string", "description": "directory: search channels by name"},
@@ -222,7 +224,8 @@ const newsletterSchema = `{
     "after": {"type": "integer", "minimum": 1, "description": "message_updates (required): only messages with server_id greater than this"}
   },
   "allOf": [
-    {"if": {"properties": {"action": {"enum": ["follow","unfollow","messages","message_updates","live_updates_subscribe","live_updates_unsubscribe"]}}}, "then": {"required": ["newsletter_id"]}},
+    {"if": {"properties": {"action": {"enum": ["follow","unfollow","mute","unmute","messages","message_updates","live_updates_subscribe","live_updates_unsubscribe"]}}}, "then": {"required": ["newsletter_id"]}},
+    {"if": {"properties": {"action": {"const": "create"}}}, "then": {"required": ["name"]}},
     {"if": {"properties": {"action": {"const": "info"}}}, "then": {"oneOf": [{"required": ["newsletter_id"]}, {"required": ["invite"]}]}},
     {"if": {"properties": {"action": {"const": "message_updates"}}}, "then": {"required": ["after"]}},
     {"if": {"properties": {"action": {"not": {"const": "live_updates_list"}}}}, "then": {"properties": {"limit": {"minimum": 1, "maximum": 50}}}},
@@ -234,7 +237,7 @@ const userSchema = `{
   "type": "object",
   "required": ["action"],
   "properties": {
-    "action": {"type": "string", "enum": ["info","check","business_profile","avatar","subscribe_presence","set_about","set_push_name","my_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. my_* reads this account's own data."},
+    "action": {"type": "string", "enum": ["info","check","business_profile","avatar","subscribe_presence","set_about","set_push_name","remove_avatar","my_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. remove_avatar deletes this account's profile photo. my_* reads this account's own data."},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "participants": {"type": "boolean", "default": false, "description": "my_groups: include members of each returned group without display_name. Use limit to bound the number of groups."},
     "search": {"type": "string", "description": "my_groups: match a substring of the group name or JID (case-insensitive)"},

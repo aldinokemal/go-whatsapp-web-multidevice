@@ -39,12 +39,16 @@ type voiceCall interface {
 	OnPeerAccept(func())
 	Receive(voiceSink)
 	Play(voiceSource)
+	ReceiveVideo(func([]byte, int), func())
+	SendVideo([]byte, int)
+	RequestVideoKeyframe()
 }
 
 type voiceSession struct {
 	call   voiceCall
 	status domainCall.CallStatus
 	audio  *browserAudio
+	video  *browserVideo
 	media  *callMedia
 	busy   bool
 	timer  *time.Timer
@@ -59,6 +63,7 @@ type VoiceCalls struct {
 	mu         sync.Mutex
 	dial       func(context.Context, string) (voiceCall, error)
 	ready      func() bool
+	videoReady func() bool
 	direct     bool
 	closed     bool
 	current    *voiceSession
@@ -82,13 +87,15 @@ func (v *VoiceCalls) setDirect(direct bool) {
 }
 
 func (v *VoiceCalls) allowOffer(offer voiceOffer) bool {
-	if config.WhatsappAutoRejectCall || offer.Group || offer.Video || offer.CallID == "" {
+	if config.WhatsappAutoRejectCall || offer.Group || offer.CallID == "" || (offer.Video && !v.supportsVideo()) {
 		return false
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.direct && !v.closed && v.current == nil && (v.ready == nil || v.ready())
 }
+
+func (v *VoiceCalls) supportsVideo() bool { return v.videoReady != nil && v.videoReady() }
 
 func (v *VoiceCalls) availableLocked() error {
 	if v.current == nil && v.ready != nil && !v.ready() {
@@ -125,10 +132,14 @@ func (v *VoiceCalls) Start(ctx context.Context, request domainCall.StartCallRequ
 		v.mu.Unlock()
 		return domainCall.CallStatus{}, pkgError.CallStateError("device already has a call")
 	}
+	if request.Video && (!request.BrowserAudio || request.TestTone || !v.supportsVideo()) {
+		v.mu.Unlock()
+		return domainCall.CallStatus{}, pkgError.DeviceStateError("video requires browser audio and a video-capable worker")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	s := &voiceSession{cancel: cancel, status: domainCall.CallStatus{
-		Direction: "outgoing", State: "calling", PeerJID: utils.FormatJID(request.Target).String(),
+		Direction: "outgoing", State: "calling", Video: request.Video, PeerJID: utils.FormatJID(request.Target).String(),
 	}}
 	v.current = s
 	v.mu.Unlock()
@@ -156,7 +167,7 @@ func (v *VoiceCalls) Start(ctx context.Context, request domainCall.StartCallRequ
 	return v.responseLocked(s, request.BrowserAudio, request.MediaControl), nil
 }
 
-func (v *VoiceCalls) reserveIncoming(call voiceCall, peer string, generation uint64) *voiceSession {
+func (v *VoiceCalls) reserveIncoming(call voiceCall, peer string, generation uint64, video bool) *voiceSession {
 	v.mu.Lock()
 	// An outgoing call or disconnect can win while the offer is decrypted.
 	if v.closed || !v.direct || v.current != nil || v.generation != generation {
@@ -164,7 +175,7 @@ func (v *VoiceCalls) reserveIncoming(call voiceCall, peer string, generation uin
 		call.Abort()
 		return nil
 	}
-	s := &voiceSession{call: call, busy: true, status: domainCall.CallStatus{CallID: call.ID(), PeerJID: peer, Direction: "incoming", State: "ringing"}}
+	s := &voiceSession{call: call, busy: true, status: domainCall.CallStatus{CallID: call.ID(), PeerJID: peer, Direction: "incoming", State: "ringing", Video: video}}
 	v.current = s
 	v.mu.Unlock()
 	v.watch(s)
@@ -307,6 +318,10 @@ func (v *VoiceCalls) control(request domainCall.AnswerCallRequest, action string
 		v.mu.Unlock()
 		return domainCall.CallStatus{}, pkgError.CallStateError("action unavailable in current call state")
 	}
+	if action == "answer" && (request.Video != s.status.Video || request.Video && (!request.BrowserAudio || request.TestTone)) {
+		v.mu.Unlock()
+		return domainCall.CallStatus{}, pkgError.CallStateError("video must match the incoming offer and use browser audio")
+	}
 	s.busy = true
 	v.mu.Unlock()
 
@@ -346,12 +361,7 @@ func (v *VoiceCalls) accepted(s *voiceSession, tone bool) {
 		if v.current != s || len(frame) == 0 {
 			return
 		}
-		if s.status.ReceivedFrames == 0 {
-			s.status.State = "active"
-			if s.timer != nil {
-				s.timer.Stop()
-			}
-		}
+		s.markActive()
 		s.status.ReceivedFrames++
 		if s.status.Recording {
 			s.media.recording.receive(frame)

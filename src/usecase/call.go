@@ -89,6 +89,17 @@ func (service serviceCall) OpenCallAudio(ctx context.Context, callID, token stri
 	return calls.OpenAudio(callID, token)
 }
 
+func (service serviceCall) OpenCallVideo(ctx context.Context, callID, token string) (*domainCall.MediaStream, error) {
+	if err := validations.ValidateCallID(ctx, callID); err != nil {
+		return nil, err
+	}
+	calls, err := voiceCalls(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return calls.OpenVideo(callID, token)
+}
+
 func (service serviceCall) HangupCall(ctx context.Context, callID string) (domainCall.CallStatus, error) {
 	if err := validations.ValidateCallID(ctx, callID); err != nil {
 		return domainCall.CallStatus{}, err

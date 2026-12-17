@@ -46,13 +46,15 @@ var toolScopes = map[string]map[string]string{
 	"whatsapp_newsletter": {
 		"info": oauth.ScopeRead, "directory": oauth.ScopeRead, "messages": oauth.ScopeRead,
 		"message_updates": oauth.ScopeRead, "live_updates_list": oauth.ScopeRead,
-		"follow": oauth.ScopeManage, "unfollow": oauth.ScopeManage,
+		"follow": oauth.ScopeManage, "unfollow": oauth.ScopeManage, "create": oauth.ScopeManage,
+		"mute": oauth.ScopeManage, "unmute": oauth.ScopeManage,
 		"live_updates_subscribe": oauth.ScopeManage, "live_updates_unsubscribe": oauth.ScopeManage,
 	},
 	"whatsapp_user": {
 		"info": oauth.ScopeRead, "check": oauth.ScopeRead, "business_profile": oauth.ScopeRead, "avatar": oauth.ScopeRead,
 		"my_privacy": oauth.ScopeRead, "my_groups": oauth.ScopeRead, "my_newsletters": oauth.ScopeRead, "my_contacts_detailed": oauth.ScopeRead,
 		"subscribe_presence": oauth.ScopeManage, "set_push_name": oauth.ScopeManage, "set_about": oauth.ScopeManage,
+		"remove_avatar": oauth.ScopeManage,
 	},
 }
 

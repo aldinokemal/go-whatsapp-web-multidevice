@@ -161,3 +161,30 @@ func TestUserChangeAvatarRejectsMissingUpload(t *testing.T) {
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
+
+type removeAvatarServiceStub struct {
+	domainUser.IUserUsecase
+	device *whatsapp.DeviceInstance
+}
+
+func (s *removeAvatarServiceStub) RemoveAvatar(ctx context.Context) error {
+	s.device, _ = whatsapp.DeviceFromContext(ctx)
+	return nil
+}
+
+func TestUserRemoveAvatarUsesSelectedDevice(t *testing.T) {
+	device := whatsapp.NewDeviceInstance("device-a", nil, nil)
+	service := &removeAvatarServiceStub{}
+	app := fiber.New()
+	app.Use(func(c fiber.Ctx) error {
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
+		return c.Next()
+	})
+	InitRestUser(app, service)
+
+	resp, err := app.Test(httptest.NewRequest(http.MethodDelete, "/user/avatar", nil))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Same(t, device, service.device)
+}

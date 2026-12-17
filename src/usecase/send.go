@@ -345,7 +345,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	}()
 	attempt, _ := ctx.Value(blastAttemptKey{}).(*blastAttempt)
 	if attempt != nil {
-		// Phone validation can map two CSV spellings to one registered number.
+		// Never send a blast twice to one WhatsApp recipient, even from two rows.
 		reserved, err := attempt.repo.ReserveBlastRecipient(sender.ID(), attempt.id,
 			whatsapp.SendMessageIDFromContext(ctx), recipient.ToNonAD().String())
 		if err != nil {

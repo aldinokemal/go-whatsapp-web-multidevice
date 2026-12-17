@@ -314,7 +314,6 @@ func initEnvConfig() {
 	envBool("webhook-include-outgoing", "whatsapp_webhook_include_outgoing", &config.WhatsappWebhookIncludeOutgoing)
 	envBool("webhook-all-device-receipts", "whatsapp_webhook_all_device_receipts", &config.WhatsappWebhookAllDeviceReceipts)
 	envBool("webhook-device-merge-global", "whatsapp_webhook_device_merge_global", &config.WhatsappWebhookDeviceMergeGlobal)
-	envBool("account-validation", "whatsapp_account_validation", &config.WhatsappAccountValidation)
 	envBool("auto-reject-call", "whatsapp_auto_reject_call", &config.WhatsappAutoRejectCall)
 	envBool("voip-enabled", "whatsapp_voip_enabled", &config.WhatsappVoIPEnabled)
 	envString("voip-plugin-path", "whatsapp_voip_plugin_path", &config.WhatsappVoIPPluginPath)
@@ -602,18 +601,12 @@ func initFlags() {
 		`also deliver a device's events to the global --webhook URLs when that device has its own webhook (default: device webhook replaces the global ones) --webhook-device-merge-global <true/false> | example: --webhook-device-merge-global=true`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
-		&config.WhatsappAccountValidation,
-		"account-validation", "",
-		config.WhatsappAccountValidation,
-		`enable or disable account validation --account-validation <true/false> | example: --account-validation=true`,
-	)
-	rootCmd.PersistentFlags().BoolVarP(
 		&config.WhatsappAutoRejectCall,
 		"auto-reject-call", "",
 		config.WhatsappAutoRejectCall,
 		`auto reject incoming calls --auto-reject-call <true/false> | example: --auto-reject-call=true`,
 	)
-	rootCmd.PersistentFlags().BoolVar(&config.WhatsappVoIPEnabled, "voip-enabled", config.WhatsappVoIPEnabled, "enable direct voice calls via the signed VoIP plugin")
+	rootCmd.PersistentFlags().BoolVar(&config.WhatsappVoIPEnabled, "voip-enabled", config.WhatsappVoIPEnabled, "enable direct voice and supported video calls via the signed VoIP plugin")
 	rootCmd.PersistentFlags().StringVar(&config.WhatsappVoIPPluginPath, "voip-plugin-path", config.WhatsappVoIPPluginPath, "use a signed local VoIP executable instead of downloading")
 	rootCmd.PersistentFlags().StringVarP(
 		&config.WhatsappPresenceOnConnect,

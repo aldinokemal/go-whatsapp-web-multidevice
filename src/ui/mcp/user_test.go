@@ -64,6 +64,11 @@ func (s *stubUserToolService) ChangeAbout(_ context.Context, r domainUser.Change
 	return s.err
 }
 
+func (s *stubUserToolService) RemoveAvatar(context.Context) error {
+	s.record("remove_avatar", "")
+	return s.err
+}
+
 func (s *stubUserToolService) ChangePushName(_ context.Context, r domainUser.ChangePushNameRequest) error {
 	s.record("set_push_name", "")
 	s.pushName = r.PushName
@@ -177,6 +182,14 @@ func TestHandleUserDispatch(t *testing.T) {
 		require.Equal(t, "Available", svc.ret)
 	})
 
+	t.Run("remove_avatar", func(t *testing.T) {
+		svc := &stubUserToolService{}
+		res, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": "remove_avatar"}))
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		require.Equal(t, "remove_avatar", svc.called)
+	})
+
 	t.Run("set_push_name", func(t *testing.T) {
 		svc := &stubUserToolService{}
 		res, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": "set_push_name", "push_name": "Aldo"}))
@@ -190,6 +203,7 @@ func TestHandleUserDispatch(t *testing.T) {
 		for _, args := range []map[string]any{
 			{"action": "info", "phone": "628"},
 			{"action": "set_push_name", "push_name": "x"},
+			{"action": "remove_avatar"},
 			{"action": "my_groups"},
 			{"action": "my_contacts_detailed"},
 		} {

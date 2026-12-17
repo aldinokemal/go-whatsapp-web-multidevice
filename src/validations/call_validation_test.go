@@ -57,3 +57,12 @@ func TestValidateStartCall(t *testing.T) {
 		require.ErrorAs(t, ValidateStartCall(t.Context(), domainCall.StartCallRequest{Target: target}), new(pkgError.ValidationError), target)
 	}
 }
+
+func TestVideoOptions(t *testing.T) {
+	for _, tc := range []struct{ browser, tone, valid bool }{{true, false, true}, {false, false, false}, {true, true, false}, {false, true, false}} {
+		a := domainCall.StartCallRequest{Target: "15550000001", Video: true, BrowserAudio: tc.browser, TestTone: tc.tone}
+		b := domainCall.AnswerCallRequest{CallID: "one", Video: true, BrowserAudio: tc.browser, TestTone: tc.tone}
+		require.Equal(t, tc.valid, ValidateStartCall(t.Context(), a) == nil)
+		require.Equal(t, tc.valid, ValidateAnswerCall(t.Context(), b) == nil)
+	}
+}

@@ -52,15 +52,20 @@ func TestSignedVoiceWorker(t *testing.T) {
 	voip.Start(t.Context(), t.TempDir(), path)
 	require.Eventually(t, voip.Available, 8*time.Second, 10*time.Millisecond)
 	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
-	start := func(incoming bool) (*pluginCall, chan b.Node) {
+	startCall := func(incoming, video bool) (*pluginCall, chan b.Node) {
 		c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, self)
 		t.Cleanup(c.Abort)
+		c.video = video
 		signals := make(chan b.Node, 8)
 		c.send = func(_ context.Context, n b.Node) error { signals <- n; return nil }
 		var err error
 		if incoming {
 			c.creator = peer
-			err = c.start(t.Context(), "incoming", make([]byte, 32), &b.Node{Tag: "offer"})
+			offer := &b.Node{Tag: "offer"}
+			if video {
+				offer.Content = []b.Node{{Tag: "video", Attrs: b.Attrs{"enc": "h.264", "dec": "H264"}}}
+			}
+			err = c.start(t.Context(), "incoming", make([]byte, 32), offer)
 		} else {
 			c.envelope = b.Node{Tag: "enc", Content: []byte("ciphertext")}
 			c.privacy = []byte("opaque")
@@ -84,6 +89,25 @@ func TestSignedVoiceWorker(t *testing.T) {
 			return b.Node{}
 		}
 	}
+	if voip.VideoAvailable() {
+		outgoing, sent := startCall(false, true)
+		offer := next(sent, "offer")
+		require.Equal(t, "h.264", offer.GetChildByTag("video").Attrs["enc"])
+		outgoing.event(peer, &b.Node{Tag: "accept", Content: []b.Node{{Tag: "video", Attrs: b.Attrs{"dec": "H264"}}}})
+		next(sent, "transport")
+		require.NoError(t, outgoing.Hangup())
+		next(sent, "terminate")
+		incoming, received := startCall(true, true)
+		pre := next(received, "preaccept")
+		require.Equal(t, "H264", pre.GetChildByTag("video").Attrs["dec"])
+		require.NoError(t, incoming.Answer())
+		accept := next(received, "accept")
+		require.Equal(t, "H264", accept.GetChildByTag("video").Attrs["dec"])
+		require.NoError(t, incoming.Hangup())
+		next(received, "terminate")
+		t.Log("verified incoming and outgoing video signaling")
+	}
+	start := func(incoming bool) (*pluginCall, chan b.Node) { return startCall(incoming, false) }
 	a, left := start(false)
 	bcall, right := start(true)
 	offer := next(left, "offer")
@@ -116,9 +140,11 @@ func TestSignedVoiceWorker(t *testing.T) {
 	d, _ := start(true)
 	d.event(peer, &b.Node{Tag: "offer", Attrs: b.Attrs{"terminate_reason": "accepted_elsewhere"}})
 	require.Eventually(t, d.Ended, time.Second, 10*time.Millisecond)
-	// An allocation with no usable endpoint must finish this call locally.
+	// After acceptance an unusable allocation must still end the call.
 	lost, signals := start(false)
 	next(signals, "offer")
+	lost.event(peer, &b.Node{Tag: "accept"})
+	next(signals, "transport")
 	lost.event(peer, &b.Node{Tag: "transport", Content: []b.Node{{Tag: "relay"}}})
 	next(signals, "terminate")
 	require.Eventually(t, lost.Ended, time.Second, 10*time.Millisecond)
