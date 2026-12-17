@@ -614,7 +614,7 @@ operation:
 | `whatsapp_send`    | `text`, `image`, `video`, `audio`, `document`, `sticker`, `location`, `contact`, `poll`, `link`, `forward`, `interactive`, `chat_presence`, `presence`        |
 | `whatsapp_schedule` | `list`, `get`, `pause`, `resume`, `cancel`                                                                                                                    |
 | `whatsapp_message` | `react`, `poll_vote`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
-| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `mute`, `read`, `set_disappearing`, `request_history`                                        |
+| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `mute`, `read`, `set_disappearing`, `request_history`, `list_labels`, `create_label`, `update_label`, `delete_label`, `label_chat` |
 | `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests`, `sub_groups`, `link_group`, `unlink_group` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
 | `whatsapp_newsletter` | `follow`, `unfollow`, `create`, `mute`, `unmute`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
@@ -1027,6 +1027,11 @@ You may also fork or modify the source code.
 | ✅       | Mark Chat as Read or Unread            | POST   | /chat/:chat_jid/read                |
 | ✅       | Set Disappearing Messages              | POST   | /chat/:chat_jid/disappearing        |
 | ✅       | Request Chat History (Load Older Msgs) | POST   | /chat/:chat_jid/history             |
+| ✅       | Add or Remove Chat Label               | POST   | /chat/:chat_jid/label               |
+| ✅       | List Labels                            | GET    | /labels                             |
+| ✅       | Create Label                           | POST   | /labels                             |
+| ✅       | Update Label                           | PATCH  | /labels/:label_id                   |
+| ✅       | Delete Label                           | DELETE | /labels/:label_id                   |
 | ✅       | Chatwoot Sync History                  | POST   | /chatwoot/sync                      |
 | ✅       | Chatwoot Sync Status                   | GET    | /chatwoot/sync/status               |
 | ✅       | List Chatwoot Configurations           | GET    | /chatwoot/configs                   |

@@ -10,6 +10,7 @@ type ListChatsRequest struct {
 	Search   string `json:"search" query:"search"`
 	HasMedia bool   `json:"has_media" query:"has_media"`
 	Archived *bool  `json:"archived" query:"archived"`
+	LabelID  string `json:"label_id" query:"label_id"`
 }
 
 type ListChatsResponse struct {
@@ -55,6 +56,8 @@ type ChatInfo struct {
 	CreatedAt           string `json:"created_at"`
 	UpdatedAt           string `json:"updated_at"`
 	Archived            bool   `json:"archived"`
+	// Labels holds the IDs of the chat's labels.
+	Labels []string `json:"labels,omitempty"`
 }
 
 type MessageInfo struct {
@@ -153,4 +156,42 @@ type MuteChatResponse struct {
 
 type DeleteChatRequest struct {
 	ChatJID string `json:"chat_jid" uri:"chat_jid"`
+}
+
+// Label is a WhatsApp label. WhatsApp keeps its chat lists (Unread,
+// Favorites, ...) in the same place; Type tells them apart.
+type Label struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Color int    `json:"color"`
+	Type  string `json:"type"`
+}
+
+type CreateLabelRequest struct {
+	Name  string `json:"name"`
+	Color int    `json:"color"`
+}
+
+// UpdateLabelRequest changes the fields that are set.
+type UpdateLabelRequest struct {
+	LabelID string  `json:"label_id" uri:"label_id"`
+	Name    *string `json:"name"`
+	Color   *int    `json:"color"`
+}
+
+type DeleteLabelRequest struct {
+	LabelID string `json:"label_id" uri:"label_id"`
+}
+
+type LabelChatRequest struct {
+	ChatJID string `json:"chat_jid" uri:"chat_jid"`
+	LabelID string `json:"label_id"`
+	// Labeled is required: true adds the label, false removes it.
+	Labeled *bool `json:"labeled"`
+}
+
+type LabelChatResponse struct {
+	ChatJID string `json:"chat_jid"`
+	LabelID string `json:"label_id"`
+	Labeled bool   `json:"labeled"`
 }

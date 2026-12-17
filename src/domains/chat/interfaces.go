@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 )
 
 // IChatUsecase defines the interface for chat-related operations
@@ -20,4 +22,10 @@ type IChatUsecase interface {
 	// for older messages of a chat, anchored at the oldest message currently
 	// stored for that chat.
 	RequestChatHistory(ctx context.Context, request RequestChatHistoryRequest) (response RequestChatHistoryResponse, err error)
+	ListLabels(ctx context.Context, request pagination.Request) (pagination.Page[Label], error)
+	CreateLabel(ctx context.Context, request CreateLabelRequest) (Label, error)
+	UpdateLabel(ctx context.Context, request UpdateLabelRequest) (Label, error)
+	DeleteLabel(ctx context.Context, request DeleteLabelRequest) error
+	// LabelChat adds a label to a chat or removes it.
+	LabelChat(ctx context.Context, request LabelChatRequest) (LabelChatResponse, error)
 }
