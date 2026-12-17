@@ -124,6 +124,7 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		payload["device_id"] = device.slotID
 	}
 	addWebhookDeviceID(payload)
+	publishWebhookEvent(device.slotID, eventName, payload)
 	// Chatwoot has its own policy. An exact emitting slot is enough to route it
 	// even if the webhook registry lost the companion record.
 	if outgoing == nil && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {

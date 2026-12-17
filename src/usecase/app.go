@@ -102,7 +102,9 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	first := make(chan whatsmeow.QRChannelItem, 1)
 	go func() {
 		defer qrCancel()
-		forwardFirstQR(qrCtx, ch, first)
+		forwardFirstQR(qrCtx, ch, first, func(item whatsmeow.QRChannelItem, sequence int) {
+			whatsapp.ForwardLoginQR(qrCtx, instance, item, sequence, "")
+		})
 	}()
 
 	if err = client.Connect(); err != nil {
@@ -130,6 +132,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 				logrus.Errorf("[LOGIN][%s] QR image removal failed: %v", deviceID, err)
 			}
 		})
+		whatsapp.ForwardLoginQR(ctx, instance, qr, 1, path)
 		return domainApp.LoginResponse{ImagePath: path, Code: qr.Code, Duration: duration}, nil
 	case <-ctx.Done():
 		qrCancel()
@@ -140,11 +143,12 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	}
 }
 
-// Each request consumes one QR. Drain later rotations and passkey events until
+// Each request consumes one QR and reports it once its image exists. Report
+// later rotations and the end of the QR window, and drain passkey events until
 // whatsmeow finishes pairing or the detached login window expires.
-func forwardFirstQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem) {
+func forwardFirstQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem, report func(whatsmeow.QRChannelItem, int)) {
 	defer close(first)
-	sent := false
+	codes := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -153,9 +157,16 @@ func forwardFirstQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, 
 			if !ok {
 				return
 			}
-			if !sent && item.Event == whatsmeow.QRChannelEventCode {
-				first <- item
-				sent = true
+			switch item.Event {
+			case whatsmeow.QRChannelEventCode:
+				codes++
+				if codes == 1 {
+					first <- item
+				} else {
+					report(item, codes)
+				}
+			case whatsmeow.QRChannelTimeout.Event:
+				report(item, codes)
 			}
 		}
 	}

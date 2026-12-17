@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -354,3 +355,67 @@ func TestHandlerStreamReplacedForwardsDisconnect(t *testing.T) {
 }
 
 func (deviceEventConfigRepo) QueueBlastPause(string, string) {}
+
+func TestQRPayload(t *testing.T) {
+	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	code := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@ref,key", Timeout: time.Minute}
+	assert.Equal(t, map[string]any{
+		"status":          "code",
+		"sequence":        1,
+		"code":            "2@ref,key",
+		"timeout_seconds": int64(60),
+		"expires_at":      "2026-12-18T09:01:00Z",
+		"image_path":      "statics/qrcode/scan-qr-1.png",
+	}, qrPayload(code, 1, "statics/qrcode/scan-qr-1.png", now))
+	assert.Equal(t, map[string]any{"status": "timeout", "sequence": 6}, qrPayload(whatsmeow.QRChannelTimeout, 6, "", now))
+}
+
+// Without any webhook URL a device event used to be dropped before its body
+// left the handler; a subscribed /ws socket of the slot must still get it.
+func TestLoginQRReachesSubscribedWebsocketWithoutWebhook(t *testing.T) {
+	got := captureDeviceWebhooks(t)
+	config.WhatsappWebhook = nil
+	original := wsSubscribedFn
+	t.Cleanup(func() { wsSubscribedFn = original })
+	wsSubscribedFn = func(slot, event string) bool { return slot == "slot-qr" && event == EventTypeDeviceQR }
+
+	inst := &DeviceInstance{id: "slot-qr", createdAt: time.Now()}
+	item := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@second", Timeout: 20 * time.Second}
+	go ForwardLoginQR(context.Background(), inst, item, 2, "")
+
+	msg := recvBroadcast(t)
+	assert.Equal(t, "slot-qr", msg.DeviceID)
+	assert.Equal(t, EventTypeDeviceQR, msg.Event)
+	assert.Equal(t, "WEBHOOK_EVENT", msg.Code)
+	assert.Equal(t, EventTypeDeviceQR, msg.Message)
+	raw, ok := msg.Result.(json.RawMessage)
+	require.True(t, ok, "result = %#v", msg.Result)
+	var body struct {
+		Event    string         `json:"event"`
+		DeviceID string         `json:"device_id"`
+		Payload  map[string]any `json:"payload"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	assert.Equal(t, EventTypeDeviceQR, body.Event)
+	assert.Equal(t, "slot-qr", body.DeviceID)
+	assert.Equal(t, "2@second", body.Payload["code"])
+	assert.Equal(t, float64(2), body.Payload["sequence"])
+	select {
+	case delivered := <-got:
+		t.Fatalf("no webhook is configured, got %v", delivered.body)
+	default:
+	}
+
+	// A configured webhook receives the same event through the device policy.
+	config.WhatsappWebhook = []string{"https://global.example.test/webhook"}
+	wsSubscribedFn = original
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		ForwardLoginQR(context.Background(), inst, whatsmeow.QRChannelTimeout, 6, "")
+	}()
+	delivered := recvWebhook(t, got)
+	<-returned
+	assert.Equal(t, EventTypeDeviceQR, delivered.body["event"])
+	assert.Equal(t, map[string]any{"status": "timeout", "sequence": 6}, delivered.body["payload"])
+}

@@ -14,6 +14,7 @@ info:
     - If the selected device needs pairing or a reconnect, handle HTTP 409
       `DEVICE_NOT_READY` by checking its status. HTTP 401 indicates API authentication failure.
     - Connect to `/ws?device_id=<id>` for events from that device only. Without a selection, no device events are sent.
+      Add `&events=message,message.ack` (or `events=*`) to also receive those webhook events as `WEBHOOK_EVENT` frames.
     - WebSocket auth (when basic auth is enabled): browsers cannot set an
       Authorization header on WebSocket connections, so also pass
       `&authorization=<base64(user:pass)>` in the query string. Use TLS in
@@ -264,6 +265,9 @@ paths:
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
+                      ws_events:
+                        type: boolean
+                        description: Whether /ws accepts an events query parameter and sends the selected webhook events. Older servers omit this field.
                       voip:
                         type: object
                         description: Optional voice worker status. Native call logs and rejection remain independent.

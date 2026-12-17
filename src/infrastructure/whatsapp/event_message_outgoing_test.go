@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -78,4 +80,56 @@ func TestForwardSentMessage(t *testing.T) {
 	assert.Equal(t, "api", payload["source"])
 	assert.Equal(t, mentionPhone.String(), payload["chat_id"])
 	assert.Equal(t, "hello from the API", payload["body"])
+}
+
+func TestRawMessageIsOptInAndSharedWithWebsocket(t *testing.T) {
+	quietLog(t)
+	got := captureDeviceWebhooks(t)
+	origRaw, origSubscribed := config.WhatsappWebhookIncludeRaw, wsSubscribedFn
+	t.Cleanup(func() { config.WhatsappWebhookIncludeRaw, wsSubscribedFn = origRaw, origSubscribed })
+
+	client := mentionClient()
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance("sales", client, nil))
+	evt := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: mentionPhone, Sender: mentionPhone},
+			ID:            "MSG-RAW",
+			Timestamp:     time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC),
+		},
+		Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:          proto.String("from an ad"),
+			JPEGThumbnail: []byte{1, 2, 3},
+			ContextInfo:   &waE2E.ContextInfo{ConversionSource: proto.String("FB_Ads")},
+		}},
+	}
+
+	require.NoError(t, forwardMessageToWebhook(ctx, client, evt))
+	assert.NotContains(t, recvWebhook(t, got).body["payload"], "raw", "raw is off by default")
+
+	config.WhatsappWebhookIncludeRaw = true
+	wsSubscribedFn = func(slot, event string) bool { return slot == "sales" && event == EventTypeMessage }
+	go func() { _ = forwardMessageToWebhook(ctx, client, evt) }()
+	msg := recvBroadcast(t)
+	delivered := recvWebhook(t, got)
+	webhookBody, err := json.Marshal(delivered.body)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(webhookBody), string(msg.Result.(json.RawMessage)), "/ws carries the webhook body")
+
+	var body struct {
+		Payload struct {
+			Raw struct {
+				Info    map[string]any `json:"info"`
+				Message struct {
+					ExtendedTextMessage map[string]any `json:"extendedTextMessage"`
+				} `json:"message"`
+			} `json:"raw"`
+		} `json:"payload"`
+	}
+	require.NoError(t, json.Unmarshal(webhookBody, &body))
+	assert.Equal(t, "MSG-RAW", body.Payload.Raw.Info["ID"])
+	assert.Equal(t, mentionPhone.String(), body.Payload.Raw.Info["Chat"])
+	text := body.Payload.Raw.Message.ExtendedTextMessage
+	assert.Equal(t, "from an ad", text["text"])
+	assert.Equal(t, "AQID", text["JPEGThumbnail"])
+	assert.Equal(t, map[string]any{"conversionSource": "FB_Ads"}, text["contextInfo"])
 }

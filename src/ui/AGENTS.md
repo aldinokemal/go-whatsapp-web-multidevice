@@ -12,7 +12,8 @@ usecases. REST and MCP share the `rest` process and device manager.
   the device. Only text and file sends opt in via `ContextForChatwootRESTSend`.
   Browser websockets select a device with `?device_id=`.
   Only exact, nonempty slot matches receive device events. Startup injects
-  `whatsapp.NotifyDeviceEvent` for bounded notifications. Never log event
+  `whatsapp.NotifyDeviceEvent` for bounded notifications. Webhook events
+  (`WEBHOOK_EVENT`) reach a socket only when it lists them in `?events=` or `*`. Never log event
   bodies or pairing credentials. `FETCH_DEVICES` replies only to the requester.
 - Blast is REST-only under `/send/blasts`, behind device middleware. Accept one
   `recipients_csv` file and at most one matching media upload. CSV-only preview
