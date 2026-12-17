@@ -178,6 +178,9 @@ var (
 	// chatwootStatusRetryFiring counts fired timers still handing their retry
 	// to startMessageTask, so a cancel never races that hand-off.
 	chatwootStatusRetryFiring sync.WaitGroup
+	// chatwootStatusRetryStopped is set by DisconnectAll. A PATCH still in
+	// flight then fails without scheduling a retry that would outlive shutdown.
+	chatwootStatusRetryStopped bool
 )
 
 func scheduleChatwootStatusRetry(deviceID, waMessageID, status string, attempt int, retry chatwootStatusRetry) {
@@ -188,6 +191,9 @@ func scheduleChatwootStatusRetry(deviceID, waMessageID, status string, attempt i
 	}
 	chatwootStatusRetryMu.Lock()
 	defer chatwootStatusRetryMu.Unlock()
+	if chatwootStatusRetryStopped {
+		return // shutting down: the status stays buffered
+	}
 	gen := chatwootStatusRetryGen
 	var timer *time.Timer
 	timer = time.AfterFunc(chatwootStatusRetryDelays[attempt], func() {
@@ -207,12 +213,13 @@ func scheduleChatwootStatusRetry(deviceID, waMessageID, status string, attempt i
 	chatwootStatusRetryTimers[timer] = struct{}{}
 }
 
-// cancelChatwootStatusRetries stops every scheduled status retry and waits
-// until a timer that already fired has admitted its task, so the caller's
-// incomingMessageTasks.Wait covers it. The statuses stay buffered until they
-// expire or a later receipt applies them.
+// cancelChatwootStatusRetries stops every scheduled status retry, refuses new
+// ones, and waits until a timer that already fired has admitted its task, so
+// the caller's incomingMessageTasks.Wait covers it. The statuses stay buffered
+// until they expire or a later receipt applies them.
 func cancelChatwootStatusRetries() {
 	chatwootStatusRetryMu.Lock()
+	chatwootStatusRetryStopped = true
 	chatwootStatusRetryGen++
 	for timer := range chatwootStatusRetryTimers {
 		timer.Stop()
@@ -299,11 +306,23 @@ func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID, routeKey string,
 	}
 }
 
-// chatwootStatusRouteKey is the identifier a receipt's Chatwoot route was
+// chatwootEventRouteKey is the identifier an event's Chatwoot route was
 // resolved by: the emitting slot when the payload carries one, else the account.
-func chatwootStatusRouteKey(deviceID string, payload map[string]any) string {
+func chatwootEventRouteKey(deviceID string, payload map[string]any) string {
 	if slot, _ := chatwootEventSlot(payload); slot != "" {
 		return slot
 	}
 	return deviceID
+}
+
+// ChatwootStatusRouteKey is the identifier a status retry resolves its route
+// by: the slot that owns the resolved config. Companion slots can share one
+// account JID with a config each, so the JID is ambiguous to the registry and
+// only identifies the message link. The env route (ConfigID 0) has no config
+// row and keeps fallback, the identifier the caller resolved it by.
+func ChatwootStatusRouteKey(resolved *chatwoot.ResolvedConfig, fallback string) string {
+	if resolved != nil && resolved.ConfigID != 0 && resolved.DeviceID != "" {
+		return resolved.DeviceID
+	}
+	return fallback
 }

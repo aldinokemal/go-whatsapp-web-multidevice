@@ -863,14 +863,37 @@ func TestChatwootClientForRouteMatchesTheRouteConfig(t *testing.T) {
 		return p
 	}
 
-	cw := h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 11, AccountID: 3}, "slot-a", payload(5))
+	cw, key := h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 11, AccountID: 3}, "slot-a", payload(5))
 	require.NotNil(t, cw)
 	require.Equal(t, "https://a.invalid", cw.BaseURL, "the device's own client is used when it is the route's config")
+	require.Equal(t, "slot-a", key)
 
-	cw = h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 12, AccountID: 3}, "slot-a", payload(6))
+	cw, key = h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 12, AccountID: 3}, "slot-a", payload(6))
 	require.NotNil(t, cw)
 	require.Equal(t, "https://b.invalid", cw.BaseURL, "the payload inbox's client is used when the device is another config")
+	require.Equal(t, "slot-b", key, "a retry resolves the slot that owns the config")
 
-	require.Nil(t, h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 13, AccountID: 3}, "slot-a", payload(5)),
-		"no client of another config is returned")
+	cw, _ = h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 13, AccountID: 3}, "slot-a", payload(5))
+	require.Nil(t, cw, "no client of another config is returned")
+}
+
+// Companion slots share the account JID that agent replies store links
+// under. The retry key must be the slot owning the route's config, never the
+// shared JID, which the config lookup rejects as ambiguous.
+func TestChatwootClientForRouteKeysRetriesBySlot(t *testing.T) {
+	const jid = "628111000111@s.whatsapp.net"
+	configs := &routeAuthRepo{configs: []*domainChatStorage.ChatwootDeviceConfig{
+		{ID: 11, DeviceID: "slot-a", DeviceJID: jid, ChatwootURL: "https://a.invalid", APIToken: "a", AccountID: 3, InboxID: 5, Enabled: true},
+		{ID: 12, DeviceID: "slot-b", DeviceJID: jid, ChatwootURL: "https://b.invalid", APIToken: "b", AccountID: 3, InboxID: 6, Enabled: true},
+	}}
+	chatwoot.InitClientRegistry(configs)
+	t.Cleanup(func() { chatwoot.InitClientRegistry(nil) })
+	h := &ChatwootHandler{}
+	var p chatwoot.WebhookPayload
+	p.Account.ID, p.Conversation.InboxID = 3, 6
+
+	cw, key := h.chatwootClientForRoute(chatwootWebhookRoute{DeviceID: "slot-b", ConfigID: 12, AccountID: 3}, jid, p)
+	require.NotNil(t, cw)
+	require.Equal(t, "https://b.invalid", cw.BaseURL)
+	require.Equal(t, "slot-b", key)
 }

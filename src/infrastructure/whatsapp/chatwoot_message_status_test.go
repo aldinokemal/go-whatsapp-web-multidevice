@@ -101,6 +101,10 @@ func resetPendingChatwootStatuses(t *testing.T) {
 	pendingChatwootStatusMu.Lock()
 	pendingChatwootStatuses = make(map[string]pendingChatwootStatus)
 	pendingChatwootStatusMu.Unlock()
+	// A test before may have run DisconnectAll, which stops retries for good.
+	chatwootStatusRetryMu.Lock()
+	chatwootStatusRetryStopped = false
+	chatwootStatusRetryMu.Unlock()
 	t.Cleanup(func() {
 		drainChatwootStatusRetries()
 		pendingChatwootNow, config.ChatwootMessageStatus, config.ChatwootIgnoreJids = origNow, origStatus, origIgnore
@@ -428,4 +432,97 @@ func TestStatusRetryRereadsTheLink(t *testing.T) {
 			require.Equal(t, []string{"read"}, srv.statuses())
 		})
 	}
+}
+
+// sharedJIDConfigRepo mimics the SQL config lookup: an identifier matching
+// more than one config (two companion slots on one account) is ambiguous.
+type sharedJIDConfigRepo struct {
+	configs []*chatstorage.ChatwootDeviceConfig
+}
+
+func (r *sharedJIDConfigRepo) GetChatwootDeviceConfigByIdentifier(identifier string) (*chatstorage.ChatwootDeviceConfig, error) {
+	var matches []*chatstorage.ChatwootDeviceConfig
+	for _, cfg := range r.configs {
+		if identifier == cfg.DeviceID || (cfg.DeviceJID != "" && identifier == cfg.DeviceJID) {
+			matches = append(matches, cfg)
+		}
+	}
+	if len(matches) > 1 {
+		return nil, fmt.Errorf("chatwoot device config identifier %q is ambiguous", identifier)
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	return nil, nil
+}
+
+func (r *sharedJIDConfigRepo) GetChatwootDeviceConfigByInbox(accountID, inboxID int) (*chatstorage.ChatwootDeviceConfig, error) {
+	return nil, nil
+}
+
+func (r *sharedJIDConfigRepo) CountChatwootDeviceConfigs() (int, error) {
+	return len(r.configs), nil
+}
+
+// Two companion slots share one WhatsApp account and each has its own
+// Chatwoot config. A retry must resolve the slot that owns the link's config:
+// the shared JID is ambiguous and only identifies the link.
+func TestStatusRetryUsesTheSlotThatOwnsTheConfig(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	fastChatwootStatusRetries(t)
+	origHosts := config.ChatwootAllowedHosts
+	config.ChatwootAllowedHosts = []string{"127.0.0.1"}
+	cwA, srvA := newFlakyStatusServer(t, 0, http.StatusOK)
+	cwB, srvB := newFlakyStatusServer(t, 1, http.StatusServiceUnavailable)
+	const jid = "628111000111@s.whatsapp.net"
+	chatwoot.InitClientRegistry(&sharedJIDConfigRepo{configs: []*chatstorage.ChatwootDeviceConfig{
+		{ID: 11, DeviceID: "slot-a", DeviceJID: jid, ChatwootURL: cwA.BaseURL, APIToken: "a", AccountID: 1, InboxID: 5, Enabled: true},
+		{ID: 12, DeviceID: "slot-b", DeviceJID: jid, ChatwootURL: cwB.BaseURL, APIToken: "b", AccountID: 1, InboxID: 6, Enabled: true},
+	}})
+	t.Cleanup(func() {
+		drainChatwootStatusRetries()
+		chatwoot.InitClientRegistry(nil)
+		config.ChatwootAllowedHosts = origHosts
+	})
+
+	_, err := chatwoot.GetClientRegistry().Resolve(jid)
+	require.Error(t, err, "the shared JID cannot pick a config")
+	routeB, err := chatwoot.GetClientRegistry().Resolve("slot-b")
+	require.NoError(t, err)
+	link := statusTestLink("outgoing")
+	link.DeviceID, link.ChatwootConfigID, link.ChatwootInboxID = jid, 12, 6
+
+	rememberPendingChatwootStatus(jid, "m1", "read")
+	ApplyPendingChatwootStatus(link, routeB.Client, routeB.ConfigID, ChatwootStatusRouteKey(routeB, jid), &authzLinkRepo{link: link})
+	require.Eventually(t, func() bool { return len(srvB.statuses()) == 2 }, time.Second, time.Millisecond,
+		"the retry reaches slot-b's Chatwoot")
+	require.Equal(t, []string{"read", "read"}, srvB.statuses())
+	require.Empty(t, srvA.statuses(), "slot-a's Chatwoot never receives slot-b's status")
+}
+
+func TestChatwootStatusRouteKey(t *testing.T) {
+	require.Equal(t, "slot-b", ChatwootStatusRouteKey(&chatwoot.ResolvedConfig{ConfigID: 12, DeviceID: "slot-b"}, "628@s.whatsapp.net"))
+	require.Equal(t, "628@s.whatsapp.net", ChatwootStatusRouteKey(&chatwoot.ResolvedConfig{ConfigID: 0, DeviceID: "628@s.whatsapp.net"}, "628@s.whatsapp.net"),
+		"the env route has no config row; it keeps the caller's identifier")
+	require.Equal(t, "628@s.whatsapp.net", ChatwootStatusRouteKey(nil, "628@s.whatsapp.net"))
+}
+
+// A status PATCH still in flight when DisconnectAll runs must not schedule a
+// new retry that would start after shutdown.
+func TestNoStatusRetryIsScheduledAfterDisconnectAll(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	fastChatwootStatusRetries(t)
+	cw, srv := newFlakyStatusServer(t, 100, http.StatusServiceUnavailable)
+	statusRetryRoute(t, &chatwoot.ResolvedConfig{ConfigID: 3, Client: cw})
+	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
+
+	NewDeviceManager(nil, nil, nil).DisconnectAll()
+	// The PATCH that was in flight fails after shutdown started.
+	syncMessageStatusToChatwoot(cw, "dev", "slot-1", repo, 3, statusTestReceipt("read"))
+	time.Sleep(30 * time.Millisecond)
+	require.Equal(t, []string{"read"}, srv.statuses(), "no retry runs after DisconnectAll")
+	chatwootStatusRetryMu.Lock()
+	scheduled := len(chatwootStatusRetryTimers)
+	chatwootStatusRetryMu.Unlock()
+	require.Zero(t, scheduled)
 }
