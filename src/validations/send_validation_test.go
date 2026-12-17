@@ -291,6 +291,46 @@ func TestValidateSendVideo(t *testing.T) {
 			err: pkgError.ValidationError("allow_reshare is only supported when phone is status@broadcast"),
 		},
 		{
+			name: "should success with as_note",
+			args: args{request: domainSend.VideoRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "120363025246125244@g.us"},
+				Video:       file, AsNote: true, Compress: true, ReplyMessageID: &replyMessageID,
+			}},
+			err: nil,
+		},
+		{
+			name: "should error with as_note and caption",
+			args: args{request: domainSend.VideoRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+				Video:       file, AsNote: true, Caption: "hi",
+			}},
+			err: pkgError.ValidationError("as_note cannot be combined with caption, view_once or gif_playback"),
+		},
+		{
+			name: "should error with as_note and view_once",
+			args: args{request: domainSend.VideoRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+				Video:       file, AsNote: true, ViewOnce: true,
+			}},
+			err: pkgError.ValidationError("as_note cannot be combined with caption, view_once or gif_playback"),
+		},
+		{
+			name: "should error with as_note and gif_playback",
+			args: args{request: domainSend.VideoRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+				Video:       file, AsNote: true, GifPlayback: true,
+			}},
+			err: pkgError.ValidationError("as_note cannot be combined with caption, view_once or gif_playback"),
+		},
+		{
+			name: "should error with as_note to a channel",
+			args: args{request: domainSend.VideoRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "120363144038483540@newsletter"},
+				Video:       file, AsNote: true,
+			}},
+			err: pkgError.ValidationError("as_note is not supported for channels"),
+		},
+		{
 			name: "should error with empty phone",
 			args: args{request: domainSend.VideoRequest{
 				BaseRequest: domainSend.BaseRequest{
@@ -688,6 +728,39 @@ func TestValidateSendContact(t *testing.T) {
 			}},
 			err: pkgError.ValidationError("contact phone number cannot be empty"),
 		},
+		{
+			name: "should success with contacts list",
+			args: args{request: domainSend.ContactRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+				Contacts:    []domainSend.ContactCard{{Name: "Aldino", Phone: "62788712738123"}, {Name: "Kemal", Phone: "+6281234567890"}},
+			}},
+			err: nil,
+		},
+		{
+			name: "should error with contacts list and single contact fields",
+			args: args{request: domainSend.ContactRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+				ContactName: "Aldino",
+				Contacts:    []domainSend.ContactCard{{Name: "Kemal", Phone: "6281234567890"}},
+			}},
+			err: pkgError.ValidationError("contact_name: must be blank."),
+		},
+		{
+			name: "should error with blank contacts name",
+			args: args{request: domainSend.ContactRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+				Contacts:    []domainSend.ContactCard{{Name: "Aldino", Phone: "62788712738123"}, {Name: " ", Phone: "6281234567890"}},
+			}},
+			err: pkgError.ValidationError("contacts[1].name: cannot be blank"),
+		},
+		{
+			name: "should error with local contacts phone",
+			args: args{request: domainSend.ContactRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+				Contacts:    []domainSend.ContactCard{{Name: "Aldino", Phone: "081234567890"}},
+			}},
+			err: pkgError.ValidationError("contacts[0].phone: phone number must be in international format (should not start with 0). For Indonesian numbers, use 62xxx format instead of 08xxx"),
+		},
 	}
 
 	for _, tt := range tests {
@@ -1013,6 +1086,14 @@ func TestValidateSendChatPresence(t *testing.T) {
 			args: args{request: domainSend.ChatPresenceRequest{
 				Phone:  "1728937129312@s.whatsapp.net",
 				Action: "start",
+			}},
+			err: nil,
+		},
+		{
+			name: "should success with recording action",
+			args: args{request: domainSend.ChatPresenceRequest{
+				Phone:  "1728937129312@s.whatsapp.net",
+				Action: "recording",
 			}},
 			err: nil,
 		},

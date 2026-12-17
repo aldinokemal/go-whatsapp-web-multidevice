@@ -1,6 +1,6 @@
 package send
 
-// ChatPresenceRequest represents a request to send chat presence (typing indicator)
+// ChatPresenceRequest represents a request to send chat presence (typing or recording indicator)
 type ChatPresenceRequest struct {
 	BaseRequest
 	Phone  string `json:"phone" validate:"required"`

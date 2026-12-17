@@ -129,6 +129,7 @@ func AppInfo(c fiber.Ctx) error {
 			"delete_chat":               true,
 			"status_styling":            true,
 			"custom_link_preview":       true,
+			"video_note":                true,
 			"device_proxy":              true,
 			"webhook_headers":           true,
 			"login_code_body":           true,

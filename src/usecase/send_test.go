@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1029,4 +1030,86 @@ func TestPreviewThumbnailErrorsKeepSignedURLPrivate(t *testing.T) {
 		require.ErrorContains(t, err, reason)
 		require.NotContains(t, err.Error(), "private-value")
 	}
+}
+
+func TestSendOptionsBuildMessages(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(f.repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
+		return whatsmeow.UploadResponse{URL: "https://mmg.example/v", DirectPath: "/v", FileLength: 4}, nil
+	}
+	var sent *waE2E.Message
+	sends := 0
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sent, sends = msg, sends+1
+		return whatsmeow.SendResponse{ID: "SENT-" + strconv.Itoa(sends), Timestamp: time.Now().Truncate(time.Second)}, nil
+	}
+	base := domainSend.BaseRequest{Phone: scopeMember.String(), Duration: new(86400)}
+
+	_, err := service.SendContact(ctx, domainSend.ContactRequest{BaseRequest: base, ContactName: " Aldino ", ContactPhone: "+62811"})
+	require.NoError(t, err)
+	require.Nil(t, sent.ContactsArrayMessage)
+	require.Equal(t, "Aldino", sent.GetContactMessage().GetDisplayName())
+	require.Equal(t, "BEGIN:VCARD\nVERSION:3.0\nN:;Aldino;;;\nFN:Aldino\nTEL;type=CELL;waid=62811:+62811\nEND:VCARD", sent.GetContactMessage().GetVcard())
+	require.EqualValues(t, 86400, sent.GetContactMessage().GetContextInfo().GetExpiration())
+
+	// One list entry is still a single card, as WhatsApp clients send it.
+	_, err = service.SendContact(ctx, domainSend.ContactRequest{BaseRequest: base, Contacts: []domainSend.ContactCard{{Name: "Kemal", Phone: "62822"}}})
+	require.NoError(t, err)
+	require.Equal(t, "Kemal", sent.GetContactMessage().GetDisplayName())
+
+	sentContact, err := service.SendContact(ctx, domainSend.ContactRequest{BaseRequest: base, Contacts: []domainSend.ContactCard{
+		{Name: "Aldino", Phone: "62811"}, {Name: "Kemal", Phone: "+62822"},
+	}})
+	require.NoError(t, err)
+	require.Nil(t, sent.ContactMessage)
+	array := sent.GetContactsArrayMessage()
+	require.Equal(t, "2 contacts", array.GetDisplayName())
+	require.Len(t, array.GetContacts(), 2)
+	require.Equal(t, "Kemal", array.GetContacts()[1].GetDisplayName())
+	require.Contains(t, array.GetContacts()[1].GetVcard(), "TEL;type=CELL;waid=62822:+62822")
+	require.Nil(t, array.GetContacts()[0].ContextInfo)
+	require.EqualValues(t, 86400, array.GetContextInfo().GetExpiration())
+
+	location := domainSend.LocationRequest{BaseRequest: base, Latitude: "-7.797068", Longitude: "110.370529"}
+	_, err = service.SendLocation(ctx, location)
+	require.NoError(t, err)
+	require.Nil(t, sent.GetLocationMessage().Name)
+	require.Nil(t, sent.GetLocationMessage().Address)
+	location.Name, location.Address = "Tugu", "Jl. Jend. Sudirman"
+	_, err = service.SendLocation(ctx, location)
+	require.NoError(t, err)
+	require.Equal(t, "Tugu", sent.GetLocationMessage().GetName())
+	require.Equal(t, "Jl. Jend. Sudirman", sent.GetLocationMessage().GetAddress())
+	require.EqualValues(t, -7.797068, sent.GetLocationMessage().GetDegreesLatitude())
+
+	service.Wait()
+	stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeMember.String(), sentContact.MessageID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, "👤 2 contacts", stored.Content)
+
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg is required for video notes")
+	}
+	upload, cleanup, err := utils.NewMultipartFile("video", "note.avi", "video/avi", bytes.NewReader(testAVI(t)))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	note, err := service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: upload, AsNote: true, ReplyMessageID: proto.String("")})
+	require.NoError(t, err)
+	require.Nil(t, sent.VideoMessage)
+	ptv := sent.GetPtvMessage()
+	require.NotNil(t, ptv)
+	require.Equal(t, "/v", ptv.GetDirectPath())
+	require.NotEmpty(t, ptv.GetJPEGThumbnail())
+	require.False(t, ptv.GetGifPlayback())
+	require.EqualValues(t, 86400, ptv.GetContextInfo().GetExpiration())
+	service.Wait()
+	stored, err = f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeMember.String(), note.MessageID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, "video_note", stored.MediaType)
 }

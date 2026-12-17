@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"mime/multipart"
 	"os"
 	"path/filepath"
 	"sync"
@@ -616,4 +617,60 @@ func TestScheduleOperationBindings(t *testing.T) {
 	require.ErrorIs(t, service.operations["file"].validate(t.Context(), domainSend.ImageRequest{}), errScheduledPayload)
 	_, err := service.dispatch(t.Context(), &domainChatStorage.ScheduledSend{MessageType: "unknown", PayloadJSON: "{}"})
 	require.ErrorIs(t, err, errScheduledPayload)
+}
+
+type scheduleOptionStub struct {
+	domainSend.ISendUsecase
+	got any
+}
+
+func (s *scheduleOptionStub) SendContact(_ context.Context, req domainSend.ContactRequest) (domainSend.GenericResponse, error) {
+	s.got = req
+	return domainSend.GenericResponse{}, nil
+}
+
+func (s *scheduleOptionStub) SendLocation(_ context.Context, req domainSend.LocationRequest) (domainSend.GenericResponse, error) {
+	s.got = req
+	return domainSend.GenericResponse{}, nil
+}
+
+func (s *scheduleOptionStub) SendVideo(_ context.Context, req domainSend.VideoRequest) (domainSend.GenericResponse, error) {
+	req.Video = &multipart.FileHeader{Filename: req.Video.Filename} // the hydrated file is removed after dispatch
+	s.got = req
+	return domainSend.GenericResponse{}, nil
+}
+
+func TestScheduledSendKeepsSendOptions(t *testing.T) {
+	base := &scheduleOptionStub{}
+	scheduler, repo := newScheduleTestService(t, base)
+	sender := NewScheduledSendService(base, scheduler)
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("slot-a", nil, nil))
+	when := domainSend.BaseRequest{Phone: "628123456789", ScheduleOptions: domainSend.ScheduleOptions{
+		ScheduledAt: scheduleTestNow.Add(time.Hour).Format(time.RFC3339), Timezone: "UTC",
+	}}
+	video, cleanup, err := utils.NewMultipartFile("video", "note.mp4", "video/mp4", bytes.NewReader([]byte("fixture")))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	contact := domainSend.ContactRequest{BaseRequest: when, Contacts: []domainSend.ContactCard{{Name: "Aldino", Phone: "62811"}, {Name: "Kemal", Phone: "62822"}}}
+	location := domainSend.LocationRequest{BaseRequest: when, Latitude: "-7.797068", Longitude: "110.370529", Name: "Tugu", Address: "Jl. Jend. Sudirman"}
+	note := domainSend.VideoRequest{BaseRequest: when, Video: video, AsNote: true}
+	for _, tc := range []struct {
+		send    func() (domainSend.GenericResponse, error)
+		want    any
+		summary string
+	}{
+		{func() (domainSend.GenericResponse, error) { return sender.SendContact(ctx, contact) }, contact, "Aldino, Kemal"},
+		{func() (domainSend.GenericResponse, error) { return sender.SendLocation(ctx, location) }, location, "Location"},
+		{func() (domainSend.GenericResponse, error) { return sender.SendVideo(ctx, note) }, domainSend.VideoRequest{BaseRequest: when, Video: &multipart.FileHeader{Filename: "note.mp4"}, AsNote: true}, ""},
+	} {
+		response, err := tc.send()
+		require.NoError(t, err)
+		created, err := repo.GetScheduledSend("slot-a", response.ScheduleID)
+		require.NoError(t, err)
+		require.Equal(t, tc.summary, created.Summary)
+		_, err = scheduler.dispatch(ctx, created)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, base.got)
+	}
 }

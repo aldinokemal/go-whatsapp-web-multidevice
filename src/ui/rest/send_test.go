@@ -123,3 +123,31 @@ func TestSendFileMultipartStillPopulatesFile(t *testing.T) {
 		t.Fatalf("ScheduledAt = %q, want scheduled timestamp", stub.receivedRequest.ScheduledAt)
 	}
 }
+
+type sendContactStubUsecase struct {
+	domainSend.ISendUsecase
+	received domainSend.ContactRequest
+}
+
+func (s *sendContactStubUsecase) SendContact(_ context.Context, request domainSend.ContactRequest) (domainSend.GenericResponse, error) {
+	s.received = request
+	return domainSend.GenericResponse{Status: "ok"}, nil
+}
+
+func TestSendContactBindsContactsList(t *testing.T) {
+	stub := &sendContactStubUsecase{}
+	app := fiber.New()
+	controller := Send{Service: stub}
+	app.Post("/send/contact", controller.SendContact)
+	body := `{"phone":"628123456789","contacts":[{"name":"A","phone":"629"},{"name":"B","phone":"630"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/send/contact", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req)
+	if err != nil || resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("status = %v, err = %v", resp, err)
+	}
+	want := []domainSend.ContactCard{{Name: "A", Phone: "629"}, {Name: "B", Phone: "630"}}
+	if len(stub.received.Contacts) != 2 || stub.received.Contacts[0] != want[0] || stub.received.Contacts[1] != want[1] {
+		t.Fatalf("contacts = %+v, want %+v", stub.received.Contacts, want)
+	}
+}

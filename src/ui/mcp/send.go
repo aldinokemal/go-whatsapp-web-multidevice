@@ -30,7 +30,7 @@ func InitMcpSend(sendService domainSend.ISendUsecase, resolver deviceResolver) *
 
 func (s *SendHandler) AddSendTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_send",
-		mcpg.WithDescription("Send a WhatsApp message. The `type` field selects what to send: text, image, video, audio, document, sticker, location, contact, poll, link, interactive (experimental native-flow buttons or image carousel, immediate only), forward an existing message, chat_presence (start/stop the typing indicator in a chat), or presence (set this account online/offline; no phone)."),
+		mcpg.WithDescription("Send a WhatsApp message. The `type` field selects what to send: text, image, video, audio, document, sticker, location, contact, poll, link, interactive (experimental native-flow buttons or image carousel, immediate only), forward an existing message, chat_presence (start/stop the typing indicator or show recording audio in a chat), or presence (set this account online/offline; no phone)."),
 		mcpg.WithTitleAnnotation("Send WhatsApp Message"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(false),
@@ -130,6 +130,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			Mentions:       request.GetStringSlice("mentions", nil),
 			ViewOnce:       request.GetBool("view_once", false),
 			GifPlayback:    request.GetBool("gif_playback", false),
+			AsNote:         request.GetBool("as_note", false),
 			Compress:       request.GetBool("compress", false),
 			HD:             request.GetBool("hd", false),
 			AllowReshare:   request.GetBool("allow_reshare", false),
@@ -165,12 +166,21 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			BaseRequest: base,
 			Latitude:    request.GetString("latitude", ""),
 			Longitude:   request.GetString("longitude", ""),
+			Name:        request.GetString("name", ""),
+			Address:     request.GetString("address", ""),
 		})
 	case "contact":
+		var cards struct {
+			Contacts []domainSend.ContactCard `json:"contacts"`
+		}
+		if err := request.BindArguments(&cards); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
 		res, err = s.sendService.SendContact(ctx, domainSend.ContactRequest{
 			BaseRequest:  base,
 			ContactName:  request.GetString("contact_name", ""),
 			ContactPhone: request.GetString("contact_phone", ""),
+			Contacts:     cards.Contacts,
 		})
 	case "poll":
 		res, err = s.sendService.SendPoll(ctx, domainSend.PollRequest{
