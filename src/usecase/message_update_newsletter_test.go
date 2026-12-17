@@ -83,6 +83,20 @@ func TestUpdateMessageOnChannelKeepsTheOriginalMedia(t *testing.T) {
 	}
 }
 
+func TestUpdateMessageOnChannelStoresAnUncachedPostAsItsOwnType(t *testing.T) {
+	original := channelMessage("image-1", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		URL: proto.String("https://mmg.whatsapp.net/channel-image"), Mimetype: proto.String("image/jpeg"), Caption: proto.String("old"),
+	}})
+	service, ctx, edited, _ := channelEditTestService(t, original)
+
+	// The post is not in chat storage, so the first edit creates its row.
+	require.NoError(t, editChannelMessage(service, ctx, domainMessage.UpdateMessageRequest{MessageID: "image-1", Message: "first"}))
+	require.NoError(t, editChannelMessage(service, ctx, domainMessage.UpdateMessageRequest{
+		MessageID: "image-1", Message: "second", MediaType: "image",
+	}), "the stored row must be an image, not a text guess")
+	assert.Equal(t, "second", edited().GetImageMessage().GetCaption())
+}
+
 func TestUpdateMessageOnChannelKeepsALinkPreviewOnlyWhileItsURLRemains(t *testing.T) {
 	preview := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 		Text:        proto.String("live now https://twitch.tv/example"),

@@ -611,7 +611,8 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 // The edit is replayed in the ProtocolMessage shape CreateMessage already
 // recognises, so it runs through the existing, tested edit path (content update
 // plus a message_edits history row) rather than a second implementation that
-// could drift from it.
+// could drift from it. It replays the content that was sent, so a row created
+// for a message missing from storage gets that content's type and media.
 //
 // This is an adapter for local storage, not a claim of equivalence with a
 // dispatched event. whatsmeow's ParseWebMessage unwraps MESSAGE_EDIT before a
@@ -623,7 +624,7 @@ func (service serviceMessage) updateStoredMessage(
 	client *whatsmeow.Client,
 	messageID string,
 	recipient types.JID,
-	newContent string,
+	edited *waE2E.Message,
 	editEventID string,
 	editedAt time.Time,
 ) error {
@@ -654,7 +655,7 @@ func (service serviceMessage) updateStoredMessage(
 					RemoteJID: proto.String(recipient.String()),
 					FromMe:    proto.Bool(true),
 				},
-				EditedMessage: &waE2E.Message{Conversation: proto.String(newContent)},
+				EditedMessage: edited,
 			},
 		},
 	}
@@ -741,7 +742,7 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	}
 
 	if !uncachedCaptionEdit {
-		if err := service.updateStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD(), text, ts.ID, ts.Timestamp); err != nil {
+		if err := service.updateStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD(), msg, ts.ID, ts.Timestamp); err != nil {
 			return response, err
 		}
 	}
