@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 )
 
 // ScheduleOptions controls delayed and recurring message delivery. Empty
@@ -54,17 +56,9 @@ type ScheduleFilter struct {
 	Offset      int    `json:"offset,omitempty"`
 }
 
-// PaginationResponse mirrors the chat list envelope so both list endpoints
-// page the same way.
-type PaginationResponse struct {
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-	Total  int `json:"total"`
-}
-
 type ScheduleListResponse struct {
-	Data       []Schedule         `json:"data"`
-	Pagination PaginationResponse `json:"pagination"`
+	Data       []Schedule          `json:"data"`
+	Pagination pagination.Metadata `json:"pagination"`
 }
 
 type IScheduleUsecase interface {

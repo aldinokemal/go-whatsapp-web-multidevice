@@ -2,6 +2,11 @@ package user
 
 import (
 	"mime/multipart"
+	"time"
+
+	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
+	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 
 	"go.mau.fi/whatsmeow/types"
 )
@@ -11,11 +16,11 @@ type InfoRequest struct {
 }
 
 type InfoResponseDataDevice struct {
-	User   string
-	Agent  uint8
-	Device string
-	Server string
-	AD     string
+	User   string `json:"user"`
+	Agent  uint8  `json:"agent"`
+	Device string `json:"device"`
+	Server string `json:"server"`
+	AD     string `json:"ad"`
 }
 
 type InfoResponseData struct {
@@ -52,21 +57,33 @@ type MyPrivacySettingResponse struct {
 	ReadReceipts string `json:"read_receipts"`
 }
 
-type MyListGroupsResponse struct {
-	Data []types.GroupInfo `json:"data"`
+type MyListGroupsRequest struct {
+	Search       string `json:"search" query:"search"`
+	Limit        int    `json:"limit" query:"limit"`
+	Offset       int    `json:"offset" query:"offset"`
+	Participants bool   `json:"participants" query:"participants"`
 }
 
-type MyListNewsletterResponse struct {
-	Data []types.NewsletterMetadata `json:"data"`
+type GroupSummary struct {
+	JID              string    `json:"jid"`
+	Name             string    `json:"name"`
+	ParticipantCount int       `json:"participant_count"`
+	CreatedAt        time.Time `json:"created_at"`
+	// Participants is omitted unless the request asked for it, and empty for a
+	// group WhatsApp returned without members. Display names are left out:
+	// resolving them can cost a WhatsApp query per group.
+	Participants []domainGroup.GroupParticipant `json:"participants,omitzero"`
 }
+
+type MyListGroupsResponse = pagination.Page[GroupSummary]
+
+type MyListNewsletterResponse = pagination.Page[domainNewsletter.Metadata]
 
 type ChangeAvatarRequest struct {
 	Avatar *multipart.FileHeader `json:"avatar" form:"avatar"`
 }
 
-type MyListContactsResponse struct {
-	Data []MyListContactsResponseData `json:"data"`
-}
+type MyListContactsResponse = pagination.Page[MyListContactsResponseData]
 
 type MyListContactsResponseData struct {
 	JID  types.JID `json:"jid"`
@@ -76,9 +93,7 @@ type MyListContactsResponseData struct {
 // MyListContactsDetailedResponse lists the device's person contacts with each
 // contact-store name in its own field, so a client can tell the name saved in
 // the address book from the contact's own push name or business name.
-type MyListContactsDetailedResponse struct {
-	Data []MyListContactsDetailedData `json:"data"`
-}
+type MyListContactsDetailedResponse = pagination.Page[MyListContactsDetailedData]
 
 type MyListContactsDetailedData struct {
 	JID          string `json:"jid"`
@@ -120,6 +135,8 @@ type BlocklistItem struct {
 	Active *bool  `json:"active"`
 }
 
+type MyBlocklistResponse = pagination.Page[BlocklistItem]
+
 type BlocklistResponse struct {
 	Data []BlocklistItem `json:"data"`
 }
@@ -148,4 +165,8 @@ type BusinessProfileResponse struct {
 	ProfileOptions        map[string]string            `json:"profile_options"`
 	BusinessHoursTimeZone string                       `json:"business_hours_timezone"`
 	BusinessHours         []BusinessProfileHoursConfig `json:"business_hours"`
+}
+
+type ChangeAboutRequest struct {
+	About string `json:"about" form:"about"`
 }

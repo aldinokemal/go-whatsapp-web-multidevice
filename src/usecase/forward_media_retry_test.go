@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
@@ -49,7 +50,8 @@ func newForwardRetryFixture(t *testing.T) *forwardRetryFixture {
 func (f *forwardRetryFixture) forwardExpiredImage(t *testing.T) (*waE2E.Message, error) {
 	t.Helper()
 	recipient := types.NewJID("5511777777777", types.DefaultUserServer)
-	return f.send.reuploadForwardMessage(context.Background(), nil, storedExpiredImage(t, f.scopeFixture), recipient, utils.ForwardBuildOptions{})
+	msg, _, err := f.send.reuploadForwardMessage(context.Background(), nil, storedExpiredImage(t, f.scopeFixture), recipient, utils.ForwardBuildOptions{})
+	return msg, err
 }
 
 func TestForwardReuploadRecoversExpiredMediaFromPhone(t *testing.T) {
@@ -81,4 +83,48 @@ func TestForwardReuploadKeepsOriginalErrorWhenPhoneDoesNotAnswer(t *testing.T) {
 	require.ErrorIs(t, err, whatsapp.ErrMediaRetryTimeout)
 	require.Empty(t, f.uploaded)
 	require.Equal(t, f.cdn.expiredPath, storedExpiredImage(t, f.scopeFixture).DirectPath, "a failed recovery must not touch the stored media")
+}
+
+func TestForwardTimeoutDoesNotReuploadOrSendAgain(t *testing.T) {
+	f := newForwardRetryFixture(t)
+	f.send.validateRecipient = f.service.validateJIDFn
+	sends := 0
+	f.send.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sends++
+		return whatsmeow.SendResponse{}, whatsmeow.ErrMessageTimedOut
+	}
+
+	_, err := f.send.SendForward(scopeContext(scopeDeviceA), domainSend.ForwardRequest{
+		Phone: scopeGroup.String(), MessageID: "image-expired",
+	})
+	require.ErrorIs(t, err, whatsmeow.ErrMessageTimedOut)
+	require.Equal(t, 1, sends)
+	require.Empty(t, f.uploaded)
+	require.Zero(t, f.cdn.reuploadCalls)
+}
+
+func TestForwardNewsletterUploadsBeforeSendingWithPinnedID(t *testing.T) {
+	f := newForwardRetryFixture(t)
+	newsletter := types.NewJID("123456", types.NewsletterServer)
+	f.send.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return newsletter, nil }
+	f.send.uploadMediaFn = func(_ context.Context, _ *whatsmeow.Client, _ whatsmeow.MediaType, data []byte, to types.JID) (whatsmeow.UploadResponse, error) {
+		require.Equal(t, newsletter, to)
+		require.Equal(t, "jpeg", string(data))
+		return whatsmeow.UploadResponse{Handle: "handle", DirectPath: forwardedImagePath}, nil
+	}
+	sends := 0
+	f.send.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sends++
+		require.Len(t, extra, 1)
+		require.Equal(t, "pinned", extra[0].ID)
+		require.Equal(t, "handle", extra[0].MediaHandle)
+		require.Equal(t, forwardedImagePath, msg.GetImageMessage().GetDirectPath())
+		require.Empty(t, msg.GetImageMessage().GetMediaKey())
+		return whatsmeow.SendResponse{}, whatsmeow.ErrMessageTimedOut
+	}
+	ctx := whatsapp.ContextWithSendMessageID(scopeContext(scopeDeviceA), "pinned")
+	_, err := f.send.SendForward(ctx, domainSend.ForwardRequest{Phone: newsletter.String(), MessageID: "image-expired"})
+	require.ErrorIs(t, err, whatsmeow.ErrMessageTimedOut)
+	require.Equal(t, 1, sends)
+	require.Equal(t, 1, f.cdn.reuploadCalls)
 }

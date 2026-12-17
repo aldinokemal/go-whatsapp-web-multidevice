@@ -10,10 +10,38 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
+	mcpoauth "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMcpOAuthStorageURI(t *testing.T) {
+	configureStorage(t, "file:storages/whatsapp.db")
+	oldOAuth := config.McpOAuthDBURI
+	t.Cleanup(func() { config.McpOAuthDBURI = oldOAuth })
+	check := func(want string) {
+		t.Helper()
+		got, err := mcpOAuthStorageURI()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	config.McpOAuthDBURI = ""
+	check(mcpoauth.DefaultStorageURI)
+	config.DBURI = "postgresql://localhost/gowa"
+	check(config.DBURI)
+	// An existing chat database alone must not select SQLite for OAuth.
+	require.NoError(t, os.Mkdir("storages", 0700))
+	require.NoError(t, os.WriteFile("storages/chatstorage.db", nil, 0600))
+	check(config.DBURI)
+	require.NoError(t, os.WriteFile("storages/oauth.db", nil, 0600))
+	check(mcpoauth.DefaultStorageURI)
+	for _, override := range []string{"file:storages/oauth.db", "postgres://localhost/other"} {
+		config.McpOAuthDBURI = override
+		check(override)
+	}
+}
 
 func TestMcpOAuthMiddlewareOnlyProtectsMcpRoute(t *testing.T) {
 	tests := []struct {
@@ -80,10 +108,13 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 	for _, tc := range []struct {
 		name                          string
 		mcp, oauth                    bool
+		legacyDefault                 bool
 		accounts                      basicAuthAccounts
 		wantErr, failRevoke, readOnly bool
 		former, current               int
 	}{
+		{name: "legacy PostgreSQL sessions and implicit SQLite OAuth", legacyDefault: true, mcp: true, oauth: true, accounts: remaining, current: 3},
+		{name: "legacy PostgreSQL sessions and dormant SQLite OAuth", legacyDefault: true, accounts: remaining, current: 3},
 		{name: "OAuth disabled", mcp: true, accounts: remaining, current: 3},
 		{name: "MCP disabled", oauth: true, accounts: remaining, current: 3},
 		{name: "inactive with no accounts"},
@@ -96,13 +127,19 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 		{name: "active with an empty password", mcp: true, oauth: true, accounts: basicAuthAccounts{"current": ""}, wantErr: true, former: 3, current: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))}).String()
+			if tc.legacyDefault {
+				configureStorage(t, "postgresql://localhost/legacy")
+				// Before v10.3 the default was this same file even with PostgreSQL sessions.
+				config.McpOAuthDBURI = "file:storages/oauth.db"
+			} else {
+				config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))}).String()
+			}
 			startActive := func() {
 				t.Helper()
 				config.McpEnabled, config.McpOAuthEnabled = true, true
-				srv, registered, err := registerMcpOAuth(fiber.New(), nil, all)
+				srv, err := registerMcpOAuth(fiber.New(), nil, uimcp.Deps{}, all)
 				require.NoError(t, err)
-				require.True(t, registered)
+				require.NotNil(t, srv)
 				require.NoError(t, srv.Close())
 			}
 			startActive()
@@ -116,12 +153,12 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 			for subject := range all {
 				_, err = db.Exec(`INSERT INTO oauth_authorization_codes
 					(code_hash, client_id, subject, redirect_uri, code_challenge, resource, scope, expires_at, created_at)
-					VALUES (?, 'shared', ?, '', '', '', 'mcp', 4102444800, 0)`, subject, subject)
+					VALUES (?, 'shared', ?, '', '', '', 'whatsapp:read', 4102444800, 0)`, subject, subject)
 				require.NoError(t, err)
 				for _, kind := range []string{"access", "refresh"} {
 					_, err = db.Exec(`INSERT INTO oauth_tokens
 						(token_hash, token_type, family_id, client_id, subject, resource, scope, expires_at, created_at)
-						VALUES (?1 || ?2, ?2, ?1, 'shared', ?1, '', 'mcp', 4102444800, 0)`, subject, kind)
+						VALUES (?1 || ?2, ?2, ?1, 'shared', ?1, '', 'whatsapp:read', 4102444800, 0)`, subject, kind)
 					require.NoError(t, err)
 				}
 			}
@@ -132,13 +169,18 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 				require.NoError(t, err)
 			}
 			storeURI := config.McpOAuthDBURI
+			if tc.legacyDefault {
+				config.McpOAuthDBURI = ""
+				uri, err := mcpOAuthStorageURI()
+				require.NoError(t, err)
+				require.Equal(t, storeURI, uri)
+			}
 			if tc.readOnly {
 				config.McpOAuthDBURI += "?mode=ro"
 			}
 			config.McpEnabled, config.McpOAuthEnabled = tc.mcp, tc.oauth
 			app := fiber.New()
-			srv, registered, err := registerMcpOAuth(app, nil, tc.accounts)
-			require.Empty(t, app.GetRoutes())
+			srv, err := registerMcpOAuth(app, nil, uimcp.Deps{}, tc.accounts)
 			if tc.failRevoke {
 				require.ErrorContains(t, err, "fixture revoke failure")
 			}
@@ -147,8 +189,13 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			require.False(t, registered)
-			require.Nil(t, srv)
+			if tc.mcp && tc.oauth && !tc.wantErr {
+				require.NotNil(t, srv)
+				require.NoError(t, srv.Close())
+			} else {
+				require.Empty(t, app.GetRoutes())
+				require.Nil(t, srv)
+			}
 
 			// Restore both names before checking, without using any pending grant.
 			config.McpOAuthDBURI = storeURI
@@ -173,7 +220,7 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 		require.NoError(t, err)
 
 		app := fiber.New()
-		_, _, err = registerMcpOAuth(app, nil, remaining)
+		_, err = registerMcpOAuth(app, nil, uimcp.Deps{}, remaining)
 		require.NoError(t, err)
 		require.Empty(t, app.GetRoutes())
 		var objects string
@@ -185,9 +232,8 @@ func TestMcpOAuthStartupGrantLifecycle(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "storages")
 		config.McpOAuthDBURI = "file:" + filepath.ToSlash(filepath.Join(dir, "oauth.db"))
 		config.McpEnabled, config.McpOAuthEnabled = true, false
-		srv, registered, err := registerMcpOAuth(fiber.New(), nil, nil)
+		srv, err := registerMcpOAuth(fiber.New(), nil, uimcp.Deps{}, nil)
 		require.NoError(t, err)
-		require.False(t, registered)
 		require.Nil(t, srv)
 		_, err = os.Stat(dir)
 		require.ErrorIs(t, err, os.ErrNotExist)

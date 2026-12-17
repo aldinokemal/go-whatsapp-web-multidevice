@@ -14,6 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestInitDatabaseDoesNotDiscloseCredentials(t *testing.T) {
+	for _, scheme := range []string{"mysql", "postgres", "postgresql"} {
+		_, err := initDatabase(t.Context(), nil, scheme+"://user:secret@host:bad-port/db")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "secret")
+		if scheme != "mysql" {
+			require.ErrorContains(t, err, "parse postgres dsn")
+		}
+	}
+}
+
 func TestApplyPostgresTLSDefault(t *testing.T) {
 	isolatePostgresDialEnv(t)
 
@@ -346,7 +357,8 @@ func TestApplyPostgresTLSDefaultErrorsOmitPassword(t *testing.T) {
 	isolatePostgresDialEnv(t)
 
 	for _, dsn := range []string{
-		"postgres://user:secret@host:abc/db",   // url.Parse quotes the input
+		"postgres://user:secret@host:abc/db", // url.Parse quotes the input
+		"postgres:user:secret@host/db?sslmode=require",
 		"postgres:user:secret@host/db",         // lib/pq quotes an opaque URI as a key
 		"postgres://user:99999#secret@host/db", // '#' leaves "99999" as an invalid port
 	} {

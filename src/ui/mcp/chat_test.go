@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
@@ -57,13 +58,12 @@ func (s *stubChatService) RequestChatHistory(_ context.Context, r domainChat.Req
 }
 
 type stubUserService struct {
-	domainUser.IUserUsecase
-	contactsCalled bool
-	contactsResp   domainUser.MyListContactsResponse
+	contactsPage pagination.Request
+	contactsResp domainUser.MyListContactsResponse
 }
 
-func (s *stubUserService) MyListContacts(_ context.Context) (domainUser.MyListContactsResponse, error) {
-	s.contactsCalled = true
+func (s *stubUserService) MyListContacts(_ context.Context, page pagination.Request) (domainUser.MyListContactsResponse, error) {
+	s.contactsPage = page
 	return s.contactsResp, nil
 }
 
@@ -78,13 +78,15 @@ func TestHandleChatDispatch(t *testing.T) {
 		}, &stubUserService{}
 		h := InitMcpChat(cs, us, &stubResolver{})
 		res, err := h.handleChat(deviceCtx(), callReq(map[string]any{
-			"action": "list_chats", "limit": 10, "search": "bob", "has_media": true,
+			"action": "list_chats", "limit": 10, "search": "bob", "has_media": true, "archived": false,
 		}))
 		require.NoError(t, err)
 		require.NotNil(t, cs.listed)
 		assert.Equal(t, 10, cs.listed.Limit)
 		assert.Equal(t, "bob", cs.listed.Search)
 		assert.True(t, cs.listed.HasMedia)
+		require.NotNil(t, cs.listed.Archived)
+		assert.False(t, *cs.listed.Archived)
 		require.NotNil(t, res)
 		require.NotEmpty(t, res.Content)
 		text, ok := mcpg.AsTextContent(res.Content[0])
@@ -105,9 +107,9 @@ func TestHandleChatDispatch(t *testing.T) {
 			},
 		}
 		h := InitMcpChat(cs, us, &stubResolver{})
-		res, err := h.handleChat(deviceCtx(), callReq(map[string]any{"action": "list_contacts"}))
+		res, err := h.handleChat(deviceCtx(), callReq(map[string]any{"action": "list_contacts", "limit": 2, "offset": 4}))
 		require.NoError(t, err)
-		assert.True(t, us.contactsCalled)
+		assert.Equal(t, pagination.Request{Limit: 2, Offset: 4}, us.contactsPage)
 		require.NotNil(t, res)
 		require.NotEmpty(t, res.Content)
 		text, ok := mcpg.AsTextContent(res.Content[0])

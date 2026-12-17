@@ -4,11 +4,29 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waVnameCert"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
+
+func TestParticipantStatusesReportEveryFailure(t *testing.T) {
+	participants := []types.GroupParticipant{
+		{JID: types.NewJID("100", types.DefaultUserServer)},
+		{JID: types.NewJID("200", types.DefaultUserServer), Error: 403},
+		{JID: types.NewJID("300", types.DefaultUserServer), Error: 409},
+		{JID: types.NewJID("400", types.DefaultUserServer), Error: 403, AddRequest: &types.GroupParticipantAddRequest{}},
+	}
+	rows := participantStatuses(participants, "add")
+	require.Len(t, rows, len(participants))
+	require.Equal(t, "success", rows[0].Status)
+	for i, code := range []string{"403", "409", "403"} {
+		require.Equal(t, participants[i+1].JID.String(), rows[i+1].Participant)
+		require.Equal(t, "error", rows[i+1].Status)
+		require.Contains(t, rows[i+1].Message, code)
+	}
+}
 
 type countingContactStore struct {
 	store.NoopStore

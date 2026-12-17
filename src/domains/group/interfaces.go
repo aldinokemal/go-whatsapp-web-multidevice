@@ -18,7 +18,8 @@ type IGroupManagement interface {
 type IGroupParticipants interface {
 	ManageParticipant(ctx context.Context, request ParticipantRequest) (result []ParticipantStatus, err error)
 	GetGroupParticipants(ctx context.Context, request GetGroupParticipantsRequest) (response GetGroupParticipantsResponse, err error)
-	GetGroupRequestParticipants(ctx context.Context, request GetGroupRequestParticipantsRequest) (result []GetGroupRequestParticipantsResponse, err error)
+	ExportGroupParticipants(ctx context.Context, groupID string) (GroupParticipantsExport, error)
+	GetGroupRequestParticipants(ctx context.Context, request GetGroupRequestParticipantsRequest) (result GroupJoinRequestsResponse, err error)
 	ManageGroupRequestParticipants(ctx context.Context, request GroupRequestParticipantsRequest) (result []ParticipantStatus, err error)
 }
 
@@ -28,6 +29,8 @@ type IGroupSettings interface {
 	SetGroupName(ctx context.Context, request SetGroupNameRequest) (err error)
 	SetGroupLocked(ctx context.Context, request SetGroupLockedRequest) (err error)
 	SetGroupAnnounce(ctx context.Context, request SetGroupAnnounceRequest) (err error)
+	SetGroupMemberAddMode(ctx context.Context, request SetGroupMemberAddModeRequest) error
+	SetGroupJoinApproval(ctx context.Context, request SetGroupJoinApprovalRequest) error
 	SetGroupTopic(ctx context.Context, request SetGroupTopicRequest) (err error)
 }
 

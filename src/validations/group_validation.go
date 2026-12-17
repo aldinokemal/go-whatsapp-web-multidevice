@@ -2,12 +2,13 @@ package validations
 
 import (
 	"context"
+	"regexp"
 
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
-	"github.com/go-ozzo/ozzo-validation/v4/is"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 )
 
 func ValidateJoinGroupWithLink(ctx context.Context, request domainGroup.JoinGroupWithLinkRequest) error {
@@ -118,7 +119,7 @@ func ValidateSetGroupPhoto(ctx context.Context, request domainGroup.SetGroupPhot
 		validation.Field(&request.GroupID, validation.Required),
 		// Photo can be nil to remove the photo, so it's not required
 		// If photo is provided, we could add file type validation here if needed
-		validation.Field(&request.PhotoURL, is.URL),
+		validation.Field(&request.PhotoURL, httpURL),
 	)
 
 	if err != nil {
@@ -228,5 +229,27 @@ func ValidateGetGroupInviteLink(ctx context.Context, request domainGroup.GetGrou
 		return pkgError.ValidationError(err.Error())
 	}
 
+	return nil
+}
+
+var groupJID = regexp.MustCompile(`^[0-9]+(-[0-9]+)?@g\.us$`)
+
+func ValidateSetGroupMemberAddMode(ctx context.Context, request domainGroup.SetGroupMemberAddModeRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.GroupID, validation.Required, validation.Match(groupJID)),
+		validation.Field(&request.MemberAddMode, validation.Required, validation.In(string(types.GroupMemberAddModeAdmin), string(types.GroupMemberAddModeAllMember))),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+	return nil
+}
+
+func ValidateSetGroupJoinApproval(ctx context.Context, request domainGroup.SetGroupJoinApprovalRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.GroupID, validation.Required, validation.Match(groupJID)),
+		validation.Field(&request.JoinApproval, validation.NotNil),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
 	return nil
 }

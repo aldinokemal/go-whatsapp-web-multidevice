@@ -22,6 +22,9 @@ type Config struct {
 	// Usernames enables startup reconciliation and bounds which subjects may use grants.
 	// Leave nil for a custom credential validator that does not expose an account roster.
 	Usernames []string
+	// DeviceIDs lists the devices offered after sign-in on the consent step.
+	// Nil offers none, so a grant can only allow every device.
+	DeviceIDs func() []string
 }
 
 type Client struct {

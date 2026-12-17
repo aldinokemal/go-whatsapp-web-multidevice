@@ -6,10 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"net/http"
 	"testing"
 
+	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
+	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
+	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -18,6 +23,14 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
+
+func TestPrivacySettingsResponse(t *testing.T) {
+	got := privacySettingsResponse(&types.PrivacySettings{
+		LastSeen: types.PrivacySettingContacts,
+		Online:   types.PrivacySettingMatchLastSeen,
+	})
+	require.Equal(t, "contacts", got.LastSeen)
+}
 
 func TestIsOnWhatsAppRejectsInvalidPhoneBeforeLookup(t *testing.T) {
 	ctx := whatsapp.ContextWithDevice(context.Background(), &whatsapp.DeviceInstance{})
@@ -48,6 +61,70 @@ func TestDecodeAvatarImageAcceptsSmallPNG(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 8, img.Bounds().Dx())
 	require.Equal(t, 8, img.Bounds().Dy())
+}
+
+func TestAvatarScalesTheFullCenteredSquare(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 1280, 960))
+	// A stripe just inside the left edge of the centered square would be
+	// lost by a fixed-size 640 px crop.
+	draw.Draw(src, image.Rect(160, 0, 240, 960), image.White, image.Point{}, draw.Src)
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, src))
+	avatar, err := decodeAvatarImage(&encoded)
+	require.NoError(t, err)
+	require.Equal(t, image.Rect(0, 0, 640, 640), avatar.Bounds())
+	require.Equal(t, color.NRGBA{255, 255, 255, 255}, avatar.At(20, 320))
+}
+
+func TestAccountActionsReturnDeviceErrors(t *testing.T) {
+	const group = "123456789@g.us"
+	const channel = "120363123456789@newsletter"
+	actions := map[string]func(context.Context) error{
+		"about": func(ctx context.Context) error {
+			return NewUserService(nil).ChangeAbout(ctx, domainUser.ChangeAboutRequest{About: "Available"})
+		},
+		"member add": func(ctx context.Context) error {
+			return NewGroupService().SetGroupMemberAddMode(ctx, domainGroup.SetGroupMemberAddModeRequest{GroupID: group, MemberAddMode: "admin_add"})
+		},
+		"join approval": func(ctx context.Context) error {
+			return NewGroupService().SetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group, JoinApproval: new(false)})
+		},
+		"delete chat": func(ctx context.Context) error {
+			return NewChatService(nil).DeleteChat(ctx, domainChat.DeleteChatRequest{ChatJID: group})
+		},
+		"remove avatar": func(ctx context.Context) error {
+			return NewUserService(nil).RemoveAvatar(ctx)
+		},
+		"create channel": func(ctx context.Context) error {
+			_, err := NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: "News"})
+			return err
+		},
+		"mute channel": func(ctx context.Context) error {
+			return NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: channel}, true)
+		},
+		"unmute channel": func(ctx context.Context) error {
+			return NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: channel}, false)
+		},
+	}
+	for name, action := range actions {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, action(t.Context()), pkgError.ErrWaCLI)
+			ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("test", &whatsmeow.Client{}, nil))
+			require.ErrorIs(t, action(ctx), pkgError.ErrNotConnected)
+		})
+	}
+}
+
+func TestProfileChangesRejectMissingInputsBeforeLogin(t *testing.T) {
+	service := NewUserService(nil)
+	ctx := context.Background()
+	var invalid pkgError.ValidationError
+	require.ErrorAs(t, service.ChangeAvatar(ctx, domainUser.ChangeAvatarRequest{}), &invalid)
+	require.ErrorAs(t, service.ChangePushName(ctx, domainUser.ChangePushNameRequest{PushName: " \t "}), &invalid)
+	_, err := NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: " \t ", Description: "Daily"})
+	require.ErrorAs(t, err, &invalid)
+	require.ErrorAs(t, NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: "123456789@g.us"}, true), &invalid)
+	require.ErrorAs(t, NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{}, false), &invalid)
 }
 
 func TestContactDisplayName(t *testing.T) {

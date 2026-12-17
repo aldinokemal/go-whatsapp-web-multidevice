@@ -80,7 +80,7 @@ func TestHandlerStreamReplacedOnlyDisconnectsThatDevice(t *testing.T) {
 	if msg.Code != "DEVICE_STREAM_REPLACED" {
 		t.Fatalf("broadcast code = %s, want DEVICE_STREAM_REPLACED", msg.Code)
 	}
-	if result, ok := msg.Result.(map[string]string); !ok || result["device_id"] != "test-stream-replaced" {
+	if result, ok := msg.Result.(map[string]any); !ok || result["device_id"] != "test-stream-replaced" {
 		t.Errorf("broadcast result = %#v, want device_id test-stream-replaced", msg.Result)
 	}
 

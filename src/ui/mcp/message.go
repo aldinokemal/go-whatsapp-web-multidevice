@@ -8,12 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -30,16 +28,13 @@ func InitMcpMessage(messageService domainMessage.IMessageUsecase, resolver devic
 
 func (h *MessageHandler) AddMessageTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_message",
-		mcpg.WithDescription("Operate on an existing WhatsApp message: react, edit, revoke (delete for everyone), delete (for me), mark_read, mark_played, star, unstar, pin, unpin, or download_media."),
+		mcpg.WithDescription("Operate on an existing WhatsApp message: react, poll_vote, edit, revoke (delete for everyone), delete (for me), mark_read, mark_played, star, unstar, pin, unpin, or download_media."),
 		mcpg.WithTitleAnnotation("Message Operations"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
 		mcpg.WithIdempotentHintAnnotation(false),
 		mcpg.WithRawInputSchema(json.RawMessage(messageSchema)),
 	)
-	// NewTool defaults InputSchema.Type to "object"; clear it so only
-	// RawInputSchema is set, or MarshalJSON rejects the tool as conflicting.
-	tool.InputSchema = mcpg.ToolInputSchema{}
 	mcpServer.AddTool(tool, h.handleMessage)
 }
 
@@ -65,6 +60,16 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 	}
 
 	switch action {
+	case "poll_vote":
+		options, err := request.RequireStringSlice("options")
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		resp, err := h.messageService.PollVote(ctx, domainMessage.PollVoteRequest{MessageID: messageID, Phone: phone, Options: options})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructured(resp, resp.Status), nil
 	case "react":
 		resp, err := h.messageService.ReactMessage(ctx, domainMessage.ReactionRequest{
 			MessageID: messageID, Phone: phone, Emoji: request.GetString("emoji", ""),
@@ -115,12 +120,15 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		}
 		return mcpg.NewToolResultText(fmt.Sprintf("Message %s star=%t", messageID, isStarred)), nil
 	case "pin", "unpin":
-		var pin domainMessage.PinRequest
-		if err := request.BindArguments(&pin); err != nil {
-			return mcpg.NewToolResultError(err.Error()), nil
+		pin := domainMessage.PinRequest{MessageID: messageID, Phone: phone, IsPinned: action == "pin"}
+		if _, ok := request.GetArguments()["duration"]; ok {
+			seconds := request.GetFloat("duration", -1)
+			duration := uint32(seconds)
+			if float64(duration) != seconds {
+				return mcpg.NewToolResultError("duration must be an unsigned integer"), nil
+			}
+			pin.Duration = &duration
 		}
-		pin.Phone = phone
-		pin.IsPinned = action == "pin"
 		resp, err := h.messageService.PinMessage(ctx, pin)
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
@@ -136,10 +144,10 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		}
 		resp, err := h.messageService.DownloadMedia(ctx, domainMessage.DownloadMediaRequest{MessageID: messageID, Phone: phone, Inline: mode == "content"})
 		if err != nil {
-			return mcpg.NewToolResultError(err.Error()), nil
+			return mcpg.NewToolResultError(utils.MediaErrorForLog(err).Error()), nil
 		}
 		if mode == "content" {
-			return inlineMediaResult(resp), nil
+			return inlineMediaResult(ctx, resp), nil
 		}
 		return mcpg.NewToolResultStructured(resp, fmt.Sprintf("Media saved to %s (%s)", resp.FilePath, resp.MediaType)), nil
 	default:
@@ -147,23 +155,15 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 	}
 }
 
-func inlineMediaResult(media domainMessage.DownloadMediaResponse) *mcpg.CallToolResult {
+func inlineMediaResult(ctx context.Context, media domainMessage.DownloadMediaResponse) *mcpg.CallToolResult {
 	const limit = utils.InlineMediaMaxBytes
-	rel, err := filepath.Rel(config.PathMedia, media.FilePath)
-	if err != nil {
-		return mcpg.NewToolResultError("Invalid downloaded media path")
-	}
-	file, err := os.OpenInRoot(config.PathMedia, rel)
+	file, err := mediastore.OpenMedia(ctx, media.FilePath)
 	if err != nil {
 		return mcpg.NewToolResultError(fmt.Sprintf("Cannot open downloaded media: %v", utils.MediaErrorForLog(err)))
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return mcpg.NewToolResultError("Cannot read downloaded media as a regular file")
-	}
-	if info.Size() > limit {
-		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(info.Size()), false).Error())
+	if file.Size > limit {
+		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(file.Size), false).Error())
 	}
 
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
@@ -174,6 +174,8 @@ func inlineMediaResult(media domainMessage.DownloadMediaResponse) *mcpg.CallTool
 		return mcpg.NewToolResultError(utils.InlineMediaSizeError(media.MediaType, uint64(len(data)), true).Error())
 	}
 	media.FileSize = int64(len(data))
+	media.FilePath = ""
+	media.Status = "Media downloaded successfully"
 	mimeType := media.MIMEType
 	if mimeType == "" || mimeType == "application/octet-stream" || media.MediaType == "image" {
 		// Stored images may be labelled JPEG even when their bytes are PNG.

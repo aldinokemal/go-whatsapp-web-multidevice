@@ -3,10 +3,11 @@ package validations
 import (
 	"context"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
-	"sort"
+	"mime/multipart"
+	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -15,6 +16,7 @@ import (
 	"github.com/dustin/go-humanize"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-ozzo/ozzo-validation/v4/is"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -74,6 +76,8 @@ func validatePhoneNumber(phone string) error {
 	return nil
 }
 
+var statusColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
 func ValidateSendMessage(ctx context.Context, request domainSend.MessageRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
@@ -98,6 +102,20 @@ func ValidateSendMessage(ctx context.Context, request domainSend.MessageRequest)
 		return err
 	}
 
+	if request.BackgroundColor != "" || request.TextColor != "" || request.Font != "" {
+		if strings.TrimSpace(request.Phone) != types.StatusBroadcastJID.String() {
+			return pkgError.ValidationError("text styling requires phone status@broadcast")
+		}
+		for _, color := range []string{request.BackgroundColor, request.TextColor} {
+			if color != "" && !statusColor.MatchString(color) {
+				return pkgError.ValidationError("status colors must use #RRGGBB")
+			}
+		}
+		if _, ok := waE2E.ExtendedTextMessage_FontType_value[strings.ToUpper(request.Font)]; request.Font != "" && !ok {
+			return pkgError.ValidationError("unknown status font")
+		}
+	}
+
 	return validateMentions(request.Mentions)
 }
 
@@ -109,6 +127,58 @@ func validateMentions(mentions []string) error {
 		}
 		if err := validatePhoneNumber(mention); err != nil {
 			return pkgError.ValidationError(fmt.Sprintf("mention %s: phone number must be in international format", mention))
+		}
+	}
+	return nil
+}
+
+// Only accept URLs the media and preview HTTP clients can fetch. Address
+// and redirect checks still happen at download time, including scheduled sends.
+var httpURL = validation.NewStringRuleWithError(func(raw string) bool {
+	if is.URL.Validate(raw) != nil {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Host != "" && (u.Scheme == "https" || (u.Scheme == "http" && u.User == nil))
+}, is.ErrURL)
+
+func validateMediaSource(kind string, file *multipart.FileHeader, rawURL *string) error {
+	if rawURL != nil && *rawURL != "" {
+		if file != nil {
+			return pkgError.ValidationError(fmt.Sprintf("cannot provide both %s file and %sURL", kind, kind))
+		}
+		if err := httpURL.Validate(*rawURL); err != nil {
+			return pkgError.ValidationError(kind + "URL must be a valid URL")
+		}
+		return nil
+	}
+	if file == nil {
+		return pkgError.ValidationError(fmt.Sprintf("either %s or %sURL must be provided", kind, kind))
+	}
+	maxSize := config.MediaUploadLimit(strings.ToLower(kind))
+	if file.Size > maxSize {
+		if kind == "Sticker" {
+			return pkgError.ValidationError("sticker exceeds the configured image size limit")
+		}
+		return pkgError.ValidationError(fmt.Sprintf("%s exceeds the configured size limit of %s", kind, humanize.Bytes(uint64(maxSize))))
+	}
+	return nil
+}
+
+func validateImageSource(file *multipart.FileHeader, rawURL *string) error {
+	if err := validateMediaSource("Image", file, rawURL); err != nil {
+		return err
+	}
+
+	if file != nil {
+		availableMimes := map[string]bool{
+			"image/jpeg": true,
+			"image/jpg":  true,
+			"image/png":  true,
+		}
+
+		if !availableMimes[file.Header.Get("Content-Type")] {
+			return pkgError.ValidationError("your image is not allowed. please use jpg/jpeg/png")
 		}
 	}
 	return nil
@@ -128,31 +198,8 @@ func ValidateSendImage(ctx context.Context, request domainSend.ImageRequest) err
 		return err
 	}
 
-	if request.Image == nil && (request.ImageURL == nil || *request.ImageURL == "") {
-		return pkgError.ValidationError("either Image or ImageURL must be provided")
-	}
-
-	if request.Image != nil {
-		availableMimes := map[string]bool{
-			"image/jpeg": true,
-			"image/jpg":  true,
-			"image/png":  true,
-		}
-
-		if !availableMimes[request.Image.Header.Get("Content-Type")] {
-			return pkgError.ValidationError("your image is not allowed. please use jpg/jpeg/png")
-		}
-	}
-
-	if request.ImageURL != nil {
-		if *request.ImageURL == "" {
-			return pkgError.ValidationError("ImageURL cannot be empty")
-		}
-
-		err := validation.Validate(*request.ImageURL, is.URL)
-		if err != nil {
-			return pkgError.ValidationError("ImageURL must be a valid URL")
-		}
+	if err := validateImageSource(request.Image, request.ImageURL); err != nil {
+		return err
 	}
 
 	// Validate duration
@@ -181,17 +228,10 @@ func ValidateSendSticker(ctx context.Context, request domainSend.StickerRequest)
 		return err
 	}
 
-	// Either Sticker or StickerURL must be provided
-	if request.Sticker == nil && (request.StickerURL == nil || *request.StickerURL == "") {
-		return pkgError.ValidationError("either Sticker or StickerURL must be provided")
+	if err := validateMediaSource("Sticker", request.Sticker, request.StickerURL); err != nil {
+		return err
 	}
 
-	// Both cannot be provided at the same time
-	if request.Sticker != nil && request.StickerURL != nil && *request.StickerURL != "" {
-		return pkgError.ValidationError("cannot provide both Sticker file and StickerURL")
-	}
-
-	// Validate file type if sticker file is provided
 	if request.Sticker != nil {
 		availableMimes := map[string]bool{
 			"image/jpeg": true,
@@ -203,30 +243,6 @@ func ValidateSendSticker(ctx context.Context, request domainSend.StickerRequest)
 
 		if !availableMimes[request.Sticker.Header.Get("Content-Type")] {
 			return pkgError.ValidationError("your sticker is not allowed. please use jpg/jpeg/png/webp/gif")
-		}
-		if request.Sticker.Size > config.WhatsappSettingMaxImageSize {
-			// Inspect the signature before staging even if the upload is mislabeled.
-			file, err := request.Sticker.Open()
-			if err != nil {
-				return pkgError.InternalServerError(fmt.Sprintf("failed to open sticker upload: %v", err))
-			}
-			defer file.Close()
-			var header [6]byte
-			n, err := io.ReadFull(file, header[:])
-			if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-				return pkgError.InternalServerError(fmt.Sprintf("failed to read sticker header: %v", err))
-			}
-			if request.Sticker.Header.Get("Content-Type") == "image/gif" || http.DetectContentType(header[:n]) == "image/gif" {
-				return pkgError.ValidationError("GIF exceeds the configured image size limit")
-			}
-		}
-	}
-
-	// Validate URL if provided
-	if request.StickerURL != nil && *request.StickerURL != "" {
-		err := validation.Validate(*request.StickerURL, is.URL)
-		if err != nil {
-			return pkgError.ValidationError("StickerURL must be a valid URL")
 		}
 	}
 
@@ -252,25 +268,8 @@ func ValidateSendFile(ctx context.Context, request domainSend.FileRequest) error
 		return err
 	}
 
-	// Either File or FileURL must be provided
-	if request.File == nil && (request.FileURL == nil || *request.FileURL == "") {
-		return pkgError.ValidationError("either File or FileURL must be provided")
-	}
-
-	if request.File != nil {
-		if request.File.Size > config.WhatsappSettingMaxFileSize { // 10MB
-			maxSizeString := humanize.Bytes(uint64(config.WhatsappSettingMaxFileSize))
-			return pkgError.ValidationError(fmt.Sprintf("max file upload is %s, please upload in cloud and send via text if your file is higher than %s", maxSizeString, maxSizeString))
-		}
-	}
-
-	if request.FileURL != nil {
-		if *request.FileURL == "" {
-			return pkgError.ValidationError("FileURL cannot be empty")
-		}
-		if err := validation.Validate(*request.FileURL, is.URL); err != nil {
-			return pkgError.ValidationError("FileURL must be a valid URL")
-		}
+	if err := validateMediaSource("File", request.File, request.FileURL); err != nil {
+		return err
 	}
 
 	if err := validateDuration(request.Duration); err != nil {
@@ -278,6 +277,26 @@ func ValidateSendFile(ctx context.Context, request domainSend.FileRequest) error
 	}
 
 	return validateMentions(request.Mentions)
+}
+
+func validateVideoSource(file *multipart.FileHeader, rawURL *string) error {
+	if err := validateMediaSource("Video", file, rawURL); err != nil {
+		return err
+	}
+
+	if file != nil {
+		availableMimes := map[string]bool{
+			"video/mp4":        true,
+			"video/x-matroska": true,
+			"video/avi":        true,
+			"video/x-msvideo":  true,
+		}
+
+		if !availableMimes[file.Header.Get("Content-Type")] {
+			return pkgError.ValidationError("your video type is not allowed. please use mp4/mkv/avi/x-msvideo")
+		}
+	}
+	return nil
 }
 
 func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) error {
@@ -295,39 +314,8 @@ func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) err
 		return err
 	}
 
-	// Ensure at least one of Video or VideoURL is provided
-	if request.Video == nil && (request.VideoURL == nil || *request.VideoURL == "") {
-		return pkgError.ValidationError("either Video or VideoURL must be provided")
-	}
-
-	// If Video file provided perform MIME / size validation
-	if request.Video != nil {
-		availableMimes := map[string]bool{
-			"video/mp4":        true,
-			"video/x-matroska": true,
-			"video/avi":        true,
-			"video/x-msvideo":  true,
-		}
-
-		if !availableMimes[request.Video.Header.Get("Content-Type")] {
-			return pkgError.ValidationError("your video type is not allowed. please use mp4/mkv/avi/x-msvideo")
-		}
-
-		if request.Video.Size > config.WhatsappSettingMaxVideoSize { // 30MB
-			maxSizeString := humanize.Bytes(uint64(config.WhatsappSettingMaxVideoSize))
-			return pkgError.ValidationError(fmt.Sprintf("max video upload is %s, please upload in cloud and send via text if your file is higher than %s", maxSizeString, maxSizeString))
-		}
-	}
-
-	// If VideoURL provided, validate url
-	if request.VideoURL != nil {
-		if *request.VideoURL == "" {
-			return pkgError.ValidationError("VideoURL cannot be empty")
-		}
-
-		if err := validation.Validate(*request.VideoURL, is.URL); err != nil {
-			return pkgError.ValidationError("VideoURL must be a valid URL")
-		}
+	if err := validateVideoSource(request.Video, request.VideoURL); err != nil {
+		return err
 	}
 
 	if err := validateDuration(request.Duration); err != nil {
@@ -372,7 +360,10 @@ func ValidateSendContact(ctx context.Context, request domainSend.ContactRequest)
 func ValidateSendLink(ctx context.Context, request domainSend.LinkRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
-		validation.Field(&request.Link, validation.Required, is.URL),
+		validation.Field(&request.Link, validation.Required, httpURL),
+		validation.Field(&request.PreviewTitle, validation.RuneLength(0, 512)),
+		validation.Field(&request.PreviewDescription, validation.RuneLength(0, 2048)),
+		validation.Field(&request.PreviewThumbnailURL, httpURL),
 		validation.Field(&request.Caption, validation.Required),
 	)
 
@@ -429,58 +420,19 @@ func ValidateSendAudio(ctx context.Context, request domainSend.AudioRequest) err
 		return err
 	}
 
-	// Ensure at least one of Audio or AudioURL is provided
-	if request.Audio == nil && (request.AudioURL == nil || *request.AudioURL == "") {
-		return pkgError.ValidationError("either Audio or AudioURL must be provided")
+	if err := validateMediaSource("Audio", request.Audio, request.AudioURL); err != nil {
+		return err
 	}
 
-	// If Audio file is provided, validate file MIME
 	if request.Audio != nil {
-		availableMimes := map[string]bool{
-			"audio/aac":      true,
-			"audio/amr":      true,
-			"audio/flac":     true,
-			"audio/m4a":      true,
-			"audio/m4r":      true,
-			"audio/mp3":      true,
-			"audio/mp4":      true,
-			"audio/mpeg":     true,
-			"audio/ogg":      true,
-			"audio/wma":      true,
-			"audio/x-ms-wma": true,
-			"audio/wav":      true,
-			"audio/vnd.wav":  true,
-			"audio/vnd.wave": true,
-			"audio/wave":     true,
-			"audio/x-pn-wav": true,
-			"audio/x-wav":    true,
+		availableMimes := []string{
+			"audio/aac", "audio/amr", "audio/flac", "audio/m4a", "audio/m4r",
+			"audio/mp3", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/vnd.wav",
+			"audio/vnd.wave", "audio/wav", "audio/wave", "audio/wma", "audio/x-ms-wma",
+			"audio/x-pn-wav", "audio/x-wav",
 		}
-		availableMimesStr := ""
-
-		// Sort MIME types for consistent error message order
-		mimeKeys := make([]string, 0, len(availableMimes))
-		for k := range availableMimes {
-			mimeKeys = append(mimeKeys, k)
-		}
-		sort.Strings(mimeKeys)
-
-		for _, k := range mimeKeys {
-			availableMimesStr += k + ","
-		}
-
-		if !availableMimes[request.Audio.Header.Get("Content-Type")] {
-			return pkgError.ValidationError(fmt.Sprintf("your audio type is not allowed. please use (%s)", availableMimesStr))
-		}
-	}
-
-	// If AudioURL provided, basic URL validation
-	if request.AudioURL != nil {
-		if *request.AudioURL == "" {
-			return pkgError.ValidationError("AudioURL cannot be empty")
-		}
-
-		if err := validation.Validate(*request.AudioURL, is.URL); err != nil {
-			return pkgError.ValidationError("AudioURL must be a valid URL")
+		if !slices.Contains(availableMimes, request.Audio.Header.Get("Content-Type")) {
+			return pkgError.ValidationError(fmt.Sprintf("your audio type is not allowed. please use (%s,)", strings.Join(availableMimes, ",")))
 		}
 	}
 

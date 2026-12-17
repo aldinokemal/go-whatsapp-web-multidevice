@@ -9,6 +9,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 )
 
 func Recovery() fiber.Handler {
@@ -16,6 +17,16 @@ func Recovery() fiber.Handler {
 		defer func() {
 			err := recover()
 			if err != nil {
+				// Bind errors may contain user input and internal Go type names.
+				if binding, ok := err.(*fiber.BindError); ok {
+					_ = utils.ResponseError(ctx, "Invalid request "+binding.Source)
+					return
+				}
+				if err == fiber.ErrUnprocessableEntity {
+					_ = utils.ResponseError(ctx, "Invalid request body")
+					return
+				}
+
 				var res utils.ResponseData
 				res.Status = 500
 				res.Code = "INTERNAL_SERVER_ERROR"
@@ -29,6 +40,13 @@ func Recovery() fiber.Handler {
 					res.Status = 504
 					res.Code = "GATEWAY_TIMEOUT"
 					res.Message = "Request timed out waiting for WhatsApp server response"
+				}
+
+				// Sends do not pre-check numbers, so an unregistered recipient surfaces here.
+				if sendErr, ok := err.(error); ok && errors.Is(sendErr, whatsmeow.ErrRecipientNotOnWhatsApp) {
+					res.Status = pkgError.InvalidJID("").StatusCode()
+					res.Code = pkgError.InvalidJID("").ErrCode()
+					res.Message = sendErr.Error()
 				}
 
 				errValidation, isValidationError := err.(pkgError.GenericError)

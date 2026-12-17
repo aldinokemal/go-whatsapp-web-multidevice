@@ -1,0 +1,449 @@
+package whatsapp
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip/wire"
+	"go.mau.fi/whatsmeow"
+	b "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/types"
+)
+
+// pluginCall is bound to the exact client captured at admission. No worker
+// command can select another client, start a second call or access its store.
+type pluginCall struct {
+	id                               string
+	self, peer, from, creator, alias types.JID
+	devices                          []types.JID
+	envelope                         b.Node
+	privacy, identity                []byte
+	send                             func(context.Context, b.Node) error
+	nextID                           func() string
+	ctx                              context.Context
+	cancel                           context.CancelFunc
+
+	command   sync.Mutex
+	reply     chan struct{}
+	mu        sync.Mutex
+	proc      *voip.Process
+	request   string
+	seen      bool
+	sent      map[string]bool
+	targets   []types.JID
+	accepted  bool
+	end       func()
+	accept    func()
+	sink      voiceSink
+	source    voiceSource
+	video     bool
+	videoSink func([]byte, int)
+	keyframe  func()
+}
+
+func newPluginCall(wa *whatsmeow.Client, id string, peer, from, creator types.JID) *pluginCall {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &pluginCall{id: id, self: wa.Store.GetLID(), peer: peer, from: from, creator: creator,
+		nextID: wa.GenerateMessageID, send: wa.DangerousInternals().SendNode, ctx: ctx, cancel: cancel,
+		reply: make(chan struct{}, 1), sent: make(map[string]bool)}
+}
+
+func (c *pluginCall) ID() string { return c.id }
+
+func (c *pluginCall) Peer() types.JID { return c.peer }
+
+func (c *pluginCall) Ended() bool { return c.ctx.Err() != nil }
+
+func (c *pluginCall) OnEnd(fn func()) { c.mu.Lock(); c.end = fn; c.mu.Unlock() }
+
+func (c *pluginCall) OnPeerAccept(fn func()) {
+	c.mu.Lock()
+	if !c.accepted {
+		c.accept = fn
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	fn()
+}
+
+func (c *pluginCall) Receive(s voiceSink) { c.mu.Lock(); c.sink = s; c.mu.Unlock() }
+
+func (c *pluginCall) Play(s voiceSource) { c.mu.Lock(); c.source = s; c.mu.Unlock() }
+
+func (c *pluginCall) Abort() {
+	c.mu.Lock()
+	if c.Ended() {
+		c.mu.Unlock()
+		return
+	}
+	c.cancel()
+	if c.proc != nil {
+		c.proc.Close()
+	}
+	fn := c.end
+	c.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (c *pluginCall) start(ctx context.Context, direction string, key []byte, n *b.Node) error {
+	if c.self.IsEmpty() || c.Ended() {
+		return errVoiceScope
+	}
+	p, err := voip.Open(ctx)
+	if err != nil {
+		c.Abort()
+		return err
+	}
+	c.mu.Lock()
+	if c.Ended() {
+		c.mu.Unlock()
+		p.Close()
+		return errVoiceScope
+	}
+	if c.video && !p.SupportsVideo() {
+		c.mu.Unlock()
+		p.Close()
+		c.Abort()
+		return errVoiceScope
+	}
+	c.proc = p
+	c.mu.Unlock()
+	go c.read(p)
+	m := wire.Message{Op: direction, ID: c.id, Self: c.self.String(), Peer: c.peer.String(), From: c.from.String(), Key: key, Video: c.video}
+	for _, dev := range c.devices {
+		m.Devices = append(m.Devices, dev.String())
+	}
+	if n != nil {
+		part := callPart(n)
+		m.Part = &part
+	}
+	return c.control(ctx, m)
+}
+
+func (c *pluginCall) Answer() error { return c.control(c.ctx, wire.Message{Op: "answer", ID: c.id}) }
+
+func (c *pluginCall) Reject() error {
+	defer c.Abort()
+	return c.control(c.ctx, wire.Message{Op: "reject", ID: c.id})
+}
+
+func (c *pluginCall) Hangup() error {
+	defer c.Abort()
+	return c.control(c.ctx, wire.Message{Op: "hangup", ID: c.id})
+}
+
+func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
+	c.command.Lock()
+	defer c.command.Unlock()
+	c.mu.Lock()
+	p := c.proc
+	c.request, c.seen = m.Op, false
+	c.mu.Unlock()
+	if p == nil || c.Ended() {
+		return errVoiceScope
+	}
+	if err := p.Send(m); err != nil {
+		c.Abort()
+		return err
+	}
+	select {
+	case <-c.reply:
+		return nil
+	case <-ctx.Done():
+	case <-c.ctx.Done():
+	case <-time.After(5 * time.Second):
+	}
+	c.Abort()
+	return errVoiceScope
+}
+
+func (c *pluginCall) contains(j types.JID) bool {
+	bare := j.ToNonAD()
+	return !j.IsEmpty() && (bare == c.peer.ToNonAD() || bare == c.from.ToNonAD() || bare == c.alias.ToNonAD())
+}
+
+func (c *pluginCall) matchesACK(id string, n *b.Node) bool {
+	c.mu.Lock()
+	known := id != "" && c.sent[id]
+	c.mu.Unlock()
+	if known {
+		return true
+	}
+	var matches func(*b.Node) bool
+	matches = func(node *b.Node) bool {
+		if node.AttrGetter().OptionalString("call-id") == c.id {
+			return true
+		}
+		for _, child := range node.GetChildren() {
+			if matches(&child) {
+				return true
+			}
+		}
+		return false
+	}
+	return matches(n)
+}
+
+func (c *pluginCall) event(from types.JID, n *b.Node) {
+	c.mu.Lock()
+	if c.contains(from) && !slices.Contains(c.targets, from) && len(c.targets) < 64 {
+		c.targets = append(c.targets, from)
+	}
+	p := c.proc
+	c.mu.Unlock()
+	if p == nil || c.Ended() {
+		return
+	}
+	part := callPart(n)
+	if p.Send(wire.Message{Op: "event", ID: c.id, From: from.String(), Part: &part}) != nil {
+		c.Abort()
+	}
+}
+
+func (c *pluginCall) read(p *voip.Process) {
+	defer c.Abort()
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	pending := false
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-ticker.C:
+			if pending || p.Send(wire.Message{Op: "ping"}) != nil {
+				voip.Crashed()
+				return
+			}
+			pending = true
+		case m, ok := <-p.Events():
+			if !ok {
+				if !c.Ended() {
+					voip.Crashed()
+				}
+				return
+			}
+			if m.Op == "pong" {
+				pending = false
+				continue
+			}
+			if m.ID != c.id || c.Ended() {
+				return
+			}
+			switch m.Op {
+			case "signal":
+				if err := c.signal(m); err != nil {
+					return
+				}
+			case "ok":
+				c.mu.Lock()
+				seen := c.seen && c.request != ""
+				c.request = ""
+				c.mu.Unlock()
+				if !seen {
+					return
+				}
+				select {
+				case c.reply <- struct{}{}:
+				default:
+					return
+				}
+			case "accepted":
+				c.mu.Lock()
+				fn := c.accept
+				c.accept, c.accepted = nil, true
+				c.mu.Unlock()
+				if fn != nil {
+					fn()
+				}
+			case "ended":
+				return
+			case "pull":
+				c.mu.Lock()
+				src := c.source
+				c.mu.Unlock()
+				pcm := make([]byte, wire.FrameBytes)
+				if src != nil {
+					frame, _ := src.ReadFrame()
+					for i, x := range frame[:min(len(frame), voiceSamples)] {
+						binary.LittleEndian.PutUint16(pcm[2*i:], pcm16(x))
+					}
+				}
+				if p.Send(wire.Message{Op: "pcm", ID: c.id, PCM: pcm}) != nil {
+					return
+				}
+			case "video", "keyframe":
+				if !c.video || (m.Op == "video" && !wire.ValidVideo(m.Frame, m.Orientation)) {
+					return
+				}
+				c.mu.Lock()
+				sink, keyframe := c.videoSink, c.keyframe
+				c.mu.Unlock()
+				if m.Op == "video" && sink != nil {
+					sink(m.Frame, m.Orientation)
+				}
+				if m.Op == "keyframe" && keyframe != nil {
+					keyframe()
+				}
+			case "speaker":
+				if len(m.PCM) != wire.FrameBytes {
+					return
+				}
+				c.mu.Lock()
+				sink := c.sink
+				c.mu.Unlock()
+				if sink != nil {
+					sink(decodeCallPCM(m.PCM))
+				}
+			default:
+				return
+			}
+		}
+	}
+}
+
+// Reconstruct the outer stanza from host-owned identifiers and accept only
+// direct voice actions. A worker cannot answer without the matching command.
+func (c *pluginCall) signal(m wire.Message) error {
+	if m.ID != c.id || m.Part == nil {
+		return errVoiceScope
+	}
+	to, err := types.ParseJID(m.To)
+	if err != nil || !c.contains(to) {
+		return errVoiceScope
+	}
+	node, err := c.wrapSignal(to, m.Part)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
+	defer cancel()
+	return c.send(ctx, *node)
+}
+
+func (c *pluginCall) wrapSignal(to types.JID, part *wire.Part) (*b.Node, error) {
+	tag := part.Tag
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if to != c.from && to != c.peer && !slices.Contains(c.devices, to) && !slices.Contains(c.targets, to) {
+		return nil, errVoiceScope
+	}
+	switch tag {
+	case "offer", "preaccept", "accept", "reject":
+		expected := map[string]string{"offer": "outgoing", "preaccept": "incoming", "accept": "answer", "reject": "reject"}
+		if c.request != expected[tag] || c.seen || to != c.from {
+			return nil, errVoiceScope
+		}
+		c.seen = true
+	case "terminate":
+		if c.request == "hangup" {
+			c.seen = true
+		}
+	case "mute_v2", "transport", "relaylatency":
+	default:
+		return nil, errVoiceScope
+	}
+	child, err := c.action(*part)
+	if err != nil {
+		return nil, err
+	}
+	child.Attrs["call-id"] = c.id
+	child.Attrs["call-creator"] = c.creator
+	id := c.nextID()
+	if len(c.sent) >= 128 {
+		clear(c.sent)
+	}
+	c.sent[id] = true
+	node := b.Node{Tag: "call", Attrs: b.Attrs{"id": id, "to": to}, Content: []b.Node{child}}
+	return &node, nil
+}
+
+func (c *pluginCall) action(part wire.Part) (b.Node, error) {
+	action := b.Node{Tag: part.Tag, Attrs: b.Attrs{}}
+	for k, v := range part.Attrs {
+		switch k {
+		case "reason", "count", "mute-state", "p2p-cand-round", "transport-message-type":
+			action.Attrs[k] = v
+		default:
+			return b.Node{}, errVoiceScope
+		}
+	}
+	var children []b.Node
+	if part.Tag == "offer" && len(c.privacy) > 0 {
+		children = append(children, b.Node{Tag: "privacy", Content: c.privacy})
+	}
+	seenVideo := false
+	for _, p := range part.Children {
+		if p.Tag == "video" {
+			if !c.video || seenVideo || !validVideoSignal(part.Tag, p) {
+				return b.Node{}, errVoiceScope
+			}
+			seenVideo = true
+			attrs := b.Attrs{}
+			for k, v := range p.Attrs {
+				attrs[k] = v
+			}
+			children = append(children, b.Node{Tag: "video", Attrs: attrs})
+			continue
+		}
+		attr := b.Attrs{}
+		for k, v := range p.Attrs {
+			switch k {
+			case "medium", "protocol", "rate", "enc", "ver", "keygen", "peer_abtest_bucket_id_list", "relay_name", "latency", "xlatency", "priority":
+				attr[k] = v
+			default:
+				return b.Node{}, errVoiceScope
+			}
+		}
+		node := b.Node{Tag: p.Tag, Attrs: attr}
+		if len(p.Data) > 0 {
+			node.Content = p.Data
+		}
+		if p.Tag != "destination" && len(p.Children) != 0 {
+			return b.Node{}, errVoiceScope
+		}
+		switch p.Tag {
+		case "audio", "net", "capability", "te", "metadata":
+		case "encopt":
+			if part.Tag == "offer" {
+				if c.envelope.Tag == "" {
+					return b.Node{}, errors.New("missing encrypted call key")
+				}
+				children = append(children, c.envelope)
+			}
+		case "destination":
+			if part.Tag != "relaylatency" {
+				return b.Node{}, errVoiceScope
+			}
+			var dest []b.Node
+			for _, target := range p.Children {
+				j, err := types.ParseJID(target.Attrs["jid"])
+				if err != nil || target.Tag != "to" || !c.contains(j) || !slices.Contains(c.devices, j) {
+					return b.Node{}, errVoiceScope
+				}
+				dest = append(dest, b.Node{Tag: "to", Attrs: b.Attrs{"jid": j}})
+			}
+			node.Content = dest
+		default:
+			return b.Node{}, errVoiceScope
+		}
+		children = append(children, node)
+	}
+	if c.video && !seenVideo && (part.Tag == "offer" || part.Tag == "preaccept" || part.Tag == "accept") {
+		return b.Node{}, errVoiceScope
+	}
+	if part.Tag == "offer" && len(c.identity) > 0 {
+		children = append(children, b.Node{Tag: "device-identity", Content: c.identity})
+	}
+	if len(children) > 0 {
+		action.Content = children
+	}
+	return action, nil
+}

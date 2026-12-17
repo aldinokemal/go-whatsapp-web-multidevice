@@ -2,14 +2,40 @@ package chatstorage
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	"github.com/stretchr/testify/require"
 )
+
+func TestListChatwootDeviceConfigsPage(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	for i := 25; i >= 0; i-- {
+		require.NoError(t, repo.SaveChatwootDeviceConfig(&domainChatStorage.ChatwootDeviceConfig{
+			DeviceID: fmt.Sprintf("slot-%02d", i), ChatwootURL: "https://chat.example.com",
+			AccountID: 1, InboxID: i + 1, APIToken: "test-token", Enabled: i%2 == 0,
+		}))
+	}
+	for _, tt := range []struct{ offset, size int }{{0, 25}, {25, 1}, {100, 0}} {
+		page, err := repo.ListChatwootDeviceConfigsPage(t.Context(), pagination.Request{Limit: 25, Offset: tt.offset})
+		require.NoError(t, err)
+		require.Equal(t, pagination.Metadata{Limit: 25, Offset: tt.offset, Total: 26}, page.Pagination)
+		require.NotNil(t, page.Data)
+		require.Len(t, page.Data, tt.size)
+		for i, cfg := range page.Data {
+			require.Equal(t, fmt.Sprintf("slot-%02d", tt.offset+i), cfg.DeviceID)
+		}
+	}
+	all, err := repo.ListChatwootDeviceConfigs()
+	require.NoError(t, err)
+	require.Len(t, all, 26)
+}
 
 func TestSQLiteRepositoryChatwootDeviceConfigCRUD(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
@@ -144,6 +170,19 @@ func TestSQLiteRepositoryChatwootDeviceConfigByInboxAmbiguity(t *testing.T) {
 	if got != nil {
 		t.Fatalf("expected nil for ambiguous inbox match, got %+v", got)
 	}
+
+	other, err := repo.GetChatwootDeviceConfig("dev-b")
+	require.NoError(t, err)
+	require.NotNil(t, other)
+	other.Enabled = false
+	require.NoError(t, repo.SaveChatwootDeviceConfig(other))
+	got, err = repo.GetChatwootDeviceConfigByInbox(1, 2)
+	require.NoError(t, err)
+	require.Nil(t, got, "disabled siblings still make the shared webhook ambiguous")
+	require.NoError(t, repo.DeleteChatwootDeviceConfig("dev-a"))
+	got, err = repo.GetChatwootDeviceConfigByInbox(1, 2)
+	require.NoError(t, err)
+	require.Nil(t, got, "disabled configs cannot be routed")
 
 	// A unique account+inbox resolves to exactly one config.
 	if err := repo.SaveChatwootDeviceConfig(&domainChatStorage.ChatwootDeviceConfig{
@@ -353,36 +392,38 @@ func TestSQLiteRepositoryUpdateChatwootDeviceConfigJID(t *testing.T) {
 	}
 }
 
-func TestSQLiteRepositoryDeleteChatwootMessageLinksByConfig(t *testing.T) {
+func TestSQLiteRepositoryDeletesConfigAndLinksAtomically(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
-
-	for _, l := range []*domainChatStorage.ChatwootMessageLink{
-		{DeviceID: "dev-a", WhatsAppMessageID: "a1", WhatsAppChatJID: "111@s.whatsapp.net", ChatwootConversationID: 1, ChatwootAccountID: 1, ChatwootConfigID: 10, Direction: "incoming"},
-		{DeviceID: "dev-a", WhatsAppMessageID: "a2", WhatsAppChatJID: "111@s.whatsapp.net", ChatwootConversationID: 1, ChatwootAccountID: 1, ChatwootConfigID: 10, Direction: "outgoing"},
-		{DeviceID: "dev-b", WhatsAppMessageID: "b1", WhatsAppChatJID: "222@s.whatsapp.net", ChatwootConversationID: 2, ChatwootAccountID: 1, ChatwootConfigID: 20, Direction: "incoming"},
-		{DeviceID: "dev-l", WhatsAppMessageID: "l1", WhatsAppChatJID: "333@s.whatsapp.net", ChatwootConversationID: 3, ChatwootAccountID: 1, ChatwootConfigID: 0, Direction: "incoming"},
+	cfg := &domainChatStorage.ChatwootDeviceConfig{DeviceID: "dev-a"}
+	require.NoError(t, repo.SaveChatwootDeviceConfig(cfg))
+	for id, owner := range map[string]int64{"a1": cfg.ID, "a2": cfg.ID, "other": 20, "legacy": 0} {
+		require.NoError(t, repo.UpsertChatwootMessageLink(&domainChatStorage.ChatwootMessageLink{
+			DeviceID: "dev-a", WhatsAppMessageID: id, ChatwootConfigID: owner,
+		}))
+	}
+	// A failure at either step must leave both the config and its links intact.
+	for _, trigger := range []string{
+		"CREATE TRIGGER fail_delete BEFORE DELETE ON chatwoot_device_configs BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+		"CREATE TRIGGER fail_delete BEFORE DELETE ON chatwoot_message_links BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
 	} {
-		if err := repo.UpsertChatwootMessageLink(l); err != nil {
-			t.Fatalf("upsert: %v", err)
-		}
+		_, err := repo.db.Exec(trigger)
+		require.NoError(t, err)
+		require.ErrorContains(t, repo.DeleteChatwootDeviceConfig("dev-a"), "injected failure")
+		got, err := repo.GetChatwootDeviceConfig("dev-a")
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		n, err := repo.CountChatwootMessageLinksByConfig(cfg.ID)
+		require.NoError(t, err)
+		require.Equal(t, 2, n)
+		_, err = repo.db.Exec("DROP TRIGGER fail_delete")
+		require.NoError(t, err)
 	}
-
-	if err := repo.DeleteChatwootMessageLinksByConfig(10); err != nil {
-		t.Fatalf("delete by config: %v", err)
-	}
-	if n, _ := repo.CountChatwootMessageLinksByConfig(10); n != 0 {
-		t.Fatalf("config 10 links remaining: %d", n)
-	}
-	if n, _ := repo.CountChatwootMessageLinksByConfig(20); n != 1 {
-		t.Fatalf("config 20 links = %d, want 1 (untouched)", n)
-	}
-
-	// Legacy links (config 0) are never bulk-deleted.
-	if err := repo.DeleteChatwootMessageLinksByConfig(0); err == nil {
-		t.Fatal("deleting config-0 links must be refused")
-	}
-	if got, _ := repo.GetChatwootMessageLinkByWhatsAppID("dev-l", "l1"); got == nil {
-		t.Fatal("legacy link must survive")
+	require.NoError(t, repo.DeleteChatwootDeviceConfig("dev-a"))
+	require.NoError(t, repo.DeleteChatwootDeviceConfig("dev-a"))
+	for owner, want := range map[int64]int{cfg.ID: 0, 20: 1, 0: 1} {
+		n, err := repo.CountChatwootMessageLinksByConfig(owner)
+		require.NoError(t, err)
+		require.Equal(t, want, n)
 	}
 }
 

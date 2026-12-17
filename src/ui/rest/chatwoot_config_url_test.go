@@ -6,7 +6,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 )
 
-func TestPerDeviceWebhookURLPreservesQuery(t *testing.T) {
+func TestPerDeviceWebhookURLOmitsCredentials(t *testing.T) {
 	originalWebhookURL := config.ChatwootWebhookURL
 	originalBasePath := config.AppBasePath
 	defer func() {
@@ -14,11 +14,15 @@ func TestPerDeviceWebhookURLPreservesQuery(t *testing.T) {
 		config.AppBasePath = originalBasePath
 	}()
 
-	config.ChatwootWebhookURL = "https://gowa.testdomain.com/chatwoot/webhook?secret=the-web-secret"
-	config.AppBasePath = ""
-
-	const want = "https://gowa.testdomain.com/chatwoot/webhook/the-device-id?secret=the-web-secret"
-	if got := perDeviceWebhookURL("the-device-id"); got != want {
-		t.Fatalf("perDeviceWebhookURL() = %q, want %q", got, want)
+	config.AppBasePath = "/api"
+	for base, want := range map[string]string{
+		"https://user:pass@gowa.example/chatwoot/webhook?secret=the-web-secret#fragment": "https://gowa.example/chatwoot/webhook/dev",
+		"https://gowa.example/%zz?secret=the-web-secret":                                 "/api/chatwoot/webhook/dev",
+		"": "/api/chatwoot/webhook/dev",
+	} {
+		config.ChatwootWebhookURL = base
+		if got := perDeviceWebhookURL("dev"); got != want {
+			t.Errorf("perDeviceWebhookURL() = %q, want %q", got, want)
+		}
 	}
 }

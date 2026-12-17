@@ -11,7 +11,6 @@ import (
 	"github.com/sirupsen/logrus"
 
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 	"go.mau.fi/whatsmeow"
@@ -40,6 +39,8 @@ func InitRestGroup(app fiber.Router, service domainGroup.IGroupUsecase) Group {
 	app.Post("/group/photo", rest.SetGroupPhoto)
 	app.Post("/group/name", rest.SetGroupName)
 	app.Post("/group/locked", rest.SetGroupLocked)
+	app.Post("/group/member-add-mode", rest.SetGroupMemberAddMode)
+	app.Post("/group/join-approval", rest.SetGroupJoinApproval)
 	app.Post("/group/announce", rest.SetGroupAnnounce)
 	app.Post("/group/topic", rest.SetGroupTopic)
 	app.Get("/group/invite-link", rest.GetGroupInviteLink)
@@ -51,7 +52,7 @@ func (controller *Group) JoinGroupWithLink(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	response, err := controller.Service.JoinGroupWithLink(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.JoinGroupWithLink(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -69,7 +70,7 @@ func (controller *Group) GetGroupInfoFromLink(c fiber.Ctx) error {
 	err := c.Bind().Query(&request)
 	utils.PanicIfNeeded(err)
 
-	response, err := controller.Service.GetGroupInfoFromLink(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.GetGroupInfoFromLink(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -87,7 +88,7 @@ func (controller *Group) LeaveGroup(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.GroupID)
 
-	err = controller.Service.LeaveGroup(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.LeaveGroup(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -102,7 +103,7 @@ func (controller *Group) CreateGroup(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	groupID, err := controller.Service.CreateGroup(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	groupID, err := controller.Service.CreateGroup(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -116,21 +117,22 @@ func (controller *Group) CreateGroup(c fiber.Ctx) error {
 }
 
 func (controller *Group) ListParticipants(c fiber.Ctx) error {
-	var request domainGroup.GetGroupParticipantsRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
-
-	if request.GroupID == "" {
+	groupID := strings.TrimSpace(c.Query("group_id"))
+	if groupID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  400,
 			Code:    "INVALID_GROUP_ID",
 			Message: "Group ID cannot be empty",
 		})
 	}
+	utils.SanitizePhone(&groupID)
 
-	utils.SanitizePhone(&request.GroupID)
-
-	result, err := controller.Service.GetGroupParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	request := domainGroup.GetGroupParticipantsRequest{
+		GroupID: groupID,
+		Limit:   queryInt(c, "limit"),
+		Offset:  queryInt(c, "offset"),
+	}
+	result, err := controller.Service.GetGroupParticipants(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -142,21 +144,17 @@ func (controller *Group) ListParticipants(c fiber.Ctx) error {
 }
 
 func (controller *Group) ExportParticipants(c fiber.Ctx) error {
-	var request domainGroup.GetGroupParticipantsRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
-
-	if request.GroupID == "" {
+	groupID := strings.TrimSpace(c.Query("group_id"))
+	if groupID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  400,
 			Code:    "INVALID_GROUP_ID",
 			Message: "Group ID cannot be empty",
 		})
 	}
+	utils.SanitizePhone(&groupID)
 
-	utils.SanitizePhone(&request.GroupID)
-
-	result, err := controller.Service.GetGroupParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	result, err := controller.Service.ExportGroupParticipants(c.Context(), groupID)
 	utils.PanicIfNeeded(err)
 
 	var buffer bytes.Buffer
@@ -234,21 +232,22 @@ func (controller *Group) DemoteParticipants(c fiber.Ctx) error {
 }
 
 func (controller *Group) ListParticipantRequests(c fiber.Ctx) error {
-	var request domainGroup.GetGroupRequestParticipantsRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
-
-	if request.GroupID == "" {
+	groupID := strings.TrimSpace(c.Query("group_id"))
+	if groupID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  400,
 			Code:    "INVALID_GROUP_ID",
 			Message: "Group ID cannot be empty",
 		})
 	}
+	utils.SanitizePhone(&groupID)
 
-	utils.SanitizePhone(&request.GroupID)
-
-	result, err := controller.Service.GetGroupRequestParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	request := domainGroup.GetGroupRequestParticipantsRequest{
+		GroupID: groupID,
+		Limit:   queryInt(c, "limit"),
+		Offset:  queryInt(c, "offset"),
+	}
+	result, err := controller.Service.GetGroupRequestParticipants(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -274,7 +273,7 @@ func (controller *Group) manageParticipants(c fiber.Ctx, action whatsmeow.Partic
 	utils.PanicIfNeeded(err)
 	utils.SanitizePhone(&request.GroupID)
 	request.Action = action
-	result, err := controller.Service.ManageParticipant(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	result, err := controller.Service.ManageParticipant(c.Context(), request)
 	utils.PanicIfNeeded(err)
 	return c.JSON(utils.ResponseData{
 		Status:  200,
@@ -291,7 +290,7 @@ func (controller *Group) handleRequestedParticipants(c fiber.Ctx, action whatsme
 	utils.PanicIfNeeded(err)
 	utils.SanitizePhone(&request.GroupID)
 	request.Action = action
-	result, err := controller.Service.ManageGroupRequestParticipants(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	result, err := controller.Service.ManageGroupRequestParticipants(c.Context(), request)
 	utils.PanicIfNeeded(err)
 	return c.JSON(utils.ResponseData{
 		Status:  200,
@@ -328,7 +327,7 @@ func (controller *Group) SetGroupPhoto(c fiber.Ctx) error {
 		logrus.Printf("DEBUG: No photo file provided - Error: %v", err)
 	}
 
-	pictureID, err := controller.Service.SetGroupPhoto(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	pictureID, err := controller.Service.SetGroupPhoto(c.Context(), request)
 	if err != nil {
 		logrus.Printf("ERROR: WhatsApp service failed to set group photo - %v", err)
 	}
@@ -357,7 +356,7 @@ func (controller *Group) SetGroupName(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.GroupID)
 
-	err = controller.Service.SetGroupName(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.SetGroupName(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -374,7 +373,7 @@ func (controller *Group) SetGroupLocked(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.GroupID)
 
-	err = controller.Service.SetGroupLocked(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.SetGroupLocked(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	message := "Success set group as unlocked"
@@ -396,7 +395,7 @@ func (controller *Group) SetGroupAnnounce(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.GroupID)
 
-	err = controller.Service.SetGroupAnnounce(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.SetGroupAnnounce(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	message := "Success disable announce mode"
@@ -418,7 +417,7 @@ func (controller *Group) SetGroupTopic(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.GroupID)
 
-	err = controller.Service.SetGroupTopic(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.SetGroupTopic(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	message := "Success update group topic"
@@ -441,14 +440,14 @@ func (controller *Group) GroupInfo(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.GroupID)
 
-	response, err := controller.Service.GroupInfo(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.GroupInfo(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Success get group info",
-		Results: response.Data,
+		Results: response,
 	})
 }
 
@@ -459,7 +458,7 @@ func (controller *Group) GetGroupInviteLink(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.GroupID)
 
-	response, err := controller.Service.GetGroupInviteLink(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.GetGroupInviteLink(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -468,4 +467,20 @@ func (controller *Group) GetGroupInviteLink(c fiber.Ctx) error {
 		Message: "Success get group invite link",
 		Results: response,
 	})
+}
+
+func (controller *Group) SetGroupMemberAddMode(c fiber.Ctx) error {
+	var request domainGroup.SetGroupMemberAddModeRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	utils.SanitizePhone(&request.GroupID)
+	utils.PanicIfNeeded(controller.Service.SetGroupMemberAddMode(c.Context(), request))
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Group member add mode updated"})
+}
+
+func (controller *Group) SetGroupJoinApproval(c fiber.Ctx) error {
+	var request domainGroup.SetGroupJoinApprovalRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	utils.SanitizePhone(&request.GroupID)
+	utils.PanicIfNeeded(controller.Service.SetGroupJoinApproval(c.Context(), request))
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Group join approval updated"})
 }

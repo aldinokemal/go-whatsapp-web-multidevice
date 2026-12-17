@@ -17,8 +17,8 @@ func TestBrowserOriginGuard(t *testing.T) {
 		app.Use(BrowserOriginGuard())
 		ok := func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
 		app.Post("/send/message", ok)
-		app.Get("/app/logout", ok)
-		app.Get("/app/status", ok)
+		app.Get("/devices/sales/login", ok)
+		app.Get("/devices/sales/status", ok)
 		app.Get("/group/invite-link", ok)
 		return app
 	}
@@ -65,8 +65,8 @@ func TestBrowserOriginGuard(t *testing.T) {
 		require.Equal(t, fiber.StatusOK, resp.StatusCode)
 	})
 
-	t.Run("logout get is rejected for a foreign origin", func(t *testing.T) {
-		req := httptest.NewRequest(fiber.MethodGet, "http://gowa.example/app/logout", nil)
+	t.Run("device login get is rejected for a foreign origin", func(t *testing.T) {
+		req := httptest.NewRequest(fiber.MethodGet, "http://gowa.example/devices/sales/login", nil)
 		req.Host = "gowa.example"
 		req.Header.Set("Origin", "https://evil.example")
 		resp, err := newApp().Test(req)
@@ -93,7 +93,7 @@ func TestBrowserOriginGuard(t *testing.T) {
 	})
 
 	t.Run("cross-site fetch metadata without origin is rejected", func(t *testing.T) {
-		req := httptest.NewRequest(fiber.MethodGet, "http://gowa.example/app/logout", nil)
+		req := httptest.NewRequest(fiber.MethodGet, "http://gowa.example/devices/sales/login", nil)
 		req.Host = "gowa.example"
 		req.Header.Set("Sec-Fetch-Site", "cross-site")
 		resp, err := newApp().Test(req)
@@ -110,7 +110,7 @@ func TestBrowserOriginGuard(t *testing.T) {
 			want   int
 		}{
 			{fiber.MethodPost, "/send/message", "Origin", "https://gowa.example", fiber.StatusOK},
-			{fiber.MethodGet, "/app/logout", "Referer", "https://gowa.example/", fiber.StatusOK},
+			{fiber.MethodGet, "/devices/sales/login", "Referer", "https://gowa.example/", fiber.StatusOK},
 			{fiber.MethodPost, "/send/message", "Origin", "https://gowa.example:8443", fiber.StatusForbidden},
 			{fiber.MethodPost, "/send/message", "Origin", "https://evil.gowa.example", fiber.StatusForbidden},
 		} {
@@ -152,8 +152,8 @@ func TestBrowserOriginGuardWithoutOriginOrReferer(t *testing.T) {
 	app.Use(BrowserOriginGuard())
 	ok := func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
 	app.Post("/send/message", ok)
-	app.Get("/app/logout", ok)
-	app.Get("/app/status", ok)
+	app.Get("/devices/sales/login", ok)
+	app.Get("/devices/sales/status", ok)
 
 	const browser = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 	cases := []struct {
@@ -163,17 +163,17 @@ func TestBrowserOriginGuardWithoutOriginOrReferer(t *testing.T) {
 		headers map[string]string
 		want    int
 	}{
-		{"curl logout", fiber.MethodGet, "/app/logout", map[string]string{"User-Agent": "curl/8.7.1"}, fiber.StatusOK},
-		{"n8n logout", fiber.MethodGet, "/app/logout", map[string]string{"User-Agent": "axios/1.7.9"}, fiber.StatusOK},
-		{"browser logout with no referrer", fiber.MethodGet, "/app/logout", map[string]string{"User-Agent": browser}, fiber.StatusForbidden},
-		{"browser head logout with no referrer", fiber.MethodHead, "/app/logout", map[string]string{"User-Agent": browser}, fiber.StatusForbidden},
-		{"same-site logout", fiber.MethodGet, "/app/logout", map[string]string{"User-Agent": browser, "Sec-Fetch-Site": "same-site"}, fiber.StatusForbidden},
+		{"curl login", fiber.MethodGet, "/devices/sales/login", map[string]string{"User-Agent": "curl/8.7.1"}, fiber.StatusOK},
+		{"n8n login", fiber.MethodGet, "/devices/sales/login", map[string]string{"User-Agent": "axios/1.7.9"}, fiber.StatusOK},
+		{"browser login with no referrer", fiber.MethodGet, "/devices/sales/login", map[string]string{"User-Agent": browser}, fiber.StatusForbidden},
+		{"browser head login with no referrer", fiber.MethodHead, "/devices/sales/login", map[string]string{"User-Agent": browser}, fiber.StatusForbidden},
+		{"same-site login", fiber.MethodGet, "/devices/sales/login", map[string]string{"User-Agent": browser, "Sec-Fetch-Site": "same-site"}, fiber.StatusForbidden},
 		{"same-site post", fiber.MethodPost, "/send/message", map[string]string{"User-Agent": browser, "Sec-Fetch-Site": "same-site"}, fiber.StatusForbidden},
-		{"same-origin referer logout", fiber.MethodGet, "/app/logout", map[string]string{"User-Agent": browser, "Referer": "http://gowa.example/"}, fiber.StatusOK},
-		{"typed logout url", fiber.MethodGet, "/app/logout", map[string]string{"User-Agent": browser, "Sec-Fetch-Site": "none"}, fiber.StatusOK},
-		{"same-origin fetch metadata logout", fiber.MethodGet, "/app/logout", map[string]string{"User-Agent": browser, "Sec-Fetch-Site": "same-origin"}, fiber.StatusOK},
+		{"same-origin referer login", fiber.MethodGet, "/devices/sales/login", map[string]string{"User-Agent": browser, "Referer": "http://gowa.example/"}, fiber.StatusOK},
+		{"typed login url", fiber.MethodGet, "/devices/sales/login", map[string]string{"User-Agent": browser, "Sec-Fetch-Site": "none"}, fiber.StatusOK},
+		{"same-origin fetch metadata login", fiber.MethodGet, "/devices/sales/login", map[string]string{"User-Agent": browser, "Sec-Fetch-Site": "same-origin"}, fiber.StatusOK},
 		{"browser post with no origin", fiber.MethodPost, "/send/message", map[string]string{"User-Agent": browser}, fiber.StatusOK},
-		{"browser read with no referrer", fiber.MethodGet, "/app/status", map[string]string{"User-Agent": browser}, fiber.StatusOK},
+		{"browser read with no referrer", fiber.MethodGet, "/devices/sales/status", map[string]string{"User-Agent": browser}, fiber.StatusOK},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,11 +195,7 @@ func TestMutatingGETAliasesAreRejected(t *testing.T) {
 		app := fiber.New()
 		app.Use(BrowserOriginGuard())
 		ok := func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
-		app.Get("/app/logout", ok)
-		app.Get("/app/reconnect", ok)
 		app.Get("/group/invite-link", ok)
-		app.Get("/app/login", ok)
-		app.Get("/app/login-with-code", ok)
 		app.Get("/devices/:device_id", ok)
 		app.Get("/devices/:device_id/login", ok)
 		return app
@@ -217,30 +213,20 @@ func TestMutatingGETAliasesAreRejected(t *testing.T) {
 		method string
 		target string
 	}{
-		{name: "logout trailing slash", method: fiber.MethodGet, target: "http://gowa.example/app/logout/"},
-		{name: "logout different case", method: fiber.MethodGet, target: "http://gowa.example/APP/LOGOUT"},
-		{name: "logout head", method: fiber.MethodHead, target: "http://gowa.example/app/logout"},
-		{name: "reconnect trailing slash", method: fiber.MethodGet, target: "http://gowa.example/app/reconnect/"},
-		{name: "reconnect head", method: fiber.MethodHead, target: "http://gowa.example/app/reconnect"},
+		{name: "login", method: fiber.MethodGet, target: "http://gowa.example/devices/dev-1/login"},
+		{name: "login head", method: fiber.MethodHead, target: "http://gowa.example/devices/dev-1/login"},
+		{name: "login trailing slash", method: fiber.MethodGet, target: "http://gowa.example/devices/dev-1/login/"},
+		{name: "login two slashes", method: fiber.MethodGet, target: "http://gowa.example/devices/dev-1/login//"},
+		{name: "login three slashes", method: fiber.MethodGet, target: "http://gowa.example/devices/dev-1/login///"},
+		{name: "login head two slashes", method: fiber.MethodHead, target: "http://gowa.example/devices/dev-1/login//"},
+		{name: "login different case", method: fiber.MethodGet, target: "http://gowa.example/DEVICES/DEV-1/LOGIN"},
+		{name: "login case and slashes", method: fiber.MethodGet, target: "http://gowa.example/DEVICES/DEV-1/LOGIN//"},
+		{name: "login escaped id", method: fiber.MethodGet, target: "http://gowa.example/devices/a%2Fb/login"},
 		{name: "invite trailing slash", method: fiber.MethodGet, target: "http://gowa.example/group/invite-link/?reset=true"},
 		{name: "invite different case", method: fiber.MethodGet, target: "http://gowa.example/GROUP/INVITE-LINK?reset=true"},
 		{name: "invite head", method: fiber.MethodHead, target: "http://gowa.example/group/invite-link?reset=true"},
-		{name: "logout two slashes", method: fiber.MethodGet, target: "http://gowa.example/app/logout//"},
-		{name: "logout three slashes", method: fiber.MethodGet, target: "http://gowa.example/app/logout///"},
-		{name: "logout case and two slashes", method: fiber.MethodGet, target: "http://gowa.example/APP/LOGOUT//"},
-		{name: "logout head two slashes", method: fiber.MethodHead, target: "http://gowa.example/app/logout//"},
-		{name: "reconnect two slashes", method: fiber.MethodGet, target: "http://gowa.example/app/reconnect//"},
 		{name: "invite two slashes", method: fiber.MethodGet, target: "http://gowa.example/group/invite-link//?reset=true"},
 		{name: "invite head two slashes", method: fiber.MethodHead, target: "http://gowa.example/group/invite-link//?reset=true"},
-		{name: "login", method: fiber.MethodGet, target: "http://gowa.example/app/login"},
-		{name: "login head", method: fiber.MethodHead, target: "http://gowa.example/app/login"},
-		{name: "login case and slashes", method: fiber.MethodGet, target: "http://gowa.example/APP/LOGIN//"},
-		{name: "login with code", method: fiber.MethodGet, target: "http://gowa.example/app/login-with-code?phone=628111"},
-		{name: "login with code head and slash", method: fiber.MethodHead, target: "http://gowa.example/App/Login-With-Code/?phone=628111"},
-		{name: "device login", method: fiber.MethodGet, target: "http://gowa.example/devices/dev-1/login"},
-		{name: "device login head", method: fiber.MethodHead, target: "http://gowa.example/devices/dev-1/login"},
-		{name: "device login case and slashes", method: fiber.MethodGet, target: "http://gowa.example/DEVICES/DEV-1/LOGIN//"},
-		{name: "device login escaped id", method: fiber.MethodGet, target: "http://gowa.example/devices/a%2Fb/login"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -258,8 +244,8 @@ func TestMutatingGETAliasesAreRejected(t *testing.T) {
 		require.NoError(t, resp.Body.Close())
 	})
 
-	t.Run("non-canonical logout without origin is allowed", func(t *testing.T) {
-		req := httptest.NewRequest(fiber.MethodGet, "http://gowa.example/APP/LOGOUT", nil)
+	t.Run("non-canonical login without origin is allowed", func(t *testing.T) {
+		req := httptest.NewRequest(fiber.MethodGet, "http://gowa.example/DEVICES/DEV-1/LOGIN", nil)
 		req.Host = "gowa.example"
 		resp, err := newApp().Test(req)
 		require.NoError(t, err)
@@ -267,8 +253,8 @@ func TestMutatingGETAliasesAreRejected(t *testing.T) {
 		require.NoError(t, resp.Body.Close())
 	})
 
-	t.Run("double slash logout without origin is allowed", func(t *testing.T) {
-		req := httptest.NewRequest(fiber.MethodGet, "http://gowa.example/app/logout//", nil)
+	t.Run("double slash login without origin is allowed", func(t *testing.T) {
+		req := httptest.NewRequest(fiber.MethodGet, "http://gowa.example/devices/sales/login//", nil)
 		req.Host = "gowa.example"
 		resp, err := newApp().Test(req)
 		require.NoError(t, err)
@@ -283,16 +269,16 @@ func TestMutatingGETAliasesAreRejected(t *testing.T) {
 
 		app := fiber.New()
 		app.Use(BrowserOriginGuard())
-		app.Get("/gowa/app/logout", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+		app.Get("/gowa/devices/sales/login", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
 		app.Get("/gowa/group/invite-link", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
 		for _, target := range []struct {
 			method string
 			url    string
 		}{
-			{fiber.MethodGet, "http://gowa.example/gowa/app/logout/"},
-			{fiber.MethodGet, "http://gowa.example/gowa/app/logout//"},
-			{fiber.MethodGet, "http://gowa.example/GOWA/APP/LOGOUT//"},
-			{fiber.MethodHead, "http://gowa.example/gowa/app/logout//"},
+			{fiber.MethodGet, "http://gowa.example/gowa/devices/sales/login/"},
+			{fiber.MethodGet, "http://gowa.example/gowa/devices/sales/login//"},
+			{fiber.MethodGet, "http://gowa.example/GOWA/DEVICES/SALES/LOGIN//"},
+			{fiber.MethodHead, "http://gowa.example/gowa/devices/sales/login//"},
 			{fiber.MethodGet, "http://gowa.example/gowa/group/invite-link//?reset=true"},
 		} {
 			resp, err := app.Test(evil(target.method, target.url))

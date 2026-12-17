@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
 )
@@ -121,6 +121,9 @@ type HTTPStatusError struct {
 }
 
 func (e *HTTPStatusError) Error() string {
+	if e.Body == "" {
+		return fmt.Sprintf("chatwoot %s: status %d", e.Op, e.StatusCode)
+	}
 	return fmt.Sprintf("chatwoot %s: status %d body %s", e.Op, e.StatusCode, e.Body)
 }
 
@@ -165,27 +168,26 @@ func GetDefaultClient() *Client {
 	return defaultClient
 }
 
-// echoKey partitions the echo-dedup cache by Chatwoot account so the same
-// numeric message id in two different accounts cannot collide. Without this, a
-// message we sent in account A could suppress a genuine agent reply that
-// happens to have the same id in account B (the reply would be dropped).
+// ConfigID identifies the server/account/inbox binding. Different servers
+// can issue identical account and message IDs. Zero denotes the env server.
 type echoKey struct {
+	ConfigID  int64
 	AccountID int
 	MessageID int
 }
 
-func MarkMessageAsSent(accountID, messageID int) {
+func MarkMessageAsSent(configID int64, accountID, messageID int) {
 	if messageID == 0 {
 		return
 	}
-	sentMessageIDs.Store(echoKey{AccountID: accountID, MessageID: messageID}, time.Now())
+	sentMessageIDs.Store(echoKey{configID, accountID, messageID}, time.Now())
 }
 
-func IsMessageSentByUs(accountID, messageID int) bool {
+func IsMessageSentByUs(configID int64, accountID, messageID int) bool {
 	if messageID == 0 {
 		return false
 	}
-	key := echoKey{AccountID: accountID, MessageID: messageID}
+	key := echoKey{configID, accountID, messageID}
 	val, ok := sentMessageIDs.Load(key)
 	if !ok {
 		return false
@@ -235,10 +237,11 @@ func NewClient() *Client {
 // the same way. An allowlisted host may be private; that is the operator's
 // explicit approval. An empty allowlist keeps the previous rule: public hosts
 // are allowed and private addresses are refused, so a self-hosted Chatwoot is
-// not suddenly blocked unless it was already blocked.
+// not suddenly blocked unless it was already blocked. A disallowed stored
+// destination returns nil so the registry treats it as unavailable.
 func NewClientFromConfig(baseURL, apiToken string, accountID, inboxID int) *Client {
 	if !perDeviceChatwootURLAllowed(baseURL) {
-		return &Client{}
+		return nil
 	}
 	return newChatwootClient(baseURL, apiToken, accountID, inboxID, true)
 }
@@ -261,12 +264,14 @@ func perDeviceChatwootURLAllowed(baseURL string) bool {
 	return chatwootHostAllowlisted(u.Hostname())
 }
 
+const defaultHTTPTimeout = 30 * time.Second
+
 func newChatwootClient(baseURL, apiToken string, accountID, inboxID int, ssrfGuard bool) *Client {
 	canonical, err := CanonicalizeChatwootURL(baseURL)
 	if err != nil {
 		canonical = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	}
-	httpClient := &http.Client{Timeout: 30 * time.Second}
+	httpClient := &http.Client{Timeout: defaultHTTPTimeout}
 	if ssrfGuard {
 		httpClient.Transport = cappedBodyTransport{ssrfGuardedTransport()}
 		httpClient.CheckRedirect = chatwootCheckRedirect
@@ -422,7 +427,7 @@ func readChatwootErrorBody(r io.Reader) string {
 }
 
 func (c *Client) IsConfigured() bool {
-	return c.BaseURL != "" && c.APIToken != "" && c.AccountID != 0 && c.InboxID != 0
+	return c != nil && c.BaseURL != "" && c.APIToken != "" && c.AccountID != 0 && c.InboxID != 0
 }
 
 func (c *Client) FindContactByIdentifier(identifier string, isGroup bool) (*Contact, error) {
@@ -892,8 +897,7 @@ func (c *Client) ListInboxes() ([]Inbox, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Op: "list inboxes", Body: string(body)}
+		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Op: "list inboxes"}
 	}
 
 	var result struct {
@@ -933,9 +937,14 @@ func (c *Client) CreateInbox(name, webhookURL string) (*Inbox, error) {
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	// Provisioning errors are logged at startup. The inbox response can
+	// contain channel credentials and the full webhook URL.
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Op: "create inbox", Body: string(bodyBytes)}
+		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Op: "create inbox"}
+	}
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
 	}
 
 	// Chatwoot returns the inbox at the JSON root for this endpoint; tolerate a
@@ -950,7 +959,7 @@ func (c *Client) CreateInbox(name, webhookURL string) (*Inbox, error) {
 	if err := json.Unmarshal(bodyBytes, &wrapped); err == nil && wrapped.Payload.ID != 0 {
 		return &wrapped.Payload, nil
 	}
-	return nil, fmt.Errorf("failed to decode inbox response (no valid ID found): %s", string(bodyBytes))
+	return nil, errors.New("failed to decode inbox response (no valid ID found)")
 }
 
 // MessageOptions carries optional fields for CreateMessage. SourceID stamps
@@ -966,8 +975,8 @@ type MessageOptions struct {
 	Private           bool
 }
 
-// MessageAttachment pairs a local file to upload with the display filename
-// Chatwoot should show for it. FileName is optional; when empty, the local
+// MessageAttachment pairs a stored file to upload with the display filename
+// Chatwoot should show for it. FileName is optional; when empty, the
 // Path's basename is used instead (see createMessageWithAttachments).
 type MessageAttachment struct {
 	Path             string
@@ -976,10 +985,14 @@ type MessageAttachment struct {
 }
 
 func (c *Client) CreateMessage(conversationID int, content string, messageType string, attachments []MessageAttachment, opt MessageOptions) (int, error) {
+	return c.createMessage(context.Background(), conversationID, content, messageType, attachments, opt)
+}
+
+func (c *Client) createMessage(ctx context.Context, conversationID int, content string, messageType string, attachments []MessageAttachment, opt MessageOptions) (int, error) {
 	endpoint := fmt.Sprintf("%s/api/v1/accounts/%d/conversations/%d/messages", c.BaseURL, c.AccountID, conversationID)
 
 	if len(attachments) > 0 {
-		return c.createMessageWithAttachments(endpoint, content, messageType, attachments, opt)
+		return c.createMessageWithAttachments(ctx, endpoint, content, messageType, attachments, opt)
 	}
 
 	payload := CreateMessageRequest{
@@ -994,12 +1007,16 @@ func (c *Client) CreateMessage(conversationID int, content string, messageType s
 	if err != nil {
 		return 0, fmt.Errorf("failed to marshal message payload: %w", err)
 	}
-	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonPayload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBuffer(jsonPayload))
 	if err != nil {
 		return 0, err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	return c.postMessage(req, "create message")
+}
+
+func (c *Client) postMessage(req *http.Request, op string) (int, error) {
 	req.Header.Set(apiTokenHeader, c.APIToken)
 
 	resp, err := c.HTTPClient.Do(req)
@@ -1008,15 +1025,15 @@ func (c *Client) CreateMessage(conversationID int, content string, messageType s
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(resp.Body)
-
 	if resp.StatusCode != http.StatusOK {
-		return 0, &HTTPStatusError{StatusCode: resp.StatusCode, Op: "create message", Body: string(bodyBytes)}
+		return 0, &HTTPStatusError{StatusCode: resp.StatusCode, Op: op, Body: readChatwootErrorBody(resp.Body)}
 	}
 
-	var result struct {
-		ID int `json:"id"`
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, err
 	}
+	var result Message
 	if err := json.Unmarshal(bodyBytes, &result); err == nil && result.ID != 0 {
 		return result.ID, nil
 	}
@@ -1188,7 +1205,7 @@ func escapeChatwootPathSegment(s string) string {
 	return s
 }
 
-func (c *Client) createMessageWithAttachments(endpoint, content, messageType string, attachments []MessageAttachment, opt MessageOptions) (int, error) {
+func (c *Client) createMessageWithAttachments(ctx context.Context, endpoint, content, messageType string, attachments []MessageAttachment, opt MessageOptions) (int, error) {
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
@@ -1222,11 +1239,19 @@ func (c *Client) createMessageWithAttachments(endpoint, content, messageType str
 		}
 	}
 
+	// The POST timeout starts only after the multipart body is ready.
+	// Give all attachment reads one shared budget, separate from the POST.
+	timeout := c.HTTPClient.Timeout
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
+	prepareCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	for _, att := range attachments {
 		filePath := att.Path
-		file, err := os.Open(filePath)
+		file, err := mediastore.OpenAttachment(prepareCtx, filePath)
 		if err != nil {
-			return 0, fmt.Errorf("open attachment %s: %w", filePath, err)
+			return 0, fmt.Errorf("open attachment: %w", err)
 		}
 
 		// Prefer the caller-supplied display name (e.g. the WhatsApp
@@ -1262,14 +1287,14 @@ func (c *Client) createMessageWithAttachments(endpoint, content, messageType str
 		part, err := writer.CreatePart(h)
 		if err != nil {
 			file.Close()
-			return 0, fmt.Errorf("create attachment part %s: %w", filePath, err)
+			return 0, fmt.Errorf("create attachment part: %w", err)
 		}
 		if _, err := io.Copy(part, file); err != nil {
 			file.Close()
-			return 0, fmt.Errorf("copy attachment %s: %w", filePath, err)
+			return 0, fmt.Errorf("copy attachment: %w", err)
 		}
 		if err := file.Close(); err != nil {
-			return 0, fmt.Errorf("close attachment %s: %w", filePath, err)
+			return 0, fmt.Errorf("close attachment: %w", err)
 		}
 	}
 
@@ -1277,32 +1302,11 @@ func (c *Client) createMessageWithAttachments(endpoint, content, messageType str
 		return 0, fmt.Errorf("close multipart writer: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", endpoint, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
 	if err != nil {
 		return 0, err
 	}
 
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set(apiTokenHeader, c.APIToken)
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != http.StatusOK {
-		return 0, &HTTPStatusError{StatusCode: resp.StatusCode, Op: "create message with attachments", Body: string(respBody)}
-	}
-
-	var result struct {
-		ID int `json:"id"`
-	}
-	if err := json.Unmarshal(respBody, &result); err == nil && result.ID != 0 {
-		return result.ID, nil
-	}
-
-	return 0, nil
+	return c.postMessage(req, "create message with attachments")
 }

@@ -47,6 +47,10 @@ func TestStickerGIFConversion(t *testing.T) {
 		if err != nil {
 			t.Skipf("%s is required for the conversion test", name)
 		}
+		if runtime.GOOS == "darwin" && name == "ffmpeg" {
+			// Exercise the packaged converter even if PATH points at minimal FFmpeg.
+			path = ""
+		}
 		t.Setenv(env, path)
 	}
 	dir := t.TempDir()
@@ -100,7 +104,7 @@ func TestStickerGIFToolsIgnorePATH(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("checks the Linux package defaults")
 	}
-	for _, binary := range []string{stickerFFmpeg, stickerWebPMux} {
+	for _, binary := range []string{defaultFFmpeg, stickerWebPMux} {
 		if _, err := os.Stat(binary); os.IsNotExist(err) {
 			t.Skipf("package binary %s is not installed", binary)
 		}

@@ -45,6 +45,10 @@ func (l *filteredLogger) Infof(msg string, args ...any) {
 }
 
 func (l *filteredLogger) Debugf(msg string, args ...any) {
+	// whatsmeow's QRChannel includes the raw pairing secret in debug logs.
+	if strings.HasPrefix(msg, "Emitting QR code") {
+		return
+	}
 	l.base.Debugf(msg, args...)
 }
 

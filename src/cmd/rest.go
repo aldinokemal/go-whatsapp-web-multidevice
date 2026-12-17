@@ -2,18 +2,22 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/uiasset"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
@@ -58,29 +62,162 @@ func init() {
 		"accept Chatwoot webhooks when no webhook secret is configured (INSECURE)",
 	)
 }
+
+func restFiberConfig() fiber.Config {
+	return fiber.Config{
+		BodyLimit:          int(config.WhatsappSettingMaxVideoSize),
+		TrustProxy:         true,
+		TrustProxyConfig:   fiber.TrustProxyConfig{Proxies: config.AppTrustedProxies},
+		ProxyHeader:        fiber.HeaderXForwardedFor,
+		EnableIPValidation: true,
+	}
+}
+
 func restServer(_ *cobra.Command, _ []string) {
-	// registerMcpOAuth depends on these values being loaded after flag parsing.
+	initEnvConfig()
 	loadMcpOAuthEnvConfig()
 	loadHTTPHardeningConfig()
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	defer stopWorkers()
 	ensureWebhookSigningSecret()
 	enforceAuthenticationPolicy()
-	fiberConfig := fiber.Config{
-		TrustProxy: true,
-		BodyLimit:  int(config.WhatsappSettingMaxVideoSize),
+	// A second launch on the same address must fail before startup recovery
+	// can mark a live worker's in-flight recipients as interrupted.
+	listener, err := net.Listen("tcp", config.AppHost+":"+config.AppPort)
+	if err != nil {
+		logrus.WithError(err).Fatal("Failed to bind HTTP server")
+	}
+	defer listener.Close()
+	if config.WhatsappVoIPEnabled {
+		voip.Start(workerCtx, config.PathStorages, config.WhatsappVoIPPluginPath)
+	}
+	svc := initApp(workerCtx)
+	app, err := buildApp(workerCtx, svc)
+	if err != nil {
+		logrus.WithError(err).Fatal("Failed to build HTTP server")
 	}
 
-	// Configure proxy settings if trusted proxies are specified
-	if len(config.AppTrustedProxies) > 0 {
-		fiberConfig.TrustProxyConfig = fiber.TrustProxyConfig{Proxies: config.AppTrustedProxies}
-		fiberConfig.ProxyHeader = fiber.HeaderXForwardedHost
+	var workers sync.WaitGroup
+	if config.ChatwootEnabled {
+		initChatwootForwarding(svc.repo)
+		workers.Go(func() { whatsapp.RunChatwootForwardRetryWorker(workerCtx, svc.repo) })
+	}
+	go websocket.RunHub()
+
+	workers.Go(func() { helpers.SetAutoConnectAfterBooting(workerCtx, svc.App) })
+	startPresencePulseSchedulerIfEnabled(workerCtx, svc.dm)
+
+	// Listen in a goroutine so we can trap SIGINT/SIGTERM and drain the
+	// server cleanly. Without this, Fiber's Listen blocks until the OS
+	// kills the process, leaking the Chatwoot Postgres importer pool and
+	// the chat storage DB connection.
+	listenErr := make(chan error, 1)
+	go func() {
+		listenErr <- app.Listener(listener)
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
+	select {
+	case err := <-listenErr:
+		if err != nil {
+			logrus.Fatalln("Failed to start: ", err.Error())
+		}
+	case sig := <-sigCh:
+		logrus.Infof("Received %s — shutting down", sig)
 	}
 
-	app := fiber.New(fiberConfig)
+	stopWorkers()
+	// Interrupted send jobs are recovered on the next boot.
+	select {
+	case <-svc.sendWorkersDone:
+	case <-time.After(10 * time.Second):
+		logrus.Warn("Timed out waiting for scheduled sends and blasts")
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := svc.shutdown(shutdownCtx, app.ShutdownWithContext, &workers); err != nil {
+		logrus.WithError(err).Warn("HTTP server or sender shutdown incomplete")
+		return // A handler could still be using storage or starting an async send.
+	}
+	if err := chatwoot.CloseAllSyncServices(); err != nil {
+		logrus.Warnf("Chatwoot sync close: %v", err)
+	}
+	if err := svc.db.Close(); err != nil {
+		logrus.Warnf("Chat storage close: %v", err)
+	}
+}
+
+func (svc services) shutdown(ctx context.Context, stopHTTP func(context.Context) error, workers *sync.WaitGroup) error {
+	drained := make(chan error, 1)
+	go func() {
+		if err := stopHTTP(ctx); err != nil {
+			drained <- err
+			return
+		}
+		// Wait for the boot reconnect before taking the final client snapshot.
+		workers.Wait()
+		svc.dm.DisconnectAll()
+		<-svc.sendWorkersDone
+		svc.waitSends()
+		drained <- nil
+	}()
+
+	// The worker no longer ticks. Save restrictions before a slow handler or
+	// writer uses up the shutdown window, then catch late events on every exit.
+	_ = svc.flushShutdownPauses(ctx)
+	var err error
+	select {
+	case err = <-drained:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	// Give late pauses their own bounded flush even if the HTTP drain timed out.
+	return errors.Join(err, svc.flushShutdownPauses(context.WithoutCancel(ctx)))
+}
+
+// A SQLite busy handler can outlive its context. Bound the wait as well as
+// the retries, and leave storage open if a writer is still using it at exit.
+func (svc services) flushShutdownPauses(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		for svc.repo.FlushBlastPauses(ctx) != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("persist blast pauses: %w", ctx.Err())
+	}
+}
+
+// buildApp mounts the production routes without listening or connecting devices.
+func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
+	app := fiber.New(restFiberConfig())
+	dm := svc.dm
 
 	// CORS must precede the static routes so cross-origin UIs (gowa-ui) can
 	// fetch media under /statics and authenticate with the headers below.
 	app.Use(newCORSMiddleware())
 
+	accounts, err := parseBasicAuthAccounts(config.AppBasicAuthCredential)
+	if err != nil {
+		return nil, err
+	}
+	if config.AppStaticsRequireAuth {
+		app.Use(storedStaticPrefix(), newBasicAuthMiddleware(accounts))
+	}
 	registerStoredStatic(app)
 
 	app.Use(middleware.Recovery())
@@ -88,9 +225,6 @@ func restServer(_ *cobra.Command, _ []string) {
 	if config.AppDebug {
 		app.Use(logger.New())
 	}
-
-	// Device manager - needed for chatwoot webhook and health check
-	dm := whatsapp.GetDeviceManager()
 
 	// Health check endpoint (public, no auth)
 	// Registered at root path (ignoring AppBasePath) to ensure fixed availability
@@ -108,14 +242,10 @@ func restServer(_ *cobra.Command, _ []string) {
 	// authenticated sync routes registered below.
 	var chatwootHandler *rest.ChatwootHandler
 	if config.ChatwootEnabled {
-		// Auto-provision the inbox, install the per-device client registry, then
-		// start the retry worker (registry before worker — see initChatwootForwarding).
-		initChatwootForwarding(chatStorageRepo)
-
 		if config.ChatwootWebhookAllowUnsigned {
 			logrus.Warn("CHATWOOT_WEBHOOK_ALLOW_UNSIGNED is enabled: Chatwoot webhooks are accepted when the effective secret is empty. Leave this off unless the endpoint is only reachable on a trusted network.")
 		}
-		chatwootHandler = rest.NewChatwootHandler(appUsecase, sendUsecase, messageUsecase, dm, chatStorageRepo)
+		chatwootHandler = rest.NewChatwootHandler(svc.App, svc.Send, svc.Message, dm, svc.repo)
 		webhookPath := "/chatwoot/webhook"
 		if config.AppBasePath != "" {
 			webhookPath = config.AppBasePath + webhookPath
@@ -135,20 +265,12 @@ func restServer(_ *cobra.Command, _ []string) {
 	// OAuth discovery/login/token routes and the OAuth-protected MCP route must
 	// be registered before the global Basic Auth middleware. When OAuth is off,
 	// existing grants are reconciled and MCP is mounted in its historical location below.
-	accounts, err := parseBasicAuthAccounts(config.AppBasicAuthCredential)
+	oauthServer, err := registerMcpOAuth(app, dm, svc.Deps, accounts)
 	if err != nil {
-		logrus.Fatal(err)
-	}
-	oauthServer, mcpOAuthRegistered, err := registerMcpOAuth(app, dm, accounts)
-	if err != nil {
-		logrus.Fatalln("Failed to initialize MCP OAuth: ", err.Error())
+		return nil, fmt.Errorf("initialize MCP OAuth: %w", err)
 	}
 	if oauthServer != nil {
-		defer func() {
-			if err := oauthServer.Close(); err != nil {
-				logrus.Warnf("MCP OAuth storage close: %v", err)
-			}
-		}()
+		app.Hooks().OnPostShutdown(func(error) error { return oauthServer.Close() })
 	}
 
 	if len(accounts) > 0 {
@@ -161,6 +283,7 @@ func restServer(_ *cobra.Command, _ []string) {
 	// unchanged. Non-browser clients that send no Origin or Referer are still
 	// accepted.
 	app.Use(middleware.BrowserOriginGuard())
+	app.Use(middleware.IdempotencyKey())
 
 	// Create base path group or use app directly
 	var apiGroup fiber.Router = app
@@ -168,44 +291,21 @@ func restServer(_ *cobra.Command, _ []string) {
 		apiGroup = app.Group(config.AppBasePath)
 	}
 
-	registerDeviceScopedRoutes := func(r fiber.Router) {
-		rest.InitRestApp(r, appUsecase)
-		rest.InitRestCall(r, callUsecase)
-		rest.InitRestChat(r, chatUsecase)
-		rest.InitRestSend(r, sendUsecase)
-		rest.InitRestSchedule(r, scheduleUsecase)
-		rest.InitRestUser(r, userUsecase)
-		rest.InitRestMessage(r, messageUsecase, sendUsecase)
-		rest.InitRestGroup(r, groupUsecase)
-		rest.InitRestNewsletter(r, newsletterUsecase)
-		websocket.RegisterRoutes(r, appUsecase)
-	}
-
 	// Device management routes (no device_id required)
-	rest.InitRestDevice(apiGroup, deviceUsecase)
+	rest.InitRestDevice(apiGroup, svc.Device)
 
 	// App info (version, limits) for standalone UIs; no device required
-	rest.InitRestAppInfo(apiGroup)
+	rest.InitRestAppInfo(apiGroup, dm)
 
 	// MCP endpoint — same usecase instances as REST, so both surfaces share
 	// one whatsmeow session. With OAuth disabled it keeps the existing global
 	// Basic Auth behavior; OAuth-enabled MCP was already mounted above.
-	if config.McpEnabled && !mcpOAuthRegistered {
-		uimcp.Register(apiGroup, dm, uimcp.Deps{
-			App:        appUsecase,
-			Send:       sendUsecase,
-			Schedule:   scheduleUsecase,
-			Chat:       chatUsecase,
-			User:       userUsecase,
-			Message:    messageUsecase,
-			Group:      groupUsecase,
-			Newsletter: newsletterUsecase,
-		})
+	if config.McpEnabled && oauthServer == nil {
+		uimcp.Register(apiGroup, dm, svc.Deps)
 	}
 
-	// Chatwoot sync + per-device config routes - require authentication (the
-	// webhooks are registered earlier without auth). Registered before
-	// headerDeviceGroup so they are not intercepted by DeviceMiddleware.
+	// Chatwoot sync and per-device configuration require authentication but
+	// select their own device, so mount them before DeviceMiddleware.
 	if config.ChatwootEnabled {
 		apiGroup.Post("/chatwoot/sync", chatwootHandler.SyncHistory)
 		apiGroup.Get("/chatwoot/sync/status", chatwootHandler.SyncStatus)
@@ -218,66 +318,28 @@ func restServer(_ *cobra.Command, _ []string) {
 	// Dashboard: gowa-ui is a separate project released as one HTML file;
 	// serve the runtime-downloaded copy at "/" (behind basic auth like the
 	// rest of the API surface).
-	uiCtx, uiCancel := context.WithCancel(context.Background())
-	defer uiCancel()
-	registerUIRoute(apiGroup, uiCtx)
+	registerUIRoute(apiGroup, ctx)
 
 	// Device-scoped operations (header-based). This must stay the LAST
 	// registration on apiGroup: Group("") registers a root "use" route that
 	// matches every path, so DeviceMiddleware would also run for anything
-	// mounted after it. TestDeviceGroupIsRegisteredLast pins the order.
-	headerDeviceGroup := apiGroup.Group("", middleware.DeviceMiddleware(dm))
-	registerDeviceScopedRoutes(headerDeviceGroup)
-
-	go websocket.RunHub()
-
-	// Set auto reconnect to whatsapp server after booting
-	go helpers.SetAutoConnectAfterBooting(appUsecase)
-
-	// Set auto reconnect checking with a guaranteed client instance
-	startAutoReconnectCheckerIfClientAvailable()
-
-	// Set daily presence pulse scheduler when enabled
-	startPresencePulseSchedulerIfEnabled()
-
-	// Listen in a goroutine so we can trap SIGINT/SIGTERM and drain the
-	// server cleanly. Without this, Fiber's Listen blocks until the OS
-	// kills the process, leaking the Chatwoot Postgres importer pool and
-	// the chat storage DB connection.
-	listenErr := make(chan error, 1)
-	go func() {
-		listenErr <- app.Listen(config.AppHost+":"+config.AppPort, fiber.ListenConfig{ListenerNetwork: "tcp"})
-	}()
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case err := <-listenErr:
-		if err != nil {
-			logrus.Fatalln("Failed to start: ", err.Error())
-		}
-	case sig := <-sigCh:
-		logrus.Infof("Received %s — shutting down", sig)
-		if scheduleStop != nil {
-			scheduleStop()
-		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := app.ShutdownWithContext(shutdownCtx); err != nil {
-			logrus.Warnf("HTTP server shutdown: %v", err)
-		}
-		// Release any Chatwoot direct-Postgres importer pools opened by per-device
-		// sync services. Safe when Chatwoot is disabled or none were initialized.
-		if err := chatwoot.CloseAllSyncServices(); err != nil {
-			logrus.Warnf("Chatwoot sync close: %v", err)
-		}
-		if chatStorageDB != nil {
-			if err := chatStorageDB.Close(); err != nil {
-				logrus.Warnf("Chat storage close: %v", err)
-			}
-		}
+	// mounted after it. TestAdminListsPagination pins the order.
+	r := apiGroup.Group("", middleware.DeviceMiddleware(dm))
+	rest.InitRestCall(r, svc.Call)
+	if config.WhatsappVoIPEnabled {
+		websocket.RegisterCallAudio(r, svc.Call)
+		websocket.RegisterCallVideo(r, svc.Call)
 	}
+	rest.InitRestChat(r, svc.Chat)
+	rest.InitRestSend(r, svc.Send)
+	rest.InitRestSchedule(r, svc.Schedule)
+	rest.InitRestBlast(r, svc.Blast)
+	rest.InitRestUser(r, svc.User)
+	rest.InitRestMessage(r, svc.Message, svc.Send)
+	rest.InitRestGroup(r, svc.Group)
+	rest.InitRestNewsletter(r, svc.Newsletter)
+	websocket.RegisterRoutes(r, svc.Device)
+	return app, nil
 }
 
 func registerUIRoute(apiGroup fiber.Router, ctx context.Context) {
@@ -341,9 +403,10 @@ func newCORSMiddleware() fiber.Handler {
 		}
 	}
 	return cors.New(cors.Config{
-		AllowOrigins: origins,
-		AllowMethods: []string{"GET", "POST", "HEAD", "PUT", "PATCH", "DELETE"},
-		AllowHeaders: []string{"Origin", "Content-Type", "Accept", "Authorization", middleware.DeviceIDHeader},
+		AllowOrigins:  origins,
+		AllowMethods:  []string{"GET", "POST", "HEAD", "PUT", "PATCH", "DELETE"},
+		AllowHeaders:  []string{"Origin", "Content-Type", "Accept", "Authorization", middleware.DeviceIDHeader, "X-Call-Token", "Idempotency-Key", "Mcp-Session-Id", "Mcp-Protocol-Version"},
+		ExposeHeaders: []string{"Mcp-Session-Id"},
 		Next: func(c fiber.Ctx) bool {
 			return oauthAuthorizePath != "" && c.Path() == oauthAuthorizePath
 		},

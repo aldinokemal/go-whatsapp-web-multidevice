@@ -19,6 +19,14 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestQueuedSendDoesNotInheritRESTMirror(t *testing.T) {
+	device := &DeviceInstance{}
+	request := context.WithValue(t.Context(), restSendMirrorKey{}, device)
+	queued := ContextForQueuedSend(request, device)
+	require.Nil(t, queued.Value(restSendMirrorKey{}))
+	require.Same(t, device, request.Value(restSendMirrorKey{}))
+}
+
 // setupRESTMirrorTest points storage at a temp dir, resolves every slot to a
 // test Chatwoot route (or to lookup when given), fills the upload slots so
 // mirrors queue instead of uploading, and returns a REST-send context.
@@ -192,17 +200,17 @@ func TestRESTMirrorRetryRemovesStagedDocumentWhenDone(t *testing.T) {
 	route := &chatwoot.ResolvedConfig{Client: &chatwoot.Client{BaseURL: "https://example.invalid", APIToken: "test", AccountID: 1, InboxID: 2}}
 
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return nil, errors.New("temporary") }
-	processDueChatwootForwardRetries(repo)
+	processDueChatwootForwardRetries(t.Context(), repo)
 	require.FileExists(t, path, "a pending retry keeps its staged copy")
 
 	// The destination changed, so the job completes by dropping the mirror.
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
 	repo.doneErr = errors.New("database is locked")
-	processDueChatwootForwardRetries(repo)
+	processDueChatwootForwardRetries(t.Context(), repo)
 	require.FileExists(t, path, "a job still due after a failed completion write can replay the upload")
 
 	repo.doneErr = nil
-	processDueChatwootForwardRetries(repo)
+	processDueChatwootForwardRetries(t.Context(), repo)
 	require.NoFileExists(t, path)
 }
 
@@ -330,7 +338,7 @@ func TestRESTMirrorRetryRemovesEveryStagedMediaWhenDone(t *testing.T) {
 	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) { return route, nil }
 
 	// The destination changed, so the job completes by dropping the mirror.
-	processDueChatwootForwardRetries(repo)
+	processDueChatwootForwardRetries(t.Context(), repo)
 	for _, path := range []string{image, card1, card2} {
 		require.NoFileExists(t, path)
 	}

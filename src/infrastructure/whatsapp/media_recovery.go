@@ -31,7 +31,7 @@ var ErrMediaRetrySkipped = errors.New("the phone left an earlier re-upload reque
 // event handler: it would block the loop that delivers the answer.
 type ExpiredMediaRecovery struct {
 	// Repo stores the recovered location and hashes; nil skips storing.
-	Repo domainChatStorage.IChatStorageRepository
+	Repo domainChatStorage.MediaUpdater
 
 	// Seams; nil uses RequestMediaReupload and utils.DownloadReuploadedMedia.
 	RequestReupload func(ctx context.Context, client *whatsmeow.Client, info types.MessageInfo, mediaKey []byte, timeout time.Duration) (string, error)
@@ -144,7 +144,7 @@ type BulkMediaRecovery struct {
 }
 
 // NewBulkMediaRecovery returns the recovery for one run; use a new one per run.
-func NewBulkMediaRecovery(repo domainChatStorage.IChatStorageRepository) *BulkMediaRecovery {
+func NewBulkMediaRecovery(repo domainChatStorage.MediaUpdater) *BulkMediaRecovery {
 	return &BulkMediaRecovery{ExpiredMediaRecovery: ExpiredMediaRecovery{Repo: repo}}
 }
 

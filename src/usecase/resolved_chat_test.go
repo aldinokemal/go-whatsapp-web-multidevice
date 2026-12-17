@@ -24,7 +24,6 @@ func storeChatWithTimer(t *testing.T, f *scopeFixture, jid types.JID, timer uint
 }
 
 type failingFirstChatRepo struct {
-	domainChatStorage.IChatStorageRepository
 	keys []string
 }
 
@@ -50,7 +49,7 @@ func TestForwardDurationOptionReadsTheResolvedChat(t *testing.T) {
 	storeTimedChat(t, f, registered)
 
 	// The request uses the other spelling of a Brazilian number.
-	got := forwardDurationOption(scopeContext(scopeDeviceA), serviceSend{chatStorageRepo: f.repo},
+	got := forwardDurationOption(scopeContext(scopeDeviceA), &serviceSend{chatStorageRepo: f.repo},
 		domainSend.ForwardRequest{Phone: "5573912345678"}, registered)
 
 	require.NotNil(t, got)
@@ -65,7 +64,7 @@ func TestForwardDurationOptionPrefersTheRequestedChat(t *testing.T) {
 	// The first send through the @lid request created the phone row with no timer.
 	storeChatWithTimer(t, f, phone, 0)
 
-	got := forwardDurationOption(scopeContext(scopeDeviceA), serviceSend{chatStorageRepo: f.repo},
+	got := forwardDurationOption(scopeContext(scopeDeviceA), &serviceSend{chatStorageRepo: f.repo},
 		domainSend.ForwardRequest{Phone: lid.String()}, phone)
 
 	require.NotNil(t, got)
@@ -79,7 +78,7 @@ func TestForwardDurationOptionPrefersTheRegisteredSpelling(t *testing.T) {
 	storeChatWithTimer(t, f, alias, 3600)
 	storeTimedChat(t, f, registered)
 
-	got := forwardDurationOption(scopeContext(scopeDeviceA), serviceSend{chatStorageRepo: f.repo},
+	got := forwardDurationOption(scopeContext(scopeDeviceA), &serviceSend{chatStorageRepo: f.repo},
 		domainSend.ForwardRequest{Phone: alias.String()}, registered)
 
 	require.NotNil(t, got)
@@ -92,7 +91,7 @@ func TestForwardDurationOptionReadsTheRequestedChat(t *testing.T) {
 	lid := types.NewJID("123456789012345", types.HiddenUserServer)
 	storeTimedChat(t, f, lid)
 
-	got := forwardDurationOption(scopeContext(scopeDeviceA), serviceSend{chatStorageRepo: f.repo},
+	got := forwardDurationOption(scopeContext(scopeDeviceA), &serviceSend{chatStorageRepo: f.repo},
 		domainSend.ForwardRequest{Phone: lid.String()}, types.NewJID("628123456789", types.DefaultUserServer))
 
 	require.NotNil(t, got)

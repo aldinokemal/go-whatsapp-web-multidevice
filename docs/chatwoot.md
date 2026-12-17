@@ -317,11 +317,11 @@ config or its messages are skipped (fail-fast) rather than misrouted to the env 
 ### REST API (authenticated)
 
 ```bash
-# List all per-device configs (api_token is masked in responses)
-curl http://your-api:3000/chatwoot/configs
+# List a page of per-device configs (api_token is masked on every page)
+curl 'http://your-api:3000/chatwoot/configs?limit=25&offset=0'
 
 # Create/update a device's Chatwoot destination
-curl -X PUT http://your-api:3000/devices/<device_id>/chatwoot/config \
+curl -X PUT 'http://your-api:3000/devices/<device_id>/chatwoot/config' \
   -H 'Content-Type: application/json' \
   -d '{
     "chatwoot_url": "https://app.chatwoot.com",
@@ -339,22 +339,58 @@ curl http://your-api:3000/devices/<device_id>/chatwoot/config
 curl -X DELETE http://your-api:3000/devices/<device_id>/chatwoot/config
 ```
 
-The PUT response includes a **`webhook_url`** — set this exact URL as the agent-reply webhook on
-that device's Chatwoot inbox (it is `<public-base>/chatwoot/webhook/<device_id>`). This per-device
-webhook path lets agent replies route deterministically back to the right device; it is validated
-against the device's configured account/inbox, so a webhook for one device cannot be delivered
-through another's path.
+Use the **`webhook_url`** in the PUT response as the agent-reply webhook for this inbox.
+GOWA checks the account and inbox against the device named in the path.
+The config API omits credentials, query parameters and fragments from the displayed URL.
+Configure the API channel's signing secret separately.
+
+### Creating the inbox automatically
+
+Send `"auto_create": true` and leave out `inbox_id` to let GOWA set up the device's inbox:
+
+```bash
+curl -X PUT 'http://your-api:3000/devices/<device_id>/chatwoot/config' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "chatwoot_url": "https://app.chatwoot.com",
+    "account_id": 12345,
+    "api_token": "administrator-token",
+    "auto_create": true,
+    "inbox_name": "WhatsApp Sales"
+  }'
+```
+
+Set `CHATWOOT_WEBHOOK_URL` to the public HTTP(S) endpoint, for example
+`https://your-gowa.example.com/chatwoot/webhook`. Use an administrator token to create
+inboxes and read their signing secrets. Supply a new token when provisioning on a different server.
+
+GOWA looks for an API inbox whose webhook matches this device's URL. If none matches,
+GOWA creates one with that webhook. The default name is `WhatsApp <number>` after pairing
+and `WhatsApp <device_id>` before pairing. The response includes `inbox_created` only
+when GOWA contacts Chatwoot. An existing binding on the same server and account skips
+the lookup. An explicit `inbox_id` always selects manual setup.
+
+GOWA stores the inbox ID and signing secret. An explicit `webhook_secret` takes precedence.
+During automatic setup, an empty string selects the global secret only if one is configured.
+If Chatwoot omits the secret and you did not supply one, GOWA refuses the save with
+`CHATWOOT_UNAUTHORIZED`. The same error applies to 401 and 403 responses. An invalid
+webhook base returns `WEBHOOK_URL_REQUIRED`. Other Chatwoot failures return
+`CHATWOOT_UNAVAILABLE` (502).
+
+GOWA serializes saves for each device and checks linked conversations before provisioning
+and again when it writes the config. If the local save fails after creation, the inbox
+stays in Chatwoot. Retry with the same webhook URL to reuse it.
 
 ### Behavior & safety notes
 
-- **api_token** is stored as-is in the local database and is masked (last 4 chars) in all API
+- **api_token** is stored as-is in GOWA's configured database and is masked (last 4 chars) in all API
   reads. Treat the GOWA database as a secret store.
 - **webhook_secret** (optional) is the webhook secret of this inbox's API channel. When set, it
   protects every webhook routed to this device, on `/chatwoot/webhook/<device_id>` and on the
   shared `/chatwoot/webhook`, in place of the global `CHATWOOT_WEBHOOK_SECRET` and with the same
   accepted methods (see [Which secret protects a delivery](#which-secret-protects-a-delivery)).
-  It is never returned: reads only report `webhook_secret_set`. Omit the field on update to keep
-  the stored value; send an empty string to remove it.
+  Reads only report `webhook_secret_set`. For an existing binding, omit the field to keep
+  the stored value or send an empty string to remove it.
 - **`chatwoot_url`** is validated: only `http`/`https`, no embedded credentials, and hosts that
   resolve to private/loopback/link-local/metadata addresses are rejected (SSRF hardening). Set
   `CHATWOOT_ALLOWED_HOSTS` to a comma-separated allowlist to restrict it further.
@@ -368,10 +404,9 @@ through another's path.
 - **Direct-Postgres history import** (`CHATWOOT_IMPORT_DB_URI`) is driven by one global DSN and is
   therefore supported **only** in single-config (env) mode. Per-device configs use the REST import
   path.
-- **Known limitation:** if two *separate* Chatwoot servers happen to share the same `account_id`
-  **and** `inbox_id`, an agent-*initiated* conversation cannot be disambiguated from the webhook
-  payload alone — use the per-device `webhook_url` (above), which is always unambiguous. Replies to
-  existing conversations are always routed correctly.
+- If two Chatwoot servers share the same `account_id` and `inbox_id`, use the per-device
+  `webhook_url` for each inbox. The shared endpoint cannot choose a server from those IDs
+  alone, even for an existing conversation or when one configuration is disabled.
 
 ## Message History Sync
 
@@ -417,7 +452,7 @@ curl "http://your-api:3000/chatwoot/sync/status?device_id=my-device-id"
 
 ### How It Works
 
-1. **Reads stored messages** from the local chat storage database
+1. **Reads stored messages** from GOWA's configured chat database
 2. **Creates contacts** in Chatwoot for each chat participant
 3. **Creates conversations** for each chat
 4. **Imports messages** with timestamps, preserving chronological order
@@ -429,9 +464,19 @@ curl "http://your-api:3000/chatwoot/sync/status?device_id=my-device-id"
 - Media older than ~2 weeks may be unavailable on WhatsApp servers. The sync then asks the phone to re-upload the file, which needs the phone online and still holding it; otherwise the message is imported without its attachment. If the phone leaves a request unanswered for 30 seconds, the rest of that sync run stops asking.
 - The sync runs in the background and can be monitored via the status endpoint
 - Only one sync can run per device at a time
+- REST history sync retries message uploads only when Chatwoot rejects them with HTTP 429.
+  After a timeout or server error, check Chatwoot before starting another sync. The message
+  may already exist even though GOWA never received its ID.
 - For correct timestamps, use the [Direct Database Import](#direct-database-import-recommended) (the REST path cannot set `created_at` on Chatwoot messages)
 
 ## Direct Database Import (Recommended)
+
+Older versions could save Chatwoot's internal conversation ID in links that require the
+account-specific conversation number. After upgrading, repeat direct import for the original
+dates to refresh the links for messages still present in GOWA's history. Each run covers up to
+500 messages per chat.
+For mirrored messages in single-config mode, GOWA checks the webhook contact against the stored
+WhatsApp chat before sending or revoking. An unverified match stops delivery.
 
 For **self-hosted Chatwoot** deployments, you can enable direct PostgreSQL import for message history sync. This is the recommended approach because it:
 
@@ -507,7 +552,7 @@ When `CHATWOOT_IMPORT_DB_URI` is **not** set:
 - PostgreSQL network reachability from the Go API service
 - The `CHATWOOT_ACCOUNT_ID` and `CHATWOOT_INBOX_ID` must match an existing account and inbox in the database; this is verified before import starts
 - Chatwoot 2.x, 3.x, or 4.x (the tables used have been stable across these versions)
-- The database URI must point to the Postgres database used by Chatwoot itself, not GOWA's local SQLite databases
+- Set `CHATWOOT_IMPORT_DB_URI` to Chatwoot's own PostgreSQL database. Keep it separate from GOWA's `DB_URI` and `CHAT_STORAGE_URI`.
 - Current self-hosted Chatwoot images can require Postgres extensions including `vector` and `pg_stat_statements`
 
 ### Self-hosted Postgres and pgvector
@@ -632,7 +677,7 @@ If the exact phone lookup misses, GOWA can identify the contact from a delivered
 
 Until the delivery link has been written successfully, GOWA has no evidence that two phone spellings identify the same contact. Normal contact creation can create a duplicate in that case. A database read error is propagated for retry; a successful lookup with no matching row allows first-time contacts to message the inbox.
 
-Reaction removal notes include the removed emoji when it is available in local chat storage; otherwise they say a reaction was removed.
+Reaction removal notes include the removed emoji when it is available in GOWA's chat history. Otherwise they say a reaction was removed.
 
 - A message sent by an agent from Chatwoot has no `WAID:` source-id. When GOWA stored a link for it (written when the agent reply was delivered), a WhatsApp reply or reaction to it also sets Chatwoot's native `in_reply_to`. Only links written for the current Chatwoot destination (same config, or for the legacy env client the same account) and for the conversation the new message lands in are used; with `CHATWOOT_REOPEN_CONVERSATION=false` a returning contact can get a new conversation, and Chatwoot does not accept a reference across conversations.
 - When no link can be used, a reply also starts with the quoted text as a one-line `> excerpt` (80 characters at most), so the context is visible even if Chatwoot cannot attach the reply.
@@ -641,8 +686,8 @@ Mirrored reaction notes use the reaction event's own `WAID:<id>` as their source
 
 Agent replies are quoted the other way: when an agent uses **Reply** in Chatwoot, the WhatsApp message quotes the original. The text and every attachment carry the quote, including the audio-to-file fallback; the caption stays on the first attachment only.
 
-- A message mirrored from WhatsApp (`in_reply_to_external_id` is `WAID:<id>`) is quoted only when it is in the sending device's local message store and belongs to the same chat. An `@lid` chat matches its phone JID when the sending device knows the mapping.
-- An earlier agent message has no `source_id` in Chatwoot, so only its numeric `in_reply_to` arrives. It is resolved through the link GOWA stored when it delivered that message, in the same device, conversation, account, inbox and config; the link and the WhatsApp message it points to, in the sending device's local message store, must belong to the same chat too. A message sent with several attachments is quoted by its first file. The numeric id is not used when a `WAID:` reference is present.
+- A message mirrored from WhatsApp (`in_reply_to_external_id` is `WAID:<id>`) is quoted only when it is in the sending device's stored history and belongs to the same chat. An `@lid` chat matches its phone JID when the sending device knows the mapping.
+- An earlier agent message has no `source_id` in Chatwoot, so only its numeric `in_reply_to` arrives. It is resolved through the link GOWA stored when it delivered that message, in the same device, conversation, account, inbox and config; the link and the WhatsApp message it points to, in the sending device's stored history, must belong to the same chat too. A message sent with several attachments is quoted by its first file. The numeric id is not used when a `WAID:` reference is present.
 - A quote that cannot be resolved is not an error: the reply is sent without it, as before, and no failure note is added.
 
 ### Ignoring chats
@@ -684,7 +729,7 @@ Use one GOWA slot per WhatsApp account for REST mirroring. If several slots shar
 
 A successful REST response confirms the WhatsApp send. If GOWA stops before the mirror reaches Chatwoot or enters the retry queue, the inbox copy can be missing. If Chatwoot creates the message but GOWA loses the response, a retry can create a second inbox entry. Both entries carry the same `WAID:` source ID, which prevents their callbacks from sending the message to WhatsApp again.
 
-Live WhatsApp messages that hit a transient Chatwoot failure (network error, HTTP 429, or HTTP 5xx) are stored in the local chat storage retry queue and replayed in the background with capped exponential backoff. Permanent Chatwoot errors (most HTTP 4xx responses) are logged and not retried.
+Live WhatsApp messages that hit a transient Chatwoot failure (network error, HTTP 429, or HTTP 5xx) are stored in the retry queue in GOWA's chat database and replayed in the background with capped exponential backoff. Permanent Chatwoot errors (most HTTP 4xx responses) are logged and not retried.
 
 ### Outgoing Messages (Chatwoot → WhatsApp)
 

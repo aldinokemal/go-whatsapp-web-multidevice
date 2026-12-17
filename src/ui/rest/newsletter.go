@@ -4,7 +4,6 @@ import (
 	"strconv"
 
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
@@ -18,6 +17,9 @@ func InitRestNewsletter(app fiber.Router, service domainNewsletter.INewsletterUs
 	rest := Newsletter{Service: service}
 	app.Post("/newsletter/follow", rest.Follow)
 	app.Post("/newsletter/unfollow", rest.Unfollow)
+	app.Post("/newsletter/create", rest.Create)
+	app.Post("/newsletter/mute", rest.setMute(true, "Success mute newsletter"))
+	app.Post("/newsletter/unmute", rest.setMute(false, "Success unmute newsletter"))
 	app.Get("/newsletter/info", rest.GetInfo)
 	app.Get("/newsletter/directory", rest.Directory)
 	app.Get("/newsletter/messages", rest.GetMessages)
@@ -34,7 +36,7 @@ func (controller *Newsletter) Follow(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	err = controller.Service.Follow(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.Follow(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -44,12 +46,40 @@ func (controller *Newsletter) Follow(c fiber.Ctx) error {
 	})
 }
 
+func (controller *Newsletter) Create(c fiber.Ctx) error {
+	var request domainNewsletter.CreateRequest
+	if err := c.Bind().Body(&request); err != nil {
+		panic(pkgError.ValidationError("Invalid newsletter request body"))
+	}
+
+	response, err := controller.Service.Create(c.Context(), request)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Success create newsletter",
+		Results: response,
+	})
+}
+
+func (controller *Newsletter) setMute(mute bool, message string) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		var request domainNewsletter.MuteRequest
+		if err := c.Bind().Body(&request); err != nil {
+			panic(pkgError.ValidationError("Invalid newsletter request body"))
+		}
+		utils.PanicIfNeeded(controller.Service.SetMute(c.Context(), request, mute))
+		return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: message})
+	}
+}
+
 func (controller *Newsletter) GetInfo(c fiber.Ctx) error {
 	var request domainNewsletter.GetInfoRequest
 	err := c.Bind().Query(&request)
 	utils.PanicIfNeeded(err)
 
-	response, err := controller.Service.GetInfo(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.GetInfo(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -62,10 +92,10 @@ func (controller *Newsletter) GetInfo(c fiber.Ctx) error {
 
 func (controller *Newsletter) Directory(c fiber.Ctx) error {
 	var request domainNewsletter.DirectoryRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
+	utils.PanicIfNeeded(c.Bind().Query(&request))
+	request.Limit = pageQueryInt(c, "limit")
 
-	response, err := controller.Service.Directory(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.Directory(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -77,11 +107,20 @@ func (controller *Newsletter) Directory(c fiber.Ctx) error {
 }
 
 func (controller *Newsletter) GetMessageUpdates(c fiber.Ctx) error {
-	var request domainNewsletter.GetMessageUpdatesRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
+	request := domainNewsletter.GetMessageUpdatesRequest{
+		NewsletterID: c.Query("newsletter_id"),
+		Count:        pageQueryInt(c, "count"),
+		After:        pageQueryInt(c, "after"),
+	}
+	if c.Request().URI().QueryArgs().Has("since") {
+		since, err := strconv.ParseInt(c.Query("since"), 10, 64)
+		if err != nil {
+			utils.PanicIfNeeded(pkgError.ValidationError("since: must be an integer."))
+		}
+		request.Since = since
+	}
 
-	response, err := controller.Service.GetMessageUpdates(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.GetMessageUpdates(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -93,7 +132,7 @@ func (controller *Newsletter) GetMessageUpdates(c fiber.Ctx) error {
 }
 
 func (controller *Newsletter) ListLiveUpdates(c fiber.Ctx) error {
-	response, err := controller.Service.ListLiveUpdates(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)))
+	response, err := controller.Service.ListLiveUpdates(c.Context(), pageRequest(c))
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -109,7 +148,7 @@ func (controller *Newsletter) SubscribeLiveUpdates(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	response, err := controller.Service.SubscribeLiveUpdates(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.SubscribeLiveUpdates(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -125,7 +164,7 @@ func (controller *Newsletter) UnsubscribeLiveUpdates(c fiber.Ctx) error {
 	err := c.Bind().Query(&request)
 	utils.PanicIfNeeded(err)
 
-	err = controller.Service.UnsubscribeLiveUpdates(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.UnsubscribeLiveUpdates(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -140,7 +179,7 @@ func (controller *Newsletter) Unfollow(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	err = controller.Service.Unfollow(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.Unfollow(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -151,11 +190,13 @@ func (controller *Newsletter) Unfollow(c fiber.Ctx) error {
 }
 
 func (controller *Newsletter) GetMessages(c fiber.Ctx) error {
-	var request domainNewsletter.GetMessagesRequest
-	err := c.Bind().Query(&request)
-	utils.PanicIfNeeded(err)
+	request := domainNewsletter.GetMessagesRequest{
+		NewsletterID: c.Query("newsletter_id"),
+		Count:        pageQueryInt(c, "count"),
+		Before:       pageQueryInt(c, "before"),
+	}
 
-	response, err := controller.Service.GetMessages(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.GetMessages(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -176,7 +217,7 @@ func (controller *Newsletter) DownloadMedia(c fiber.Ctx) error {
 		utils.PanicIfNeeded(pkgError.ValidationError("server_id: must be a valid integer."))
 	}
 
-	response, err := controller.Service.DownloadMedia(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.DownloadMedia(c.Context(), request)
 	utils.PanicIfNeeded(err)
 	if response.FileURL == "" {
 		response.FileURL = publicStaticFileURL(c, response.FilePath)

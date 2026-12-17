@@ -29,23 +29,17 @@ const insertContactInboxSQL = `
 			 replace(gen_random_uuid()::text, '-', ''), now(), now())
 		ON CONFLICT (inbox_id, source_id) DO UPDATE
 			SET updated_at = EXCLUDED.updated_at
+			WHERE contact_inboxes.contact_id = EXCLUDED.contact_id
 		RETURNING id
 	`
 
-const selectContactInboxSQL = `
-		SELECT id
-		FROM contact_inboxes
-		WHERE contact_id = $1 AND inbox_id = $2
-		LIMIT 1
-	`
-
 const selectConversationSQL = `
-		SELECT id, status
-		FROM conversations
-		WHERE account_id = $1
-		  AND inbox_id = $2
-		  AND contact_id = $3
-		ORDER BY id DESC
+		SELECT c.id, c.display_id, ci.source_id, c.status
+		FROM conversations c
+		LEFT JOIN contact_inboxes ci ON ci.id = c.contact_inbox_id
+			AND ci.inbox_id = c.inbox_id AND ci.contact_id = c.contact_id
+		WHERE c.account_id = $1 AND c.inbox_id = $2 AND c.contact_id = $3
+		ORDER BY c.id DESC
 		LIMIT 1
 	`
 
@@ -59,12 +53,14 @@ const insertConversationSQL = `
 			 gen_random_uuid(),
 			 '{}'::jsonb, '{}'::jsonb,
 			 $6, $6, $6, now())
-		RETURNING id
+		RETURNING id, display_id
 	`
 
 const idempotencyProbeSQL = `
-		SELECT m.id, m.conversation_id FROM messages m
+		SELECT m.id, c.display_id, ci.source_id FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
+		LEFT JOIN contact_inboxes ci ON ci.id = c.contact_inbox_id
+			AND ci.inbox_id = c.inbox_id AND ci.contact_id = c.contact_id
 		WHERE m.inbox_id = $1 AND m.source_id = $2
 			AND c.account_id = $3 AND c.inbox_id = $1 AND c.contact_id = $4
 		LIMIT 1
@@ -157,7 +153,7 @@ func TestInsertMessage_EmptyIDReturnsErrorNoSQL(t *testing.T) {
 		t.Fatalf("BeginTx: %v", err)
 	}
 
-	_, wrote, err := imp.insertMessage(context.Background(), tx, 10, 20,
+	_, wrote, err := imp.insertMessage(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20,
 		&domainChatStorage.Message{ID: ""}, false)
 	if wrote {
 		t.Errorf("wrote = true, want false on empty ID")
@@ -182,13 +178,13 @@ func TestInsertMessage_IdempotencyHitReturnsFalseNoInsert(t *testing.T) {
 	// returns rows of this chat's contact (20), so it is a resolve/reopen.
 	mock.ExpectQuery(regexp.QuoteMeta(idempotencyProbeSQL)).
 		WithArgs(imp.inboxID, "WAID:wa-dup", imp.accountID, 20).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "conversation_id"}).AddRow(1, 300))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id"}).AddRow(1, 300, "source"))
 
 	tx, err := imp.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, wrote, err := imp.insertMessage(context.Background(), tx, 10, 20,
+	_, wrote, err := imp.insertMessage(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20,
 		&domainChatStorage.Message{ID: "wa-dup", Content: "hi"}, false)
 	if err != nil {
 		t.Fatalf("insertMessage: %v", err)
@@ -242,14 +238,14 @@ func TestInsertMessage_ForeignConversationIsNotLinked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	link, wrote, err := imp.insertMessage(context.Background(), tx, 10, 20, msg, false)
+	link, wrote, err := imp.insertMessage(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20, msg, false)
 	if err != nil {
 		t.Fatalf("insertMessage: %v", err)
 	}
 	if !wrote {
 		t.Fatal("wrote = false, want a new row in this chat's conversation")
 	}
-	if link == nil || link.ChatwootConversationID != 10 || link.WhatsAppChatJID != msg.ChatJID {
+	if link == nil || link.ChatwootConversationID != 5 || link.WhatsAppChatJID != msg.ChatJID {
 		t.Fatalf("foreign conversation was linked: %+v", link)
 	}
 	_ = tx.Rollback()
@@ -279,7 +275,7 @@ func TestInsertMessage_EmptyContentSkipsAfterProbeMiss(t *testing.T) {
 		t.Fatalf("BeginTx: %v", err)
 	}
 	// Content empty and MediaType set but placeholder OFF => content == "".
-	_, wrote, err := imp.insertMessage(context.Background(), tx, 10, 20,
+	_, wrote, err := imp.insertMessage(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20,
 		&domainChatStorage.Message{ID: "wa-empty", MediaType: "image"}, false)
 	if err != nil {
 		t.Fatalf("insertMessage: %v", err)
@@ -309,7 +305,7 @@ func TestInsertMessage_ProbeQueryErrorPropagates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, wrote, err := imp.insertMessage(context.Background(), tx, 10, 20,
+	_, wrote, err := imp.insertMessage(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20,
 		&domainChatStorage.Message{ID: "wa-err", Content: "hi"}, false)
 	if wrote {
 		t.Errorf("wrote = true, want false on probe error")
@@ -361,7 +357,7 @@ func TestInsertMessage_ReturnsChatwootLinkForInsertedMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	link, wrote, err := imp.insertMessage(context.Background(), tx, 10, 20, msg, false)
+	link, wrote, err := imp.insertMessage(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20, msg, false)
 	if err != nil {
 		t.Fatalf("insertMessage: %v", err)
 	}
@@ -371,7 +367,7 @@ func TestInsertMessage_ReturnsChatwootLinkForInsertedMessage(t *testing.T) {
 	if link == nil {
 		t.Fatal("expected chatwoot message link")
 	}
-	if link.ChatwootMessageID != 303 || link.ChatwootConversationID != 10 || link.SourceID != "WAID:wa-linked" {
+	if link.ChatwootMessageID != 303 || link.ChatwootConversationID != 5 || link.SourceID != "WAID:wa-linked" {
 		t.Fatalf("unexpected link: %+v", link)
 	}
 	_ = tx.Rollback()
@@ -421,7 +417,7 @@ func TestInsertMessage_GroupIncomingContentGetsSenderPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, wrote, err := imp.insertMessage(context.Background(), tx, 55, 77, msg, true)
+	_, wrote, err := imp.insertMessage(context.Background(), tx, conversationRef{id: 55, displayID: 6}, 77, msg, true)
 	if err != nil {
 		t.Fatalf("insertMessage: %v", err)
 	}
@@ -462,7 +458,7 @@ func TestInsertMessageSavepoint_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, 10, 20, msg, false)
+	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20, msg, false)
 	if err != nil {
 		t.Fatalf("insertMessageSavepoint: %v", err)
 	}
@@ -500,7 +496,7 @@ func TestInsertMessageSavepoint_InsertErrorRollsBackToSavepoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, 10, 20, msg, false)
+	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20, msg, false)
 	if wrote {
 		t.Errorf("wrote = true, want false on insert error")
 	}
@@ -536,7 +532,7 @@ func TestInsertMessageSavepoint_SavepointExecErrorIsFatal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, 10, 20, msg, false)
+	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20, msg, false)
 	if wrote {
 		t.Errorf("wrote = true, want false on savepoint error")
 	}
@@ -578,7 +574,7 @@ func TestInsertMessageSavepoint_ReleaseErrorIsFatal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, 10, 20, msg, false)
+	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20, msg, false)
 	if !wrote {
 		t.Errorf("wrote = false, want true (the row was written before RELEASE failed)")
 	}
@@ -621,7 +617,7 @@ func TestInsertMessageSavepoint_RollbackErrorBecomesFatal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, 10, 20, msg, false)
+	_, wrote, err := imp.insertMessageSavepoint(context.Background(), tx, conversationRef{id: 10, displayID: 5}, 20, msg, false)
 	if wrote {
 		t.Errorf("wrote = true, want false")
 	}
@@ -852,105 +848,13 @@ func TestUpsertContact_JIDLookupErrorPropagates(t *testing.T) {
 // upsertContactInbox
 // ---------------------------------------------------------------------------
 
-func TestUpsertContactInbox_ExistingReturnsIDNoInsert(t *testing.T) {
-	// The SELECT finds an existing contact_inbox row, so the function returns
-	// its id WITHOUT issuing the INSERT ... ON CONFLICT.
-	imp, mock, cleanup := newUpsertContactTestImporter(t)
-	defer cleanup()
-
-	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(500, imp.inboxID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(900))
-
-	tx, err := imp.db.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
-	}
-	id, err := imp.upsertContactInbox(context.Background(), tx, 500, "628@s.whatsapp.net")
-	if err != nil {
-		t.Fatalf("upsertContactInbox: %v", err)
-	}
-	if id != 900 {
-		t.Errorf("id = %d, want 900", id)
-	}
-	_ = tx.Rollback()
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unmet sqlmock expectations: %v", err)
-	}
-}
-
-func TestUpsertContactInbox_MissingInsertsReturnsID(t *testing.T) {
-	// SELECT misses (ErrNoRows) => INSERT ... ON CONFLICT (inbox_id, source_id)
-	// runs with the contact id, inbox id, and JID as source_id, returning the
-	// new id.
-	imp, mock, cleanup := newUpsertContactTestImporter(t)
-	defer cleanup()
-
-	const jid = "628@s.whatsapp.net"
-	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(500, imp.inboxID).
-		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
-		WithArgs(500, imp.inboxID, jid).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(901))
-
-	tx, err := imp.db.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
-	}
-	id, err := imp.upsertContactInbox(context.Background(), tx, 500, jid)
-	if err != nil {
-		t.Fatalf("upsertContactInbox: %v", err)
-	}
-	if id != 901 {
-		t.Errorf("id = %d, want 901", id)
-	}
-	_ = tx.Rollback()
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unmet sqlmock expectations: %v", err)
-	}
-}
-
-func TestUpsertContactInbox_SelectErrorPropagates(t *testing.T) {
-	// A non-ErrNoRows SELECT error short-circuits before the INSERT, surfacing
-	// the underlying error to the caller (which rolls back the whole chat tx).
-	imp, mock, cleanup := newUpsertContactTestImporter(t)
-	defer cleanup()
-
-	selErr := errors.New("select boom")
-	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(500, imp.inboxID).
-		WillReturnError(selErr)
-
-	tx, err := imp.db.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
-	}
-	_, err = imp.upsertContactInbox(context.Background(), tx, 500, "628@s.whatsapp.net")
-	if !errors.Is(err, selErr) {
-		t.Errorf("err = %v, want select boom", err)
-	}
-	_ = tx.Rollback()
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unmet sqlmock expectations: %v", err)
-	}
-}
-
 func TestUpsertContactInbox_InsertErrorPropagates(t *testing.T) {
-	// SELECT misses, then the INSERT ... ON CONFLICT RETURNING id fails: the
-	// error is wrapped ("insert contact_inbox: ...") and returned.
 	imp, mock, cleanup := newUpsertContactTestImporter(t)
 	defer cleanup()
 
 	const jid = "628@s.whatsapp.net"
 	insErr := errors.New("inbox insert boom")
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(500, imp.inboxID).
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
 		WithArgs(500, imp.inboxID, jid).
 		WillReturnError(insErr)
@@ -982,18 +886,18 @@ func TestFindOrCreateConversation_ExistingReturnsIDNoInsert(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 500).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(42, conversationStatusOpen))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(42, 12, "source", conversationStatusOpen))
 
 	tx, err := imp.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	id, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, 600, nil)
+	conv, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, ImportChatRequest{ChatJID: "chat"})
 	if err != nil {
 		t.Fatalf("findOrCreateConversation: %v", err)
 	}
-	if id != 42 {
-		t.Errorf("id = %d, want 42", id)
+	if conv.id != 42 || conv.displayID != 12 {
+		t.Errorf("conversation = %+v, want id=42 displayID=12", conv)
 	}
 	_ = tx.Rollback()
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -1019,20 +923,23 @@ func TestFindOrCreateConversation_CreatesWithFirstMessageTimestamp(t *testing.T)
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 500).
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
+		WithArgs(500, imp.inboxID, "chat").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(600))
 	mock.ExpectQuery(regexp.QuoteMeta(insertConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, conversationStatusOpen, 500, 600, first).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(43))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id"}).AddRow(43, 12))
 
 	tx, err := imp.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	id, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, 600, msgs)
+	conv, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, ImportChatRequest{ChatJID: "chat", Messages: msgs})
 	if err != nil {
 		t.Fatalf("findOrCreateConversation: %v", err)
 	}
-	if id != 43 {
-		t.Errorf("id = %d, want 43", id)
+	if conv.id != 43 || conv.displayID != 12 {
+		t.Errorf("conversation = %+v, want id=43 displayID=12", conv)
 	}
 	_ = tx.Rollback()
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -1052,21 +959,24 @@ func TestFindOrCreateConversation_EmptyMsgsUsesNowish(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 500).
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
+		WithArgs(500, imp.inboxID, "chat").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(600))
 	mock.ExpectQuery(regexp.QuoteMeta(insertConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, conversationStatusOpen, 500, 600,
 			nowishArg{notBefore: before}).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(44))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id"}).AddRow(44, 12))
 
 	tx, err := imp.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	id, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, 600, nil)
+	conv, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, ImportChatRequest{ChatJID: "chat"})
 	if err != nil {
 		t.Fatalf("findOrCreateConversation: %v", err)
 	}
-	if id != 44 {
-		t.Errorf("id = %d, want 44", id)
+	if conv.id != 44 || conv.displayID != 12 {
+		t.Errorf("conversation = %+v, want id=44 displayID=12", conv)
 	}
 	_ = tx.Rollback()
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -1088,21 +998,24 @@ func TestFindOrCreateConversation_ZeroTimeFirstMsgUsesNowish(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 500).
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
+		WithArgs(500, imp.inboxID, "chat").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(600))
 	mock.ExpectQuery(regexp.QuoteMeta(insertConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, conversationStatusOpen, 500, 600,
 			nowishArg{notBefore: before}).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(45))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id"}).AddRow(45, 12))
 
 	tx, err := imp.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	id, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, 600, msgs)
+	conv, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, ImportChatRequest{ChatJID: "chat", Messages: msgs})
 	if err != nil {
 		t.Fatalf("findOrCreateConversation: %v", err)
 	}
-	if id != 45 {
-		t.Errorf("id = %d, want 45", id)
+	if conv.id != 45 || conv.displayID != 12 {
+		t.Errorf("conversation = %+v, want id=45 displayID=12", conv)
 	}
 	_ = tx.Rollback()
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -1125,7 +1038,7 @@ func TestFindOrCreateConversation_SelectErrorPropagates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, _, err = imp.findOrCreateConversation(context.Background(), tx, 500, 600, nil)
+	_, _, err = imp.findOrCreateConversation(context.Background(), tx, 500, ImportChatRequest{ChatJID: "chat"})
 	if !errors.Is(err, selErr) {
 		t.Errorf("err = %v, want conv select boom", err)
 	}
@@ -1149,6 +1062,9 @@ func TestFindOrCreateConversation_InsertErrorPropagates(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 500).
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
+		WithArgs(500, imp.inboxID, "chat").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(600))
 	mock.ExpectQuery(regexp.QuoteMeta(insertConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, conversationStatusOpen, 500, 600, first).
 		WillReturnError(insErr)
@@ -1157,7 +1073,7 @@ func TestFindOrCreateConversation_InsertErrorPropagates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, _, err = imp.findOrCreateConversation(context.Background(), tx, 500, 600, msgs)
+	_, _, err = imp.findOrCreateConversation(context.Background(), tx, 500, ImportChatRequest{ChatJID: "chat", Messages: msgs})
 	if !errors.Is(err, insErr) {
 		t.Errorf("err = %v, want wrapped conv insert boom", err)
 	}
@@ -1184,20 +1100,23 @@ func TestFindOrCreateConversation_CreatesPendingWhenConfigured(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 500).
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
+		WithArgs(500, imp.inboxID, "chat").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(600))
 	mock.ExpectQuery(regexp.QuoteMeta(insertConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, conversationStatusPending, 500, 600, first).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(43))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id"}).AddRow(43, 12))
 
 	tx, err := imp.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	id, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, 600, msgs)
+	conv, _, err := imp.findOrCreateConversation(context.Background(), tx, 500, ImportChatRequest{ChatJID: "chat", Messages: msgs})
 	if err != nil {
 		t.Fatalf("findOrCreateConversation: %v", err)
 	}
-	if id != 43 {
-		t.Errorf("id = %d, want 43", id)
+	if conv.id != 43 || conv.displayID != 12 {
+		t.Errorf("conversation = %+v, want id=43 displayID=12", conv)
 	}
 	_ = tx.Rollback()
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -1221,19 +1140,19 @@ func TestFindOrCreateConversation_ReusesResolvedWithoutReopening(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 500).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(42, conversationStatusResolved))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(42, 12, "source", conversationStatusResolved))
 	// No UPDATE expected: sqlmock fails the test if one is issued.
 
 	tx, err := imp.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	id, wasResolved, err := imp.findOrCreateConversation(context.Background(), tx, 500, 600, nil)
+	conv, wasResolved, err := imp.findOrCreateConversation(context.Background(), tx, 500, ImportChatRequest{ChatJID: "chat"})
 	if err != nil {
 		t.Fatalf("findOrCreateConversation: %v", err)
 	}
-	if id != 42 {
-		t.Errorf("id = %d, want 42", id)
+	if conv.id != 42 || conv.displayID != 12 {
+		t.Errorf("conversation = %+v, want id=42 displayID=12", conv)
 	}
 	if !wasResolved {
 		t.Error("wasResolved = false, want true so ImportChat can reopen after a write")

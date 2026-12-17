@@ -7,6 +7,7 @@ import (
 	"time"
 
 	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
@@ -32,12 +33,40 @@ func pairingStorage(t *testing.T) (*whatsapp.DeviceManager, domain.IChatStorageR
 	return whatsapp.NewDeviceManager(store, nil, repo), repo
 }
 
+func TestDeviceChatStorageReusesFiltersAcrossSlots(t *testing.T) {
+	manager, repo := pairingStorage(t)
+	const peer = "15550100003@s.whatsapp.net"
+	chats := &domain.ChatFilter{}
+	calls := &domain.CallRecordFilter{}
+	for _, id := range []string{"sales", "service"} {
+		slot, err := manager.CreateDevice(t.Context(), domainDevice.AddRequest{DeviceID: id})
+		require.NoError(t, err)
+		store := slot.GetChatStorage()
+		require.NoError(t, store.StoreChat(&domain.Chat{JID: peer, Name: id}))
+		require.NoError(t, repo.StoreMessage(&domain.Message{ID: "call:1", ChatJID: peer, DeviceID: id, MediaType: "call", Timestamp: time.Now()}))
+
+		count, err := store.GetFilteredChatCount(chats)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, count)
+		rows, err := store.GetChats(chats)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, id, rows[0].DeviceID)
+		logs, _, err := store.GetCallRecords(calls)
+		require.NoError(t, err)
+		require.Len(t, logs, 1)
+		require.Equal(t, id, logs[0].DeviceID)
+	}
+	require.Empty(t, chats.DeviceID)
+	require.Empty(t, calls.DeviceID)
+}
+
 func TestChatStorageFollowsPairedAccount(t *testing.T) {
 	ctx := t.Context()
 	manager, repo := pairingStorage(t)
 	const slot = "sales"
 	const peer = "15550100003@s.whatsapp.net"
-	instance, err := manager.CreateDevice(ctx, slot)
+	instance, err := manager.CreateDevice(ctx, domainDevice.AddRequest{DeviceID: slot})
 	require.NoError(t, err)
 
 	require.NoError(t, instance.GetChatStorage().StoreChat(&domain.Chat{JID: peer, Name: "Unpaired"}))
@@ -52,17 +81,16 @@ func TestChatStorageFollowsPairedAccount(t *testing.T) {
 		client := instance.GetClient()
 		require.Nil(t, client.Store.ID)
 		client.Store.ID = &ad
-		if i == 0 {
-			whatsapp.HandleDeviceEventForTest(ctx, instance, &events.Connected{})
-		} else {
+		whatsapp.HandleDeviceEventForTest(ctx, instance, &events.Connected{})
+		if i > 0 {
 			_, err = manager.EnsureClient(ctx, slot)
 			require.NoError(t, err)
 		}
 
 		account := ad.ToNonAD().String()
-		require.NoError(t, repo.StoreSentMessageWithContext(whatsapp.ContextWithDevice(ctx, instance), "outbound", account, peer, number, time.Now(), nil))
+		require.NoError(t, whatsapp.StoreSentMessage(whatsapp.ContextWithDevice(ctx, instance), repo, "outbound", account, peer, number, time.Now(), nil))
 		scoped := instance.GetChatStorage()
-		outbound, err := scoped.GetMessageByID("outbound")
+		outbound, err := scoped.GetMessageByIDAndDevice("", "outbound")
 		require.NoError(t, err)
 		require.NotNil(t, outbound, "paired slot must see the outgoing message")
 		require.Equal(t, number, outbound.Content)
@@ -75,10 +103,10 @@ func TestChatStorageFollowsPairedAccount(t *testing.T) {
 		require.Equal(t, number, chat.Name)
 
 		instance.TriggerLoggedOut()
-		chat, err = instance.GetChatStorage().GetChat(peer)
+		chat, err = instance.GetChatStorage().GetChatByDevice("", peer)
 		require.NoError(t, err)
 		require.Equal(t, placeholder, chat, "logged-out slot must no longer see the paired account")
-		chat, err = scoped.GetChat(peer)
+		chat, err = scoped.GetChatByDevice("", peer)
 		require.NoError(t, err)
 		require.NotNil(t, chat)
 		require.Equal(t, account, chat.DeviceID, "an in-flight operation must keep its original partition")
@@ -88,6 +116,8 @@ func TestChatStorageFollowsPairedAccount(t *testing.T) {
 func TestFirstMessageAfterPairingUsesAccountPartition(t *testing.T) {
 	whatsapp.QuietEventLogForTest(t)
 	manager, repo := pairingStorage(t)
+	_, err := manager.CreateDevice(t.Context(), domainDevice.AddRequest{DeviceID: "sales"})
+	require.NoError(t, err)
 	slot, err := manager.EnsureClient(t.Context(), "sales")
 	require.NoError(t, err)
 	account := types.NewADJID("15550100001", types.WhatsAppDomain, 11)
@@ -108,11 +138,13 @@ func TestFirstMessageAfterPairingUsesAccountPartition(t *testing.T) {
 
 func TestPendingStorageWritesKeepTheirPairedAccount(t *testing.T) {
 	manager, repo := pairingStorage(t)
+	_, err := manager.CreateDevice(t.Context(), domainDevice.AddRequest{DeviceID: "sales"})
+	require.NoError(t, err)
 	slot, err := manager.EnsureClient(t.Context(), "sales")
 	require.NoError(t, err)
 	first := types.NewADJID("15550100001", types.WhatsAppDomain, 11)
 	slot.GetClient().Store.ID = &first
-	slot.UpdateStateFromClient()
+	whatsapp.HandleDeviceEventForTest(t.Context(), slot, &events.Connected{})
 	pending := slot.GetChatStorage()
 	ctx := whatsapp.ContextWithDevice(t.Context(), slot)
 
@@ -121,11 +153,11 @@ func TestPendingStorageWritesKeepTheirPairedAccount(t *testing.T) {
 	require.NoError(t, err)
 	second := types.NewADJID("15550100002", types.WhatsAppDomain, 12)
 	slot.GetClient().Store.ID = &second
-	slot.UpdateStateFromClient()
+	whatsapp.HandleDeviceEventForTest(t.Context(), slot, &events.Connected{})
 
 	peer := types.NewJID("15550100003", types.DefaultUserServer)
-	require.NoError(t, pending.StoreSentMessageWithContext(ctx, "sent", first.ToNonAD().String(), peer.String(), "sent", time.Now(), nil))
-	require.NoError(t, pending.CreateMessage(ctx, &events.Message{
+	require.NoError(t, whatsapp.StoreSentMessage(ctx, pending, "sent", first.ToNonAD().String(), peer.String(), "sent", time.Now(), nil))
+	require.NoError(t, whatsapp.StoreMessageEvent(ctx, pending, &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{Chat: peer, Sender: peer},
 			ID:            "received", Timestamp: time.Now(),

@@ -49,6 +49,7 @@ func TestTriggerAutoSync_NoopWhenGated(t *testing.T) {
 // table is empty) and holds a sync inside GetChats until released.
 type autoSyncRepo struct {
 	fakeConfigRepo
+	chatwootSyncChatRepo
 	entered chan struct{}
 	release chan struct{}
 }
@@ -336,7 +337,7 @@ func TestRetrySyncOp_DoesNotRetry4xx(t *testing.T) {
 	// 4xx is a validation/auth error — hitting it 3 times would waste
 	// backoff time and spam Chatwoot.
 	attempts := 0
-	err := retrySyncOp(context.Background(), 3, "", func() error {
+	err := retrySyncOp(context.Background(), Retryable, func() error {
 		attempts++
 		return &HTTPStatusError{StatusCode: 400, Op: "test", Body: "bad"}
 	})
@@ -350,7 +351,7 @@ func TestRetrySyncOp_DoesNotRetry4xx(t *testing.T) {
 
 func TestRetrySyncOp_Retries5xxUntilSuccess(t *testing.T) {
 	attempts := 0
-	err := retrySyncOp(context.Background(), 3, "", func() error {
+	err := retrySyncOp(context.Background(), Retryable, func() error {
 		attempts++
 		if attempts < 2 {
 			return &HTTPStatusError{StatusCode: 503, Op: "test", Body: "unavailable"}
@@ -368,7 +369,7 @@ func TestRetrySyncOp_Retries5xxUntilSuccess(t *testing.T) {
 func TestRetrySyncOp_RetriesUnknownErrors(t *testing.T) {
 	// Non-HTTP errors (network, timeout) should retry.
 	attempts := 0
-	_ = retrySyncOp(context.Background(), 3, "", func() error {
+	_ = retrySyncOp(context.Background(), Retryable, func() error {
 		attempts++
 		return fmt.Errorf("connection refused")
 	})
@@ -384,22 +385,6 @@ func TestHTTPStatusError_Message(t *testing.T) {
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-}
-
-// syncChatsRepo serves a fixed chat list, and the same messages for every
-// chat, to SyncHistory.
-type syncChatsRepo struct {
-	domainChatStorage.IChatStorageRepository
-	chats    []*domainChatStorage.Chat
-	messages []*domainChatStorage.Message
-}
-
-func (r syncChatsRepo) GetChats(*domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
-	return r.chats, nil
-}
-
-func (r syncChatsRepo) GetMessages(*domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
-	return r.messages, nil
 }
 
 // syncTestLIDs is a WhatsApp LID store holding phone JID -> LID mappings.
@@ -442,7 +427,7 @@ func TestSyncHistorySkipsChatIgnoredByOtherAddress(t *testing.T) {
 	for _, tt := range []struct{ stored, ignored types.JID }{{pn, lid}, {lid, pn}} {
 		config.ChatwootIgnoreJids = []string{tt.ignored.String()}
 		svc := NewSyncService(&Client{BaseURL: server.URL, APIToken: "t", AccountID: 1, InboxID: 2, HTTPClient: server.Client()},
-			syncChatsRepo{chats: []*domainChatStorage.Chat{{JID: tt.stored.String()}}})
+			&chatwootSyncChatRepo{chats: []*domainChatStorage.Chat{{JID: tt.stored.String()}}})
 		progress, err := svc.SyncHistory(context.Background(), "device-a@s.whatsapp.net", waClient, SyncOptions{DaysLimit: 1})
 		if err != nil {
 			t.Fatalf("SyncHistory: %v", err)
@@ -472,7 +457,7 @@ func TestSyncHistoryWildcardIgnoresOnlyStoredAddress(t *testing.T) {
 
 	// A chat reaches Chatwoot only with a message to post, so give it one.
 	svc := NewSyncService(&Client{BaseURL: server.URL, APIToken: "t", AccountID: 1, InboxID: 2, HTTPClient: server.Client()},
-		syncChatsRepo{chats: []*domainChatStorage.Chat{{JID: pn.String()}}, messages: []*domainChatStorage.Message{{Content: "hello"}}})
+		&chatwootSyncChatRepo{chats: []*domainChatStorage.Chat{{JID: pn.String()}}, messages: []*domainChatStorage.Message{{Content: "hello"}}})
 	if _, err := svc.SyncHistory(context.Background(), "device-a@s.whatsapp.net", waClient, SyncOptions{DaysLimit: 1}); err != nil {
 		t.Fatalf("SyncHistory: %v", err)
 	}

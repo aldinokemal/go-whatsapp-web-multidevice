@@ -7,7 +7,6 @@ import (
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
-	"github.com/go-ozzo/ozzo-validation/v4/is"
 )
 
 func ValidateMarkAsRead(ctx context.Context, request domainMessage.MarkAsReadRequest) error {
@@ -45,7 +44,7 @@ func ValidateUpdateMessage(ctx context.Context, request domainMessage.UpdateMess
 		validation.Field(&request.Phone, validation.Required),
 		validation.Field(&request.MessageID, validation.Required),
 		validation.Field(&request.Message, validation.Required),
-		validation.Field(&request.Link, is.URL),
+		validation.Field(&request.Link, httpURL),
 		validation.Field(&request.MediaType, validation.In("image", "document")),
 	)
 
@@ -130,5 +129,16 @@ func ValidateDownloadMedia(ctx context.Context, request domainMessage.DownloadMe
 		return pkgError.ValidationError(err.Error())
 	}
 
+	return nil
+}
+
+func ValidatePollVote(ctx context.Context, request domainMessage.PollVoteRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Phone, validation.Required),
+		validation.Field(&request.MessageID, validation.Required),
+		validation.Field(&request.Options, validation.NotNil, validation.Each(validation.Required)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
 	return nil
 }

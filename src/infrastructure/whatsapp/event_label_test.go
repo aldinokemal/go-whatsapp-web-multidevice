@@ -37,7 +37,7 @@ func TestBuildLabelAppStatePayload(t *testing.T) {
 					},
 				},
 			},
-			eventName: eventTypeLabelEdit,
+			eventName: EventTypeLabelEdit,
 			payload: map[string]any{
 				"label_id":     "9",
 				"name":         "Accounts",
@@ -59,7 +59,7 @@ func TestBuildLabelAppStatePayload(t *testing.T) {
 					},
 				},
 			},
-			eventName: eventTypeLabelAssociation,
+			eventName: EventTypeLabelAssociation,
 			payload: map[string]any{
 				"label_id": "9",
 				"labeled":  true,
@@ -76,7 +76,7 @@ func TestBuildLabelAppStatePayload(t *testing.T) {
 					},
 				},
 			},
-			eventName: eventTypeLabelAssociation,
+			eventName: EventTypeLabelAssociation,
 			payload: map[string]any{
 				"label_id": "9",
 				"labeled":  false,
@@ -94,7 +94,7 @@ func TestBuildLabelAppStatePayload(t *testing.T) {
 					},
 				},
 			},
-			eventName: eventTypeLabelAssociation,
+			eventName: EventTypeLabelAssociation,
 			payload: map[string]any{
 				"label_id": "9",
 				"labeled":  true,

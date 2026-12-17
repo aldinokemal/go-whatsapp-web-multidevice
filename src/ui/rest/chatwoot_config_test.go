@@ -1,17 +1,23 @@
 package rest
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMaskAPIToken(t *testing.T) {
@@ -32,10 +38,11 @@ func TestMaskAPIToken(t *testing.T) {
 // the config handlers use; the rest is the embedded (nil) interface.
 type fakeConfigStore struct {
 	domainChatStorage.IChatStorageRepository
-	configs            map[string]*domainChatStorage.ChatwootDeviceConfig
-	linkCount          map[int64]int
-	nextID             int64
-	deletedLinkConfigs []int64
+	configs   map[string]*domainChatStorage.ChatwootDeviceConfig
+	linkCount map[int64]int
+	nextID    int64
+	deleteErr error
+	readErr   error
 }
 
 func newFakeConfigStore() *fakeConfigStore {
@@ -53,6 +60,9 @@ func (f *fakeConfigStore) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatwo
 }
 
 func (f *fakeConfigStore) GetChatwootDeviceConfig(deviceID string) (*domainChatStorage.ChatwootDeviceConfig, error) {
+	if f.readErr != nil {
+		return nil, f.readErr
+	}
 	if cfg, ok := f.configs[deviceID]; ok {
 		clone := *cfg
 		return &clone, nil
@@ -79,19 +89,28 @@ func (f *fakeConfigStore) ListChatwootDeviceConfigs() ([]*domainChatStorage.Chat
 	return out, nil
 }
 
+func (f *fakeConfigStore) ListChatwootDeviceConfigsPage(_ context.Context, request pagination.Request) (pagination.Page[*domainChatStorage.ChatwootDeviceConfig], error) {
+	configs, err := f.ListChatwootDeviceConfigs()
+	if err != nil {
+		return pagination.Page[*domainChatStorage.ChatwootDeviceConfig]{}, err
+	}
+	sort.Slice(configs, func(i, j int) bool { return configs[i].DeviceID < configs[j].DeviceID })
+	return pagination.Slice(configs, request.Limit, request.Offset), nil
+}
+
 func (f *fakeConfigStore) DeleteChatwootDeviceConfig(deviceID string) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	if cfg := f.configs[deviceID]; cfg != nil {
+		delete(f.linkCount, cfg.ID)
+	}
 	delete(f.configs, deviceID)
 	return nil
 }
 
 func (f *fakeConfigStore) CountChatwootMessageLinksByConfig(configID int64) (int, error) {
 	return f.linkCount[configID], nil
-}
-
-func (f *fakeConfigStore) DeleteChatwootMessageLinksByConfig(configID int64) error {
-	f.deletedLinkConfigs = append(f.deletedLinkConfigs, configID)
-	delete(f.linkCount, configID)
-	return nil
 }
 
 func (f *fakeConfigStore) CountChatwootDeviceConfigs() (int, error) {
@@ -124,6 +143,15 @@ func doJSON(t *testing.T, app *fiber.App, method, path, body string) (*http.Resp
 	}
 	b, _ := io.ReadAll(resp.Body)
 	return resp, string(b)
+}
+
+func TestChatwootConfigStorageFailure(t *testing.T) {
+	store := newFakeConfigStore()
+	store.readErr = errors.New("private database diagnostics")
+	resp, body := doJSON(t, newConfigTestApp(t, store), http.MethodGet, "/devices/dev/chatwoot/config", "")
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.Contains(t, body, "INTERNAL_SERVER_ERROR")
+	require.NotContains(t, body, store.readErr.Error())
 }
 
 func TestChatwootConfigCRUDFlow(t *testing.T) {
@@ -169,19 +197,20 @@ func TestChatwootConfigCRUDFlow(t *testing.T) {
 		t.Fatal("enabled=false should have been applied")
 	}
 
-	// Delete removes the config AND its message links: stale links would keep
-	// winning the account-scoped reverse lookup after a delete-and-recreate
-	// rebind and hijack reply destinations.
-	configID := store.configs["dev"].ID
+	// Link and config deletion is one repository operation.
+	store.deleteErr = errors.New("failed to delete links")
+	resp, body = doJSON(t, app, http.MethodDelete, "/devices/dev/chatwoot/config", "")
+	require.Equal(t, fiber.StatusInternalServerError, resp.StatusCode)
+	require.NotContains(t, body, store.deleteErr.Error())
+	require.NotNil(t, store.configs["dev"])
+
+	store.deleteErr = nil
 	resp, _ = doJSON(t, app, http.MethodDelete, "/devices/dev/chatwoot/config", "")
 	if resp.StatusCode != fiber.StatusOK {
 		t.Fatalf("delete status = %d", resp.StatusCode)
 	}
 	if _, ok := store.configs["dev"]; ok {
 		t.Fatal("config not deleted")
-	}
-	if len(store.deletedLinkConfigs) != 1 || store.deletedLinkConfigs[0] != configID {
-		t.Fatalf("delete must remove the config's message links, got %v", store.deletedLinkConfigs)
 	}
 }
 
@@ -225,28 +254,27 @@ func TestChatwootConfigWriteInvalidatesRegistry(t *testing.T) {
 	}
 }
 
-// TestChatwootConfigListEndpoint smoke-tests GET /chatwoot/configs: it must
-// return every config with the token masked.
 func TestChatwootConfigListEndpoint(t *testing.T) {
 	store := newFakeConfigStore()
 	app := newConfigTestApp(t, store)
-
-	doJSON(t, app, http.MethodPut, "/devices/dev/chatwoot/config",
-		`{"chatwoot_url":"https://203.0.113.10","account_id":1,"inbox_id":5,"api_token":"super-secret-token"}`)
-
+	store.configs["dev"] = &domainChatStorage.ChatwootDeviceConfig{
+		DeviceID: "dev", APIToken: "super-secret-token", WebhookSecret: "secret-webhook-value",
+	}
 	resp, body := doJSON(t, app, http.MethodGet, "/chatwoot/configs", "")
-	if resp.StatusCode != fiber.StatusOK {
-		t.Fatalf("list status = %d body=%s", resp.StatusCode, body)
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+	require.NotContains(t, body, "super-secret-token")
+	require.NotContains(t, body, "secret-webhook-value")
+	var envelope struct {
+		Results pagination.Page[map[string]any]
 	}
-	if !strings.Contains(body, `"device_id":"dev"`) {
-		t.Fatalf("list missing config: %s", body)
-	}
-	if strings.Contains(body, "super-secret-token") {
-		t.Fatalf("list leaked raw token: %s", body)
-	}
-	if !strings.Contains(body, "****oken") {
-		t.Fatalf("list should show masked token: %s", body)
-	}
+	require.NoError(t, json.Unmarshal([]byte(body), &envelope))
+	require.Equal(t, pagination.Metadata{Limit: 0, Offset: 0, Total: 1}, envelope.Results.Pagination)
+	require.Len(t, envelope.Results.Data, 1)
+	config := envelope.Results.Data[0]
+	require.Equal(t, "dev", config["device_id"])
+	require.Equal(t, "****oken", config["api_token"])
+	require.Equal(t, true, config["webhook_secret_set"])
+	require.NotContains(t, config, "webhook_secret")
 }
 
 // TestChatwootConfigMaskedTokenRoundTrip proves a client that echoes the masked

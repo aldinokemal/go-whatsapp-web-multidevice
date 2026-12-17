@@ -145,16 +145,8 @@ func TestPollDefinitionsFollowCleanupPaths(t *testing.T) {
 			cleanup: func(repo *SQLiteRepository) error { return repo.DeleteMessageByDevice("device-a", "poll-a", "chat-a") },
 		},
 		{
-			name:    "delete chat",
-			cleanup: func(repo *SQLiteRepository) error { return repo.DeleteChatByDevice("device-a", "chat-a") },
-		},
-		{
 			name:    "delete device",
-			cleanup: func(repo *SQLiteRepository) error { return repo.DeleteDeviceData("device-a") },
-		},
-		{
-			name:    "truncate",
-			cleanup: func(repo *SQLiteRepository) error { return repo.TruncateAllChats() },
+			cleanup: func(repo *SQLiteRepository) error { return repo.PurgeDeviceData("device-a", "device-a") },
 		},
 	}
 

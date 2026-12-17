@@ -59,8 +59,6 @@ func stateChangingRequest(c fiber.Ctx) bool {
 func mutatingGET(c fiber.Ctx) bool {
 	p := canonicalRequestPath(c.Path(), config.AppBasePath)
 	switch p {
-	case "/app/login", "/app/login-with-code", "/app/logout", "/app/reconnect":
-		return true
 	case "/group/invite-link":
 		return inviteLinkReset(c)
 	default:
@@ -77,6 +75,10 @@ func canonicalRequestPath(path, base string) string {
 		path = "/"
 	}
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	// Fiber prepends a slash to relative group prefixes.
+	if base != "" && base[0] != '/' {
+		base = "/" + base
+	}
 	if base != "" && len(path) >= len(base) && strings.EqualFold(path[:len(base)], base) {
 		rest := path[len(base):]
 		if rest == "" || strings.HasPrefix(rest, "/") {

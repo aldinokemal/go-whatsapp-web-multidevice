@@ -18,24 +18,6 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 )
 
-// chatwootSyncChatRepo adds message reads to the link repo so syncChat can run
-// against an in-memory chat.
-type chatwootSyncChatRepo struct {
-	*chatwootSyncLinkRepo
-	messages []*domainChatStorage.Message
-}
-
-func (r *chatwootSyncChatRepo) GetMessages(_ *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
-	return r.messages, nil
-}
-
-func newChatwootSyncChatRepo(messages ...*domainChatStorage.Message) *chatwootSyncChatRepo {
-	return &chatwootSyncChatRepo{
-		chatwootSyncLinkRepo: newChatwootSyncLinkTestRepo(),
-		messages:             messages,
-	}
-}
-
 func chatwootSyncChatMessage(id string) *domainChatStorage.Message {
 	return &domainChatStorage.Message{
 		ID:        id,
@@ -63,7 +45,7 @@ func seedChatwootLink(t *testing.T, repo *chatwootSyncChatRepo, msg *domainChatS
 // chatwootSyncChatService wires a SyncService whose every REST call fails, and
 // counts them. The failures are deliberate: each test here asserts on whether a
 // request was made at all, so the stub never has to model a real response.
-func chatwootSyncChatService(t *testing.T, repo *chatwootSyncChatRepo) (*SyncService, *atomic.Int32) {
+func chatwootSyncChatService(t *testing.T, repo historyStore) (*SyncService, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -200,8 +182,7 @@ func TestSyncChatAbortsWhenLinkLookupFails(t *testing.T) {
 	seedChatwootLink(t, inner, msg, 999)
 	repo := &chatwootFlakyLinkRepo{chatwootSyncChatRepo: inner}
 
-	svc, requests := chatwootSyncChatService(t, repo.chatwootSyncChatRepo)
-	svc.chatStorageRepo = repo
+	svc, requests := chatwootSyncChatService(t, repo)
 
 	progress := NewSyncProgress(msg.DeviceID)
 	chat := &domainChatStorage.Chat{JID: msg.ChatJID, Name: "Contact"}
@@ -246,8 +227,7 @@ func TestSyncChatKeepsLinkedProgressWhenALaterLookupFails(t *testing.T) {
 	seedChatwootLink(t, inner, linked, 555)
 	repo := &chatwootFailingIDLinkRepo{chatwootSyncChatRepo: inner, failFor: broken.ID}
 
-	svc, requests := chatwootSyncChatService(t, repo.chatwootSyncChatRepo)
-	svc.chatStorageRepo = repo
+	svc, requests := chatwootSyncChatService(t, repo)
 
 	progress := NewSyncProgress(linked.DeviceID)
 	chat := &domainChatStorage.Chat{JID: linked.ChatJID, Name: "Contact"}

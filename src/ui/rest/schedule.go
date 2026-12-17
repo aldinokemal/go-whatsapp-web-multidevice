@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 )
@@ -28,34 +27,34 @@ func (controller Schedule) List(c fiber.Ctx) error {
 		Status:      strings.TrimSpace(c.Query("status")),
 		Search:      strings.TrimSpace(c.Query("search")),
 		MessageType: strings.TrimSpace(c.Query("message_type")),
-		Limit:       fiber.Query[int](c, "limit", 25),
-		Offset:      fiber.Query[int](c, "offset", 0),
+		Limit:       pageQueryInt(c, "limit"),
+		Offset:      pageQueryInt(c, "offset"),
 	}
-	result, err := controller.Service.List(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), filter)
+	result, err := controller.Service.List(c.Context(), filter)
 	utils.PanicIfNeeded(err)
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Schedules fetched", Results: result})
 }
 
 func (controller Schedule) Get(c fiber.Ctx) error {
-	result, err := controller.Service.Get(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), c.Params("schedule_id"))
+	result, err := controller.Service.Get(c.Context(), c.Params("schedule_id"))
 	utils.PanicIfNeeded(err)
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Schedule fetched", Results: result})
 }
 
 func (controller Schedule) Pause(c fiber.Ctx) error {
-	err := controller.Service.Pause(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), c.Params("schedule_id"))
+	err := controller.Service.Pause(c.Context(), c.Params("schedule_id"))
 	utils.PanicIfNeeded(err)
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Schedule paused", Results: nil})
 }
 
 func (controller Schedule) Resume(c fiber.Ctx) error {
-	err := controller.Service.Resume(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), c.Params("schedule_id"))
+	err := controller.Service.Resume(c.Context(), c.Params("schedule_id"))
 	utils.PanicIfNeeded(err)
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Schedule resumed", Results: nil})
 }
 
 func (controller Schedule) Cancel(c fiber.Ctx) error {
-	err := controller.Service.Cancel(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), c.Params("schedule_id"))
+	err := controller.Service.Cancel(c.Context(), c.Params("schedule_id"))
 	utils.PanicIfNeeded(err)
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Schedule cancelled", Results: nil})
 }

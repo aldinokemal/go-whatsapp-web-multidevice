@@ -16,7 +16,7 @@ type Send struct {
 // restSendContext scopes a REST send to the request's device and opts it into
 // the Chatwoot REST-send mirror.
 func restSendContext(c fiber.Ctx) context.Context {
-	return whatsapp.ContextForChatwootRESTSend(c.Context(), getDeviceFromCtx(c))
+	return whatsapp.ContextForChatwootRESTSend(c.Context())
 }
 
 // sendResult writes the standard success envelope for a send result.
@@ -196,7 +196,7 @@ func (controller *Send) SendPresence(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	response, err := controller.Service.SendPresence(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.SendPresence(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -214,7 +214,7 @@ func (controller *Send) SendChatPresence(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendChatPresence(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.SendChatPresence(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

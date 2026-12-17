@@ -30,6 +30,21 @@ type fakeWhatsappLookup struct {
 	userInfoJIDs  []types.JID
 }
 
+type cancelledLookup struct{ fakeWhatsappLookup }
+
+func (*cancelledLookup) IsOnWhatsApp(ctx context.Context, _ []string) ([]types.IsOnWhatsAppResponse, error) {
+	return nil, ctx.Err()
+}
+
+func TestRecipientLookupHonorsParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err := ResolveOnWhatsapp(ctx, &cancelledLookup{}, types.NewJID("12025550111", types.DefaultUserServer))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("lookup ignored request cancellation: %v", err)
+	}
+}
+
 func (f *fakeWhatsappLookup) IsOnWhatsApp(_ context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
 	f.phones = phones
 	return f.numberResults, f.numberErr
@@ -116,7 +131,7 @@ func TestResolveOnWhatsapp(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, on, err := ResolveOnWhatsapp(tc.lookup, tc.jid)
+			got, on, err := ResolveOnWhatsapp(t.Context(), tc.lookup, tc.jid)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("ResolveOnWhatsapp() error = nil, want an error")

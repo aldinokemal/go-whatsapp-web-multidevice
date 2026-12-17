@@ -2,7 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -10,7 +9,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
@@ -20,7 +19,7 @@ import (
 
 // handleClientEvent is the main event handler for WhatsApp events, scoped to a device instance.
 func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *whatsmeow.Client, rawEvt any) {
-	device := instance.eventDevice(client)
+	device := instance.snapshotForEvent(client, rawEvt)
 	if device == nil {
 		return
 	}
@@ -35,8 +34,12 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.AppStateSyncComplete:
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
+		// whatsmeow has saved the session, but Connected may follow a restart.
+		// Bind the companion to its named slot before announcing login.
+		persistDeviceSession(instance, client)
 		instance.ClearPasskeyState()
-		handlePairSuccess(ctx, evt)
+		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, pairedPayload(evt))
+		broadcastDeviceEvent("LOGIN_SUCCESS", "Device paired successfully", instance.ID(), nil)
 	case *events.PairPasskeyRequest:
 		handlePairPasskeyRequest(instance, evt)
 	case *events.PairPasskeyConfirmation:
@@ -44,19 +47,36 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.PairPasskeyError:
 		handlePairPasskeyError(instance, evt)
 	case *events.LoggedOut:
-		handleLoggedOut(ctx, instance, evt)
+		instance.VoiceCalls(client).close()
+		handleLoggedOut(ctx, instance, device, evt)
 	case *events.TemporaryBan:
-		handleTemporaryBan(ctx, instance, evt)
+		handleTemporaryBan(ctx, device, evt)
 	case *events.NotifyAccountReachoutTimelock:
-		handleReachoutTimelock(ctx, instance, evt)
+		handleReachoutTimelock(ctx, device, evt)
 	case *events.Connected:
 		handleConnectionEvents(ctx, client, instance)
+		scheduleGroupBackfill(ctx, client, chatStorageRepo)
 		newsletterLiveUpdates.renewDevice(instance.ID())
+		forwardDeviceEvent(ctx, EventTypeDeviceConnected, instance, map[string]any{})
+	case *events.Disconnected:
+		instance.VoiceCalls(client).Disconnect()
+		// whatsmeow emits this for an unexpected close; it retries only a paired client.
+		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectConnectionLost, reconnectsByItself(client)))
+	case *events.ConnectFailure:
+		logrus.Warnf("[CONNECT_FAILURE] Device %s: %d %s", instance.ID(), int(evt.Reason), evt.Message)
+		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, connectFailurePayload(evt))
+	case *events.ClientOutdated:
+		logrus.Errorf("[CLIENT_OUTDATED] Device %s: WhatsApp rejected this client version; update GOWA", instance.ID())
+		forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectClientOutdated, false))
 	case *events.PushNameSetting:
 		handleConnectionEvents(ctx, client, instance)
 	case *events.StreamReplaced:
-		handleStreamReplaced(instance)
+		instance.VoiceCalls(client).Disconnect()
+		handleStreamReplaced(ctx, instance)
 	case *events.Message:
+		if !evt.Info.IsFromMe {
+			metrics.Inc(metrics.MessagesReceived, "device_id", instance.ID())
+		}
 		handleMessage(ctx, evt, chatStorageRepo, client)
 	case *events.UndecryptableMessage:
 		handleUndecryptableMessage(evt)
@@ -76,7 +96,10 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		handleAppState(ctx, evt, device.JID(), client)
 	case *events.GroupInfo:
 		handleGroupInfo(ctx, evt, device.JID(), client)
+	case *events.Picture:
+		handleGroupPicture(ctx, evt, device.JID(), client)
 	case *events.JoinedGroup:
+		rememberJoinedGroup(chatStorageRepo, device.JID(), &evt.GroupInfo)
 		handleJoinedGroup(ctx, evt, device.JID(), client)
 	case *events.NewsletterJoin:
 		handleNewsletterJoin(ctx, evt, device.JID(), client)
@@ -87,7 +110,22 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.NewsletterMuteChange:
 		handleNewsletterMuteChange(ctx, evt, device.JID(), client)
 	case *events.CallOffer:
+		if calls := instance.VoiceCalls(client); calls != nil {
+			if status, err := calls.Status(); err == nil && status.State == "ringing" && status.CallID == evt.CallID {
+				message := "Incoming voice call"
+				if status.Video {
+					message = "Incoming video call"
+				}
+				broadcastDeviceEvent("CALL_INCOMING", message, instance.ID(), nil)
+			}
+		}
 		handleCallOffer(ctx, evt, chatStorageRepo, device.JID(), client)
+	case *events.CallAccept:
+		handleCallState(ctx, EventTypeCallAccept, evt.BasicCallMeta, callAcceptExtra(evt), device.JID(), client)
+	case *events.CallReject:
+		handleCallState(ctx, EventTypeCallReject, evt.BasicCallMeta, nil, device.JID(), client)
+	case *events.CallTerminate:
+		handleCallState(ctx, EventTypeCallTerminate, evt.BasicCallMeta, callTerminateExtra(evt), device.JID(), client)
 	}
 
 	instance.UpdateStateFromClient()
@@ -119,13 +157,11 @@ func handleDeleteForMe(ctx context.Context, evt *events.DeleteForMe, chatStorage
 	}
 
 	// Send webhook notification for delete event
-	go func(c *whatsmeow.Client) {
-		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if err := forwardDeleteToWebhook(webhookCtx, evt, message, deviceID, c); err != nil {
+	startMessageTask(ctx, messageWebhookSlots, 30*time.Second, func(webhookCtx context.Context) {
+		if err := forwardDeleteToWebhook(webhookCtx, evt, message, deviceID, client); err != nil {
 			log.Errorf("Failed to forward delete event to webhook: %v", err)
 		}
-	}(client)
+	})
 }
 
 // deleteStoredMessageForMe removes one device's stored copy of a message after
@@ -193,62 +229,39 @@ func handleAppStateSyncComplete(_ context.Context, client *whatsmeow.Client, evt
 	}
 }
 
-func handlePairSuccess(ctx context.Context, evt *events.PairSuccess) {
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "LOGIN_SUCCESS",
-		Message: fmt.Sprintf("Successfully pair with %s", evt.ID.String()),
-	}
-	primaryDB, secondaryDB := getStoreContainers()
-	syncKeysDevice(ctx, primaryDB, secondaryDB, evt.ID)
-}
-
 func handlePairPasskeyRequest(instance *DeviceInstance, evt *events.PairPasskeyRequest) {
 	instance.SetPasskeyChallenge(evt.PublicKey)
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "PASSKEY_REQUEST",
-		Message: "Passkey pairing requested; submit the WebAuthn assertion via POST /app/passkey/response",
-		Result: map[string]any{
-			"device_id": instance.ID(),
-			"challenge": evt.PublicKey,
-		},
-	}
+	broadcastDeviceEvent("PASSKEY_REQUEST", "Passkey pairing requested; submit the WebAuthn assertion via POST /devices/{device_id}/passkey/response",
+		instance.ID(), map[string]any{"challenge": evt.PublicKey})
 }
 
 func handlePairPasskeyConfirmation(instance *DeviceInstance, evt *events.PairPasskeyConfirmation) {
 	instance.SetPasskeyConfirmation(evt.Code, evt.SkipHandoffUX)
-	message := fmt.Sprintf("Passkey pairing code %s: verify it matches the code on your phone, then confirm via POST /app/passkey/confirm", evt.Code)
+	message := "Verify the code matches the one on your phone, then confirm via POST /devices/{device_id}/passkey/confirm"
 	if evt.SkipHandoffUX {
 		message = "Passkey pairing verified, finishing automatically"
 	}
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "PASSKEY_CONFIRMATION",
-		Message: message,
-		Result: map[string]any{
-			"device_id":       instance.ID(),
-			"code":            evt.Code,
-			"skip_handoff_ux": evt.SkipHandoffUX,
-		},
-	}
+	broadcastDeviceEvent("PASSKEY_CONFIRMATION", message, instance.ID(), map[string]any{
+		"code":            evt.Code,
+		"skip_handoff_ux": evt.SkipHandoffUX,
+	})
 }
 
 func handlePairPasskeyError(instance *DeviceInstance, evt *events.PairPasskeyError) {
 	logrus.Warnf("[PASSKEY][%s] pairing error (continuation=%t): %v", instance.ID(), evt.Continuation, evt.Error)
 	instance.ClearPasskeyState()
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "PASSKEY_ERROR",
-		Message: evt.Error.Error(),
-		Result: map[string]any{
-			"device_id":    instance.ID(),
-			"continuation": evt.Continuation,
-		},
-	}
+	broadcastDeviceEvent("PASSKEY_ERROR", evt.Error.Error(), instance.ID(), map[string]any{"continuation": evt.Continuation})
 }
 
-func handleLoggedOut(ctx context.Context, instance *DeviceInstance, evt *events.LoggedOut) {
+func handleLoggedOut(ctx context.Context, instance, emitter *DeviceInstance, evt *events.LoggedOut) {
+	client := emitter.GetClient()
+	if instance.GetClient() != client {
+		return
+	}
 	logrus.Warnf("[REMOTE_LOGOUT] Received LoggedOut event for device %s (reason %s)", instance.ID(), evt.Reason)
 	instance.ClearPasskeyState()
 
-	if client := instance.GetClient(); client != nil {
+	if client != nil {
 		client.Disconnect()
 	}
 	instance.SetState(domainDevice.DeviceStateDisconnected)
@@ -260,17 +273,43 @@ func handleLoggedOut(ctx context.Context, instance *DeviceInstance, evt *events.
 	deviceID := instance.ID()
 
 	// Before TriggerLoggedOut: the webhook is addressed by the JID it clears.
-	forwardDeviceEvent(ctx, EventTypeDeviceLoggedOut, instance, loggedOutPayload(evt))
+	forwardDeviceEvent(ctx, EventTypeDeviceLoggedOut, emitter, loggedOutPayload(evt))
 
 	// TriggerLoggedOut fires the manager's keep-slot callback (resets the in-memory
 	// client + clears the persisted JID, but keeps the slot id and display name).
-	instance.TriggerLoggedOut()
-
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_LOGGED_OUT",
-		Message: "Device logged out (slot kept)",
-		Result:  map[string]string{"device_id": deviceID, "reason": evt.Reason.String()},
+	if !instance.triggerLoggedOut(client) {
+		return
 	}
+
+	broadcastDeviceEvent("DEVICE_LOGGED_OUT", "Device logged out (slot kept)", deviceID, map[string]any{"reason": evt.Reason.String()})
+}
+
+// persistDeviceSession updates only the existing slot generation, including
+// named aliases containing '@'. A failed pairing write is retried on connect.
+func persistDeviceSession(instance *DeviceInstance, client *whatsmeow.Client) *DeviceInstance {
+	sender := instance.PairedSender()
+	if sender == nil || sender.GetClient() != client || sender.ID() == "" {
+		return nil
+	}
+	repo := sender.GetChatStorage()
+	if repo == nil {
+		return nil
+	}
+	updated, err := repo.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
+		DeviceID:    sender.ID(),
+		DisplayName: sender.DisplayName(),
+		JID:         sender.JID(),
+		ADJID:       sender.ADJID(),
+		CreatedAt:   instance.CreatedAt(),
+	})
+	if err != nil {
+		logrus.Warnf("Failed to persist device record for %s: %v", sender.ID(), err)
+		return nil
+	}
+	if !updated {
+		return nil
+	}
+	return sender
 }
 
 // handleConnectionEvents runs when a device connects or its push name changes.
@@ -282,37 +321,15 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 	}
 	if instance != nil {
 		instance.UpdateStateFromClient()
-
-		// Persist updated JID/DisplayName to database after successful connection
-		// Skip if instance.ID looks like a JID (auto-created device) to avoid recreating deleted duplicates
-		if repo := instance.GetChatStorage(); repo != nil && instance.ID() != "" && !strings.Contains(instance.ID(), "@") {
-			jid := instance.JID()
-			displayName := instance.DisplayName()
-			if jid != "" {
-				if err := repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
-					DeviceID:    instance.ID(),
-					DisplayName: displayName,
-					JID:         jid,
-					ADJID:       instance.ADJID(),
-					CreatedAt:   instance.CreatedAt(),
-				}); err != nil {
-					log.Warnf("Failed to persist device record for %s: %v", instance.ID(), err)
-				}
-
-				// Keep the Chatwoot device config's JID current. The forward path
-				// resolves configs by JID, so a config created before the device
-				// paired (empty device_jid) — or one gone stale after a re-pair —
-				// would otherwise silently never match and every message would be
-				// skipped.
-				if config.ChatwootEnabled {
-					changed, err := repo.UpdateChatwootDeviceConfigJID(instance.ID(), jid)
-					if err != nil {
-						log.Warnf("Failed to update Chatwoot config JID for %s: %v", instance.ID(), err)
-					} else if changed {
-						if reg := chatwoot.GetClientRegistry(); reg != nil {
-							reg.Invalidate(instance.ID())
-						}
-					}
+		// Keep configs created before pairing or a re-pair in sync with the
+		// account used to resolve incoming messages.
+		if sender := persistDeviceSession(instance, client); sender != nil && config.ChatwootEnabled {
+			changed, err := sender.GetChatStorage().UpdateChatwootDeviceConfigJID(sender.ID(), sender.JID())
+			if err != nil {
+				logrus.Warnf("Failed to update Chatwoot config JID for %s: %v", instance.ID(), err)
+			} else if changed {
+				if reg := chatwoot.GetClientRegistry(); reg != nil {
+					reg.Invalidate(instance.ID())
 				}
 			}
 		}
@@ -342,25 +359,28 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 // the session storage). Only the affected device is taken offline; the process
 // and the other devices keep running. whatsmeow does not reconnect after this
 // event, so the device stays disconnected until it is reconnected explicitly.
-func handleStreamReplaced(instance *DeviceInstance) {
+func handleStreamReplaced(ctx context.Context, instance *DeviceInstance) {
 	deviceID := instance.ID()
 	logrus.Warnf("[STREAM_REPLACED] Connection for device %s was replaced by another client using the same session; disconnecting this device", deviceID)
+	forwardDeviceEvent(ctx, EventTypeDeviceDisconnected, instance, disconnectedPayload(disconnectStreamReplaced, false))
 
 	if client := instance.GetClient(); client != nil {
 		client.Disconnect()
 	}
 	instance.SetState(domainDevice.DeviceStateDisconnected)
 
-	websocket.Broadcast <- websocket.BroadcastMessage{
-		Code:    "DEVICE_STREAM_REPLACED",
-		Message: "Device connection was replaced by another client using the same session",
-		Result:  map[string]string{"device_id": deviceID},
-	}
+	broadcastDeviceEvent("DEVICE_STREAM_REPLACED", "Device connection was replaced by another client using the same session", deviceID, nil)
 }
 
 func handleReceipt(ctx context.Context, evt *events.Receipt, deviceID string, client *whatsmeow.Client) {
 	sendReceipt := false
 	switch evt.Type {
+	case types.ReceiptTypeSender, types.ReceiptTypeRetry:
+		if evt.Chat == types.StatusBroadcastJID {
+			log.Debugf("[STATUS_RECEIPT] type=%s message_ids=%q from_me=%t sender_device=%d sender_server=%s",
+				evt.Type, evt.MessageIDs, evt.IsFromMe, evt.Sender.Device, evt.Sender.Server)
+		}
+		return
 	case types.ReceiptTypeRead, types.ReceiptTypeReadSelf:
 		sendReceipt = true
 		log.Infof("%v was read by %s at %s: %+v", evt.MessageIDs, evt.SourceString(), evt.Timestamp, evt)
@@ -373,15 +393,12 @@ func handleReceipt(ctx context.Context, evt *events.Receipt, deviceID string, cl
 	}
 
 	// Forward receipt (ack) event to webhook or Chatwoot if configured
-	// Note: Receipt events are not rate limited as they are critical for message delivery status
 	if sendReceipt {
-		go func(e *events.Receipt, c *whatsmeow.Client) {
-			webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			if err := forwardReceiptToWebhook(webhookCtx, e, deviceID, c); err != nil {
+		startMessageTask(ctx, messageWebhookSlots, 30*time.Second, func(webhookCtx context.Context) {
+			if err := forwardReceiptToWebhook(webhookCtx, evt, deviceID, client); err != nil {
 				logrus.Errorf("Failed to forward ack event to webhook: %v", err)
 			}
-		}(evt, client)
+		})
 	}
 }
 
@@ -402,7 +419,9 @@ func handleAppState(ctx context.Context, evt *events.AppState, deviceID string, 
 func handleGroupInfo(ctx context.Context, evt *events.GroupInfo, deviceID string, client *whatsmeow.Client) {
 	// Only process events that have actual changes
 	hasChanges := len(evt.Join) > 0 || len(evt.Leave) > 0 || len(evt.Promote) > 0 || len(evt.Demote) > 0 ||
-		evt.Name != nil || evt.Topic != nil || evt.Locked != nil || evt.Announce != nil
+		evt.Name != nil || evt.Topic != nil || evt.Locked != nil || evt.Announce != nil ||
+		evt.Ephemeral != nil || evt.MembershipApprovalMode != nil || evt.NewInviteLink != nil ||
+		evt.Delete != nil || evt.Suspended || evt.Unsuspended
 
 	if !hasChanges {
 		return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 )
 
@@ -11,9 +12,9 @@ func TestDeviceServiceInterface(t *testing.T) {
 	var _ domainDevice.IDeviceUsecase = (*serviceDevice)(nil)
 }
 
-func TestSetDeviceWebhook_InvalidManager(t *testing.T) {
+func TestPatchDeviceWebhookConfig_InvalidManager(t *testing.T) {
 	svc := &serviceDevice{manager: nil}
-	err := svc.SetDeviceWebhook(context.Background(), "test-device", "https://example.com/webhook")
+	_, err := svc.PatchDeviceWebhookConfig(context.Background(), "test-device", chatstorage.DeviceWebhookPatch{})
 	if err == nil {
 		t.Fatal("expected error when manager is nil")
 	}
@@ -22,9 +23,9 @@ func TestSetDeviceWebhook_InvalidManager(t *testing.T) {
 	}
 }
 
-func TestGetDeviceWebhook_InvalidManager(t *testing.T) {
+func TestGetDeviceWebhookConfig_InvalidManager(t *testing.T) {
 	svc := &serviceDevice{manager: nil}
-	_, err := svc.GetDeviceWebhook(context.Background(), "test-device")
+	_, err := svc.GetDeviceWebhookConfig(context.Background(), "test-device")
 	if err == nil {
 		t.Fatal("expected error when manager is nil")
 	}
@@ -32,5 +33,3 @@ func TestGetDeviceWebhook_InvalidManager(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
-
-

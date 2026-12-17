@@ -1,10 +1,7 @@
 package whatsapp
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"maps"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -14,7 +11,7 @@ import (
 )
 
 // addMessageMetadataFields adds conversion attribution, media metadata,
-// interactive replies, order fields and the message's own ContextInfo counters
+// interactive replies and the message's own ContextInfo counters
 // to a regular message payload. Absent values are omitted rather than sent
 // empty.
 func addMessageMetadataFields(ctx context.Context, client *whatsmeow.Client, msg *waE2E.Message, payload map[string]any) {
@@ -32,12 +29,6 @@ func addMessageMetadataFields(ctx context.Context, client *whatsmeow.Client, msg
 			if title, _ := reply["title"].(string); title != "" {
 				payload["body"] = title
 			}
-		}
-	}
-
-	if order := utils.ExtractOrder(msg); order != nil {
-		if raw, ok := payload["order"].(*waE2E.OrderMessage); ok && raw != nil {
-			payload["order"] = webhookOrderPayload{OrderMessage: raw, fields: order}
 		}
 	}
 
@@ -59,31 +50,62 @@ func addMessageMetadataFields(ctx context.Context, client *whatsmeow.Client, msg
 	}
 }
 
-// webhookOrderPayload keeps the raw OrderMessage embedded so existing readers
-// of payload["order"] (e.g. GetOrderTitle in the Chatwoot forward) still work,
-// while its JSON is the proto's own encoding plus the snake_case order fields.
-type webhookOrderPayload struct {
-	*waE2E.OrderMessage
-	fields map[string]any
+// Project only the fields we deliver. Embedded ContextInfo can include a
+// quoted message with its own media keys. Keep explicit zeroes, e.g. latitude.
+func putWebhookField[T any](fields map[string]any, key string, value *T) {
+	if value != nil {
+		fields[key] = *value
+	}
 }
 
-func (p webhookOrderPayload) MarshalJSON() ([]byte, error) {
-	raw, err := json.Marshal(p.OrderMessage)
-	if err != nil {
-		return nil, err
-	}
+func webhookCoordinates(lat, lon *float64, accuracy *uint32, speed *float32, heading *uint32) map[string]any {
+	fields := make(map[string]any)
+	putWebhookField(fields, "latitude", lat)
+	putWebhookField(fields, "longitude", lon)
+	putWebhookField(fields, "accuracy_in_meters", accuracy)
+	putWebhookField(fields, "speed_in_mps", speed)
+	putWebhookField(fields, "degrees_clockwise_from_magnetic_north", heading)
+	return fields
+}
 
-	var merged map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&merged); err != nil {
-		return nil, err
+func buildWebhookList(list *waE2E.ListMessage) map[string]any {
+	fields := make(map[string]any)
+	putWebhookField(fields, "title", list.Title)
+	putWebhookField(fields, "description", list.Description)
+	putWebhookField(fields, "button_text", list.ButtonText)
+	putWebhookField(fields, "footer_text", list.FooterText)
+	if list.ListType != nil {
+		fields["list_type"] = int32(list.GetListType())
 	}
-	if merged == nil {
-		merged = make(map[string]any, len(p.fields))
+	if len(list.Sections) > 0 {
+		sections := make([]map[string]any, 0, len(list.Sections))
+		for _, section := range list.Sections {
+			rows := make([]utils.BusinessButtonRow, 0, len(section.GetRows()))
+			for _, row := range section.GetRows() {
+				rows = append(rows, utils.BusinessButtonRow{ID: row.GetRowID(), Title: row.GetTitle(), Description: row.GetDescription()})
+			}
+			sections = append(sections, map[string]any{"title": section.GetTitle(), "rows": rows})
+		}
+		fields["sections"] = sections
 	}
-	maps.Copy(merged, p.fields)
-	return json.Marshal(merged)
+	if info := list.GetProductListInfo(); info != nil {
+		products := make(map[string]any)
+		putWebhookField(products, "business_owner_jid", info.BusinessOwnerJID)
+		if header := info.GetHeaderImage(); header != nil {
+			putWebhookField(products, "header_product_id", header.ProductID)
+		}
+		sections := make([]map[string]any, 0, len(info.ProductSections))
+		for _, section := range info.ProductSections {
+			ids := make([]string, 0, len(section.GetProducts()))
+			for _, product := range section.GetProducts() {
+				ids = append(ids, product.GetProductID())
+			}
+			sections = append(sections, map[string]any{"title": section.GetTitle(), "product_ids": ids})
+		}
+		products["product_sections"] = sections
+		fields["product_list_info"] = products
+	}
+	return fields
 }
 
 func normalizeMentionedJIDs(ctx context.Context, client *whatsmeow.Client, mentions []string) []string {

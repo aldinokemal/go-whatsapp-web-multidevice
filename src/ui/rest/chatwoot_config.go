@@ -1,21 +1,24 @@
 package rest
 
 import (
-	"fmt"
+	"errors"
 	"net/url"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
 	"github.com/sirupsen/logrus"
 )
 
 // chatwootConfigRequest is the PUT body for a per-device Chatwoot config. An
-// empty api_token on update keeps the stored token (so other fields can be
-// changed without re-sending the secret). enabled defaults to true on create.
+// empty api_token normally keeps the stored token. Provisioning on another
+// server requires its own token.
 type chatwootConfigRequest struct {
 	ChatwootURL string `json:"chatwoot_url"`
 	AccountID   int    `json:"account_id"`
@@ -23,9 +26,10 @@ type chatwootConfigRequest struct {
 	APIToken    string `json:"api_token"`
 	Enabled     *bool  `json:"enabled"`
 	// WebhookSecret is the secret Chatwoot signs this inbox's webhooks with.
-	// Omitted keeps the stored value; an empty string clears it (the global
-	// CHATWOOT_WEBHOOK_SECRET then applies).
+	// Provisioning supplies the default. An explicit empty string clears it.
 	WebhookSecret *string `json:"webhook_secret"`
+	AutoCreate    bool    `json:"auto_create"`
+	InboxName     string  `json:"inbox_name"`
 }
 
 // maskAPIToken redacts a stored token for read responses, revealing only the
@@ -45,13 +49,16 @@ func maskAPIToken(token string) string {
 // Chatwoot inbox so agent replies route back to this device. Derived from the
 // configured public webhook base, or a relative path when none is set.
 func perDeviceWebhookURL(deviceID string) string {
+	segment := url.PathEscape(deviceID)
 	if base := strings.TrimSpace(config.ChatwootWebhookURL); base != "" {
-		if webhookURL, err := url.JoinPath(base, deviceID); err == nil {
-			return webhookURL
+		// The configured URL may carry the global ?secret= credential.
+		// Display only the public endpoint, even for an invalid base URL.
+		if u, err := url.Parse(base); err == nil && u.Opaque == "" {
+			u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
+			return u.JoinPath(segment).String()
 		}
-		return strings.TrimRight(base, "/") + "/" + deviceID
 	}
-	return strings.TrimRight(config.AppBasePath, "/") + "/chatwoot/webhook/" + deviceID
+	return strings.TrimRight(config.AppBasePath, "/") + "/chatwoot/webhook/" + segment
 }
 
 func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]any {
@@ -71,21 +78,33 @@ func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]
 	}
 }
 
-// ListChatwootConfigs returns all per-device Chatwoot configs (tokens masked).
-// GET /chatwoot/configs
+// Configuration failures are server errors. Never echo SQL diagnostics to clients.
+func chatwootStorageError(c fiber.Ctx, action string, err error) error {
+	logrus.WithError(err).Errorf("Chatwoot: %s", action)
+	return c.Status(fiber.StatusInternalServerError).JSON(utils.ResponseData{
+		Code: "INTERNAL_SERVER_ERROR", Message: "Failed to access Chatwoot device settings",
+	})
+}
+
+// ListChatwootConfigs returns a page of per-device Chatwoot configurations.
 func (h *ChatwootHandler) ListChatwootConfigs(c fiber.Ctx) error {
+	request := pageRequest(c)
+	utils.PanicIfNeeded(validations.ValidatePage(&request.Limit, request.Offset))
 	if h.ChatStorageRepo == nil {
-		return utils.ResponseError(c, "storage not available")
+		return chatwootStorageError(c, "storage not available", nil)
 	}
-	configs, err := h.ChatStorageRepo.ListChatwootDeviceConfigs()
+	configs, err := h.ChatStorageRepo.ListChatwootDeviceConfigsPage(c.Context(), request)
 	if err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to list configs: %v", err))
+		return chatwootStorageError(c, "failed to list configs", err)
 	}
-	views := make([]map[string]any, 0, len(configs))
-	for _, cfg := range configs {
-		views = append(views, chatwootConfigView(cfg))
+	result := pagination.Page[map[string]any]{
+		Data:       make([]map[string]any, 0, len(configs.Data)),
+		Pagination: configs.Pagination,
 	}
-	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device configs", Results: views})
+	for _, cfg := range configs.Data {
+		result.Data = append(result.Data, chatwootConfigView(cfg))
+	}
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device configs", Results: result})
 }
 
 // GetChatwootConfig returns one device's Chatwoot config (token masked).
@@ -97,7 +116,7 @@ func (h *ChatwootHandler) GetChatwootConfig(c fiber.Ctx) error {
 	}
 	cfg, err := h.ChatStorageRepo.GetChatwootDeviceConfig(deviceID)
 	if err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to load config: %v", err))
+		return chatwootStorageError(c, "failed to load config", err)
 	}
 	if cfg == nil {
 		return c.Status(fiber.StatusNotFound).JSON(utils.ResponseData{Status: fiber.StatusNotFound, Code: "CONFIG_NOT_FOUND", Message: "no Chatwoot config for this device"})
@@ -108,10 +127,11 @@ func (h *ChatwootHandler) GetChatwootConfig(c fiber.Ctx) error {
 // UpsertChatwootConfig creates or updates a device's Chatwoot config.
 // PUT /devices/:device_id/chatwoot/config
 func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
-	deviceID, ok := h.resolveConfigDeviceID(c)
-	if !ok {
+	slot := h.configDevice(c)
+	if slot == nil {
 		return c.Status(fiber.StatusNotFound).JSON(utils.ResponseData{Status: fiber.StatusNotFound, Code: "DEVICE_NOT_FOUND", Message: "device not found"})
 	}
+	deviceID := slot.ID()
 
 	var req chatwootConfigRequest
 	if err := c.Bind().Body(&req); err != nil {
@@ -122,87 +142,150 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 	if err := chatwoot.ValidateChatwootURL(req.ChatwootURL); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_CHATWOOT_URL", Message: err.Error()})
 	}
-	canonicalURL, _ := chatwoot.CanonicalizeChatwootURL(req.ChatwootURL)
-	if req.AccountID <= 0 || req.InboxID <= 0 {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive"})
+	req.ChatwootURL, _ = chatwoot.CanonicalizeChatwootURL(req.ChatwootURL)
+	if req.AccountID <= 0 || req.InboxID < 0 || (req.InboxID == 0 && !req.AutoCreate) {
+		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)"})
+	}
+
+	// Serialize manual and automatic saves from the first read through cache
+	// invalidation. The slot lock also keeps a purge from racing provisioning.
+	unlock, err := slot.LockLogin(c.Context())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if current, _ := h.DeviceManager.GetDevice(deviceID); current != slot {
+		return c.Status(fiber.StatusNotFound).JSON(utils.ResponseData{Status: fiber.StatusNotFound, Code: "DEVICE_NOT_FOUND", Message: "device not found"})
 	}
 
 	existing, err := h.ChatStorageRepo.GetChatwootDeviceConfig(deviceID)
 	if err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to load existing config: %v", err))
+		return chatwootStorageError(c, "failed to load existing config", err)
 	}
 
-	// Token: keep the stored token when omitted on update; required on create.
-	// A client that echoes back the masked value from a GET response also keeps
-	// the stored token — otherwise the mask itself would silently become the
-	// credential and every Chatwoot call would start failing with 401s.
-	apiToken := strings.TrimSpace(req.APIToken)
-	if apiToken == "" {
-		if existing == nil {
-			return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "api_token is required"})
+	cfg := req.deviceConfig(deviceID, existing)
+	// Refuse a rebind before creating anything in Chatwoot. Storage checks
+	// again at save time in case a link arrived during provisioning.
+	if existing != nil && (existing.ChatwootURL != cfg.ChatwootURL || existing.AccountID != cfg.AccountID || existing.InboxID != cfg.InboxID) {
+		n, err := h.ChatStorageRepo.CountChatwootMessageLinksByConfig(existing.ID)
+		if err != nil {
+			return chatwootStorageError(c, "failed to check existing links", err)
 		}
-		apiToken = existing.APIToken
-	} else if existing != nil && apiToken == maskAPIToken(existing.APIToken) {
-		apiToken = existing.APIToken
-	}
-
-	// Guard against silently repointing historical conversations: changing the
-	// routing identity (url/account/inbox) of a config that already has links is
-	// rejected — create a new device config instead.
-	if existing != nil {
-		routingChanged := existing.ChatwootURL != canonicalURL || existing.AccountID != req.AccountID || existing.InboxID != req.InboxID
-		if routingChanged {
-			n, cErr := h.ChatStorageRepo.CountChatwootMessageLinksByConfig(existing.ID)
-			if cErr != nil {
-				return utils.ResponseError(c, fmt.Sprintf("failed to check existing links: %v", cErr))
-			}
-			if n > 0 {
-				return c.Status(fiber.StatusConflict).JSON(utils.ResponseData{
-					Status:  fiber.StatusConflict,
-					Code:    "CONFIG_HAS_LINKED_CONVERSATIONS",
-					Message: "cannot change chatwoot_url/account_id/inbox_id while linked conversations exist; delete and recreate the device config to rebind",
-				})
-			}
+		if n > 0 {
+			return chatwootConfigConflict(c)
 		}
 	}
-
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	} else if existing != nil {
-		enabled = existing.Enabled
+	if cfg.APIToken == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "api_token is required"})
 	}
 
-	webhookSecret := ""
-	if req.WebhookSecret != nil {
-		webhookSecret = strings.TrimSpace(*req.WebhookSecret)
-	} else if existing != nil {
-		webhookSecret = existing.WebhookSecret
+	provision := cfg.InboxID == 0
+	var created bool
+	if provision {
+		var refusal *utils.ResponseData
+		created, refusal = provisionDeviceInbox(cfg, req, slot.JID())
+		if refusal != nil {
+			return c.Status(refusal.Status).JSON(*refusal)
+		}
 	}
-
-	cfg := &domainChatStorage.ChatwootDeviceConfig{
-		DeviceID:      deviceID,
-		DeviceJID:     h.deviceJID(deviceID),
-		ChatwootURL:   canonicalURL,
-		AccountID:     req.AccountID,
-		InboxID:       req.InboxID,
-		APIToken:      apiToken,
-		Enabled:       enabled,
-		WebhookSecret: webhookSecret,
-	}
-	if existing != nil {
-		cfg.ID = existing.ID
-		cfg.CreatedAt = existing.CreatedAt
-	}
-
+	cfg.DeviceJID = slot.JID()
 	if err := h.ChatStorageRepo.SaveChatwootDeviceConfig(cfg); err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to save config: %v", err))
+		if errors.Is(err, domainChatStorage.ErrChatwootConfigLinked) {
+			return chatwootConfigConflict(c)
+		}
+		return chatwootStorageError(c, "failed to save config", err)
 	}
 	if reg := chatwoot.GetClientRegistry(); reg != nil {
 		reg.Invalidate(deviceID)
 	}
 
-	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device config saved", Results: chatwootConfigView(cfg)})
+	view := chatwootConfigView(cfg)
+	if provision {
+		view["inbox_created"] = created
+	}
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device config saved", Results: view})
+}
+
+func (req chatwootConfigRequest) deviceConfig(deviceID string, existing *domainChatStorage.ChatwootDeviceConfig) *domainChatStorage.ChatwootDeviceConfig {
+	cfg := &domainChatStorage.ChatwootDeviceConfig{
+		DeviceID: deviceID, ChatwootURL: req.ChatwootURL, AccountID: req.AccountID,
+		InboxID: req.InboxID, APIToken: strings.TrimSpace(req.APIToken), Enabled: true,
+	}
+	if existing != nil {
+		cfg.ID, cfg.CreatedAt, cfg.Enabled = existing.ID, existing.CreatedAt, existing.Enabled
+		sameServer := existing.ChatwootURL == cfg.ChatwootURL
+		if cfg.InboxID == 0 && sameServer && existing.AccountID == cfg.AccountID {
+			cfg.InboxID = existing.InboxID
+		}
+		if cfg.InboxID != 0 {
+			cfg.WebhookSecret = existing.WebhookSecret
+		}
+		// A masked token is a placeholder. Never send the stored credential
+		// to a different server when provisioning a new inbox.
+		if cfg.APIToken == maskAPIToken(existing.APIToken) {
+			cfg.APIToken = ""
+		}
+		if cfg.APIToken == "" && (sameServer || cfg.InboxID != 0) {
+			cfg.APIToken = existing.APIToken
+		}
+	}
+	if req.Enabled != nil {
+		cfg.Enabled = *req.Enabled
+	}
+	if req.WebhookSecret != nil {
+		cfg.WebhookSecret = strings.TrimSpace(*req.WebhookSecret)
+	}
+	return cfg
+}
+
+func chatwootConfigConflict(c fiber.Ctx) error {
+	return c.Status(fiber.StatusConflict).JSON(utils.ResponseData{
+		Status: fiber.StatusConflict, Code: "CONFIG_HAS_LINKED_CONVERSATIONS", Message: domainChatStorage.ErrChatwootConfigLinked.Error(),
+	})
+}
+
+func provisionDeviceInbox(cfg *domainChatStorage.ChatwootDeviceConfig, req chatwootConfigRequest, jid string) (bool, *utils.ResponseData) {
+	if cfg.DeviceID == "." || cfg.DeviceID == ".." {
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "a dot segment cannot identify a device in a webhook URL"}
+	}
+	if req.WebhookSecret != nil && cfg.WebhookSecret == "" && strings.TrimSpace(config.ChatwootWebhookSecret) == "" {
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "omit webhook_secret to use the inbox signing secret"}
+	}
+	webhookURL := perDeviceWebhookURL(cfg.DeviceID)
+	u, err := url.Parse(webhookURL)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "WEBHOOK_URL_REQUIRED", Message: "auto_create needs a public HTTP(S) webhook URL for this device"}
+	}
+	client := chatwoot.NewClientFromConfig(cfg.ChatwootURL, cfg.APIToken, cfg.AccountID, 0)
+	if client == nil {
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_CHATWOOT_URL", Message: "chatwoot url host is not in the allowed hosts list"}
+	}
+	name := strings.TrimSpace(req.InboxName)
+	if name == "" {
+		name = "WhatsApp " + deviceInboxLabel(cfg.DeviceID, jid)
+	}
+	inbox, created, err := client.EnsureDeviceInbox(name, webhookURL)
+	if status, ok := errors.AsType[*chatwoot.HTTPStatusError](err); ok && (status.StatusCode == fiber.StatusUnauthorized || status.StatusCode == fiber.StatusForbidden) {
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "CHATWOOT_UNAUTHORIZED", Message: "Chatwoot refused inbox access; use an administrator token"}
+	}
+	if err != nil || inbox.ID <= 0 {
+		return false, &utils.ResponseData{Status: fiber.StatusBadGateway, Code: "CHATWOOT_UNAVAILABLE", Message: "Chatwoot could not resolve the inbox"}
+	}
+	cfg.InboxID = inbox.ID
+	if req.WebhookSecret == nil {
+		cfg.WebhookSecret = strings.TrimSpace(inbox.Secret)
+		if cfg.WebhookSecret == "" {
+			return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "CHATWOOT_UNAUTHORIZED", Message: "Chatwoot did not return the inbox signing secret; use an administrator token or supply webhook_secret"}
+		}
+	}
+	return created, nil
+}
+
+func deviceInboxLabel(deviceID, jid string) string {
+	if phone, err := utils.ParsePhoneJID(jid); err == nil {
+		return phone.User
+	}
+	return deviceID
 }
 
 // DeleteChatwootConfig removes a device's Chatwoot config, along with the
@@ -214,24 +297,23 @@ func (h *ChatwootHandler) DeleteChatwootConfig(c fiber.Ctx) error {
 	// Resolve aliases/JIDs the same way GET and PUT do — a raw JID param would
 	// otherwise delete nothing and still report success. Fall back to the raw
 	// param so a config orphaned by device removal stays deletable.
-	deviceID, ok := h.resolveConfigDeviceID(c)
-	if !ok {
-		deviceID = pathDeviceID(c)
+	deviceID := pathDeviceID(c)
+	if slot := h.configDevice(c); slot != nil {
+		unlock, err := slot.LockLogin(c.Context())
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		deviceID = slot.ID()
+		if current, _ := h.DeviceManager.GetDevice(deviceID); current != slot {
+			return c.Status(fiber.StatusNotFound).JSON(utils.ResponseData{Status: fiber.StatusNotFound, Code: "DEVICE_NOT_FOUND", Message: "device not found"})
+		}
 	}
 	if deviceID == "" {
 		return utils.ResponseError(c, "device_id is required")
 	}
-	cfg, err := h.ChatStorageRepo.GetChatwootDeviceConfig(deviceID)
-	if err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to load config: %v", err))
-	}
 	if err := h.ChatStorageRepo.DeleteChatwootDeviceConfig(deviceID); err != nil {
-		return utils.ResponseError(c, fmt.Sprintf("failed to delete config: %v", err))
-	}
-	if cfg != nil && cfg.ID != 0 {
-		if err := h.ChatStorageRepo.DeleteChatwootMessageLinksByConfig(cfg.ID); err != nil {
-			logrus.Errorf("Chatwoot: failed to delete message links for config %d: %v", cfg.ID, err)
-		}
+		return chatwootStorageError(c, "failed to delete config and message links", err)
 	}
 	if reg := chatwoot.GetClientRegistry(); reg != nil {
 		reg.Invalidate(deviceID)
@@ -239,34 +321,20 @@ func (h *ChatwootHandler) DeleteChatwootConfig(c fiber.Ctx) error {
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Chatwoot device config deleted", Results: map[string]any{"device_id": deviceID}})
 }
 
-// resolveConfigDeviceID resolves the :device_id path param to a known device id
-// (DeviceMiddleware reads only header/query, so config routes resolve manually).
-//
-// The result is cloned: when ResolveDevice matches by exact id it returns the
-// param-derived string itself, whose backing buffer fasthttp recycles after the
-// request. Handlers persist this id (config rows, registry cache), so an
-// uncopied value would mutate under the next request.
-func (h *ChatwootHandler) resolveConfigDeviceID(c fiber.Ctx) (string, bool) {
-	deviceID := pathDeviceID(c)
-	if deviceID == "" || h.DeviceManager == nil {
-		return "", false
+// Use the slot ID for both aliases and JIDs. The request path buffer is
+// recycled after the response and must not be retained in the registry.
+func (h *ChatwootHandler) configDevice(c fiber.Ctx) *whatsapp.DeviceInstance {
+	id := pathDeviceID(c)
+	if id == "" || h.DeviceManager == nil {
+		return nil
 	}
-	_, resolvedID, err := h.DeviceManager.ResolveDevice(deviceID)
-	if err != nil {
-		return "", false
-	}
-	return strings.Clone(resolvedID), true
+	slot, _, _ := h.DeviceManager.ResolveDevice(id)
+	return slot
 }
 
-// deviceJID returns the WhatsApp storage JID for a device, used so the registry
-// can resolve a config by either the device id or the JID. Empty before login.
-func (h *ChatwootHandler) deviceJID(deviceID string) string {
-	if h.DeviceManager == nil {
-		return ""
+func (h *ChatwootHandler) resolveConfigDeviceID(c fiber.Ctx) (string, bool) {
+	if slot := h.configDevice(c); slot != nil {
+		return slot.ID(), true
 	}
-	instance, _, err := h.DeviceManager.ResolveDevice(deviceID)
-	if err != nil || instance == nil {
-		return ""
-	}
-	return instance.JID()
+	return "", false
 }

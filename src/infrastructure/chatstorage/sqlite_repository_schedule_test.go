@@ -132,6 +132,71 @@ func newScheduledSendFixture(id, deviceID, status string, nextRunAt time.Time) *
 	}
 }
 
+func TestSQLiteScheduledSendLegacyTimestamps(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	now := time.Date(2026, 9, 21, 11, 0, 0, 123456789, time.UTC)
+	require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture("old", "desk", "running", now)))
+	// v10.2 purego wrote time.Time.String(). Binding time.Time with the
+	// current driver would mask a CGO upgrade reading year one.
+	_, err := repo.db.Exec(`UPDATE scheduled_sends SET
+		scheduled_at=?1, next_run_at=?1, lease_until=?1, last_run_at=?1,
+		created_at=?1, updated_at=?1, end_at=?2, pending_message_id='PINNED', lease_token='old'
+		WHERE id='old'`, "2026-09-21 11:00:00.123456789 +0000 UTC", "2026-09-22 18:00:00.123456789 +0700 WIB")
+	require.NoError(t, err)
+	stored, err := repo.GetScheduledSend("desk", "old")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.NotNil(t, stored.LeaseUntil)
+	require.NotNil(t, stored.LastRunAt)
+	require.NotNil(t, stored.EndAt)
+	for _, stamp := range []time.Time{stored.ScheduledAt, stored.NextRunAt, *stored.LeaseUntil, *stored.LastRunAt, stored.CreatedAt, stored.UpdatedAt} {
+		require.True(t, now.Equal(stamp), "incorrect timestamp %s", stamp)
+	}
+	require.True(t, stored.EndAt.Equal(now.Add(24*time.Hour)))
+	none, err := repo.ClaimExpiredScheduledSend(now.Add(-time.Nanosecond), now.Add(time.Minute), "early")
+	require.NoError(t, err)
+	require.Nil(t, none)
+	claimed, err := repo.ClaimExpiredScheduledSend(now, now.Add(time.Minute), "recovered")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.True(t, now.Equal(claimed.ScheduledAt))
+	require.Equal(t, "PINNED", claimed.PendingMessageID)
+	held, err := repo.SetScheduledSendPendingAttempt("old", "recovered", "PINNED", nil, now)
+	require.NoError(t, err)
+	require.True(t, held)
+	held, err = repo.SetScheduledSendPendingAttempt("old", "recovered", "PINNED", []byte("other"), now)
+	require.NoError(t, err)
+	require.False(t, held)
+}
+
+func TestSQLiteScheduledSendMixedDriverClaimBoundary(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	now := time.Date(2026, 9, 21, 11, 0, 0, 0, time.UTC)
+	for _, id := range []string{"cgo", "purego"} {
+		require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture(id, "desk", "active", now)))
+	}
+	_, err := repo.db.Exec(`UPDATE scheduled_sends SET next_run_at=CASE id
+		WHEN 'cgo' THEN '2026-09-21 11:00:00+00:00'
+		ELSE '2026-09-21 11:00:00.000000001 +0000 UTC' END`)
+	require.NoError(t, err)
+	jobs, err := repo.ListScheduledSends(domainChatStorage.ScheduledSendFilter{DeviceID: "desk"})
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	require.Equal(t, "cgo", jobs[0].ID)
+	require.True(t, jobs[1].NextRunAt.Equal(now.Add(time.Nanosecond)))
+	require.Nil(t, jobs[1].EndAt)
+	require.Nil(t, jobs[1].LastRunAt)
+	require.Nil(t, jobs[1].LeaseUntil)
+	for _, id := range []string{"cgo", "purego"} {
+		claimed, err := repo.ClaimNextScheduledSend(now, now.Add(time.Minute), "lease-"+id)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		require.Equal(t, id, claimed.ID)
+		require.True(t, claimed.NextRunAt.Equal(now))
+		now = now.Add(time.Nanosecond)
+	}
+}
+
 func TestSQLiteRepositoryClaimNextScheduledSendClaimsOneDueJob(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -276,12 +341,12 @@ func TestSQLiteRepositoryDeviceCleanupRemovesScheduledSends(t *testing.T) {
 	require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture("a", "device-a", "active", now)))
 	require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture("b", "device-b", "active", now)))
 
-	require.NoError(t, repo.DeleteDeviceData("device-a"))
+	require.NoError(t, repo.PurgeDeviceData("device-a", "device-a"))
 	ids, err := repo.ListScheduledSendIDs()
 	require.NoError(t, err)
 	require.Equal(t, []string{"b"}, ids)
 
-	require.NoError(t, repo.TruncateAllChats())
+	require.NoError(t, repo.PurgeDeviceData("device-b", "device-b"))
 	ids, err = repo.ListScheduledSendIDs()
 	require.NoError(t, err)
 	require.Empty(t, ids)

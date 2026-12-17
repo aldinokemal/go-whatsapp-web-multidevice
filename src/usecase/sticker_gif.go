@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +25,6 @@ const (
 	maxStickerDurationMS    = 10_000
 	maxGIFFrames            = 300
 
-	stickerFFmpeg  = "/usr/bin/ffmpeg"
 	stickerWebPMux = "/usr/bin/webpmux"
 	ffmpegPathEnv  = "GOWA_STICKER_FFMPEG_PATH"
 	webpmuxPathEnv = "GOWA_STICKER_WEBPMUX_PATH"
@@ -232,40 +230,10 @@ func readGIFFrameDelays(ctx context.Context, r *bufio.Reader) ([]int, error) {
 	}
 }
 
-// Use the packaged binary by default, or an absolute path set by the operator.
-// Neither request data nor the process search path selects a GIF converter.
 func stickerToolOutput(cmd *exec.Cmd, overrideEnv string) ([]byte, error) {
-	path := os.Getenv(overrideEnv)
-	if path == "" {
-		path = cmd.Path
-		switch runtime.GOOS {
-		case "darwin":
-			prefix := "/usr/local/bin"
-			if runtime.GOARCH == "arm64" {
-				prefix = "/opt/homebrew/bin"
-			}
-			path = filepath.Join(prefix, filepath.Base(path))
-		case "windows":
-			return nil, fmt.Errorf("set %s to the absolute executable path", overrideEnv)
-		}
-	}
-	if !filepath.IsAbs(path) {
-		return nil, fmt.Errorf("%s must be an absolute executable path", overrideEnv)
-	}
-	path, err := filepath.EvalSymlinks(path)
+	path, err := mediaToolPath(cmd.Path, overrideEnv)
 	if err != nil {
-		return nil, fmt.Errorf("locating sticker tool (configure %s for a custom installation): %w", overrideEnv, err)
-	}
-	if runtime.GOOS != "windows" {
-		for _, target := range []string{path, filepath.Dir(path)} {
-			info, err := os.Stat(target)
-			if err != nil {
-				return nil, err
-			}
-			if info.Mode().Perm()&0022 != 0 {
-				return nil, fmt.Errorf("sticker tool installation must not be group- or world-writable")
-			}
-		}
+		return nil, err
 	}
 	cmd.Path, cmd.Args[0] = path, path
 	return cmd.Output()
@@ -278,7 +246,7 @@ func convertGIFSticker(ctx context.Context, input, output string, delays []int) 
 		"-vf", "scale='clip(round(512*a),1,512)':'clip(round(512/a),1,512)',format=rgba,pad=512:512:-1:-1:color=black@0",
 		"-frames:v", strconv.Itoa(len(delays)), "-c:v", "libwebp", "-q:v", "40", "-loop", "0", "-enc_time_base", "1:100"}
 	run := func(syncFlag, syncMode string) error {
-		_, err := stickerToolOutput(exec.CommandContext(ctx, stickerFFmpeg, append(args, syncFlag, syncMode, output)...), ffmpegPathEnv)
+		_, err := stickerToolOutput(exec.CommandContext(ctx, defaultFFmpeg, append(args, syncFlag, syncMode, output)...), ffmpegPathEnv)
 		return err
 	}
 	err := run("-fps_mode", "passthrough")

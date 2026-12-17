@@ -28,6 +28,126 @@ func legacyMessageTimeRepository(t *testing.T) *SQLiteRepository {
 	return repo
 }
 
+func TestDeviceCreationTimeSurvivesDriverChange(t *testing.T) {
+	repo := legacyMessageTimeRepository(t)
+	// These are the actual pre-Blast encodings of the same instant. Binding
+	// time.Time through the current driver would miss the upgrade failure.
+	for id, raw := range map[string]string{
+		"modernc": "2026-11-18 17:00:00.123456789 +0700 WIB m=+0.123",
+		"mattn":   "2026-11-18 05:00:00.123456789-05:00",
+	} {
+		_, err := repo.db.Exec("INSERT INTO devices(device_id,created_at) VALUES (?,?)", id, raw)
+		require.NoError(t, err)
+	}
+	require.NoError(t, repo.InitializeSchema())
+	created := time.Date(2026, 11, 18, 17, 0, 0, 123456789, time.FixedZone("WIB", 7*3600))
+	require.NoError(t, repo.CreateDeviceRecord(t.Context(), "new", created, nil, ""))
+	require.NoError(t, repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "adopted", CreatedAt: created}))
+	require.NoError(t, repo.InitializeSchema())
+	rows, err := repo.ListDeviceRecords()
+	require.NoError(t, err)
+	require.Len(t, rows, 4)
+	for _, row := range rows {
+		require.True(t, created.Equal(row.CreatedAt), row.DeviceID)
+		var raw string
+		require.NoError(t, repo.db.QueryRow("SELECT CAST(created_at AS TEXT) FROM devices WHERE device_id=?", row.DeviceID).Scan(&raw))
+		require.Equal(t, "2026-11-18 10:00:00.123456789+00:00", raw)
+		updated, err := repo.UpdateDeviceSession(row)
+		require.NoError(t, err)
+		require.True(t, updated)
+	}
+}
+
+func TestDeviceCreatedDuringSQLiteRollback(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	created := time.Date(2026, 11, 18, 10, 0, 0, 123456789, time.UTC)
+	require.NoError(t, repo.CreateDeviceRecord(t.Context(), "stable", created, nil, ""))
+	// v10.2 can open an upgraded database and insert driver-native timestamps
+	// while leaving the migration markers untouched.
+	_, err := repo.db.Exec(`
+		INSERT INTO devices (device_id, created_at) VALUES
+			('purego', '2026-11-18 17:00:00.123456789 +0700 WIB m=+0.123'),
+			('cgo', '2026-11-18 05:00:00.123456789-05:00');
+		CREATE TRIGGER preserve_generation BEFORE UPDATE OF created_at ON devices
+		WHEN OLD.created_at = NEW.created_at BEGIN SELECT RAISE(ABORT, 'redundant write'); END;`)
+	require.NoError(t, err)
+	require.NoError(t, repo.InitializeSchema())
+	require.NoError(t, repo.InitializeSchema())
+	devices, err := repo.ListDeviceRecords()
+	require.NoError(t, err)
+	require.Len(t, devices, 3)
+	for _, device := range devices {
+		require.True(t, created.Equal(device.CreatedAt), device.DeviceID)
+		device.JID = "new-account"
+		updated, err := repo.UpdateDeviceSession(device)
+		require.NoError(t, err)
+		require.True(t, updated, device.DeviceID)
+		device.CreatedAt = created.Add(time.Nanosecond)
+		updated, err = repo.UpdateDeviceSession(device)
+		require.NoError(t, err)
+		require.False(t, updated, device.DeviceID)
+	}
+	// Once normalized, startup must not even need the writer lock.
+	_, err = repo.db.Exec("PRAGMA query_only = ON")
+	require.NoError(t, err)
+	require.NoError(t, repo.InitializeSchema())
+}
+
+func TestLegacySQLiteChatAndPollTimes(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	const raw = "2026-11-18 17:00:00.123456789 +0700 WIB m=+0.123"
+	when := time.Date(2026, 11, 18, 10, 0, 0, 123456789, time.UTC)
+	_, err := repo.db.Exec(`INSERT INTO chats (device_id, jid, name, last_message_time, created_at, updated_at)
+		VALUES ('slot', 'peer', 'Peer', ?1, ?1, ?1)`, raw)
+	require.NoError(t, err)
+	_, err = repo.db.Exec(`INSERT INTO devices (device_id, jid, created_at, updated_at)
+		VALUES ('slot', 'user', ?, ?)`, formatMessageTime(when), raw)
+	require.NoError(t, err)
+	_, err = repo.db.Exec(`INSERT INTO poll_definitions (device_id, chat_jid, poll_message_id, question, created_at, updated_at)
+		VALUES ('slot', 'peer', 'poll', 'New', ?1, ?1)`, raw)
+	require.NoError(t, err)
+
+	chats, err := repo.GetChats(&domainChatStorage.ChatFilter{DeviceID: "slot"})
+	require.NoError(t, err)
+	require.Len(t, chats, 1)
+	chat, err := repo.GetChatByDevice("slot", "peer")
+	require.NoError(t, err)
+	require.NotNil(t, chat)
+	require.Equal(t, chat, chats[0])
+	for _, stamp := range []time.Time{chat.LastMessageTime, chat.CreatedAt, chat.UpdatedAt} {
+		require.True(t, when.Equal(stamp), stamp)
+	}
+	_, err = repo.db.Exec("UPDATE chats SET created_at = ?, updated_at = ?", when.Unix(), when.UnixMilli())
+	require.NoError(t, err)
+	chat, err = repo.GetChatByDevice("slot", "peer")
+	require.NoError(t, err)
+	require.NotNil(t, chat)
+	require.True(t, chat.CreatedAt.Equal(when.Truncate(time.Second)))
+	require.True(t, chat.UpdatedAt.Equal(when.Truncate(time.Millisecond)))
+	devices, err := repo.ListDeviceRecords()
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	device, err := repo.GetDeviceRecordByJID("user")
+	require.NoError(t, err)
+	require.NotNil(t, device)
+	require.True(t, when.Equal(device.UpdatedAt))
+	require.True(t, when.Equal(devices[0].UpdatedAt))
+
+	// A bad zero-time decode would let an older history replay replace the poll.
+	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+		DeviceID: "slot", ChatJID: "peer", PollMessageID: "poll", Question: "Old", UpdatedAt: when.Add(-time.Nanosecond),
+	}))
+	poll, err := repo.GetPollDefinition("slot", "peer", "poll")
+	require.NoError(t, err)
+	require.NotNil(t, poll)
+	require.Equal(t, "New", poll.Question)
+	require.True(t, when.Equal(poll.CreatedAt))
+	require.True(t, when.Equal(poll.UpdatedAt))
+	byID, err := repo.GetPollDefinitionByIDAndDevice("slot", "poll")
+	require.NoError(t, err)
+	require.Equal(t, poll, byID)
+}
+
 func TestMixedOffsetMessageTimestamps(t *testing.T) {
 	repo := legacyMessageTimeRepository(t)
 	db := repo.db
@@ -83,7 +203,7 @@ func TestMixedOffsetMessageTimestamps(t *testing.T) {
 		require.NoError(t, err)
 		assertMessages(got, []string{"live", "old-history"})
 	}
-	found, err := repo.SearchMessages(device, chat, "hello", 4)
+	found, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: device, ChatJID: chat, Search: "hello", Limit: 4})
 	require.NoError(t, err)
 	assertMessages(found, want)
 	oldest, err := repo.GetOldestMessageByDevice(device, chat)
@@ -196,4 +316,75 @@ func TestEarlierSchemaFailureKeepsItsError(t *testing.T) {
 	require.NoError(t, err)
 	err = repo.InitializeSchema()
 	require.ErrorContains(t, err, "failed to run migration 54")
+}
+
+func TestGetMessagesSearchPagesAndCountsTheSameFilteredRows(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	now := time.Date(2026, time.December, 8, 10, 0, 0, 0, time.UTC)
+	const device, chat = "device", "chat"
+	for _, scope := range [][2]string{{device, chat}, {"another-device", chat}, {device, "another-chat"}} {
+		require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: scope[0], JID: scope[1], Name: scope[1], LastMessageTime: now}))
+	}
+	seed := func(deviceID, chatJID, id, text, media string, fromMe bool, at time.Time) {
+		t.Helper()
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{DeviceID: deviceID, ChatJID: chatJID, ID: id, Sender: chatJID, Content: text, MediaType: media, IsFromMe: fromMe, Timestamp: at}))
+	}
+	seed(device, chat, "a", "Mixed Case", "image", true, now)
+	seed(device, chat, "b", "mixed case", "image", true, now)
+	seed(device, chat, "sender", "mixed case", "image", false, now)
+	seed(device, chat, "media", "mixed case", "", true, now)
+	seed(device, chat, "search", "different", "image", true, now)
+	seed(device, chat, "early", "mixed case", "image", true, now.Add(-time.Hour))
+	seed(device, chat, "late", "mixed case", "image", true, now.Add(time.Hour))
+	seed("another-device", chat, "device-scope", "mixed case", "image", true, now)
+	seed(device, "another-chat", "chat-scope", "mixed case", "image", true, now)
+
+	fromMe := true
+	filter := &domainChatStorage.MessageFilter{DeviceID: device, ChatJID: chat, Search: "CASE", MediaOnly: true, IsFromMe: &fromMe, StartTime: &now, EndTime: &now, Limit: 1}
+	for i, id := range []string{"b", "a"} {
+		filter.Offset = i
+		page, err := repo.GetMessages(filter)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, id, page[0].ID)
+	}
+	filter.Offset = 2
+	page, err := repo.GetMessages(filter)
+	require.NoError(t, err)
+	require.Empty(t, page)
+	total, err := repo.GetFilteredMessageCount(filter)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	filter.DeviceID = ""
+	_, err = repo.GetFilteredMessageCount(filter)
+	require.Error(t, err)
+}
+
+func TestLegacySQLiteMessageActivity(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	const raw = "2026-11-18 17:00:00.123456789 +0700 WIB m=+0.123"
+	when := time.Date(2026, 11, 18, 10, 0, 0, 123456789, time.UTC)
+	seedChatMessage(t, repo, "a", "peer", "m", "hello", when)
+	seedReaction(t, repo, "a", "peer", "m", "other")
+	for _, query := range []string{
+		"UPDATE messages SET created_at=?1, updated_at=?1",
+		"UPDATE message_reactions SET reaction_timestamp=?1, created_at=?1, updated_at=?1",
+		"INSERT INTO message_edits (original_message_id,edit_event_id,chat_jid,device_id,edited_at,created_at) VALUES ('m','edit','peer','a',?1,?1)",
+	} {
+		_, err := repo.db.Exec(query, raw)
+		require.NoError(t, err)
+	}
+	items, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: "a", ChatJID: "peer"})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Len(t, items[0].Reactions, 1)
+	reaction, err := repo.GetReaction(t.Context(), &items[0].Reactions[0])
+	require.NoError(t, err)
+	require.NotNil(t, reaction)
+	edits, err := repo.GetMessageEdits("m", "a")
+	require.NoError(t, err)
+	require.Len(t, edits, 1)
+	for _, stamp := range []time.Time{items[0].CreatedAt, items[0].UpdatedAt, items[0].Reactions[0].Timestamp, reaction.Timestamp, edits[0].EditedAt, edits[0].CreatedAt} {
+		require.True(t, when.Equal(stamp), stamp)
+	}
 }

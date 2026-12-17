@@ -9,7 +9,6 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 )
@@ -23,6 +22,7 @@ func InitRestMessage(app fiber.Router, service domainMessage.IMessageUsecase, se
 	rest := Message{Service: service, SendService: sendService}
 
 	// Message action endpoints
+	app.Post("/message/:message_id/poll-vote", rest.PollVote)
 	app.Post("/message/:message_id/reaction", rest.ReactMessage)
 	app.Post("/message/:message_id/revoke", rest.RevokeMessage)
 	app.Post("/message/:message_id/delete", rest.DeleteMessage)
@@ -43,10 +43,10 @@ func (controller *Message) RevokeMessage(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.RevokeMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.RevokeMessage(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -62,10 +62,10 @@ func (controller *Message) DeleteMessage(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 
-	err = controller.Service.DeleteMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.DeleteMessage(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -81,10 +81,10 @@ func (controller *Message) UpdateMessage(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.UpdateMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.UpdateMessage(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -95,15 +95,29 @@ func (controller *Message) UpdateMessage(c fiber.Ctx) error {
 	})
 }
 
+func (controller *Message) PollVote(c fiber.Ctx) error {
+	var request domainMessage.PollVoteRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+	id, err := url.PathUnescape(messageIDParam(c))
+	if err != nil {
+		return utils.ResponseError(c, "Invalid message ID")
+	}
+	request.MessageID = id
+	utils.SanitizePhone(&request.Phone)
+	response, err := controller.Service.PollVote(c.Context(), request)
+	utils.PanicIfNeeded(err)
+	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: response.Status, Results: response})
+}
+
 func (controller *Message) ReactMessage(c fiber.Ctx) error {
 	var request domainMessage.ReactionRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.ReactMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.ReactMessage(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -119,10 +133,10 @@ func (controller *Message) MarkAsRead(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.MarkAsRead(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.MarkAsRead(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -138,10 +152,10 @@ func (controller *Message) MarkAsPlayed(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.MarkAsPlayed(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.MarkAsPlayed(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -157,11 +171,11 @@ func (controller *Message) StarMessage(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 	request.IsStarred = true
 
-	err = controller.Service.StarMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.StarMessage(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -177,10 +191,10 @@ func (controller *Message) UnstarMessage(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 	request.IsStarred = false
-	err = controller.Service.StarMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	err = controller.Service.StarMessage(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -198,11 +212,11 @@ func (controller *Message) pin(pinned bool) fiber.Handler {
 			return utils.ResponseError(c, "Invalid pin request body")
 		}
 
-		request.MessageID = c.Params("message_id")
+		request.MessageID = messageIDParam(c)
 		utils.SanitizePhone(&request.Phone)
 		request.IsPinned = pinned
 
-		response, err := controller.Service.PinMessage(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+		response, err := controller.Service.PinMessage(c.Context(), request)
 		utils.PanicIfNeeded(err)
 
 		return c.JSON(utils.ResponseData{
@@ -219,10 +233,10 @@ func (controller *Message) ForwardMessage(c fiber.Ctx) error {
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.SendService.SendForward(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.SendService.SendForward(c.Context(), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -236,11 +250,11 @@ func (controller *Message) ForwardMessage(c fiber.Ctx) error {
 func (controller *Message) DownloadMedia(c fiber.Ctx) error {
 	var request domainMessage.DownloadMediaRequest
 
-	request.MessageID = c.Params("message_id")
+	request.MessageID = messageIDParam(c)
 	request.Phone = c.Query("phone")
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.DownloadMedia(whatsapp.ContextWithDevice(c.Context(), getDeviceFromCtx(c)), request)
+	response, err := controller.Service.DownloadMedia(c.Context(), request)
 	utils.PanicIfNeeded(err)
 	if response.FileURL == "" {
 		response.FileURL = publicStaticFileURL(c, response.FilePath)

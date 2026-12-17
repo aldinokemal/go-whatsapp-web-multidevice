@@ -18,7 +18,6 @@ import (
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
 )
 
 func TestGetChatMessagesMapsReactions(t *testing.T) {
@@ -212,7 +211,6 @@ func TestGetChatMessagesCountsOnlySelectedDevice(t *testing.T) {
 			CreatedAt: now,
 			UpdatedAt: now,
 		}},
-		globalMessageCount: 15,
 		deviceMessageCounts: map[string]int64{
 			deviceID + "\x00" + chatJID: 1,
 		},
@@ -452,11 +450,9 @@ func TestGetChatMessagesExposesReferralMetadata(t *testing.T) {
 }
 
 type chatUsecaseRepoStub struct {
-	domainChatStorage.IChatStorageRepository
 	chat                  *domainChatStorage.Chat
 	chats                 []*domainChatStorage.Chat
 	messages              []*domainChatStorage.Message
-	globalMessageCount    int64
 	deviceMessageCounts   map[string]int64
 	oldestMessage         *domainChatStorage.Message
 	oldestMessageErr      error
@@ -488,22 +484,35 @@ func (r *chatUsecaseRepoStub) GetMessages(*domainChatStorage.MessageFilter) ([]*
 	return r.messages, nil
 }
 
-func (r *chatUsecaseRepoStub) GetChatMessageCount(string) (int64, error) {
-	if r.globalMessageCount != 0 {
-		return r.globalMessageCount, nil
-	}
-	return int64(len(r.messages)), nil
-}
-
-func (r *chatUsecaseRepoStub) GetChatMessageCountByDevice(deviceID, chatJID string) (int64, error) {
+func (r *chatUsecaseRepoStub) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
 	if r.deviceMessageCounts == nil {
 		return int64(len(r.messages)), nil
 	}
-	return r.deviceMessageCounts[deviceID+"\x00"+chatJID], nil
+	return r.deviceMessageCounts[filter.DeviceID+"\x00"+filter.ChatJID], nil
 }
 
-func (r *chatUsecaseRepoStub) CreateReaction(context.Context, *events.Message) error {
+func (r *chatUsecaseRepoStub) StoreChat(chat *domainChatStorage.Chat) error {
+	r.chat = chat
 	return nil
+}
+
+func (r *chatUsecaseRepoStub) GetPrivateChatNames(string) (map[string]string, error) {
+	names := make(map[string]string, len(r.chats))
+	for _, chat := range r.chats {
+		names[chat.JID] = chat.Name
+	}
+	return names, nil
+}
+
+func (r *chatUsecaseRepoStub) DeleteChatByDevice(string, time.Time, time.Time, ...string) error {
+	panic("unexpected chat deletion")
+}
+
+func (r *chatUsecaseRepoStub) GetNewestMessageAnchor(context.Context, string, ...string) (*domainChatStorage.Message, error) {
+	if len(r.messages) == 0 {
+		return nil, nil
+	}
+	return r.messages[0], nil
 }
 
 // TestChatDisplayName pins the chat-list name fallback (issue #675): a stored
@@ -648,7 +657,7 @@ func TestMarkChatAsReadRequiresClient(t *testing.T) {
 }
 
 type lastMessageRepoStub struct {
-	domainChatStorage.IChatStorageRepository
+	chatUsecaseRepoStub
 	byChat  map[string][]*domainChatStorage.Message
 	devices []string
 	err     error
@@ -930,4 +939,34 @@ func TestCounterpartJID(t *testing.T) {
 
 	_, err = counterpartJID(ctx, boom, lid)
 	require.ErrorContains(t, err, "boom")
+}
+
+func TestDeleteChatWaitsForWhatsAppAndUsesBothAliases(t *testing.T) {
+	repo := newScopeFixture(t).repo
+	chat, lid := scopeMember, types.NewJID("451", types.HiddenUserServer)
+	at := time.Now().UTC().Truncate(time.Second)
+	for i, jid := range []types.JID{chat, lid} {
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{ID: jid.User, Content: "hello", DeviceID: scopeDeviceA, ChatJID: jid.String(), Sender: chat.String(), Timestamp: at.Add(time.Duration(i) * time.Second)}))
+	}
+	service := serviceChat{chatStorageRepo: repo}
+	ctx := scopeContext(scopeDeviceA)
+	rejected := errors.New("patch rejected")
+	result := rejected
+	send := func(_ context.Context, patch appstate.PatchInfo) error {
+		m := patch.Mutations[0]
+		require.Equal(t, []string{appstate.IndexDeleteChat, chat.String(), "0"}, m.Index)
+		messages := m.Value.GetDeleteChatAction().GetMessageRange().GetMessages()
+		require.Len(t, messages, 1)
+		require.Equal(t, lid.User, messages[0].GetKey().GetID())
+		return result
+	}
+	require.ErrorIs(t, service.sendDeleteChat(ctx, lidStoreStub{lid: lid}, send, chat), rejected)
+	latest, err := repo.GetNewestMessageAnchor(ctx, scopeDeviceA, chat.String(), lid.String())
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	result = nil
+	require.NoError(t, service.sendDeleteChat(ctx, lidStoreStub{lid: lid}, send, chat))
+	latest, err = repo.GetNewestMessageAnchor(ctx, scopeDeviceA, chat.String(), lid.String())
+	require.NoError(t, err)
+	require.Nil(t, latest)
 }

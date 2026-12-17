@@ -2,6 +2,7 @@ package chatwoot
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -12,26 +13,61 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot/pgimport"
 )
 
-type chatwootSyncLinkRepo struct {
-	domainChatStorage.IChatStorageRepository
-	links map[string]*domainChatStorage.ChatwootMessageLink
+type historyPostTimeout struct{ attempts int }
+
+func (p *historyPostTimeout) RoundTrip(req *http.Request) (*http.Response, error) {
+	p.attempts++
+	req.Body.Close()
+	return nil, context.DeadlineExceeded
 }
 
-func newChatwootSyncLinkTestRepo() *chatwootSyncLinkRepo {
-	return &chatwootSyncLinkRepo{links: make(map[string]*domainChatStorage.ChatwootMessageLink)}
+func TestHistoryDoesNotRepeatAmbiguousMessagePost(t *testing.T) {
+	transport := &historyPostTimeout{}
+	client := newTestClient(t, "https://chat.example.com")
+	client.HTTPClient.Transport = transport
+	repo := newChatwootSyncChatRepo()
+	svc := NewSyncService(client, repo)
+	err := svc.syncMessage(t.Context(), 42, chatwootSyncChatMessage("wa-1"), nil, SyncOptions{}, false)
+	if !errors.Is(err, context.DeadlineExceeded) || transport.attempts != 1 || len(repo.links) != 0 {
+		t.Fatalf("timeout: attempts=%d links=%d err=%v", transport.attempts, len(repo.links), err)
+	}
+	if rateLimited(&HTTPStatusError{StatusCode: 503}) || !rateLimited(&HTTPStatusError{StatusCode: 429}) {
+		t.Fatal("message creation should only retry after a rate-limit rejection")
+	}
+}
+
+type chatwootSyncChatRepo struct {
+	chats    []*domainChatStorage.Chat
+	messages []*domainChatStorage.Message
+	links    map[string]*domainChatStorage.ChatwootMessageLink
+}
+
+func newChatwootSyncChatRepo(messages ...*domainChatStorage.Message) *chatwootSyncChatRepo {
+	return &chatwootSyncChatRepo{messages: messages}
+}
+
+func (r *chatwootSyncChatRepo) GetChats(*domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error) {
+	return r.chats, nil
+}
+
+func (r *chatwootSyncChatRepo) GetMessages(*domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
+	return r.messages, nil
 }
 
 func chatwootSyncLinkKey(deviceID, waMessageID string) string {
 	return deviceID + "\x00" + waMessageID
 }
 
-func (r *chatwootSyncLinkRepo) UpsertChatwootMessageLink(link *domainChatStorage.ChatwootMessageLink) error {
+func (r *chatwootSyncChatRepo) UpsertChatwootMessageLink(link *domainChatStorage.ChatwootMessageLink) error {
+	if r.links == nil {
+		r.links = make(map[string]*domainChatStorage.ChatwootMessageLink)
+	}
 	cloned := *link
 	r.links[chatwootSyncLinkKey(link.DeviceID, link.WhatsAppMessageID)] = &cloned
 	return nil
 }
 
-func (r *chatwootSyncLinkRepo) GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID string) (*domainChatStorage.ChatwootMessageLink, error) {
+func (r *chatwootSyncChatRepo) GetChatwootMessageLinkByWhatsAppID(deviceID, waMessageID string) (*domainChatStorage.ChatwootMessageLink, error) {
 	link := r.links[chatwootSyncLinkKey(deviceID, waMessageID)]
 	if link == nil {
 		return nil, nil
@@ -41,7 +77,7 @@ func (r *chatwootSyncLinkRepo) GetChatwootMessageLinkByWhatsAppID(deviceID, waMe
 }
 
 func TestSyncMessageSkipsExistingChatwootLink(t *testing.T) {
-	repo := newChatwootSyncLinkTestRepo()
+	repo := newChatwootSyncChatRepo()
 	msg := &domainChatStorage.Message{
 		ID:        "wa-existing",
 		DeviceID:  "device-a@s.whatsapp.net",
@@ -84,7 +120,7 @@ func TestSyncMessageSkipsExistingChatwootLink(t *testing.T) {
 }
 
 func TestSyncMessageStoresChatwootLinkAfterCreate(t *testing.T) {
-	repo := newChatwootSyncLinkTestRepo()
+	repo := newChatwootSyncChatRepo()
 	msg := &domainChatStorage.Message{
 		ID:        "wa-new",
 		DeviceID:  "device-a@s.whatsapp.net",
@@ -127,7 +163,7 @@ func TestSyncMessageStoresChatwootLinkAfterCreate(t *testing.T) {
 }
 
 func TestSyncMessageWithRequiredMediaDoesNotCreatePlaceholderWhenDownloadFails(t *testing.T) {
-	repo := newChatwootSyncLinkTestRepo()
+	repo := newChatwootSyncChatRepo()
 	msg := &domainChatStorage.Message{
 		ID:        "wa-media",
 		DeviceID:  "device-a@s.whatsapp.net",
@@ -164,7 +200,7 @@ func TestSyncMessageWithRequiredMediaDoesNotCreatePlaceholderWhenDownloadFails(t
 }
 
 func TestStoreChatwootImportLinksPersistsReturnedLinks(t *testing.T) {
-	repo := newChatwootSyncLinkTestRepo()
+	repo := newChatwootSyncChatRepo()
 	svc := NewSyncService(nil, repo)
 
 	result := &pgimport.ImportResult{

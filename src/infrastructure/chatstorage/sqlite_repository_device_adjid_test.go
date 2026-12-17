@@ -22,14 +22,6 @@ func TestDeviceRecordADJIDRoundTrip(t *testing.T) {
 		t.Fatalf("save device record: %v", err)
 	}
 
-	rec, err := repo.GetDeviceRecord("slot-a")
-	if err != nil {
-		t.Fatalf("get device record: %v", err)
-	}
-	if rec == nil || rec.ADJID != adJID {
-		t.Fatalf("expected AD JID %q from GetDeviceRecord, got %+v", adJID, rec)
-	}
-
 	records, err := repo.ListDeviceRecords()
 	if err != nil {
 		t.Fatalf("list device records: %v", err)
@@ -47,12 +39,12 @@ func TestDeviceRecordADJIDRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("update device record: %v", err)
 	}
-	rec, err = repo.GetDeviceRecord("slot-a")
+	records, err = repo.ListDeviceRecords()
 	if err != nil {
 		t.Fatalf("get updated device record: %v", err)
 	}
-	if rec == nil || rec.ADJID != "" || rec.JID != "" {
-		t.Fatalf("expected cleared JIDs after update, got %+v", rec)
+	if len(records) != 1 || records[0].ADJID != "" || records[0].JID != "" {
+		t.Fatalf("expected cleared JIDs after update, got %+v", records)
 	}
 }
 

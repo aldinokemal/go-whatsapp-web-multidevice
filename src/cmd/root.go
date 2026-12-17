@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -12,49 +13,36 @@ import (
 	"go.mau.fi/whatsmeow/store/sqlstore"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
-	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
-	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
-	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
-	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
-	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
-	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
-	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	_ "github.com/lib/pq"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"go.mau.fi/whatsmeow"
 )
 
-var (
-	// Whatsapp
-	whatsappCli *whatsmeow.Client
-
-	// Chat Storage
-	chatStorageDB   *sql.DB
-	chatStorageRepo domainChatStorage.IChatStorageRepository
-
-	// Usecase
-	appUsecase        domainApp.IAppUsecase
-	callUsecase       domainCall.ICallUsecase
-	chatUsecase       domainChat.IChatUsecase
-	sendUsecase       domainSend.ISendUsecase
-	scheduleUsecase   domainSend.IScheduleUsecase
-	userUsecase       domainUser.IUserUsecase
-	messageUsecase    domainMessage.IMessageUsecase
-	groupUsecase      domainGroup.IGroupUsecase
-	newsletterUsecase domainNewsletter.INewsletterUsecase
-	deviceUsecase     domainDevice.IDeviceUsecase
-	scheduleStop      func()
-)
+// REST and MCP share the same usecases and device manager.
+type services struct {
+	uimcp.Deps
+	Blast           send.IBlastUsecase
+	Call            domainCall.ICallUsecase
+	Device          domainDevice.IDeviceUsecase
+	dm              *whatsapp.DeviceManager
+	repo            domainChatStorage.IChatStorageRepository
+	db              *sql.DB
+	sendWorkersDone <-chan struct{}
+	waitSends       func()
+}
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
@@ -64,25 +52,11 @@ you can send whatsapp over http api but your whatsapp account have to be multi d
 }
 
 func init() {
-	// Load environment variables first
-	utils.LoadConfig(".")
-
 	time.Local = time.UTC
 
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 
-	// Initialize flags first, before any subcommands are added
 	initFlags()
-
-	// Then initialize other components. Cobra marks the target command as called
-	// before running initializers, so `version` can skip config and storage setup.
-	cobra.OnInitialize(func() {
-		if versionCmd.CalledAs() != "" {
-			return
-		}
-		initEnvConfig()
-		initApp()
-	})
 }
 
 // loadFullHistoryConfig applies the full-history settings from the environment
@@ -130,6 +104,80 @@ func loadTimezoneConfig(cmd *cobra.Command) error {
 	return nil
 }
 
+// Viper.GetDuration treats a bare number as nanoseconds. Require the same
+// duration syntax as a CLI flag, and skip the environment for explicit flags.
+func loadDuration(cmd *cobra.Command, env, flag string, target *time.Duration) error {
+	if cmd.PersistentFlags().Changed(flag) {
+		return nil
+	}
+	if raw := viper.GetString(env); raw != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("%s must be a duration such as 2s or 1m, got %q", strings.ToUpper(env), raw)
+		}
+		*target = d
+	}
+	return nil
+}
+
+func loadPositiveDurations(cmd *cobra.Command) error {
+	for _, setting := range []struct {
+		env, flag string
+		target    *time.Duration
+	}{
+		{"app_ui_update_interval", "ui-update-interval", &config.AppUIUpdateInterval},
+		{"whatsapp_presence_pulse_interval", "presence-pulse-interval", &config.WhatsappPresencePulseInterval},
+		{"whatsapp_presence_pulse_duration", "presence-pulse-duration", &config.WhatsappPresencePulseDuration},
+		{"chatwoot_webhook_signature_tolerance", "chatwoot-webhook-signature-tolerance", &config.ChatwootWebhookSignatureTolerance},
+	} {
+		if err := loadDuration(cmd, setting.env, setting.flag, setting.target); err != nil {
+			return err
+		}
+		if *setting.target <= 0 {
+			return fmt.Errorf("%s or --%s must be positive", strings.ToUpper(setting.env), setting.flag)
+		}
+	}
+	return nil
+}
+
+// loadWebhookDeliveryConfig applies the webhook retry, timeout and header
+// settings from the environment unless the matching flag was passed, then
+// validates the result.
+func loadWebhookDeliveryConfig(cmd *cobra.Command) error {
+	flags := cmd.PersistentFlags()
+	if raw := viper.GetString("whatsapp_webhook_max_attempts"); raw != "" && !flags.Changed("webhook-max-attempts") {
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_WEBHOOK_MAX_ATTEMPTS must be a whole number, got %q", raw)
+		}
+		config.WhatsappWebhookMaxAttempts = n
+	}
+	if err := loadDuration(cmd, "whatsapp_webhook_timeout", "webhook-timeout", &config.WhatsappWebhookTimeout); err != nil {
+		return err
+	}
+	if config.WhatsappWebhookMaxAttempts < 1 || config.WhatsappWebhookMaxAttempts > 20 {
+		return fmt.Errorf("webhook max attempts must be between 1 and 20, got %d", config.WhatsappWebhookMaxAttempts)
+	}
+	// Bounded so one event cannot hold a delivery for hours: at most 20 attempts
+	// of 2m each plus capped waits.
+	if config.WhatsappWebhookTimeout <= 0 || config.WhatsappWebhookTimeout > 2*time.Minute {
+		return fmt.Errorf("webhook timeout must be greater than zero and at most 2m, got %s", config.WhatsappWebhookTimeout)
+	}
+
+	if raw := viper.GetString("whatsapp_webhook_headers"); raw != "" && !flags.Changed("webhook-headers") {
+		webhookHeaderEntries = strings.Split(raw, ",")
+	}
+	headers, err := validations.ParseWebhookHeaders(webhookHeaderEntries)
+	if err != nil {
+		return fmt.Errorf("WHATSAPP_WEBHOOK_HEADERS or --webhook-headers: %w", err)
+	}
+	config.WhatsappWebhookHeaders = headers
+	return nil
+}
+
+// webhookHeaderEntries holds the raw "Name: value" entries before parsing.
+var webhookHeaderEntries []string
+
 // positiveUint32Setting parses a whole-number setting of at least 1.
 func positiveUint32Setting(name, raw string) (uint32, error) {
 	n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 32)
@@ -152,20 +200,63 @@ func loadDeviceName(cmd *cobra.Command, name string) {
 	config.DeviceName = name
 }
 
-// initEnvConfig loads configuration from environment variables
+func loadMediaStorage() error {
+	switch strings.ToLower(strings.TrimSpace(config.MediaStorage)) {
+	case "local":
+		mediastore.Remote = nil
+		return nil
+	case "s3":
+		var pathStyle bool
+		var err error
+		if raw := viper.GetString("s3_force_path_style"); raw != "" {
+			pathStyle, err = strconv.ParseBool(strings.TrimSpace(raw))
+			if err != nil {
+				return fmt.Errorf("S3_FORCE_PATH_STYLE must be true or false")
+			}
+		}
+		mediastore.Remote, err = mediastore.NewS3(mediastore.S3Config{
+			Bucket:          viper.GetString("s3_bucket"),
+			Region:          viper.GetString("s3_region"),
+			Endpoint:        viper.GetString("s3_endpoint"),
+			Prefix:          viper.GetString("s3_prefix"),
+			AccessKeyID:     viper.GetString("s3_access_key_id"),
+			SecretAccessKey: viper.GetString("s3_secret_access_key"),
+			SessionToken:    viper.GetString("s3_session_token"),
+			ForcePathStyle:  pathStyle,
+		})
+		return err
+	default:
+		return fmt.Errorf("MEDIA_STORAGE or --media-storage must be local or s3")
+	}
+}
+
+// initEnvConfig applies env and .env values only when Cobra did not set the flag.
 func initEnvConfig() {
-	// Key names stay visible; secret values and URL userinfo are masked.
+	utils.LoadConfig(".")
 	fmt.Println(utils.RedactSettings(viper.AllSettings()))
-	// Application settings
-	if envPort := viper.GetString("app_port"); envPort != "" {
-		config.AppPort = envPort
+	flags := rootCmd.PersistentFlags()
+	envString := func(flag, key string, target *string) {
+		if raw := viper.GetString(key); raw != "" && !flags.Changed(flag) {
+			*target = raw
+		}
 	}
-	if envHost := viper.GetString("app_host"); envHost != "" {
-		config.AppHost = envHost
+	envBool := func(flag, key string, target *bool) {
+		if !flags.Changed(flag) && viper.GetString(key) != "" {
+			*target = viper.GetBool(key)
+		}
 	}
-	if envDebug := viper.GetBool("app_debug"); envDebug {
-		config.AppDebug = envDebug
+	// Retain whitespace in credentials and empty entries in event allowlists.
+	envList := func(flag, key string, target *[]string) {
+		if raw := viper.GetString(key); raw != "" && !flags.Changed(flag) {
+			*target = strings.Split(raw, ",")
+		}
 	}
+	envTrimmedList := func(flag, key string, target *[]string) {
+		if raw := viper.GetString(key); raw != "" && !flags.Changed(flag) {
+			*target = splitComma(raw)
+		}
+	}
+
 	loadDeviceName(rootCmd, viper.GetString("app_os"))
 	if err := loadFullHistoryConfig(rootCmd); err != nil {
 		logrus.Fatal(err)
@@ -173,146 +264,102 @@ func initEnvConfig() {
 	if err := loadTimezoneConfig(rootCmd); err != nil {
 		logrus.Fatal(err)
 	}
-	if envBasicAuth := viper.GetString("app_basic_auth"); envBasicAuth != "" {
-		credential := strings.Split(envBasicAuth, ",")
-		config.AppBasicAuthCredential = credential
+	if err := loadPositiveDurations(rootCmd); err != nil {
+		logrus.Fatal(err)
 	}
-	if envBasePath := viper.GetString("app_base_path"); envBasePath != "" {
-		config.AppBasePath = envBasePath
-	}
-	if envTrustedProxies := viper.GetString("app_trusted_proxies"); envTrustedProxies != "" {
-		proxies := strings.Split(envTrustedProxies, ",")
-		config.AppTrustedProxies = proxies
-	}
-	if envCORSOrigins := viper.GetString("app_cors_allowed_origins"); envCORSOrigins != "" {
-		config.AppCORSAllowedOrigins = strings.Split(envCORSOrigins, ",")
+	if err := loadWebhookDeliveryConfig(rootCmd); err != nil {
+		logrus.Fatal(err)
 	}
 
-	// Web UI settings. Guarded on GetString != "" so an unset key keeps the
-	// default instead of being overwritten by the zero value of GetBool /
-	// GetDuration. viper.IsSet works equally well here (it does consult
-	// AutomaticEnv), so either guard is fine for new keys.
-	if viper.GetString("app_ui_enabled") != "" {
-		config.AppUIEnabled = viper.GetBool("app_ui_enabled")
-	}
-	if viper.GetString("mcp_enabled") != "" {
-		config.McpEnabled = viper.GetBool("mcp_enabled")
-	}
-	if viper.GetString("app_ui_auto_update") != "" {
-		config.AppUIAutoUpdate = viper.GetBool("app_ui_auto_update")
-	}
-	if envUIRepo := viper.GetString("app_ui_repo"); envUIRepo != "" {
-		config.AppUIRepo = envUIRepo
-	}
-	if envUIAsset := viper.GetString("app_ui_asset_name"); envUIAsset != "" {
-		config.AppUIAssetName = envUIAsset
-	}
-	if viper.GetString("app_ui_update_interval") != "" {
-		if interval := viper.GetDuration("app_ui_update_interval"); interval > 0 {
-			config.AppUIUpdateInterval = interval
+	envString("port", "app_port", &config.AppPort)
+	envString("host", "app_host", &config.AppHost)
+	envBool("debug", "app_debug", &config.AppDebug)
+	envList("basic-auth", "app_basic_auth", &config.AppBasicAuthCredential)
+	if raw := viper.GetString("app_statics_require_auth"); raw != "" && !flags.Changed("statics-require-auth") {
+		// A typo must not silently leave files public.
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			logrus.Fatal("APP_STATICS_REQUIRE_AUTH must be true or false")
 		}
+		config.AppStaticsRequireAuth = enabled
 	}
-	if envUIToken := viper.GetString("app_ui_github_token"); envUIToken != "" {
-		config.AppUIGithubToken = envUIToken
-	}
-	if envUIPin := viper.GetString("app_ui_asset_sha256"); envUIPin != "" {
-		config.AppUIAssetSHA256 = envUIPin
+	envString("base-path", "app_base_path", &config.AppBasePath)
+	envList("trusted-proxies", "app_trusted_proxies", &config.AppTrustedProxies)
+	envList("cors-allowed-origins", "app_cors_allowed_origins", &config.AppCORSAllowedOrigins)
+
+	envBool("ui-enabled", "app_ui_enabled", &config.AppUIEnabled)
+	envBool("ui-auto-update", "app_ui_auto_update", &config.AppUIAutoUpdate)
+	envString("ui-repo", "app_ui_repo", &config.AppUIRepo)
+	envString("ui-asset-name", "app_ui_asset_name", &config.AppUIAssetName)
+	envString("ui-asset-sha256", "app_ui_asset_sha256", &config.AppUIAssetSHA256)
+	envBool("mcp-enabled", "mcp_enabled", &config.McpEnabled)
+
+	envString("db-uri", "db_uri", &config.DBURI)
+	envString("db-keys-uri", "db_keys_uri", &config.DBKeysURI)
+	envString("chat-storage-uri", "chat_storage_uri", &config.ChatStorageURI)
+	envString("media-storage", "media_storage", &config.MediaStorage)
+	if err := loadMediaStorage(); err != nil {
+		logrus.Fatal(err)
 	}
 
-	// Database settings
-	if envDBURI := viper.GetString("db_uri"); envDBURI != "" {
-		config.DBURI = envDBURI
-	}
-	if envDBKEYSURI := viper.GetString("db_keys_uri"); envDBKEYSURI != "" {
-		config.DBKeysURI = envDBKEYSURI
-	}
-	if viper.IsSet("chat_storage_max_open_conns") {
-		if n := viper.GetInt("chat_storage_max_open_conns"); n > 0 {
-			config.ChatStorageMaxOpenConns = n
-		}
-	}
+	envString("autoreply", "whatsapp_auto_reply", &config.WhatsappAutoReplyMessage)
+	envBool("auto-mark-read", "whatsapp_auto_mark_read", &config.WhatsappAutoMarkRead)
+	envBool("auto-download-media", "whatsapp_auto_download_media", &config.WhatsappAutoDownloadMedia)
+	envBool("ignore-status-media", "whatsapp_ignore_status_media", &config.WhatsappIgnoreStatusMedia)
+	envList("webhook", "whatsapp_webhook", &config.WhatsappWebhook)
+	envString("webhook-secret", "whatsapp_webhook_secret", &config.WhatsappWebhookSecret)
+	envBool("webhook-insecure-skip-verify", "whatsapp_webhook_insecure_skip_verify", &config.WhatsappWebhookInsecureSkipVerify)
+	envList("webhook-events", "whatsapp_webhook_events", &config.WhatsappWebhookEvents)
+	envTrimmedList("webhook-ignore-jids", "whatsapp_webhook_ignore_jids", &config.WhatsappWebhookIgnoreJids)
+	envBool("webhook-include-outgoing", "whatsapp_webhook_include_outgoing", &config.WhatsappWebhookIncludeOutgoing)
+	envBool("webhook-all-device-receipts", "whatsapp_webhook_all_device_receipts", &config.WhatsappWebhookAllDeviceReceipts)
+	envBool("webhook-device-merge-global", "whatsapp_webhook_device_merge_global", &config.WhatsappWebhookDeviceMergeGlobal)
+	envBool("auto-reject-call", "whatsapp_auto_reject_call", &config.WhatsappAutoRejectCall)
+	envBool("voip-enabled", "whatsapp_voip_enabled", &config.WhatsappVoIPEnabled)
+	envString("voip-plugin-path", "whatsapp_voip_plugin_path", &config.WhatsappVoIPPluginPath)
+	envString("presence-on-connect", "whatsapp_presence_on_connect", &config.WhatsappPresenceOnConnect)
+	envString("whatsapp-proxy", "whatsapp_proxy", &config.WhatsappProxy)
+	envBool("presence-pulse-enabled", "whatsapp_presence_pulse_enabled", &config.WhatsappPresencePulseEnabled)
 
-	// WhatsApp settings
-	if envAutoReply := viper.GetString("whatsapp_auto_reply"); envAutoReply != "" {
-		config.WhatsappAutoReplyMessage = envAutoReply
+	envBool("chatwoot-enabled", "chatwoot_enabled", &config.ChatwootEnabled)
+	envString("chatwoot-device-id", "chatwoot_device_id", &config.ChatwootDeviceID)
+	envBool("chatwoot-import-messages", "chatwoot_import_messages", &config.ChatwootImportMessages)
+	if !flags.Changed("chatwoot-days-limit-import-messages") && viper.IsSet("chatwoot_days_limit_import_messages") {
+		config.ChatwootDaysLimitImportMessages = viper.GetInt("chatwoot_days_limit_import_messages")
 	}
-	if viper.IsSet("whatsapp_auto_mark_read") {
-		config.WhatsappAutoMarkRead = viper.GetBool("whatsapp_auto_mark_read")
-	}
-	if viper.IsSet("whatsapp_auto_download_media") {
-		config.WhatsappAutoDownloadMedia = viper.GetBool("whatsapp_auto_download_media")
-	}
-	if viper.IsSet("whatsapp_ignore_status_media") {
-		config.WhatsappIgnoreStatusMedia = viper.GetBool("whatsapp_ignore_status_media")
-	}
-	if envWebhook := viper.GetString("whatsapp_webhook"); envWebhook != "" {
-		webhook := strings.Split(envWebhook, ",")
-		config.WhatsappWebhook = webhook
-	}
-	if envWebhookSecret := viper.GetString("whatsapp_webhook_secret"); envWebhookSecret != "" {
-		config.WhatsappWebhookSecret = envWebhookSecret
-	}
-	if viper.IsSet("whatsapp_webhook_insecure_skip_verify") {
-		config.WhatsappWebhookInsecureSkipVerify = viper.GetBool("whatsapp_webhook_insecure_skip_verify")
-	}
-	if envWebhookEvents := viper.GetString("whatsapp_webhook_events"); envWebhookEvents != "" {
-		events := strings.Split(envWebhookEvents, ",")
-		config.WhatsappWebhookEvents = events
-	}
-	if envWebhookIgnoreJids := viper.GetString("whatsapp_webhook_ignore_jids"); envWebhookIgnoreJids != "" {
-		parts := strings.Split(envWebhookIgnoreJids, ",")
-		jids := make([]string, 0, len(parts))
-		for _, p := range parts {
-			if trimmed := strings.TrimSpace(p); trimmed != "" {
-				jids = append(jids, trimmed)
-			}
-		}
-		config.WhatsappWebhookIgnoreJids = jids
-	}
-	if !rootCmd.PersistentFlags().Changed("webhook-all-device-receipts") && viper.IsSet("whatsapp_webhook_all_device_receipts") {
-		config.WhatsappWebhookAllDeviceReceipts = viper.GetBool("whatsapp_webhook_all_device_receipts")
-	}
-	if viper.IsSet("whatsapp_webhook_device_merge_global") {
-		config.WhatsappWebhookDeviceMergeGlobal = viper.GetBool("whatsapp_webhook_device_merge_global")
-	}
-	if viper.IsSet("whatsapp_account_validation") {
-		config.WhatsappAccountValidation = viper.GetBool("whatsapp_account_validation")
-	}
-	if viper.IsSet("whatsapp_auto_reject_call") {
-		config.WhatsappAutoRejectCall = viper.GetBool("whatsapp_auto_reject_call")
-	}
-	if envPresenceOnConnect := viper.GetString("whatsapp_presence_on_connect"); envPresenceOnConnect != "" {
-		config.WhatsappPresenceOnConnect = envPresenceOnConnect
-	}
-	// Outbound proxy for whatsmeow WebSocket. Standard HTTP_PROXY env does not
-	// apply to the underlying ws dialer; this binding plumbs the address into
-	// (*whatsmeow.Client).SetProxyAddress before Connect. See issue #581.
-	if envProxy := viper.GetString("whatsapp_proxy"); envProxy != "" {
-		config.WhatsappProxy = envProxy
-	}
-	if viper.IsSet("whatsapp_presence_pulse_enabled") {
-		config.WhatsappPresencePulseEnabled = viper.GetBool("whatsapp_presence_pulse_enabled")
-	}
-	if viper.IsSet("whatsapp_presence_pulse_interval") {
-		if interval := viper.GetDuration("whatsapp_presence_pulse_interval"); interval > 0 {
-			config.WhatsappPresencePulseInterval = interval
-		}
-	}
-	if viper.IsSet("whatsapp_presence_pulse_duration") {
-		if duration := viper.GetDuration("whatsapp_presence_pulse_duration"); duration > 0 {
-			config.WhatsappPresencePulseDuration = duration
-		}
-	}
+	envString("chatwoot-import-db-uri", "chatwoot_import_db_uri", &config.ChatwootImportDBURI)
+	envBool("chatwoot-import-placeholder-media-message", "chatwoot_import_placeholder_media_message", &config.ChatwootImportPlaceholderMediaMessage)
+	envBool("chatwoot-import-media-with-rest", "chatwoot_import_media_with_rest", &config.ChatwootImportMediaWithREST)
+	envBool("chatwoot-auto-create", "chatwoot_auto_create", &config.ChatwootAutoCreate)
+	envString("chatwoot-inbox-name", "chatwoot_inbox_name", &config.ChatwootInboxName)
+	envString("chatwoot-webhook-url", "chatwoot_webhook_url", &config.ChatwootWebhookURL)
+	envString("chatwoot-webhook-secret", "chatwoot_webhook_secret", &config.ChatwootWebhookSecret)
+	envTrimmedList("chatwoot-allowed-hosts", "chatwoot_allowed_hosts", &config.ChatwootAllowedHosts)
+	envBool("chatwoot-reopen-conversation", "chatwoot_reopen_conversation", &config.ChatwootReopenConversation)
+	envBool("chatwoot-conversation-pending", "chatwoot_conversation_pending", &config.ChatwootConversationPending)
+	envTrimmedList("chatwoot-ignore-jids", "chatwoot_ignore_jids", &config.ChatwootIgnoreJids)
+	envBool("chatwoot-sign-msg", "chatwoot_sign_msg", &config.ChatwootSignMsg)
+	envString("chatwoot-sign-delimiter", "chatwoot_sign_delimiter", &config.ChatwootSignDelimiter)
+	envBool("chatwoot-forward-edits", "chatwoot_forward_edits", &config.ChatwootForwardEdits)
+	envTrimmedList("chatwoot-events", "chatwoot_events", &config.ChatwootEvents)
+	envBool("chatwoot-forward-deletes", "chatwoot_forward_deletes", &config.ChatwootForwardDeletes)
+	envBool("chatwoot-message-read", "chatwoot_message_read", &config.ChatwootMessageRead)
+	envBool("chatwoot-message-status", "chatwoot_message_status", &config.ChatwootMessageStatus)
+	envBool("chatwoot-message-delete", "chatwoot_message_delete", &config.ChatwootMessageDelete)
+	envBool("chatwoot-revoke-on-delete", "chatwoot_revoke_on_delete", &config.ChatwootRevokeOnDelete)
 
-	// Chatwoot settings
-	if viper.IsSet("chatwoot_enabled") {
-		config.ChatwootEnabled = viper.GetBool("chatwoot_enabled")
+	// Settings without a corresponding flag.
+	if token := viper.GetString("app_ui_github_token"); token != "" {
+		config.AppUIGithubToken = token
 	}
-	if envChatwootURL := viper.GetString("chatwoot_url"); envChatwootURL != "" {
-		config.ChatwootURL = envChatwootURL
+	if n := viper.GetInt("chat_storage_max_open_conns"); n > 0 {
+		config.ChatStorageMaxOpenConns = n
 	}
-	if envChatwootAPIToken := viper.GetString("chatwoot_api_token"); envChatwootAPIToken != "" {
-		config.ChatwootAPIToken = envChatwootAPIToken
+	if url := viper.GetString("chatwoot_url"); url != "" {
+		config.ChatwootURL = url
+	}
+	if token := viper.GetString("chatwoot_api_token"); token != "" {
+		config.ChatwootAPIToken = token
 	}
 	if viper.IsSet("chatwoot_account_id") {
 		config.ChatwootAccountID = viper.GetInt("chatwoot_account_id")
@@ -320,86 +367,7 @@ func initEnvConfig() {
 	if viper.IsSet("chatwoot_inbox_id") {
 		config.ChatwootInboxID = viper.GetInt("chatwoot_inbox_id")
 	}
-	if envChatwootDeviceID := viper.GetString("chatwoot_device_id"); envChatwootDeviceID != "" {
-		config.ChatwootDeviceID = envChatwootDeviceID
-	}
-	// Chatwoot History Sync settings
-	if viper.IsSet("chatwoot_import_messages") {
-		config.ChatwootImportMessages = viper.GetBool("chatwoot_import_messages")
-	}
-	if viper.IsSet("chatwoot_days_limit_import_messages") {
-		config.ChatwootDaysLimitImportMessages = viper.GetInt("chatwoot_days_limit_import_messages")
-	}
-	if envChatwootImportDBURI := viper.GetString("chatwoot_import_db_uri"); envChatwootImportDBURI != "" {
-		config.ChatwootImportDBURI = envChatwootImportDBURI
-	}
-	if viper.IsSet("chatwoot_import_placeholder_media_message") {
-		config.ChatwootImportPlaceholderMediaMessage = viper.GetBool("chatwoot_import_placeholder_media_message")
-	}
-	if viper.IsSet("chatwoot_import_media_with_rest") {
-		config.ChatwootImportMediaWithREST = viper.GetBool("chatwoot_import_media_with_rest")
-	}
-	// Chatwoot auto-provisioning settings
-	if viper.IsSet("chatwoot_auto_create") {
-		config.ChatwootAutoCreate = viper.GetBool("chatwoot_auto_create")
-	}
-	if envChatwootInboxName := viper.GetString("chatwoot_inbox_name"); envChatwootInboxName != "" {
-		config.ChatwootInboxName = envChatwootInboxName
-	}
-	if envChatwootWebhookURL := viper.GetString("chatwoot_webhook_url"); envChatwootWebhookURL != "" {
-		config.ChatwootWebhookURL = envChatwootWebhookURL
-	}
-	if envChatwootWebhookSecret := viper.GetString("chatwoot_webhook_secret"); envChatwootWebhookSecret != "" {
-		config.ChatwootWebhookSecret = envChatwootWebhookSecret
-	}
-	if viper.IsSet("chatwoot_webhook_signature_tolerance") {
-		if tolerance := viper.GetDuration("chatwoot_webhook_signature_tolerance"); tolerance > 0 {
-			config.ChatwootWebhookSignatureTolerance = tolerance
-		}
-	}
-	if envChatwootAllowedHosts := viper.GetString("chatwoot_allowed_hosts"); envChatwootAllowedHosts != "" {
-		config.ChatwootAllowedHosts = splitCommaTrimmed(envChatwootAllowedHosts)
-	}
-	// Chatwoot conversation handling settings
-	if viper.IsSet("chatwoot_reopen_conversation") {
-		config.ChatwootReopenConversation = viper.GetBool("chatwoot_reopen_conversation")
-	}
-	if viper.IsSet("chatwoot_conversation_pending") {
-		config.ChatwootConversationPending = viper.GetBool("chatwoot_conversation_pending")
-	}
-	if envChatwootIgnoreJids := viper.GetString("chatwoot_ignore_jids"); envChatwootIgnoreJids != "" {
-		config.ChatwootIgnoreJids = splitCommaTrimmed(envChatwootIgnoreJids)
-	}
-	// Chatwoot outbound signature settings
-	if viper.IsSet("chatwoot_sign_msg") {
-		config.ChatwootSignMsg = viper.GetBool("chatwoot_sign_msg")
-	}
-	if envChatwootSignDelimiter := viper.GetString("chatwoot_sign_delimiter"); envChatwootSignDelimiter != "" {
-		config.ChatwootSignDelimiter = envChatwootSignDelimiter
-	}
 	config.ChatwootForwardRESTSends = viper.GetBool("chatwoot_forward_rest_sends")
-	// Chatwoot edit/delete propagation settings
-	if viper.IsSet("chatwoot_forward_edits") {
-		config.ChatwootForwardEdits = viper.GetBool("chatwoot_forward_edits")
-	}
-	if viper.IsSet("chatwoot_forward_deletes") {
-		config.ChatwootForwardDeletes = viper.GetBool("chatwoot_forward_deletes")
-	}
-	if envChatwootEvents := viper.GetString("chatwoot_events"); envChatwootEvents != "" && !rootCmd.PersistentFlags().Changed("chatwoot-events") {
-		config.ChatwootEvents = splitCommaTrimmed(envChatwootEvents)
-	}
-	if viper.IsSet("chatwoot_message_read") {
-		config.ChatwootMessageRead = viper.GetBool("chatwoot_message_read")
-	}
-	if !rootCmd.PersistentFlags().Changed("chatwoot-message-status") && viper.IsSet("chatwoot_message_status") {
-		config.ChatwootMessageStatus = viper.GetBool("chatwoot_message_status")
-	}
-	if viper.IsSet("chatwoot_message_delete") {
-		config.ChatwootMessageDelete = viper.GetBool("chatwoot_message_delete")
-	}
-	if !rootCmd.PersistentFlags().Changed("chatwoot-revoke-on-delete") && viper.IsSet("chatwoot_revoke_on_delete") {
-		config.ChatwootRevokeOnDelete = viper.GetBool("chatwoot_revoke_on_delete")
-	}
 }
 
 func initFlags() {
@@ -454,6 +422,12 @@ func initFlags() {
 		config.AppBasicAuthCredential,
 		"basic auth credential | -b=yourUsername:yourPassword",
 	)
+	rootCmd.PersistentFlags().BoolVar(
+		&config.AppStaticsRequireAuth, "statics-require-auth", config.AppStaticsRequireAuth,
+		"require the API's Basic Auth credentials for QR codes and files under /statics",
+	)
+	rootCmd.PersistentFlags().StringVar(&config.MediaStorage, "media-storage", config.MediaStorage,
+		"storage for downloaded media (local or s3)")
 	rootCmd.PersistentFlags().StringVarP(
 		&config.AppBasePath,
 		"base-path", "",
@@ -464,7 +438,7 @@ func initFlags() {
 		&config.AppTrustedProxies,
 		"trusted-proxies", "",
 		config.AppTrustedProxies,
-		`trusted proxy IP ranges for reverse proxy deployments --trusted-proxies <string> | example: --trusted-proxies="0.0.0.0/0" or --trusted-proxies="10.0.0.0/8,172.16.0.0/12"`,
+		`trusted proxy IP ranges for reverse proxy deployments --trusted-proxies <string> | example: --trusted-proxies="10.0.0.5/32"`,
 	)
 	rootCmd.PersistentFlags().StringSliceVarP(
 		&config.AppCORSAllowedOrigins,
@@ -522,13 +496,18 @@ func initFlags() {
 		&config.DBURI,
 		"db-uri", "",
 		config.DBURI,
-		`the database uri to store the connection data database uri (by default, we'll use sqlite3 under storages/whatsapp.db). database uri --db-uri <string> | example: --db-uri="file:storages/whatsapp.db?_foreign_keys=on or postgres://user:password@localhost:5432/whatsapp"`,
+		"WhatsApp session URI. A PostgreSQL URI also stores new application and OAuth data unless their SQLite databases already exist.",
 	)
 	rootCmd.PersistentFlags().StringVarP(
 		&config.DBKeysURI,
 		"db-keys-uri", "",
 		config.DBKeysURI,
 		`the database uri to store the optional keys cache (by default, we'll use the same database uri). avoid in-memory storage in production. database uri --db-keys-uri <string> | example: --db-keys-uri="file:storages/whatsapp-keys.db?_foreign_keys=on"`,
+	)
+
+	rootCmd.PersistentFlags().StringVar(
+		&config.ChatStorageURI, "chat-storage-uri", config.ChatStorageURI,
+		"Override storage for chats, devices, schedules and Blast (keeps existing storages/chatstorage.db, otherwise uses PostgreSQL DB_URI or file:storages/chatstorage.db)",
 	)
 
 	// WhatsApp flags
@@ -587,6 +566,30 @@ func initFlags() {
 		`comma-separated WhatsApp JIDs (or "@g.us"/"@s.whatsapp.net"/"@lid" wildcards) to skip when forwarding to webhooks --webhook-ignore-jids <list> | example: --webhook-ignore-jids="@g.us,628123456789@s.whatsapp.net"`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
+		&config.WhatsappWebhookIncludeOutgoing,
+		"webhook-include-outgoing", "",
+		config.WhatsappWebhookIncludeOutgoing,
+		`also send messages sent through the API to the webhooks as message events with source "api" --webhook-include-outgoing <true/false> | example: --webhook-include-outgoing=true`,
+	)
+	rootCmd.PersistentFlags().IntVarP(
+		&config.WhatsappWebhookMaxAttempts,
+		"webhook-max-attempts", "",
+		config.WhatsappWebhookMaxAttempts,
+		`delivery attempts per webhook URL, the first included (1-20) --webhook-max-attempts <int> | example: --webhook-max-attempts=8`,
+	)
+	rootCmd.PersistentFlags().DurationVarP(
+		&config.WhatsappWebhookTimeout,
+		"webhook-timeout", "",
+		config.WhatsappWebhookTimeout,
+		`HTTP timeout of one webhook attempt --webhook-timeout <duration> | example: --webhook-timeout=15s`,
+	)
+	rootCmd.PersistentFlags().StringSliceVarP(
+		&webhookHeaderEntries,
+		"webhook-headers", "",
+		nil,
+		`extra headers for the global --webhook URLs, as "Name: value" entries --webhook-headers <string> | example: --webhook-headers="Authorization: Bearer abc"`,
+	)
+	rootCmd.PersistentFlags().BoolVarP(
 		&config.WhatsappWebhookAllDeviceReceipts,
 		"webhook-all-device-receipts", "",
 		config.WhatsappWebhookAllDeviceReceipts,
@@ -599,17 +602,13 @@ func initFlags() {
 		`also deliver a device's events to the global --webhook URLs when that device has its own webhook (default: device webhook replaces the global ones) --webhook-device-merge-global <true/false> | example: --webhook-device-merge-global=true`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
-		&config.WhatsappAccountValidation,
-		"account-validation", "",
-		config.WhatsappAccountValidation,
-		`enable or disable account validation --account-validation <true/false> | example: --account-validation=true`,
-	)
-	rootCmd.PersistentFlags().BoolVarP(
 		&config.WhatsappAutoRejectCall,
 		"auto-reject-call", "",
 		config.WhatsappAutoRejectCall,
 		`auto reject incoming calls --auto-reject-call <true/false> | example: --auto-reject-call=true`,
 	)
+	rootCmd.PersistentFlags().BoolVar(&config.WhatsappVoIPEnabled, "voip-enabled", config.WhatsappVoIPEnabled, "enable direct voice and supported video calls via the signed VoIP plugin")
+	rootCmd.PersistentFlags().StringVar(&config.WhatsappVoIPPluginPath, "voip-plugin-path", config.WhatsappVoIPPluginPath, "use a signed local VoIP executable instead of downloading")
 	rootCmd.PersistentFlags().StringVarP(
 		&config.WhatsappPresenceOnConnect,
 		"presence-on-connect", "",
@@ -794,13 +793,89 @@ func initFlags() {
 	)
 }
 
-func initChatStorage() (*sql.DB, error) {
-	if err := whatsapp.SecureSQLiteFile(config.ChatStorageURI); err != nil {
-		return nil, fmt.Errorf("prepare chat storage file: %w", err)
-	}
-	connStr := sqlite.FormatChatStorageURI(config.ChatStorageURI, config.ChatStorageEnableWAL, config.ChatStorageEnableForeignKeys)
+const defaultChatStorageURI = "file:storages/chatstorage.db"
 
-	db, err := sql.Open(sqlite.DriverName, connStr)
+func chatStorageURI() (string, error) {
+	if override := strings.Trim(config.ChatStorageURI, `"'`); override != "" {
+		if !whatsapp.IsPostgresURI(override) && !strings.HasPrefix(override, "file:") {
+			return "", fmt.Errorf("CHAT_STORAGE_URI must start with file:, postgres:// or postgresql://")
+		}
+		return override, nil
+	}
+	return defaultStoreURI(defaultChatStorageURI)
+}
+
+// Before PostgreSQL application storage, DB_URI only selected the session
+// store. Keep each existing SQLite file independently on an in-place upgrade.
+// A failed lookup must never be treated as permission to start with empty data.
+func defaultStoreURI(sqliteURI string) (string, error) {
+	if !whatsapp.IsPostgresURI(config.DBURI) {
+		return sqliteURI, nil
+	}
+	existing, err := whatsapp.ExistingSQLiteFileURI(sqliteURI)
+	if err != nil {
+		return "", fmt.Errorf("check previous storage %s: %w", sqliteURI, err)
+	}
+	if existing != "" {
+		logrus.Infof("Keeping existing %s alongside PostgreSQL sessions", sqliteURI)
+		return sqliteURI, nil
+	}
+	return config.DBURI, nil
+}
+
+// A fresh database must not let startup cleanup remove another store's
+// queued uploads, including when switching back to SQLite.
+func checkQueuedUploads(db *sql.DB, postgres bool) error {
+	for dir, table := range map[string]string{"scheduled": "scheduled_sends", "blasts": "blasts"} {
+		path := filepath.Join(config.PathStorages, dir)
+		entries, err := os.ReadDir(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", path, err)
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || (dir == "blasts" && !usecase.IsBlastJobID(entry.Name())) {
+				continue
+			}
+			var exists bool
+			query := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)`
+			if postgres {
+				query = `SELECT to_regclass($1) IS NOT NULL`
+			}
+			if err := db.QueryRow(query, table).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return fmt.Errorf("found uploads under %s without a %s table. Restore the matching database or use a fresh storage volume", path, table)
+			}
+			break
+		}
+	}
+	return nil
+}
+
+func initChatStorage() (*sql.DB, error) {
+	uri, err := chatStorageURI()
+	if err != nil {
+		return nil, err
+	}
+	driver := sqlite.DriverName
+	var connStr string
+	if whatsapp.IsPostgresURI(uri) {
+		driver = "postgres"
+		connStr, err = whatsapp.PostgresDSN(uri)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if err := whatsapp.SecureSQLiteFile(uri); err != nil {
+			return nil, fmt.Errorf("prepare chat storage file: %w", err)
+		}
+		connStr = sqlite.FormatChatStorageURI(uri, config.ChatStorageEnableWAL, config.ChatStorageEnableForeignKeys)
+	}
+	db, err := sql.Open(driver, connStr)
 	if err != nil {
 		return nil, err
 	}
@@ -819,31 +894,29 @@ func initChatStorage() (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
+	if err := checkQueuedUploads(db, driver == "postgres"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
-func initApp() {
+func initApp(ctx context.Context) services {
 	if config.AppDebug {
 		config.WhatsappLogLevel = "DEBUG"
 		logrus.SetLevel(logrus.DebugLevel)
 	}
 
-	//preparing folder if not exist
-	err := utils.CreateFolder(config.PathQrCode, config.PathSendItems, config.PathStorages, config.PathMedia, config.PathUICache)
-	if err != nil {
+	if err := utils.CreateFolder(config.PathQrCode, config.PathSendItems, config.PathStorages, config.PathMedia, config.PathUICache); err != nil {
 		logrus.Errorln(err)
 	}
 
-	ctx := context.Background()
-
-	chatStorageDB, err = initChatStorage()
+	db, err := initChatStorage()
 	if err != nil {
-		// Terminate the application if chat storage fails to initialize to avoid nil pointer panics later.
 		logrus.Fatalf("failed to initialize chat storage: %v", err)
 	}
-
-	chatStorageRepo = chatstorage.NewStorageRepository(chatStorageDB)
-	if err := chatStorageRepo.InitializeSchema(); err != nil {
+	repo := chatstorage.NewStorageRepositoryWithMedia(db, usecase.BlastAssetCleanup(config.PathStorages))
+	if err := repo.InitializeSchema(); err != nil {
 		logrus.WithError(err).Fatal("Failed to initialize chat storage schema")
 	}
 
@@ -853,37 +926,45 @@ func initApp() {
 		keysDB = whatsapp.InitWaDB(ctx, config.DBKeysURI)
 	}
 
-	whatsappCli = whatsapp.InitWaCLI(ctx, whatsappDB, keysDB, chatStorageRepo)
-
-	// Initialize device manager and usecase for multi-device support
-	dm := whatsapp.GetDeviceManager()
-	if dm != nil {
-		_ = dm.LoadExistingDevices(ctx)
+	dm := whatsapp.InitWaCLI(ctx, whatsappDB, keysDB, repo)
+	if err := dm.LoadExistingDevices(ctx); err != nil {
+		logrus.WithError(err).Fatal("Failed to load WhatsApp devices")
 	}
 
-	// Usecase
-	appUsecase = usecase.NewAppService(chatStorageRepo, dm)
-	callUsecase = usecase.NewCallService(chatStorageRepo)
-	chatUsecase = usecase.NewChatService(chatStorageRepo)
-	baseSendUsecase := usecase.NewSendService(appUsecase, chatStorageRepo)
-	scheduleService := usecase.NewScheduleService(chatStorageRepo, baseSendUsecase, dm, config.PathStorages)
-	scheduleUsecase = scheduleService
-	sendUsecase = usecase.NewScheduledSendService(baseSendUsecase, scheduleService)
-	userUsecase = usecase.NewUserService(chatStorageRepo)
-	messageUsecase = usecase.NewMessageService(chatStorageRepo)
-	groupUsecase = usecase.NewGroupService()
-	newsletterUsecase = usecase.NewNewsletterService()
-	deviceUsecase = usecase.NewDeviceService(dm, appUsecase)
-	scheduleCtx, scheduleCancel := context.WithCancel(context.Background())
-	scheduleService.Start(scheduleCtx)
-	// Stop gives an in-flight scheduled send up to 10s to finish before storage
-	// closes; a send cut off later is recovered as interrupted on next boot.
-	scheduleStop = func() {
-		scheduleCancel()
-		select {
-		case <-scheduleService.Done():
-		case <-time.After(10 * time.Second):
-		}
+	app := usecase.NewAppService(dm, whatsapp.NotifyDeviceEvent)
+	send := usecase.NewSendService(repo)
+	scheduler := usecase.NewScheduleService(repo, send, dm, config.PathStorages)
+	scheduler.Start(ctx)
+	blasts := usecase.NewBlastService(repo, send, dm, config.PathStorages)
+	blastDone, err := blasts.Start(ctx)
+	if err != nil {
+		logrus.WithError(err).Fatal("Failed to recover blast queue")
+	}
+	sendWorkersDone := make(chan struct{})
+	go func() {
+		<-scheduler.Done()
+		<-blastDone
+		close(sendWorkersDone)
+	}()
+	return services{
+		Deps: uimcp.Deps{
+			App:        app,
+			Chat:       usecase.NewChatService(repo),
+			Send:       usecase.NewScheduledSendService(send, scheduler),
+			Schedule:   scheduler,
+			User:       usecase.NewUserService(repo),
+			Message:    usecase.NewMessageService(repo),
+			Group:      usecase.NewGroupService(),
+			Newsletter: usecase.NewNewsletterService(),
+		},
+		Call:            usecase.NewCallService(repo),
+		Device:          usecase.NewDeviceService(dm, app, whatsapp.NotifyDeviceEvent),
+		dm:              dm,
+		repo:            repo,
+		db:              db,
+		Blast:           blasts,
+		sendWorkersDone: sendWorkersDone,
+		waitSends:       send.Wait,
 	}
 }
 
@@ -892,17 +973,4 @@ func Execute() {
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
-}
-
-// splitCommaTrimmed splits a comma-separated env value into trimmed, non-empty
-// entries. Shared by the Chatwoot ignore-jids and allowed-hosts settings.
-func splitCommaTrimmed(s string) []string {
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
 }

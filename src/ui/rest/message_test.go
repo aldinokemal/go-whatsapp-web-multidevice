@@ -143,7 +143,7 @@ func TestPinMessageRoutes(t *testing.T) {
 	device := whatsapp.NewDeviceInstance("pin-device", nil, nil)
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		c.Locals("device", device)
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
 		return c.Next()
 	})
 	svc := &pinRouteStub{}

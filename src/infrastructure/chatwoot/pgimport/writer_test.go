@@ -118,7 +118,7 @@ func TestInsertMessage_SenderResolution(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BeginTx: %v", err)
 			}
-			_, wrote, err := imp.insertMessage(context.Background(), tx, convID, contactID, tc.msg, false)
+			_, wrote, err := imp.insertMessage(context.Background(), tx, conversationRef{id: convID, displayID: 99}, contactID, tc.msg, false)
 			if err != nil {
 				t.Fatalf("insertMessage: %v", err)
 			}

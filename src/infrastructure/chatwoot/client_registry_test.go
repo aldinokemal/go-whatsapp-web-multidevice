@@ -8,10 +8,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
-// fakeConfigRepo implements just the methods ClientRegistry uses; the rest of
-// IChatStorageRepository is satisfied by the embedded (nil) interface.
 type fakeConfigRepo struct {
-	domainChatStorage.IChatStorageRepository
 	byIdentifier map[string]*domainChatStorage.ChatwootDeviceConfig
 	byInbox      map[[2]int]*domainChatStorage.ChatwootDeviceConfig
 	count        int
@@ -187,7 +184,7 @@ func TestClientRegistryInvalidatePurgesEnvFallbackEntries(t *testing.T) {
 }
 
 type blockingConfigRepo struct {
-	domainChatStorage.IChatStorageRepository
+	fakeConfigRepo
 	mu      sync.Mutex
 	current *domainChatStorage.ChatwootDeviceConfig
 	calls   int

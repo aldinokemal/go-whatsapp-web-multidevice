@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "9.8.0"
+  version: "10.6.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -11,7 +11,9 @@ info:
 
     Device scoping:
     - Send `X-Device-Id` on all device-scoped REST calls.
-    - WebSocket: connect to `/ws?device_id=<id>`.
+    - If the selected device needs pairing or a reconnect, handle HTTP 409
+      `DEVICE_NOT_READY` by checking its status. HTTP 401 indicates API authentication failure.
+    - Connect to `/ws?device_id=<id>` for events from that device only. Without a selection, no device events are sent.
     - WebSocket auth (when basic auth is enabled): browsers cannot set an
       Authorization header on WebSocket connections, so also pass
       `&authorization=<base64(user:pass)>` in the query string. Use TLS in
@@ -30,7 +32,7 @@ tags:
   - name: message
     description: Message manipulation (revoke/react/update).
   - name: call
-    description: Call management (reject incoming calls)
+    description: Incoming call logs, rejection and optional experimental voice and video controls
   - name: chat
     description: Chat conversations and messaging
   - name: group
@@ -66,267 +68,6 @@ paths:
               schema:
                 type: string
                 example: Service Unavailable
-  /app/login:
-    get:
-      operationId: appLogin
-      tags:
-        - app
-      summary: Login to whatsapp server
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LoginResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/login-with-code:
-    get:
-      operationId: appLoginWithCode
-      tags:
-        - app
-      summary: Login with pairing code
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-        - name: phone
-          in: query
-          schema:
-            type: string
-          example: '628912344551'
-          description: Your phone number
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LoginWithCodeResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/passkey:
-    get:
-      operationId: appPasskeyStatus
-      tags:
-        - app
-      summary: Get pending passkey pairing state
-      description: >
-        Passkey pairing is initiated from the phone during QR login. When the phone requests it,
-        the server sends a WebAuthn challenge which is stored here (also broadcast over the
-        websocket as PASSKEY_REQUEST) until a response is submitted.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PasskeyStatusResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/passkey/response:
-    post:
-      operationId: appPasskeyResponse
-      tags:
-        - app
-      summary: Submit the WebAuthn assertion for passkey pairing
-      description: >
-        Send the WebAuthn assertion produced for the pending challenge (see GET /app/passkey).
-        The assertion must be produced by an authenticator holding the WhatsApp account's passkey,
-        against WhatsApp's relying-party ID; the payload format matches PublicKeyCredential.toJSON().
-        If the assertion is submitted within the 5-minute handoff window, pairing is confirmed
-        automatically; otherwise a confirmation code is issued (PASSKEY_CONFIRMATION websocket event)
-        and must be confirmed via POST /app/passkey/confirm.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WebAuthnAssertion'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GenericResponse'
-        '400':
-          description: Bad Request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorBadRequest'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/passkey/confirm:
-    post:
-      operationId: appPasskeyConfirm
-      tags:
-        - app
-      summary: Confirm the passkey pairing code
-      description: >
-        Confirms that the pairing code from the PASSKEY_CONFIRMATION event was shown to the user
-        and matches the code displayed on the phone. Only needed when skip_handoff_ux is false.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GenericResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/logout:
-    get:
-      operationId: appLogout
-      tags:
-        - app
-      summary: Logout the active device (keeps the device slot)
-      description: >-
-        Logs the active device out of WhatsApp and clears its session. The device
-        slot (id and display name) is kept, so it stays listed (disconnected) and
-        can be re-paired under the same id. Use DELETE /devices/{device_id} to remove the slot.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GenericResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/reconnect:
-    get:
-      operationId: appReconnect
-      tags:
-        - app
-      summary: Reconnecting to whatsapp server
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GenericResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/devices:
-    get:
-      operationId: appDevices
-      tags:
-        - app
-      summary: Get list connected devices
-      description: >
-        Returns all device IDs known to the server, including placeholders
-        created via the device API. Devices are now persisted in the storage
-        registry so IDs remain stable after application restarts.
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeviceResponse'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-  /app/status:
-    get:
-      operationId: appStatus
-      tags:
-        - app
-      summary: Get connection status
-      description: Check whether the WhatsApp client is connected and logged in
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  status:
-                    type: integer
-                    example: 200
-                  code:
-                    type: string
-                    example: SUCCESS
-                  message:
-                    type: string
-                    example: Connection status retrieved
-                  results:
-                    type: object
-                    properties:
-                      is_connected:
-                        type: boolean
-                        description: Whether the device is connected to WhatsApp servers
-                      is_logged_in:
-                        type: boolean
-                        description: Whether the device is logged in to WhatsApp
-                      device_id:
-                        type: string
-                        description: Session ID registered via POST /devices
-                        example: 'org_2'
-                      jid:
-                        type: string
-                        description: WhatsApp JID of the logged-in account (empty until login)
-                        example: '6289685028129@s.whatsapp.net'
-        '400':
-          description: Bad Request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorBadRequest'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
   /app/metrics:
     get:
       operationId: appMetrics
@@ -351,13 +92,12 @@ paths:
               schema:
                 type: object
                 properties:
-                  status: { type: integer, example: 200 }
                   code: { type: string, example: SUCCESS }
                   message: { type: string, example: Fetch app metrics success }
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v9.6.0 }
+                      version: { type: string, example: v10.6.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -370,7 +110,7 @@ paths:
                         properties:
                           started_at: { type: string, format: date-time }
                           uptime_seconds: { type: integer, example: 3600 }
-                          go_version: { type: string, example: go1.26.9 }
+                          go_version: { type: string, example: go1.27.5 }
                           cpu_seconds: { type: number, nullable: true, example: 17.9 }
                           memory:
                             type: object
@@ -394,6 +134,29 @@ paths:
                             properties:
                               total_bytes: { type: integer, format: int64, nullable: true }
                               free_bytes: { type: integer, format: int64, nullable: true }
+  /metrics:
+    get:
+      operationId: prometheusMetrics
+      tags:
+        - app
+      summary: Prometheus metrics
+      description: |
+        Instance and per-device metrics in the Prometheus text exposition format, behind the same Basic Auth as the
+        API. Includes `gowa_device_connected` and `gowa_device_logged_in` per `device_id`,
+        `gowa_messages_sent_total` and `gowa_messages_received_total` per `device_id`,
+        `gowa_webhook_deliveries_total` per `result`, `gowa_webhook_attempts_total`,
+        `gowa_send_idempotent_replays_total`, folder and disk usage, and process memory. Counters reset on restart.
+      responses:
+        '200':
+          description: OK
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: |
+                  # HELP gowa_device_connected 1 when the device's WhatsApp connection is open.
+                  # TYPE gowa_device_connected gauge
+                  gowa_device_connected{device_id="my-device"} 1
   /app/info:
     get:
       operationId: appInfo
@@ -412,9 +175,6 @@ paths:
               schema:
                 type: object
                 properties:
-                  status:
-                    type: integer
-                    example: 200
                   code:
                     type: string
                     example: SUCCESS
@@ -426,13 +186,17 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v9.0.0'
+                        example: 'v10.6.0'
                       os:
                         type: string
                         example: 'GOWA'
                       base_path:
                         type: string
                         example: ''
+                      statics_require_auth:
+                        type: boolean
+                        default: false
+                        description: When true, GET and HEAD requests for QR images and files under /statics require the same Basic Auth credentials as the API. Older servers omit this field.
                       max_file_size:
                         type: integer
                         format: int64
@@ -451,9 +215,72 @@ paths:
                       chatwoot_enabled:
                         type: boolean
                         description: Whether Chatwoot integration routes are registered
+                      remove_avatar:
+                        type: boolean
+                        description: Supports removing the selected account's profile photo.
+                      newsletter_management:
+                        type: boolean
+                        description: Supports creating channels and muting or unmuting their notifications.
+                      profile_about:
+                        type: boolean
+                        description: Supports editing profile About text.
+                      group_membership_settings:
+                        type: boolean
+                        description: Supports member add mode and join approval changes.
+                      poll_vote:
+                        type: boolean
+                        description: Supports voting on stored polls.
+                      delete_chat:
+                        type: boolean
+                        description: Supports deleting a chat and its local history.
+                      status_styling:
+                        type: boolean
+                        description: Supports colors and fonts for text statuses.
+                      custom_link_preview:
+                        type: boolean
+                        description: Supports custom titles, descriptions and thumbnail URLs.
+                      blast_sends:
+                        type: boolean
+                        description: Whether the REST Blast endpoints are available. Use this to enable Blast in the dashboard.
+                        example: true
                       scheduled_sends:
                         type: boolean
                         description: Whether send endpoints accept schedule fields and the /send/schedules routes exist
+                      device_proxy:
+                        type: boolean
+                        description: Whether devices accept their own proxy (proxy_url on POST /devices and the /devices/{device_id}/proxy routes). Absent before v10.
+                      login_code_body:
+                        type: boolean
+                        description: Whether the pairing phone number can be sent in the request body.
+                      voip:
+                        type: object
+                        description: Optional voice worker status. Native call logs and rejection remain independent.
+                        properties:
+                          enabled:
+                            type: boolean
+                          available:
+                            type: boolean
+                          state:
+                            type: string
+                            enum: [disabled, checking, downloading, available, unavailable, incompatible, failed]
+                          version:
+                            type: string
+                            example: "0.2.0"
+                      voice_calls:
+                        type: boolean
+                        default: false
+                        description: Direct voice controls and browser audio are available on this server. Each device must also meet the proxy and login requirements.
+                      video_calls:
+                        type: boolean
+                        default: false
+                        description: The server and verified worker support experimental 1:1 browser video. A missing or false flag means video is unavailable.
+                      call_media:
+                        type: boolean
+                        default: false
+                        description: Playback and recording are available for opted-in calls.
+                      webhook_headers:
+                        type: boolean
+                        description: Whether device webhooks accept webhook_headers and several comma-separated URLs. Absent before v10.
         '500':
           description: Internal Server Error
           content:
@@ -467,8 +294,17 @@ paths:
       operationId: listDevices
       tags:
         - device
-      summary: List all devices
-      description: Returns all registered devices with their connection status
+      summary: List registered devices
+      description: |
+        Returns registered slots and their connection state, including slots
+        that have never been paired. This management route requires no device selector.
+        Slots are ordered by creation time, oldest first, then by device ID.
+        The default list omits `sender_ref` for compatibility with older clients.
+        Request `GET /devices?include_sender_ref=true` to include it for paired slots,
+        or use `GET /devices/{device_id}` to check one sender.
+      parameters:
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -476,6 +312,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeviceListResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -500,7 +342,7 @@ paths:
                   example: 'my-custom-device-id'
                 webhook_url:
                   type: string
-                  description: Optional device-specific webhook URL. If set, events for this device will be sent here instead of the global webhook.
+                  description: Optional device-specific webhook URL, or several http(s) URLs separated by commas. If set, events for this device will be sent here instead of the global webhook.
                   example: 'https://device-webhook.example.com/handler'
                 webhook_secret:
                   type: string
@@ -508,12 +350,23 @@ paths:
                   example: 'super-secret-key'
                 webhook_events:
                   type: string
-                  description: Optional comma-separated list of event names to forward to the device-specific webhook. Empty means all events.
+                  description: Optional comma-separated list of event names to forward to the device-specific webhook. An empty value inherits the global event filter. An empty global filter allows all events.
                   example: 'message,message.ack'
                 webhook_insecure_skip_verify:
                   type: boolean
                   description: Optional. Skip TLS certificate verification when delivering to the device-specific webhook.
                   example: false
+                webhook_headers:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Extra headers sent to this device's webhook URLs only. Content-Type, Content-Length, Host, Transfer-Encoding, Connection, X-Hub-Signature-256 and X-Webhook-* are refused.
+                  example:
+                    Authorization: Bearer tenant-token
+                proxy_url:
+                  type: string
+                  description: Optional outbound proxy for this device's WhatsApp connection (socks5, http or https). Empty uses WHATSAPP_PROXY. The response masks credentials.
+                  example: 'socks5://user:pass@proxy.example.com:1080'
       responses:
         '200':
           description: OK
@@ -527,6 +380,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The device ID is already registered (DEVICE_ALREADY_EXISTS).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+              example:
+                code: DEVICE_ALREADY_EXISTS
+                message: device sales already exists
         '500':
           description: Internal Server Error
           content:
@@ -611,8 +473,7 @@ paths:
       summary: Login a device with QR code
       description: >-
         Start QR pairing for a specific device slot and return a link to the QR
-        image to scan. Equivalent to `GET /app/login` with
-        `X-Device-Id: <device_id>`, with the device taken from the path instead.
+        image to scan.
       parameters:
         - name: device_id
           in: path
@@ -648,8 +509,7 @@ paths:
       summary: Login a device with pairing code
       description: >-
         Start pairing-code login for a specific device slot and return the code to
-        enter on the phone. Equivalent to `GET /app/login-with-code` with
-        `X-Device-Id: <device_id>`, with the device taken from the path instead.
+        enter on the phone.
       parameters:
         - name: device_id
           in: path
@@ -657,13 +517,18 @@ paths:
           schema:
             type: string
           description: Device ID
-        - name: phone
-          in: query
-          required: true
-          schema:
-            type: string
-          example: '628912344551'
-          description: Phone number to pair with
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone:
+                  type: string
+                  example: '628912344551'
+                  description: Phone number to pair with. Send it in the body to keep it out of access logs.
       responses:
         '200':
           description: OK
@@ -671,6 +536,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeviceLoginWithCodeResponse'
+        '400':
+          description: Invalid phone number or request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '404':
           description: Device not found
           content:
@@ -789,6 +660,254 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /devices/{device_id}/passkey:
+    get:
+      operationId: devicePasskeyStatus
+      tags:
+        - device
+      summary: Get pending passkey pairing state
+      description: >
+        Passkey pairing is initiated from the phone during QR login. When the phone requests it,
+        the server sends a WebAuthn challenge which is stored here (also broadcast over the
+        websocket as PASSKEY_REQUEST) until a response is submitted.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasskeyStatusResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /devices/{device_id}/passkey/response:
+    post:
+      operationId: devicePasskeyResponse
+      tags:
+        - device
+      summary: Submit the WebAuthn assertion for passkey pairing
+      description: >
+        Send the WebAuthn assertion produced for the pending challenge (see GET /devices/{device_id}/passkey).
+        The assertion must be produced by an authenticator holding the WhatsApp account's passkey,
+        against WhatsApp's relying-party ID; the payload format matches PublicKeyCredential.toJSON().
+        If the assertion is submitted within the 5-minute handoff window, pairing is confirmed
+        automatically; otherwise a confirmation code is issued (PASSKEY_CONFIRMATION websocket event)
+        and must be confirmed via POST /devices/{device_id}/passkey/confirm.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebAuthnAssertion'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /devices/{device_id}/passkey/confirm:
+    post:
+      operationId: devicePasskeyConfirm
+      tags:
+        - device
+      summary: Confirm the passkey pairing code
+      description: >
+        Confirms that the pairing code from the PASSKEY_CONFIRMATION event was shown to the user
+        and matches the code displayed on the phone. Only needed when skip_handoff_ux is false.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /devices/{device_id}/proxy:
+    get:
+      operationId: getDeviceProxy
+      tags:
+        - device
+      summary: Get device proxy
+      description: The device's own proxy and the proxy its connection uses. Credentials are masked.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: Device proxy retrieved }
+                  results:
+                    $ref: '#/components/schemas/DeviceProxySettings'
+        '404':
+          description: Device not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+    put:
+      operationId: setDeviceProxy
+      tags:
+        - device
+      summary: Set device proxy
+      description: |
+        Route this device's WhatsApp websocket and media through its own proxy. An empty `proxy_url` returns
+        the device to `WHATSAPP_PROXY`. A connected device reconnects to apply the change (`reconnected: true`);
+        otherwise the proxy applies at the next login.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - proxy_url
+              properties:
+                proxy_url:
+                  type: string
+                  description: socks5, http or https proxy URL; empty string to use WHATSAPP_PROXY.
+                  example: 'socks5://user:pass@proxy.example.com:1080'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: Device proxy updated }
+                  results:
+                    $ref: '#/components/schemas/DeviceProxySettings'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Device not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+  /devices/{device_id}/proxy/check:
+    post:
+      operationId: checkDeviceProxy
+      tags:
+        - device
+      summary: Check device proxy
+      description: |
+        Open an HTTPS request to WhatsApp Web through `proxy_url`, or through the device's current proxy when the
+        body is empty, and report whether it answered and how long it took. The result is `200` either way; read
+        `reachable`.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                proxy_url:
+                  type: string
+                  description: Proxy to test instead of the device's current one.
+                  example: 'socks5://user:pass@proxy.example.com:1080'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: Proxy reaches WhatsApp }
+                  results:
+                    type: object
+                    properties:
+                      proxy_url: { type: string, description: Tested proxy with credentials masked; empty for a direct connection, example: 'socks5://***@proxy.example.com:1080' }
+                      reachable: { type: boolean, example: true }
+                      status_code: { type: integer, description: HTTP status WhatsApp Web answered with, example: 200 }
+                      latency_ms: { type: integer, format: int64, example: 412 }
+                      error: { type: string, description: 'Why the check failed, one of: host not found, timed out, connection refused, proxy refused the credentials, TLS handshake failed, connection failed', example: 'connection refused' }
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Device not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
   /devices/{device_id}/webhook:
     get:
       operationId: getDeviceWebhook
@@ -809,40 +928,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: integer
-                    example: 200
-                  code:
-                    type: string
-                    example: SUCCESS
-                  message:
-                    type: string
-                    example: Device webhook retrieved
-                  results:
-                    type: object
-                    properties:
-                      device_id:
-                        type: string
-                        description: The device ID
-                        example: 'my-device'
-                      webhook_url:
-                        type: string
-                        description: The configured webhook URL (empty if not set)
-                        example: 'https://example.com/webhook'
-                      webhook_secret:
-                        type: string
-                        description: Secret used to sign payloads for this device webhook
-                        example: 'super-secret-key'
-                      webhook_events:
-                        type: string
-                        description: Comma-separated event whitelist for this device webhook
-                        example: 'message,message.ack'
-                      webhook_insecure_skip_verify:
-                        type: boolean
-                        description: Whether TLS verification is skipped for this device webhook
-                        example: false
+                $ref: '#/components/schemas/DeviceWebhookResponse'
         '404':
           description: Device not found
           content:
@@ -865,7 +951,10 @@ paths:
         will be sent to this URL instead of the global webhook URL. Device-level `webhook_secret`,
         `webhook_events`, and `webhook_insecure_skip_verify` override the global webhook settings for this device.
 
-        Set to empty string to clear and use the global webhook.
+        Omit fields to keep their current values. Changing the URL list clears the
+        signing secret and custom headers unless supplied again in this request.
+        An empty URL restores global delivery. Use an empty secret or an empty
+        header object to clear just those credentials.
       parameters:
         - name: device_id
           in: path
@@ -882,7 +971,7 @@ paths:
               properties:
                 webhook_url:
                   type: string
-                  description: Custom webhook URL to use for this device. Set to empty string to clear.
+                  description: Custom webhook URL for this device, or several http(s) URLs separated by commas. Set to empty string to clear.
                   example: 'https://example.com/webhook'
                 webhook_secret:
                   type: string
@@ -890,54 +979,27 @@ paths:
                   example: 'super-secret-key'
                 webhook_events:
                   type: string
-                  description: Optional comma-separated event whitelist for this device webhook. Empty means all events.
+                  description: Optional comma-separated event whitelist for this device webhook. An empty value inherits the global event filter. An empty global filter allows all events.
                   example: 'message,message.ack'
                 webhook_insecure_skip_verify:
                   type: boolean
                   description: Optional. Skip TLS certificate verification for this device webhook.
                   example: false
-              required:
-                - webhook_url
+                webhook_headers:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Extra headers sent to this device's webhook URLs only. Content-Type, Content-Length, Host, Transfer-Encoding, Connection, X-Hub-Signature-256 and X-Webhook-* are refused.
+                  example:
+                    Authorization: Bearer tenant-token
+              minProperties: 1
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: integer
-                    example: 200
-                  code:
-                    type: string
-                    example: SUCCESS
-                  message:
-                    type: string
-                    example: Device webhook updated
-                  results:
-                    type: object
-                    properties:
-                      device_id:
-                        type: string
-                        description: The device ID
-                        example: 'my-device'
-                      webhook_url:
-                        type: string
-                        description: The configured webhook URL
-                        example: 'https://example.com/webhook'
-                      webhook_secret:
-                        type: string
-                        description: Secret used to sign payloads for this device webhook
-                        example: 'super-secret-key'
-                      webhook_events:
-                        type: string
-                        description: Comma-separated event whitelist for this device webhook
-                        example: 'message,message.ack'
-                      webhook_insecure_skip_verify:
-                        type: boolean
-                        description: Whether TLS verification is skipped for this device webhook
-                        example: false
+                $ref: '#/components/schemas/DeviceWebhookResponse'
         '400':
           description: Bad Request
           content:
@@ -991,9 +1053,6 @@ paths:
               schema:
                 type: object
                 properties:
-                  status:
-                    type: integer
-                    example: 200
                   code:
                     type: string
                     example: SUCCESS
@@ -1031,10 +1090,11 @@ paths:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: phone
           in: query
+          required: true
           schema:
             type: string
           example: '6289685028129@s.whatsapp.net'
-          description: Phone number with country code
+          description: International phone number, phone JID or contact LID
       responses:
         '200':
           description: OK
@@ -1064,6 +1124,7 @@ paths:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: phone
           in: query
+          required: true
           schema:
             type: string
           example: '6289685028129@s.whatsapp.net'
@@ -1135,15 +1196,17 @@ paths:
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
+        required: true
         content:
           multipart/form-data:
             schema:
               type: object
+              required: [avatar]
               properties:
                 avatar:
                   type: string
                   format: binary
-                  description: Avatar to send
+                  description: Non-empty image. GOWA crops a centered square and scales it down to at most 640 pixels per side.
       responses:
         '200':
           description: OK
@@ -1151,6 +1214,78 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    delete:
+      operationId: userRemoveAvatar
+      tags:
+        - user
+      summary: Remove profile photo
+      description: Delete the profile photo of the selected account.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /user/about:
+    post:
+      operationId: userChangeAbout
+      tags:
+        - user
+      summary: Update profile About
+      description: Change the profile text for the selected account. This does not post a status update.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [about]
+              properties:
+                about:
+                  type: string
+                  minLength: 1
+                  maxLength: 139
+                  pattern: '\S'
+                  example: 'Available on weekdays'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Profile About updated
         '400':
           description: Bad Request
           content:
@@ -1173,6 +1308,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -1180,8 +1316,10 @@ paths:
               properties:
                 push_name:
                   type: string
+                  minLength: 1
+                  pattern: '\S'
                   example: 'John Doe'
-                  description: The new display name to set
+                  description: A display name containing at least one non-whitespace character
               required:
                 - push_name
       responses:
@@ -1229,21 +1367,30 @@ paths:
       operationId: userMyGroups
       tags:
         - user
-      summary: User My List Groups
+      summary: List joined groups
       description: |
-        Get all groups that the authenticated user has joined.
-
-        ⚠️ **Known Limitation**: This endpoint returns a maximum of 500 groups due to a WhatsApp protocol limitation.
-        The underlying whatsmeow library's `GetJoinedGroups()` function sends a single query to WhatsApp servers,
-        which enforces this limit. This is not a bug in this API - it's a constraint imposed by WhatsApp's
-        multi-device protocol. Users with more than 500 groups will only receive the first 500 groups.
-
-        For more details, see: https://github.com/tulir/whatsmeow/blob/main/group.go
-      externalDocs:
-        description: WhatsApp protocol limitation reference (whatsmeow source)
-        url: https://github.com/tulir/whatsmeow/blob/main/group.go
+        Read group summaries for the selected account. Groups are ordered by
+        case-insensitive name, then JID. Use GET /group/participants to read the members
+        of one group. WhatsApp returns the joined groups in a single upstream query;
+        GOWA filters those results and returns all of them unless `limit` is set.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: search
+          in: query
+          description: Case-insensitive substring of the group name or JID.
+          schema:
+            type: string
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
+        - name: participants
+          in: query
+          description: |
+            Add each group's `participants` (`jid`, `phone_number`, `lid`, `is_admin`,
+            `is_super_admin`). They come from the same WhatsApp query, so this costs no
+            request per group. `display_name` is left out.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: OK
@@ -1251,6 +1398,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserGroupResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -1263,9 +1416,15 @@ paths:
       operationId: userMyNewsletter
       tags:
         - user
-      summary: User My List Groups
+      summary: List followed newsletters
+      description: |
+        Returns newsletters followed by the selected device, ordered by channel JID.
+        GOWA selects the requested rows before requesting missing subscriber counts. If a
+        detail lookup fails, the response keeps the count from the original list.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -1273,6 +1432,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NewsletterResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -1284,9 +1449,15 @@ paths:
       operationId: userMyContacts
       tags:
         - user
-      summary: Get list of user contacts
+      summary: List contacts
+      description: |
+        Returns contacts in ascending JID order with one preferred display name per row.
+        Confirmed phone-number (PN) and local identifier (LID) aliases count as one
+        contact before pagination. Use the detailed listing for separate name fields.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -1294,6 +1465,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MyListContactsResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -1307,13 +1484,15 @@ paths:
         - user
       summary: Get list of user contacts with every contact name separate
       description: |
-        Lists the person contacts in the device's contact store. Unlike `/user/my/contacts`,
-        which returns one preferred display name, each name (`full_name`, `first_name`,
-        `push_name`, `business_name`) is returned as stored in its own field and omitted when
-        blank. `lid` is set only when the device's LID store maps the contact's phone-number JID.
-        Groups, broadcast lists and newsletters are excluded. Rows are sorted by `jid`.
+        Lists person contacts in ascending JID order. Groups, broadcast lists,
+        newsletters and bots are excluded. The selected device's identity mapping
+        determines which PN and LID entries represent one person. Linked rows
+        are combined before the total and page are calculated. Each name is kept
+        in its own field; fields with blank values are omitted.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -1321,6 +1500,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MyListContactsDetailedResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -1333,15 +1518,28 @@ paths:
       tags:
         - user
       summary: Get the account's block list
+      description: |
+        Returns the selected account's blocklist, ordered by the
+        normalized entry JID (lid). A separate phone JID is folded into its LID
+        entry only when WhatsApp supplies an unambiguous active link. Unlinked
+        entries stay separate. Pagination applies after deduplication.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BlocklistResponse'
+                $ref: '#/components/schemas/MyBlocklistResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '500':
           description: Internal Server Error
           content:
@@ -1489,8 +1687,10 @@ paths:
       tags:
         - send
       summary: Send Message
+      description: Send text to a phone or chat. Only text sent to status@broadcast accepts background_color, text_color and font.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -1527,6 +1727,20 @@ paths:
                   description: |
                     List of phone numbers to mention (ghost mentions - no @ required in message text).
                     Use special keyword "@everyone" to mention all group participants.
+                background_color:
+                  type: string
+                  pattern: '^#[0-9a-fA-F]{6}$'
+                  example: '#14532D'
+                  description: Background color for text sent to status@broadcast only.
+                text_color:
+                  type: string
+                  pattern: '^#[0-9a-fA-F]{6}$'
+                  example: '#FFFFFF'
+                  description: Text color for status@broadcast only.
+                font:
+                  type: string
+                  enum: [system, system_text, fb_script, system_bold, morningbreeze_regular, calistoga_regular, exo2_extrabold, courierprime_bold]
+                  description: Text status font. Only valid for status@broadcast.
                 allow_reshare:
                   type: boolean
                   example: false
@@ -1558,6 +1772,7 @@ paths:
       summary: Send Image
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1598,7 +1813,7 @@ paths:
                 image_url:
                   type: string
                   example: https://example.com/image.jpg
-                  description: Image URL to send
+                  description: Supply exactly one of `image` or `image_url`. The URL must use HTTP or HTTPS. Both sources use the `max_image_size` limit from `/app/info`. A supported image MIME type is sufficient for URLs without a filename extension.
                 compress:
                   type: boolean
                   example: false
@@ -1646,6 +1861,7 @@ paths:
       summary: Send Audio
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1665,7 +1881,7 @@ paths:
                 audio_url:
                   type: string
                   example: https://example.com/audio.mp3
-                  description: Audio URL to send
+                  description: Supply exactly one of `audio` or `audio_url`. The URL must use HTTP or HTTPS. Both sources use the `max_file_size` limit from `/app/info`.
                 ptt:
                   type: boolean
                   example: false
@@ -1709,6 +1925,7 @@ paths:
       summary: Send File
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1745,7 +1962,7 @@ paths:
                 file_url:
                   type: string
                   example: https://example.com/document.pdf
-                  description: File URL to download and send
+                  description: Supply exactly one of `file` or `file_url`. The URL must use HTTP or HTTPS. Both sources use the `max_file_size` limit from `/app/info`.
                 is_forwarded:
                   type: boolean
                   example: false
@@ -1786,6 +2003,7 @@ paths:
         must be 512×512 pixels, under 500 KiB and at most 10 seconds long.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1805,7 +2023,7 @@ paths:
                 sticker_url:
                   type: string
                   example: https://example.com/sticker.png
-                  description: URL of sticker image to send
+                  description: Supply exactly one of `sticker` or `sticker_url`. The URL must use HTTP or HTTPS. Both sources use the `max_image_size` limit from `/app/info`. A supported image MIME type is sufficient for URLs without a filename extension.
                 duration:
                   type: integer
                   example: 86400
@@ -1845,6 +2063,7 @@ paths:
       summary: Send Video
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           multipart/form-data:
@@ -1885,7 +2104,7 @@ paths:
                 video_url:
                   type: string
                   example: https://example.com/sample.mp4
-                  description: Video URL to send
+                  description: Supply exactly one of `video` or `video_url`. The URL must use HTTP or HTTPS. Both sources use the `max_video_size` limit from `/app/info`.
                 compress:
                   type: boolean
                   example: false
@@ -1937,6 +2156,7 @@ paths:
       summary: Send Contact
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -1990,8 +2210,10 @@ paths:
       tags:
         - send
       summary: Send Link
+      description: Supply phone, link and caption. GOWA fetches page metadata when all three preview fields are empty or omitted. Any nonempty preview field skips page lookup and uses only the supplied preview values.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -2008,6 +2230,18 @@ paths:
                   type: string
                   example: "https://google.com"
                   description: Link to send
+                preview_title:
+                  type: string
+                  maxLength: 512
+                  description: A nonempty preview field replaces automatic metadata. Leave all three empty or omit them for automatic previews.
+                preview_description:
+                  type: string
+                  maxLength: 2048
+                  description: Description for a custom link preview.
+                preview_thumbnail_url:
+                  type: string
+                  format: uri
+                  description: Public HTTP or HTTPS URL for a JPEG, PNG or WebP thumbnail. URLs with user information require HTTPS.
                 caption:
                   type: string
                   example: 'Halo ini contoh caption'
@@ -2047,6 +2281,7 @@ paths:
       summary: Send Location
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -2099,9 +2334,13 @@ paths:
       operationId: sendPoll
       tags:
         - send
-      summary: Send Poll / Vote
+      summary: Create a poll
+      description: >-
+        Create a new poll. To vote on an existing poll or withdraw a vote,
+        use POST /message/{message_id}/poll-vote with the original poll ID.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -2277,21 +2516,8 @@ paths:
             type: string
             enum: [text, image, file, video, audio, sticker, contact, link, location, poll, forward]
           description: Only this kind of scheduled send
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 25
-            minimum: 1
-            maximum: 100
-          description: Maximum number of schedules to return
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-            minimum: 0
-          description: Number of schedules to skip (for pagination)
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -2450,6 +2676,303 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+  /send/blasts/preview:
+    post:
+      operationId: previewBlast
+      x-codeSamples:
+        - lang: bash
+          label: cURL
+          source: |
+            curl -u "$APP_BASIC_AUTH" http://localhost:3000/send/blasts/preview \
+              -H "X-Device-Id: my-device" \
+              -F "recipients_csv=@recipients.csv;type=text/csv" \
+              -F "name=Appointments" \
+              -F "message_type=text" \
+              -F "template=Hi {{name}}, see you at {{time}}." \
+              -F "interval_seconds=5"
+      tags:
+        - send
+      summary: Preview a Blast
+      description: |
+        Check the CSV and discover template variables, or validate the full Blast
+        request before creating it. Send only `recipients_csv` for the initial
+        check. This mode uses the default interval and returns an empty `previews`
+        array. A full preview renders the first three valid rows at most and
+        validates every row, including rows outside the preview. Preview checks
+        the number format without contacting WhatsApp or storing the upload.
+        Before confirming consent, compare the full preview's `sender_ref` with
+        the selected device's value from `GET /devices?include_sender_ref=true` or `GET /devices/{device_id}`.
+        If either is missing or they differ, refresh the device and preview again.
+        GOWA checks that it can decode images or extract a video frame.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/BlastUpload'
+            encoding:
+              recipients_csv:
+                contentType: text/csv
+              image:
+                contentType: 'image/jpeg, image/jpg, image/png'
+              video:
+                contentType: 'video/mp4, video/x-matroska, video/avi, video/x-msvideo'
+      responses:
+        '200':
+          description: Counts, variables, up to three rendered messages, and up to twenty row errors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastPreviewResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastDeviceNotFound'
+        '413':
+          $ref: '#/components/responses/BlastTooLarge'
+        '500':
+          $ref: '#/components/responses/BlastProcessingError'
+        '504':
+          $ref: '#/components/responses/BlastTimeout'
+  /send/blasts:
+    post:
+      operationId: createBlast
+      x-codeSamples:
+        - lang: bash
+          label: cURL
+          source: |
+            curl -u "$APP_BASIC_AUTH" http://localhost:3000/send/blasts \
+              -H "X-Device-Id: my-device" \
+              -H "Idempotency-Key: api-blast-appointments-01" \
+              -F "recipients_csv=@recipients.csv;type=text/csv" \
+              -F "name=Appointments" \
+              -F "message_type=text" \
+              -F "template=Hi {{name}}, see you at {{time}}." \
+              -F "interval_seconds=5"
+      tags:
+        - send
+      summary: Create a Blast
+      description: |
+        Queue a one-time Blast to private WhatsApp recipients who have consented
+        to receive the message. The server revalidates the entire request and
+        rejects it if any row is invalid or if there are no valid recipients.
+        Sends start when due and the original account is online. The original
+        CSV file is discarded after processing. Pass the `sender_ref` returned
+        by a full preview to require the same sending account. Without it,
+        direct REST creation uses the account paired at submission time.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/BlastCreateUpload'
+            encoding:
+              recipients_csv:
+                contentType: text/csv
+              image:
+                contentType: 'image/jpeg, image/jpg, image/png'
+              video:
+                contentType: 'video/mp4, video/x-matroska, video/avi, video/x-msvideo'
+      responses:
+        '200':
+          description: Blast queued, or the existing Blast returned for an identical replay
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastSummaryResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          description: |
+            DEVICE_NOT_FOUND for an unknown slot. NOT_FOUND if the slot changes
+            during submission without a `sender_ref` precondition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: |
+            DEVICE_NOT_READY if the slot is unpaired or the supplied `sender_ref`
+            no longer matches. IDEMPOTENCY_KEY_REUSED if a stored Blast in this
+            slot uses the key for another account or different content.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastConflictError'
+        '413':
+          $ref: '#/components/responses/BlastTooLarge'
+        '500':
+          $ref: '#/components/responses/BlastProcessingError'
+        '504':
+          $ref: '#/components/responses/BlastTimeout'
+    get:
+      operationId: listBlasts
+      tags:
+        - send
+      summary: List Blasts
+      description: Lists Blasts for the selected device slot.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: status
+          in: query
+          description: Filter by Blast status.
+          schema:
+            $ref: '#/components/schemas/BlastStatus'
+        - $ref: '#/components/parameters/BlastPageLimit'
+        - $ref: '#/components/parameters/PageOffset'
+      responses:
+        '200':
+          description: Page of Blasts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastListResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '404':
+          $ref: '#/components/responses/BlastDeviceNotFound'
+  /send/blasts/{id}:
+    get:
+      operationId: getBlast
+      tags:
+        - send
+      summary: Get a Blast
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          description: Blast summary including counts by recipient status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastSummaryResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/recipients:
+    get:
+      operationId: listBlastRecipients
+      tags:
+        - send
+      summary: List Blast recipients
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+        - name: status
+          in: query
+          description: Filter by recipient status.
+          schema:
+            $ref: '#/components/schemas/BlastRecipientStatus'
+        - $ref: '#/components/parameters/BlastPageLimit'
+        - $ref: '#/components/parameters/PageOffset'
+      responses:
+        '200':
+          description: Page of recipient messages and outcomes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastRecipientListResponse'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/pause:
+    post:
+      operationId: pauseBlast
+      tags:
+        - send
+      summary: Pause a Blast
+      description: |
+        Pauses a queued or running Blast. A send already in flight can finish.
+        Once due, a paused Blast at the head of the queue blocks the next due
+        Blast in the same slot until it is resumed or cancelled.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+  /send/blasts/{id}/resume:
+    post:
+      operationId: resumeBlast
+      tags:
+        - send
+      summary: Resume a Blast
+      description: Resumes a paused Blast for the original sending account.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
+        '409':
+          description: The original account is no longer paired in this slot (DEVICE_NOT_READY)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastConflictError'
+  /send/blasts/{id}/cancel:
+    post:
+      operationId: cancelBlast
+      tags:
+        - send
+      summary: Cancel a Blast
+      description: |
+        Cancels a queued, running, or paused Blast and marks pending rows
+        cancelled immediately. A row already marked `sending` can still finish,
+        even if its attachment is still uploading. Poll the summary until
+        `sending` reaches zero.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/BlastIdPath'
+      responses:
+        '200':
+          $ref: '#/components/responses/BlastUpdated'
+        '400':
+          $ref: '#/components/responses/BlastBadRequest'
+        '401':
+          $ref: '#/components/responses/BlastUnauthorized'
+        '403':
+          $ref: '#/components/responses/BlastForbidden'
+        '404':
+          $ref: '#/components/responses/BlastNotFound'
   /message/{message_id}/revoke:
     post:
       operationId: revokeMessage
@@ -2462,6 +2985,10 @@ paths:
         the original sender is resolved automatically so a group-admin bot can revoke
         other members' messages (anti-spam use case). The WhatsApp server rejects the
         request if the bot is not a group admin.
+
+        To delete one of your own status posts, set `phone` to `status@broadcast` and use
+        the message ID returned when the status was sent. The deletion reaches the
+        contacts that your current status privacy setting includes.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -2479,7 +3006,7 @@ paths:
                 phone:
                   type: string
                   example: '6289685024051@s.whatsapp.net'
-                  description: Phone number with country code
+                  description: Phone number with country code, group JID, or `status@broadcast` to delete a status post
       responses:
         '200':
           description: OK
@@ -2505,6 +3032,7 @@ paths:
       tags:
         - message
       summary: Delete Message
+      description: Delete the message for the selected account only. The message must exist in the selected device’s storage for the specified chat.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -2514,22 +3042,77 @@ paths:
           required: true
           description: Message ID
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               type: object
+              required: [phone]
               properties:
                 phone:
                   type: string
                   example: '6289685024051@s.whatsapp.net'
-                  description: Phone number with country code
+                  description: Phone number or group JID of the chat containing the message
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SendResponse'
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /message/{message_id}/poll-vote:
+    post:
+      operationId: voteInPoll
+      tags:
+        - message
+      summary: Vote in a poll
+      description: Use the original poll ID and the same chat. The selected account needs the stored poll, its options and its encryption secret. For a group poll created with a phone number, GOWA checks the current group addressing mode before voting. The response contains the new vote message ID.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: message_id
+          required: true
+          schema:
+            type: string
+          description: Poll creation message ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, options]
+              properties:
+                phone:
+                  type: string
+                  example: '120363024512399999@g.us'
+                options:
+                  type: array
+                  description: Exact option names, up to the poll selection limit. An empty array withdraws the vote.
+                  uniqueItems: true
+                  items:
+                    type: string
+                    minLength: 1
+                  example: ["Sushi"]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PollVoteResponse'
         '400':
           description: Bad Request
           content:
@@ -2620,12 +3203,12 @@ paths:
                 link:
                   type: string
                   example: 'https://example.com/page'
-                  description: Optional URL. When set, the edit is sent with a rich link preview (title, description, thumbnail) like /send/link. Appended to the message if not already present.
+                  description: Optional URL. When set, the edit is sent with a rich link preview (title, description, thumbnail) like /send/link. Appended to the message if not already present. On a channel (@newsletter) the edit replaces the whole post, including any image.
                 media_type:
                   type: string
                   enum: [image, document]
                   example: 'image'
-                  description: Set when message_id is an image or document message; the edit replaces its caption. WhatsApp ignores a plain-text edit of a media message. Rejected when it differs from the stored message's type. Cannot be combined with link.
+                  description: Set when message_id is an image or document message; the edit replaces its caption. WhatsApp ignores a plain-text edit of a media message. Rejected when it differs from the stored message's type. Cannot be combined with link. Optional for channels (@newsletter), where an edit copies the original message from one of the channel's latest 100 messages and replaces only its text or caption.
               required:
                 - phone
                 - message
@@ -2749,6 +3332,7 @@ paths:
       tags:
         - message
       summary: Star message
+      description: Star a message. The message must exist in the selected device’s storage for the specified chat.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -2758,6 +3342,7 @@ paths:
           required: true
           description: Message ID
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -2766,7 +3351,7 @@ paths:
                 phone:
                   type: string
                   example: '62819273192397132@s.whatsapp.net'
-                  description: Phone number with country code
+                  description: Phone number or group JID of the chat containing the message
               required:
                 - phone
       responses:
@@ -2794,6 +3379,7 @@ paths:
       tags:
         - message
       summary: Unstar message
+      description: Remove the star from a message. The message must exist in the selected device’s storage for the specified chat.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -2803,6 +3389,7 @@ paths:
           required: true
           description: Message ID
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -2811,7 +3398,7 @@ paths:
                 phone:
                   type: string
                   example: '62819273192397132@s.whatsapp.net'
-                  description: Phone number with country code
+                  description: Phone number or group JID of the chat containing the message
               required:
                 - phone
       responses:
@@ -2940,13 +3527,15 @@ paths:
         - message
       summary: Forward Message
       description: |
-        Forward a message that exists in local chat storage to another chat by message ID.
+        Forward a message that exists in GOWA's chat storage to another chat by message ID.
         Text and standard media types (image, video, video note, audio, document, sticker) are supported.
-        Media references are reused when possible; stale refs trigger an automatic re-upload fallback.
+        Media references are reused by default. Set `force_reupload` before sending if the references are stale.
+        Forwarding media to a newsletter always re-uploads it. The forward handler does not retry with a new message ID after a missing acknowledgement.
         If the source media has expired on WhatsApp's servers, the re-upload first asks the phone for the file,
         which needs the phone online and can take up to 30 seconds.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
         - in: path
           name: message_id
           schema:
@@ -3026,9 +3615,6 @@ paths:
               schema:
                 type: object
                 properties:
-                  status:
-                    type: integer
-                    example: 200
                   code:
                     type: string
                     example: SUCCESS
@@ -3052,11 +3638,11 @@ paths:
                         example: audio.ogg
                       file_path:
                         type: string
-                        description: Local server file path where the media was saved
+                        description: Relative GOWA path under statics/media for local or S3 storage. Use file_url to fetch the file.
                         example: statics/media/6289685028129/2026-06-09/audio.ogg
                       file_url:
                         type: string
-                        description: Public URL for downloading the saved media when it is stored under the served statics directory
+                        description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
                         example: http://localhost:3000/statics/media/6289685028129/2026-06-09/audio.ogg
                       file_size:
                         type: integer
@@ -3079,6 +3665,302 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+
+  /call/start:
+    post:
+      operationId: startVoiceCall
+      tags: [call]
+      summary: Start a 1:1 voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true and a direct connection.
+        Only one call can run per device. A successful response does not
+        guarantee acceptance or two-way audio. Check /call/status before retrying.
+        When /app/info reports video_calls=true, set video=true and
+        browser_audio=true to start with video. Attach both /call/audio and
+        /call/video. A voice call cannot switch to video later.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                target:
+                  type: string
+                  description: International phone number, phone JID or LID for one person
+                  example: '+15550100101'
+                test_tone:
+                  $ref: '#/components/schemas/CallTestTone'
+                browser_audio:
+                  $ref: '#/components/schemas/BrowserCallAudio'
+                video:
+                  $ref: '#/components/schemas/BrowserCallVideo'
+                media_control:
+                  $ref: '#/components/schemas/CallMediaControl'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid target, incompatible media options or missing device selection
+        '409':
+          description: Device busy or requested call mode unavailable
+        '500':
+          description: Could not send the offer
+
+  /call/answer:
+    post:
+      operationId: answerVoiceCall
+      tags: [call]
+      summary: Answer a ringing 1:1 voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true. Use the call_id from the
+        selected device's call.offer webhook or ringing status. Auto-reject
+        takes precedence when enabled. Match video to the ringing call's
+        video flag in /call/status. For a video offer, explicitly set video=true
+        and browser_audio=true and attach both /call/audio and /call/video.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [call_id]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+                test_tone:
+                  $ref: '#/components/schemas/CallTestTone'
+                browser_audio:
+                  $ref: '#/components/schemas/BrowserCallAudio'
+                video:
+                  $ref: '#/components/schemas/BrowserCallVideo'
+                media_control:
+                  $ref: '#/components/schemas/CallMediaControl'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid call ID, incompatible media options or missing device selection
+        '404':
+          description: No matching call on this device
+        '409':
+          description: Device unavailable, call no longer ringing or requested mode does not match the offer
+        '500':
+          description: Could not send the answer
+
+  /call/hangup:
+    post:
+      operationId: hangupVoiceCall
+      tags: [call]
+      summary: End an answered call or cancel an outgoing call (beta)
+      description: Requires WHATSAPP_VOIP_ENABLED=true. Use /call/reject for an unanswered incoming call.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [call_id]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid call ID or missing device selection
+        '404':
+          description: No matching call on this device
+        '409':
+          description: Device unavailable or call cannot be ended in its current state
+        '500':
+          description: Local media stopped but the termination signal failed
+
+  /call/status:
+    get:
+      operationId: getVoiceCallStatus
+      tags: [call]
+      summary: Inspect the current or last ended voice call (beta)
+      description: |
+        Requires WHATSAPP_VOIP_ENABLED=true. Returns idle when no call
+        is known. Check video before answering. Call state and media counters
+        are cleared on device disconnect. Status never includes attach tokens.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Missing device selection
+        '409':
+          description: Device unavailable for calls
+
+  /call/media:
+    post:
+      operationId: controlCallMedia
+      tags: [call]
+      summary: Play audio or control recording on an opted-in call (beta)
+      description: |
+        Use the media_token from start or answer with media_control=true.
+        Playback and recording only handle audio, including on video calls.
+        Send play as multipart with one audio upload. Other actions accept JSON
+        or multipart. Recording requires consent=true and starts after acceptance.
+        A completed recording can be discarded even after hangup.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/CallToken'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [call_id, action]
+              properties:
+                call_id:
+                  $ref: '#/components/schemas/VoiceCallID'
+                action:
+                  type: string
+                  enum: [play, stop_playback, start_recording, stop_recording, discard_recording]
+                audio:
+                  type: string
+                  format: binary
+                  description: Required for play. WAV or MP3, up to 8 MiB and 120 seconds.
+                consent:
+                  type: boolean
+                  description: Must be true for start_recording after everyone agrees.
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallMediaCommand'
+      responses:
+        '200':
+          $ref: '#/components/responses/VoiceCallStatus'
+        '400':
+          description: Invalid action, upload or consent
+        '404':
+          description: No matching call or media token
+        '409':
+          description: Device or call unavailable for this action
+        '500':
+          description: FFmpeg unavailable for playback
+
+  /call/recording:
+    get:
+      operationId: downloadCallRecording
+      tags: [call]
+      summary: Download the completed recording as stereo WAV (beta)
+      description: |
+        The left channel is local audio and the right channel is the peer.
+        One completed recording is held in memory per client for up to 10 minutes.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/CallToken'
+        - in: query
+          name: call_id
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '200':
+          description: 16 kHz PCM16 stereo WAV
+          content:
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Invalid call ID or missing device selection
+        '404':
+          description: Recording unavailable or wrong token
+        '409':
+          description: Device unavailable
+
+  /call/audio:
+    get:
+      operationId: openVoiceCallAudio
+      tags: [call]
+      summary: Upgrade to a bidirectional voice WebSocket (beta)
+      description: |
+        Requires a start or answer response with browser_audio enabled.
+        Use the dashboard WebSocket authentication and trusted origin rules.
+        Send the one-use audio_token as the first text frame within 5 seconds.
+        After the server replies ready, exchange binary mono PCM at 16 kHz,
+        signed 16-bit little-endian. Send 960 samples (1920 bytes) per message.
+        Closing the audio socket ends the call. See docs/voice-calls.md.
+      parameters:
+        - in: query
+          name: device_id
+          required: true
+          description: Exact device slot that started or answered this call
+          schema:
+            type: string
+        - in: query
+          name: call_id
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '101':
+          description: WebSocket upgraded, waiting for the one-use token
+        '400':
+          description: Missing call or mismatched device selection
+        '401':
+          description: Authentication required
+        '403':
+          description: Browser origin is not trusted
+        '426':
+          description: A WebSocket upgrade is required
+
+  /call/video:
+    get:
+      operationId: openCallVideo
+      tags: [call]
+      summary: Upgrade to a bidirectional video WebSocket (experimental)
+      description: |
+        Use a WebSocket client. Generated HTTP methods only describe the upgrade
+        request and cannot stream video.
+        Requires a start or answer response with video=true and browser_audio=true.
+        Attach within 15 seconds using the same device, call, authentication
+        and trusted origin as /call/audio. Keep the audio socket open.
+        Send the one-use video_token as the first text message within 5 seconds
+        of upgrade. Wait for ready. When GOWA sends the text message keyframe,
+        send a new IDR. After acceptance, send keyframe as text to request a new
+        IDR from the peer. These requests are rate-limited.
+        In both directions each binary message contains one orientation byte
+        (0 to 3 clockwise quarter turns) followed by one H.264 Annex B access
+        unit of at most 184320 bytes. Send at 15 fps after acceptance.
+        Keep the socket open while the camera is paused and respond to
+        WebSocket pings. Closing either socket ends the call.
+      parameters:
+        - in: query
+          name: device_id
+          required: true
+          description: Exact device slot that started or answered this call
+          schema:
+            type: string
+        - in: query
+          name: call_id
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceCallID'
+      responses:
+        '101':
+          description: WebSocket upgraded, waiting for the one-use video token
+        '400':
+          description: Missing call or mismatched device selection
+        '401':
+          description: Authentication required
+        '403':
+          description: Browser origin is not trusted
+        '426':
+          description: A WebSocket upgrade is required
 
   /call/reject:
     post:
@@ -3152,19 +4034,8 @@ paths:
         not tracked yet.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 25
-            maximum: 100
-          description: Maximum number of call logs to return
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-          description: Number of call logs to skip (for pagination)
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
         - name: chat_jid
           in: query
           schema:
@@ -3206,19 +4077,8 @@ paths:
       description: Retrieve a list of chat conversations with their basic information
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 25
-            maximum: 100
-          description: Maximum number of chats to return
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-          description: Number of chats to skip (for pagination)
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
         - name: search
           in: query
           schema:
@@ -3276,19 +4136,8 @@ paths:
           required: true
           description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
           example: '6289685028129@s.whatsapp.net'
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 50
-            maximum: 100
-          description: Maximum number of messages to return
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-          description: Number of messages to skip (for pagination)
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageOffset'
         - name: start_time
           in: query
           schema:
@@ -3357,7 +4206,7 @@ paths:
       description: >-
         Asks the phone for older messages of a chat on demand (what WhatsApp
         Web does when you scroll up / "load older messages"). The request is
-        anchored at the oldest message currently stored locally for that
+        anchored at the oldest message currently stored by GOWA for that
         chat, so the chat must already have at least one stored message. The
         phone answers asynchronously with a history sync event that gets
         persisted into chat storage; this endpoint only confirms the request
@@ -3577,6 +4426,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /chat/{chat_jid}/delete:
+    post:
+      operationId: deleteChat
+      tags:
+        - chat
+      summary: Delete a chat
+      description: Delete this chat for the selected account across linked devices. After WhatsApp accepts the request, GOWA removes local history through the last stored message. Downloaded files, call records and scheduled sends remain. Other participants keep their copies.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: chat_jid
+          required: true
+          schema:
+            type: string
+          description: User, LID or group JID. Percent encoding is accepted.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Chat deleted
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/read:
     post:
       operationId: markChatAsRead
@@ -3718,7 +4604,8 @@ paths:
       operationId: getGroupParticipants
       tags:
         - group
-      summary: Get list of participants in a group
+      summary: List group participants
+      description: Read members ordered by participant JID. All members are returned unless `limit` is set.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: group_id
@@ -3728,6 +4615,8 @@ paths:
             type: string
           example: '120363024512399999@g.us'
           description: The group ID to fetch participants for
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -3783,7 +4672,8 @@ paths:
       operationId: exportGroupParticipants
       tags:
         - group
-      summary: Export group participants as CSV
+      summary: Export all group participants as CSV
+      description: A single download contains the entire roster of the selected group, including groups with more than 100 members.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: group_id
@@ -3985,7 +4875,8 @@ paths:
       operationId: getGroupParticipantRequests
       tags:
         - group
-      summary: Get list of participant requests to join group
+      summary: List pending requests to join a group
+      description: Read pending requests ordered by requester JID. All requests are returned unless `limit` is set.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: group_id
@@ -3995,6 +4886,8 @@ paths:
             type: string
           example: '120363024512399999@g.us'
           description: The group ID to get participant requests for
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -4148,6 +5041,7 @@ paths:
       tags:
         - group
       summary: Set group photo
+      description: Upload `photo` to replace the group photo. Send only `group_id` to remove the current photo.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -4263,6 +5157,97 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /group/member-add-mode:
+    post:
+      operationId: setGroupMemberAddMode
+      tags:
+        - group
+      summary: Set group member add mode
+      description: Choose who can add members to this group. Requires group administrator permissions.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [group_id, member_add_mode]
+              properties:
+                group_id:
+                  type: string
+                  example: '120363024512399999@g.us'
+                member_add_mode:
+                  type: string
+                  enum: [admin_add, all_member_add]
+                  example: admin_add
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Group member add mode updated
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /group/join-approval:
+    post:
+      operationId: setGroupJoinApproval
+      tags:
+        - group
+      summary: Set group join approval
+      description: Require administrator approval for new members or turn it off. This setting does not act on pending requests.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [group_id, join_approval]
+              properties:
+                group_id:
+                  type: string
+                  example: '120363024512399999@g.us'
+                join_approval:
+                  type: boolean
+                  example: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Group join approval updated
         '400':
           description: Bad Request
           content:
@@ -4477,6 +5462,129 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/create:
+    post:
+      operationId: createNewsletter
+      tags:
+        - newsletter
+      summary: Create newsletter
+      description: |
+        Create a channel owned by the selected account. The name cannot be blank.
+        If WhatsApp requires acceptance of the channel terms, accept them in the WhatsApp app first.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  example: 'Store Updates'
+                description:
+                  type: string
+                  example: 'News and offers from our store'
+      responses:
+        '200':
+          description: The new channel. Use results.id as newsletter_id for subsequent requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsletterInfoResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/mute:
+    post:
+      operationId: muteNewsletter
+      tags:
+        - newsletter
+      summary: Mute newsletter
+      description: Mute notifications from a followed or owned channel.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newsletter_id]
+              properties:
+                newsletter_id:
+                  type: string
+                  example: '120363024512399999@newsletter'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /newsletter/unmute:
+    post:
+      operationId: unmuteNewsletter
+      tags:
+        - newsletter
+      summary: Unmute newsletter
+      description: Turn notifications from a followed or owned channel back on.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newsletter_id]
+              properties:
+                newsletter_id:
+                  type: string
+                  example: '120363024512399999@newsletter'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/info:
     get:
       operationId: getNewsletterInfo
@@ -4532,8 +5640,9 @@ paths:
         Mirrors the "Find channels" screen of the official clients. Without
         `search_text` it browses a `view` and requires at least one country
         code; with `search_text` it searches channels by name (country codes
-        are not supported by the search). Paginate with `cursor` while
-        `has_more` is true. Uses undocumented WhatsApp queries captured from
+        are not supported by the search). While `has_more` is true, pass the
+        opaque `next_cursor` back unchanged as `cursor`, preserving the device
+        and all filters. Stop when `has_more` is false. Uses undocumented WhatsApp queries captured from
         WhatsApp Web, which may change without notice.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
@@ -4572,13 +5681,13 @@ paths:
           required: false
           schema:
             type: integer
-            default: 20
+            default: 25
             minimum: 1
             maximum: 50
         - name: cursor
           in: query
           required: false
-          description: next_cursor from the previous page
+          description: Opaque next_cursor from the previous page, URL-encoded as a query value.
           schema:
             type: string
       responses:
@@ -4610,7 +5719,9 @@ paths:
         Fetches the latest messages posted in a newsletter (channel) directly
         from WhatsApp servers. Following the channel is not required. The
         server keeps roughly the last 30 days of posts; `views_count` is only
-        reported to channel admins and is 0 otherwise.
+        reported to channel admins and is 0 otherwise. For older messages, use
+        `next_before` as the next request's `before`. Continue after a short
+        page. An empty page ends the traversal.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: newsletter_id
@@ -4622,18 +5733,19 @@ paths:
         - name: count
           in: query
           required: false
-          description: Number of messages to return (default 50, max 100)
+          description: Maximum number of messages in one page.
           schema:
             type: integer
-            default: 50
+            default: 25
             minimum: 1
             maximum: 100
         - name: before
           in: query
           required: false
-          description: Fetch messages older than this message server ID, used for pagination
+          description: Exclusive upper bound on message server ID. Omit on the first page.
           schema:
             type: integer
+            format: int64
             minimum: 0
       responses:
         '200':
@@ -4665,6 +5777,8 @@ paths:
         Returns only the counters (forwards and reactions per emoji) of the
         messages after `after`, without message content. Cheaper than
         re-fetching messages to refresh engagement. Does not require following.
+        Pass `next_after` to `after` and keep `since` unchanged across pages.
+        Continue until an empty page.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: newsletter_id
@@ -4676,24 +5790,26 @@ paths:
         - name: after
           in: query
           required: true
-          description: Return updates for messages with a server ID greater than this one
+          description: Exclusive lower bound on message server ID. Start with a known positive server ID.
           schema:
             type: integer
+            format: int64
             minimum: 1
         - name: count
           in: query
           required: false
           schema:
             type: integer
-            default: 50
+            default: 25
             minimum: 1
             maximum: 100
         - name: since
           in: query
           required: false
-          description: Unix timestamp (seconds); only messages updated after it
+          description: Unix timestamp in seconds for the update filter. Keep this value fixed during traversal.
           schema:
             type: integer
+            format: int64
             minimum: 0
       responses:
         '200':
@@ -4701,7 +5817,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/NewsletterMessagesResponse'
+                $ref: '#/components/schemas/NewsletterMessageUpdatesResponse'
         '400':
           description: Bad Request
           content:
@@ -4719,9 +5835,15 @@ paths:
       operationId: listNewsletterLiveUpdates
       tags:
         - newsletter
-      summary: List live updates subscriptions of the device
+      summary: List newsletter live-update subscriptions
+      description: |
+        Returns subscriptions registered for renewal on the selected device, ordered
+        by channel JID. A subscription remains listed while renewal is retried,
+        even if its previous grant has expired. The total counts these registrations.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: OK
@@ -4824,8 +5946,8 @@ paths:
       summary: Download media from a newsletter message
       description: |
         Fetches one newsletter message directly from WhatsApp by server ID,
-        downloads its media to the server's statics directory, and returns the
-        saved file metadata and public URL. Supported media types are images,
+        saves its media to the configured local or S3 storage, and returns the
+        saved file metadata and download URL. Supported media types are images,
         videos, video notes, audio, documents, and stickers.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
@@ -4835,6 +5957,7 @@ paths:
           description: Newsletter message server ID returned by GET /newsletter/messages
           schema:
             type: integer
+            format: int64
             minimum: 1
           example: 8872
         - name: newsletter_id
@@ -4915,9 +6038,6 @@ paths:
               schema:
                 type: object
                 properties:
-                  status:
-                    type: integer
-                    example: 409
                   code:
                     type: string
                     example: SYNC_ALREADY_RUNNING
@@ -5063,7 +6183,14 @@ paths:
       tags:
         - chatwoot
       summary: List per-device Chatwoot configs
-      description: Returns every per-device Chatwoot routing config. API tokens are masked.
+      description: |
+        Lists stored per-device Chatwoot routing configurations in device ID order.
+        This management route is available when CHATWOOT_ENABLED is true and requires
+        no device selector. Each row includes a masked API token and a boolean indicating
+        whether a per-device webhook secret is set.
+      parameters:
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
       responses:
         '200':
           description: Configs retrieved
@@ -5079,9 +6206,21 @@ paths:
                     type: string
                     example: Chatwoot device configs
                   results:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/ChatwootDeviceConfig'
+                    type: object
+                    required: [data, pagination]
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ChatwootDeviceConfig'
+                      pagination:
+                        $ref: '#/components/schemas/OffsetPagination'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
 
   /devices/{device_id}/chatwoot/config:
     get:
@@ -5129,6 +6268,11 @@ paths:
         keeps the stored token. Changing the routing identity (url/account/inbox) is
         rejected with 409 once the config has linked conversations; delete and
         recreate the config to rebind.
+        With `auto_create` and no `inbox_id`, GOWA reuses the API-channel inbox whose
+        webhook points at this device's webhook URL or creates one, then stores its id
+        and signing secret. Set CHATWOOT_WEBHOOK_URL to a public HTTP(S) URL.
+        Supply a new token when provisioning on a different server. An explicit
+        `inbox_id` always selects manual setup.
       parameters:
         - $ref: '#/components/parameters/ChatwootConfigDeviceId'
       requestBody:
@@ -5140,7 +6284,6 @@ paths:
               required:
                 - chatwoot_url
                 - account_id
-                - inbox_id
               properties:
                 chatwoot_url:
                   type: string
@@ -5150,18 +6293,35 @@ paths:
                   example: 1
                 inbox_id:
                   type: integer
+                  description: Required unless `auto_create` is true.
                   example: 5
+                auto_create:
+                  type: boolean
+                  default: false
+                  description: |
+                    Find or create this device's API-channel inbox when `inbox_id` is omitted.
+                    A config already bound on the same server and account keeps its inbox.
+                inbox_name:
+                  type: string
+                  description: Name for an inbox created by `auto_create`. Defaults to `WhatsApp <number>`.
+                  example: 'WhatsApp Sales'
                 api_token:
                   type: string
-                  description: Chatwoot agent/bot API token. Required on create; empty (or the masked value) keeps the stored token on update.
+                  description: |
+                    Required on create and when provisioning on a different server. Otherwise
+                    an empty or masked value keeps the stored token. Creating an inbox and
+                    reading its signing secret require administrator access.
                 webhook_secret:
                   type: string
                   description: |
                     Webhook secret of this inbox's API channel. When set it protects every
                     webhook routed to this device (on `/chatwoot/webhook/{device_id}` and on
                     the shared `/chatwoot/webhook`) instead of
-                    CHATWOOT_WEBHOOK_SECRET. Omit to keep the stored value; send an empty
-                    string to remove it. Never returned by the API.
+                    CHATWOOT_WEBHOOK_SECRET. Omit to keep an existing binding's secret or
+                    use the resolved inbox secret during automatic setup. If Chatwoot omits
+                    that secret, supply it explicitly or the save fails with CHATWOOT_UNAUTHORIZED.
+                    An empty string clears the device secret and requires a configured global
+                    secret during automatic setup. Never returned by the API.
                 enabled:
                   type: boolean
                   default: true
@@ -5182,7 +6342,7 @@ paths:
                   results:
                     $ref: '#/components/schemas/ChatwootDeviceConfig'
         '400':
-          description: Invalid request (INVALID_REQUEST) or rejected URL (INVALID_CHATWOOT_URL)
+          description: Invalid request (INVALID_REQUEST), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
           content:
             application/json:
               schema:
@@ -5195,6 +6355,12 @@ paths:
                 $ref: '#/components/schemas/ErrorBadRequest'
         '409':
           description: Routing identity change rejected while linked conversations exist (CONFIG_HAS_LINKED_CONVERSATIONS)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '502':
+          description: Chatwoot failed to resolve the inbox (CHATWOOT_UNAVAILABLE)
           content:
             application/json:
               schema:
@@ -5244,6 +6410,7 @@ paths:
         Provide either buttons or cards. Overall HTTP body limits also apply.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -5279,7 +6446,132 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
 components:
+  responses:
+    BlastUpdated:
+      description: Updated Blast summary
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BlastSummaryResponse'
+    BlastBadRequest:
+      description: |
+        DEVICE_ID_REQUIRED when GOWA cannot select a single slot. INVALID_IDEMPOTENCY_KEY
+        for an invalid header. VALIDATION_ERROR for invalid input or an unavailable action.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BlastValidationError'
+    BlastUnauthorized:
+      description: Basic Auth credentials are missing or invalid.
+      content:
+        text/plain:
+          schema: { type: string, example: Unauthorized }
+    BlastForbidden:
+      description: The browser origin is not allowed (CROSS_SITE_REQUEST_BLOCKED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorForbidden'
+          example:
+            code: CROSS_SITE_REQUEST_BLOCKED
+            message: browser request origin is not allowed
+    BlastDeviceNotFound:
+      description: The requested device slot does not exist (DEVICE_NOT_FOUND).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorNotFound'
+          example:
+            code: DEVICE_NOT_FOUND
+            message: device not found
+            results: { device_id: my-device }
+    BlastNotFound:
+      description: |
+        DEVICE_NOT_FOUND for an unknown device slot. NOT_FOUND when the selected
+        slot has no Blast with this ID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorNotFound'
+          example:
+            code: NOT_FOUND
+            message: blast not found
+    BlastTooLarge:
+      description: The entire multipart body exceeds `max_video_size` in bytes.
+      content:
+        text/plain:
+          schema: { type: string }
+    BlastProcessingError:
+      description: Storage or media processing failure, including missing FFmpeg.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorInternalServer'
+          example:
+            code: INTERNAL_SERVER_ERROR
+            message: ffmpeg not installed
+    BlastTimeout:
+      description: The request deadline expired (GATEWAY_TIMEOUT). Retry an identical submission with the same key.
+    VoiceCallStatus:
+      description: Direct voice or video call status for the selected device
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/VoiceCallResponse'
   parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Omit this header or send it once. For compatibility, one empty value
+        counts as omitted and identical nonempty values count as one key.
+        Conflicting values or repeated empty headers return 400 INVALID_IDEMPOTENCY_KEY.
+        Makes an immediate send safe to repeat. GOWA derives the WhatsApp message id from the key (1-255 printable
+        ASCII characters) and the sending account, so a repeat with the same key returns the first send's `message_id`
+        without sending again. The id is not the key itself. Reusing a key for a send to a different recipient within the 24-hour
+        memory window returns 409 IDEMPOTENCY_KEY_REUSED. Remembered in memory for 24 hours and, with chat storage on, in the message history.
+        For scheduled sends, the key is scoped to the device slot. Repeating the key for the same recipient returns
+        the original `schedule_id` and times while the schedule is retained, even after a restart or cancellation.
+        Changing the recipient returns 409 IDEMPOTENCY_KEY_REUSED. Use a fresh key for each new schedule.
+      schema:
+        type: string
+        maxLength: 255
+      example: order-1042-confirmation
+    PageLimit:
+      name: limit
+      in: query
+      description: Maximum number of matching items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    WholeListLimit:
+      name: limit
+      in: query
+      description: Maximum number of matching items to return. Omit it or send 0 to return every item from `offset` onwards.
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 100
+        default: 0
+    PageOffset:
+      name: offset
+      in: query
+      description: Number of matching items to skip.
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+        default: 0
+    CallToken:
+      in: header
+      name: X-Call-Token
+      required: true
+      description: Private media_token issued to this call's controller
+      schema:
+        type: string
     DeviceIdHeader:
       name: X-Device-Id
       in: header
@@ -5287,10 +6579,47 @@ components:
       description: |
         Device identifier for multi-device support. Required when multiple devices are registered.
         If only one device is registered, it will be used as the default.
-        Can also be provided as `device_id` query parameter.
+        The header takes precedence over the `device_id` query parameter.
+        Use `%20` for a space and `%2B` for a plus in both the header and query.
+        A raw `+` in the header means a space on existing REST routes and
+        a literal plus on `/send/blasts` and its subroutes. Query strings
+        always interpret a raw `+` as a space.
       schema:
         type: string
         example: 'my-device-id'
+    BlastIdPath:
+      name: id
+      in: path
+      required: true
+      description: ID returned in the Blast summary.
+      schema:
+        type: string
+    BlastIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: |
+        Omit this header or send it once with 1 to 255 printable ASCII characters.
+        Empty or repeated headers return 400 INVALID_IDEMPOTENCY_KEY.
+        Retrying the same request with the same key, account and slot returns the
+        stored Blast even after a restart, cancellation or the scheduled time.
+        Deleting the slot clears this record and invalidates old Blast IDs and
+        sender references even if you reuse the alias. An unpaired slot returns 409 DEVICE_NOT_READY.
+        Reusing the key in that slot with different content or a different
+        paired account returns 409 IDEMPOTENCY_KEY_REUSED.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+      example: sdk-blast-appointments-01
+    BlastPageLimit:
+      name: limit
+      in: query
+      description: Maximum number of matching items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 25
     ScheduleIdPath:
       name: schedule_id
       in: path
@@ -5312,6 +6641,43 @@ components:
       type: http
       scheme: basic
   schemas:
+    DeviceProxySettings:
+      type: object
+      properties:
+        device_id: { type: string, example: my-device }
+        proxy_url:
+          type: string
+          description: The device's own proxy with credentials masked; empty when it uses the global proxy.
+          example: 'socks5://***@proxy.example.com:1080'
+        effective_proxy_url:
+          type: string
+          description: What the connection uses, the device proxy, else WHATSAPP_PROXY, else empty (direct). Credentials masked.
+          example: 'socks5://***@proxy.example.com:1080'
+        reconnected:
+          type: boolean
+          description: True when a connected device was reconnected to apply a change.
+          example: false
+    OffsetPagination:
+      type: object
+      required: [limit, offset, total]
+      properties:
+        limit:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Page size applied to this response. 0 means the list was returned without a page limit.
+          example: 25
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 0
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of matching items across all pages within this operation's scope.
+          example: 26
     ChatwootDeviceConfig:
       type: object
       description: Per-device Chatwoot routing config (API token masked on every read)
@@ -5334,7 +6700,7 @@ components:
           example: 5
         api_token:
           type: string
-          description: Masked; only the last 4 characters are revealed
+          description: An empty token stays empty. A set token is masked as **** with a four-character suffix for tokens longer than four characters.
           example: '****1234'
         enabled:
           type: boolean
@@ -5346,6 +6712,10 @@ components:
         webhook_secret_set:
           type: boolean
           description: Whether this device has its own webhook secret (the secret itself is never returned)
+          example: true
+        inbox_created:
+          type: boolean
+          description: Only on a PUT with `auto_create` that resolved the inbox; true when a new inbox was created
           example: true
         created_at:
           type: string
@@ -5471,6 +6841,7 @@ components:
     GroupParticipantsResult:
       type: object
       additionalProperties: false
+      required: [group_id, name, data, pagination]
       properties:
         group_id:
           type: string
@@ -5478,7 +6849,9 @@ components:
         name:
           type: string
           example: My Awesome Group
-        participants:
+        pagination:
+          $ref: '#/components/schemas/OffsetPagination'
+        data:
           type: array
           items:
             $ref: '#/components/schemas/GroupParticipantItem'
@@ -5531,105 +6904,27 @@ components:
 
     UserMyGroupItem:
       type: object
-      description: |
-        One joined group as serialized `whatsmeow/types.GroupInfo`. Embedded structs are flattened; field names stay PascalCase (Go default JSON).
+      additionalProperties: false
+      required: [jid, name, participant_count, created_at]
       properties:
-        JID:
+        jid:
           type: string
           example: "120363416355796813@g.us"
-        OwnerJID:
+        name:
           type: string
-        OwnerPN:
-          type: string
-        Name:
-          type: string
-        NameSetAt:
-          type: string
-          format: date-time
-        NameSetBy:
-          type: string
-        NameSetByPN:
-          type: string
-        GroupCreated:
-          type: string
-          format: date-time
-        CreatorCountryCode:
-          type: string
-        ParticipantVersionID:
-          type: string
-        ParticipantCount:
+          example: "Operations"
+        participant_count:
           type: integer
-        Participants:
+          minimum: 0
+          example: 42
+        created_at:
+          type: string
+          format: date-time
+        participants:
           type: array
+          description: Only with `participants=true`. Omits `display_name`.
           items:
-            $ref: '#/components/schemas/JoinedGroupParticipant'
-        MemberAddMode:
-          type: string
-          example: "admin_add"
-        Suspended:
-          type: boolean
-        AddressingMode:
-          type: string
-        IsLocked:
-          type: boolean
-        IsAnnounce:
-          type: boolean
-        AnnounceVersionID:
-          type: string
-        IsEphemeral:
-          type: boolean
-        DisappearingTimer:
-          type: integer
-        IsIncognito:
-          type: boolean
-        IsJoinApprovalRequired:
-          type: boolean
-        DefaultMembershipApprovalMode:
-          type: string
-        IsParent:
-          type: boolean
-        LinkedParentJID:
-          type: string
-        IsDefaultSubGroup:
-          type: boolean
-        Topic:
-          type: string
-        TopicID:
-          type: string
-        TopicDeleted:
-          type: boolean
-        TopicSetAt:
-          type: string
-          format: date-time
-        TopicSetBy:
-          type: string
-        TopicSetByPN:
-          type: string
-
-    JoinedGroupParticipant:
-      type: object
-      description: Serialized `whatsmeow/types.GroupParticipant` in joined-group list payloads.
-      properties:
-        JID:
-          type: string
-          description: Primary ID for the member (often `@lid`).
-        PhoneNumber:
-          type: string
-          description: User JID string when known (e.g. `628...@s.whatsapp.net`); may be empty in edge cases.
-        LID:
-          type: string
-        IsAdmin:
-          type: boolean
-        IsSuperAdmin:
-          type: boolean
-        DisplayName:
-          type: string
-          description: Set for some anonymous / announcement cases; often empty.
-        Error:
-          type: integer
-        AddRequest:
-          type: object
-          nullable: true
+            $ref: '#/components/schemas/GroupParticipantItem'
 
     UserGroupResponse:
       type: object
@@ -5642,7 +6937,10 @@ components:
           example: Success get list groups
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
@@ -5663,36 +6961,58 @@ components:
           example: Success
         results:
           type: object
+          required: [data]
           properties:
-            verified_name:
+            resolved_phone:
               type: string
-              example: Aldino Kemal
-            status:
+              description: Phone number without the JID suffix when GOWA resolves a contact LID
+              example: '6289685021291'
+            resolved_lid:
               type: string
-              example: Hello World
-            picture_id:
-              type: string
-              example: 1651459152
-            devices:
+              description: Contact LID when a mapping is available
+              example: '123456789012345@lid'
+            data:
               type: array
               items:
                 type: object
+                required: [name, verified_name, status, picture_id, devices]
                 properties:
-                  User:
+                  name:
                     type: string
-                    example: 6289685021291
-                  Agent:
-                    type: integer
-                    example: 0
-                  Device:
+                    description: Chat name saved for the selected device, or an empty string
+                    example: Aldino
+                  verified_name:
                     type: string
-                    example: UNKNOWN
-                  Server:
+                    example: Aldino Kemal
+                  status:
                     type: string
-                    example: s.whatsapp.net
-                  AD:
-                    type: boolean
-                    example: true
+                    example: Hello World
+                  picture_id:
+                    type: string
+                    example: '1651459152'
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      required: [user, agent, device, server, ad]
+                      properties:
+                        user:
+                          type: string
+                          example: '6289685021291'
+                        agent:
+                          type: integer
+                          example: 0
+                        device:
+                          type: string
+                          description: Platform name of the linked device
+                          example: CHROME
+                        server:
+                          type: string
+                          example: s.whatsapp.net
+                        ad:
+                          type: string
+                          description: Full device JID with agent and device numbers
+                          example: '6289685021291.0:1@s.whatsapp.net'
     UserAvatarResponse:
       type: object
       properties:
@@ -5741,6 +7061,24 @@ components:
             read_receipts:
               type: string
               example: all
+    PollVoteResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Poll vote sent
+        results:
+          type: object
+          properties:
+            message_id:
+              type: string
+              example: 'VOTE-1'
+            status:
+              type: string
+              example: Poll vote sent
     SendResponse:
       type: object
       properties:
@@ -5767,16 +7105,356 @@ components:
             scheduled_at:
               type: string
               format: date-time
-              example: '2026-10-01T02:00:00Z'
+              example: '2027-10-01T02:00:00Z'
               description: Scheduled sends only. The first send time.
             next_run_at:
               type: string
               format: date-time
-              example: '2026-10-01T02:00:00Z'
+              example: '2027-10-01T02:00:00Z'
               description: Scheduled sends only. When the worker sends next.
+    BlastCreateUpload:
+      type: object
+      description: |
+        Uses the same CSV, template, media and size rules as BlastUpload.
+        The name and message type are always required when queuing.
+        Set the correct image or video part Content-Type. `application/octet-stream`
+        returns HTTP 400 for these parts. Videos require FFmpeg on the server.
+      required: [recipients_csv, name, message_type]
+      properties:
+        recipients_csv: {type: string, format: binary}
+        sender_ref:
+          type: string
+          minLength: 1
+          description: Optional sender check. Copy `results.sender_ref` from the full preview unchanged.
+        name: {type: string}
+        message_type: {type: string, enum: [text, image, video, file]}
+        template: {type: string}
+        interval_seconds: {type: integer, minimum: 2, maximum: 60, default: 2}
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Future RFC 3339 start time through year 9999 UTC. Omit to queue for sending now.
+        timezone: {type: string}
+        image: {type: string, format: binary}
+        video: {type: string, format: binary}
+        file: {type: string, format: binary}
+    BlastUpload:
+      type: object
+      description: |
+        The CSV, Blast name and template must be UTF-8 without NUL bytes.
+        The entire multipart body, including the CSV, shared attachment, form
+        fields, and multipart framing, must fit within the `max_video_size` in
+        bytes reported by `GET /app/info`.
+        Set the correct image or video part Content-Type. `application/octet-stream`
+        returns HTTP 400 for these parts. Videos require FFmpeg on the server.
+      required: [recipients_csv]
+      properties:
+        recipients_csv:
+          type: string
+          format: binary
+          description: |
+            Comma-delimited UTF-8 CSV, up to 10 MiB. A UTF-8 BOM and quoted
+            multiline fields are accepted. A `phone` header is required.
+            Use international private numbers with 4 to 15 digits, a nonzero
+            first digit and an optional leading plus. Duplicate digit strings
+            are invalid.
+            Limits are 100,000 recipient rows, 256 columns, and 256 KiB per record.
+        name:
+          type: string
+          description: Blast name. Required for a full preview and for creation.
+          example: Sample appointment reminders
+        message_type:
+          type: string
+          enum: [text, image, video, file]
+          description: Required for a full preview and for creation.
+          example: text
+        template:
+          type: string
+          description: |
+            Required for text, optional caption for media. Refer to CSV headers
+            using `{{name}}` or `{{phone}}`. Substitution runs once for each
+            recipient. The template and each rendered message are limited to
+            64 KiB. The total rendered content is limited to 32 MiB.
+          example: 'Hi {{name}}, your appointment is at {{time}}.'
+        interval_seconds:
+          type: integer
+          minimum: 2
+          maximum: 60
+          description: |
+            Minimum seconds before the next attempt (default 2), measured from the end of
+            the previous attempt, including failures. That attempt's interval
+            applies even if the next Blast uses a different interval. The
+            sending account shares this timing across Blasts and sibling slots.
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Future RFC 3339 start time through year 9999 UTC. Omit to queue for sending now.
+          example: '2027-01-15T09:00:00+07:00'
+        timezone:
+          type: string
+          description: IANA timezone required when scheduling a Blast.
+          example: Asia/Jakarta
+        image:
+          type: string
+          format: binary
+          description: One shared upload, required for image Blasts.
+        video:
+          type: string
+          format: binary
+          description: One shared upload, required for video Blasts.
+        file:
+          type: string
+          format: binary
+          description: One shared upload, required for file Blasts.
+    BlastPreview:
+      type: object
+      required: [total, valid, invalid, estimated_duration_seconds, variables, previews, errors]
+      properties:
+        sender_ref:
+          type: string
+          description: Opaque reference to the sending account in this slot. Only a full preview on a paired slot returns it. It grants no access.
+        total:
+          type: integer
+          minimum: 0
+          example: 2
+        valid:
+          type: integer
+          minimum: 0
+          example: 2
+        invalid:
+          type: integer
+          minimum: 0
+          example: 0
+        estimated_duration_seconds:
+          type: integer
+          minimum: 0
+          description: |
+            Minimum estimate from intervals alone, calculated as
+            `max(0, valid - 1) * interval_seconds`.
+          example: 5
+        variables:
+          type: array
+          description: CSV headers available as template variables, including phone.
+          items:
+            type: string
+          example: [phone, name, time]
+        previews:
+          type: array
+          maxItems: 3
+          description: Rendered messages for the first valid rows. Empty for a CSV-only preview.
+          items:
+            type: object
+            required: [phone, message]
+            properties:
+              phone:
+                type: string
+                example: '12025550101'
+              message:
+                type: string
+                example: Hi Sam, your appointment is at 09:30.
+        errors:
+          type: array
+          maxItems: 20
+          description: First 20 row errors. All invalid rows count toward `invalid`.
+          items:
+            type: object
+            required: [row, message]
+            properties:
+              row:
+                type: integer
+                minimum: 1
+                description: The physical CSV line where the row starts.
+                example: 2
+              message:
+                type: string
+                example: invalid phone number
+    BlastPreviewResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              $ref: '#/components/schemas/BlastPreview'
+    BlastStatus:
+      type: string
+      enum: [queued, running, paused, completed, cancelled]
+      x-enum-varnames: [BLAST_QUEUED, BLAST_RUNNING, BLAST_PAUSED, BLAST_COMPLETED, BLAST_CANCELLED]
+      description: A completed Blast can include failed or unknown recipient outcomes.
+    BlastRecipientStatus:
+      type: string
+      enum: [pending, sending, sent, failed, unknown, cancelled]
+      x-enum-varnames: [RECIPIENT_PENDING, RECIPIENT_SENDING, RECIPIENT_SENT, RECIPIENT_FAILED, RECIPIENT_UNKNOWN, RECIPIENT_CANCELLED]
+      description: |
+        `sent` means the WhatsApp server acknowledged the send. `unknown` means
+        the outcome could not be confirmed. Unknown rows are never resent
+        automatically.
+    BlastSummary:
+      type: object
+      required: [id, name, message_type, interval_seconds, scheduled_at, created_at, updated_at, status, total, pending, sending, sent, failed, unknown, cancelled]
+      properties:
+        id:
+          type: string
+          example: '18df7328-9209-46d1-8bf5-220cb1312098'
+        name:
+          type: string
+          example: Sample appointment reminders
+        message_type:
+          type: string
+          enum: [text, image, video, file]
+          example: text
+        interval_seconds:
+          type: integer
+          minimum: 2
+          maximum: 60
+          example: 5
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Scheduled start time, or creation time when queued to send now.
+          example: '2027-01-15T02:00:00Z'
+        created_at:
+          type: string
+          format: date-time
+          example: '2027-01-12T03:00:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          example: '2027-01-12T03:00:00Z'
+        status:
+          $ref: '#/components/schemas/BlastStatus'
+        total: { type: integer, minimum: 0, example: 2 }
+        pending: { type: integer, minimum: 0, example: 2 }
+        sending: { type: integer, minimum: 0, example: 0 }
+        sent: { type: integer, minimum: 0, example: 0 }
+        failed: { type: integer, minimum: 0, example: 0 }
+        unknown: { type: integer, minimum: 0, example: 0 }
+        cancelled: { type: integer, minimum: 0, example: 0 }
+        last_error:
+          type: string
+          description: Most recent error associated with the Blast, when present.
+    BlastRecipient:
+      type: object
+      required: [row, phone, message, status]
+      properties:
+        row:
+          type: integer
+          minimum: 1
+          description: The physical CSV line where the row starts.
+          example: 2
+        phone:
+          type: string
+          description: International phone number normalized to digits.
+          example: '12025550101'
+        message:
+          type: string
+          description: Rendered message or caption.
+          example: Hi Sam, your appointment is at 09:30.
+        status:
+          $ref: '#/components/schemas/BlastRecipientStatus'
+        message_id:
+          type: string
+          description: WhatsApp message ID, when available.
+        last_error:
+          type: string
+          description: Most recent recipient error, when present.
+        sent_at:
+          type: string
+          format: date-time
+          description: UTC time on the GOWA server when the send finished with a WhatsApp acknowledgement. Only present for `sent` rows. Delivery and read receipts are separate.
+    BlastPagination:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of matching results across all pages.
+          example: 2
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          example: 25
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 0
+    BlastSuccess:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [SUCCESS]
+        message:
+          type: string
+    BlastSummaryResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              $ref: '#/components/schemas/BlastSummary'
+    BlastListResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              type: object
+              required: [data, pagination]
+              properties:
+                data:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/BlastSummary'
+                pagination:
+                  $ref: '#/components/schemas/BlastPagination'
+    BlastRecipientListResponse:
+      allOf:
+        - $ref: '#/components/schemas/BlastSuccess'
+        - type: object
+          required: [results]
+          properties:
+            results:
+              type: object
+              required: [data, pagination]
+              properties:
+                data:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/BlastRecipient'
+                pagination:
+                  $ref: '#/components/schemas/BlastPagination'
+    BlastValidationError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [VALIDATION_ERROR, DEVICE_ID_REQUIRED, INVALID_IDEMPOTENCY_KEY]
+          example: VALIDATION_ERROR
+        message:
+          type: string
+          example: 'cannot start blast: 1 valid, 1 invalid recipients. Check the CSV preview'
+    BlastConflictError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [DEVICE_NOT_READY, IDEMPOTENCY_KEY_REUSED]
+        message:
+          type: string
     ScheduleOptions:
       type: object
       description: |
+        After conversion to UTC, the year of `scheduled_at` and `end_at` must not exceed 9999.
         Optional fields that schedule the message instead of sending it now. Set
         `scheduled_at` to schedule; without it the message is sent immediately.
         A background worker sends it at the scheduled time, retrying while the
@@ -5788,7 +7466,7 @@ components:
         scheduled_at:
           type: string
           format: date-time
-          example: '2026-10-01T09:00:00+07:00'
+          example: '2027-10-01T09:00:00+07:00'
           description: RFC3339 time of the first send. Must be in the future. The first send always happens at this time, even if it falls outside `weekdays` or `day_of_month`; those set the repeats that follow.
         timezone:
           type: string
@@ -5817,7 +7495,7 @@ components:
         end_at:
           type: string
           format: date-time
-          example: '2026-12-31T23:59:59+07:00'
+          example: '2027-12-31T23:59:59+07:00'
           description: Recurring only. No sends happen after this time; must be after scheduled_at.
         occurrence_limit:
           type: integer
@@ -5855,11 +7533,11 @@ components:
         scheduled_at:
           type: string
           format: date-time
-          example: '2026-10-01T02:00:00Z'
+          example: '2027-10-01T02:00:00Z'
         next_run_at:
           type: string
           format: date-time
-          example: '2026-10-01T02:00:00Z'
+          example: '2027-10-01T02:00:00Z'
           description: Omitted when no run is left
         timezone:
           type: string
@@ -5928,49 +7606,14 @@ components:
           example: Schedules fetched
         results:
           type: object
+          required: [data, pagination]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/Schedule'
             pagination:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  example: 25
-                offset:
-                  type: integer
-                  example: 0
-                total:
-                  type: integer
-                  example: 3
-    DeviceResponse:
-      type: object
-      properties:
-        code:
-          type: string
-          example: SUCCESS
-        message:
-          type: string
-          example: Fetch device success
-        results:
-          type: array
-          items:
-            type: object
-            properties:
-              name:
-                type: string
-                example: 'Aldino Kemal'
-              device:
-                type: string
-                description: Session ID registered via POST /devices (stable across restarts)
-                example: 'org_2'
-              jid:
-                type: string
-                description: WhatsApp JID of the logged-in account (empty until login)
-                example: '628960561XXX@s.whatsapp.net'
-
+              $ref: '#/components/schemas/OffsetPagination'
     # Device Management Schemas (v8)
     DeviceListResponse:
       type: object
@@ -5981,13 +7624,46 @@ components:
         message:
           type: string
           example: List devices
-        status:
-          type: integer
-          example: 200
         results:
-          type: array
-          items:
-            $ref: '#/components/schemas/DeviceInfo'
+          type: object
+          required: [data, pagination]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/DeviceInfo'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
+    DeviceWebhookResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Device webhook retrieved
+        results:
+          type: object
+          properties:
+            device_id:
+              type: string
+              example: 'my-device'
+            webhook_url:
+              type: string
+              description: Device webhook URLs separated by commas. Empty means global delivery.
+            webhook_secret_set:
+              type: boolean
+              description: Whether a device signing secret is configured. Its value is never returned.
+            webhook_headers_set:
+              type: boolean
+              description: Whether device-specific headers are configured. Their values are never returned.
+            webhook_events:
+              type: string
+              example: 'message,message.ack'
+            webhook_insecure_skip_verify:
+              type: boolean
+              example: false
     DeviceAddResponse:
       type: object
       properties:
@@ -5997,9 +7673,6 @@ components:
         message:
           type: string
           example: Device added
-        status:
-          type: integer
-          example: 200
         results:
           type: object
           properties:
@@ -6024,10 +7697,15 @@ components:
               type: string
               description: Device-specific webhook URL echoed when provided on create
               example: 'https://device-webhook.example.com/handler'
-            webhook_secret:
+            proxy_url:
               type: string
-              description: Device-specific webhook secret echoed when provided on create
-              example: 'super-secret-key'
+              description: Device proxy URL with credentials masked, when configured.
+            webhook_secret_set:
+              type: boolean
+              description: Whether a device signing secret is configured.
+            webhook_headers_set:
+              type: boolean
+              description: Whether device-specific headers are configured.
             webhook_events:
               type: string
               description: Device-specific event whitelist echoed when provided on create
@@ -6045,9 +7723,6 @@ components:
         message:
           type: string
           example: Device info
-        status:
-          type: integer
-          example: 200
         results:
           $ref: '#/components/schemas/DeviceInfo'
     DeviceStatusResponse:
@@ -6059,9 +7734,6 @@ components:
         message:
           type: string
           example: Device status
-        status:
-          type: integer
-          example: 200
         results:
           type: object
           properties:
@@ -6074,6 +7746,18 @@ components:
             is_logged_in:
               type: boolean
               example: true
+            jid:
+              type: string
+              description: WhatsApp JID of the paired account; empty until the device is paired
+              example: '6289685028129@s.whatsapp.net'
+            is_business:
+              type: boolean
+              description: >-
+                True when the logged-in account has a WhatsApp Business platform
+                identifier or a non-blank business name from pairing. False before
+                login or when neither signal is available. A false value alone
+                does not prove the account is personal.
+              example: true
     DeviceLoginResponse:
       type: object
       properties:
@@ -6083,9 +7767,6 @@ components:
         message:
           type: string
           example: Login success
-        status:
-          type: integer
-          example: 200
         results:
           type: object
           properties:
@@ -6094,7 +7775,8 @@ components:
               example: 'my-device-id'
             qr_link:
               type: string
-              example: 'http://localhost:3000/statics/images/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
+              description: QR image URL. Send Basic Auth when /app/info reports statics_require_auth as true.
+              example: 'http://localhost:3000/statics/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
             qr_duration:
               type: integer
               example: 30
@@ -6107,9 +7789,6 @@ components:
         message:
           type: string
           example: Login with code started
-        status:
-          type: integer
-          example: 200
         results:
           type: object
           properties:
@@ -6138,44 +7817,18 @@ components:
         jid:
           type: string
           example: '628123456789@s.whatsapp.net'
+        sender_ref:
+          type: string
+          description: |
+            Opaque reference to the confirmed sending account in this slot.
+            Matches the full Blast preview and survives restarts. Omitted when
+            the sender is unconfirmed. Deleting the slot invalidates the reference.
         created_at:
           type: string
           format: date-time
+          description: Slot creation time, preserved across server restarts.
           example: '2024-01-01T00:00:00Z'
 
-    LoginWithCodeResponse:
-      type: object
-      properties:
-        code:
-          type: string
-          example: SUCCESS
-        message:
-          type: string
-          example: Success
-        results:
-          type: object
-          properties:
-            pair_code:
-              type: string
-              example: ABCD-1234
-    LoginResponse:
-      type: object
-      properties:
-        code:
-          type: string
-          example: SUCCESS
-        message:
-          type: string
-          example: Success
-        results:
-          type: object
-          properties:
-            qr_duration:
-              type: integer
-              example: 30
-            qr_link:
-              type: string
-              example: 'http://localhost:3000/statics/images/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
     PasskeyStatusResponse:
       type: object
       properties:
@@ -6357,7 +8010,10 @@ components:
           example: "Success get list newsletter"
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
@@ -6415,6 +8071,7 @@ components:
               example: "verified"
             picture:
               type: object
+              nullable: true
               properties:
                 url:
                   type: string
@@ -6428,6 +8085,10 @@ components:
                 direct_path:
                   type: string
                   example: "/v/t61.24694-24/416962407_970228831134395_8869146381947923973_n.jpg?ccb=11-4&oh=01_Q5AaIIvOIeu3l0HCZWILrmr-dGR_vXFqnhUeytw0-ojPc4hL&oe=670D95B1&_nc_sid=5e03e0&_nc_cat=110"
+                hash:
+                  type: string
+                  nullable: true
+                  description: Base64-encoded image hash, an empty string for zero bytes, or null when unavailable.
             preview:
               type: object
               properties:
@@ -6443,6 +8104,10 @@ components:
                 direct_path:
                   type: string
                   example: "/v/t61.24694-24/416962407_970228831134395_8869146381947923973_n.jpg?stp=dst-jpg_s192x192&ccb=11-4&oh=01_Q5AaIHO-DQklqm3q3awF7xwji_WAn9DkgZASQA0B2Ct0qbSa&oe=670D95B1&_nc_sid=5e03e0&_nc_cat=110"
+                hash:
+                  type: string
+                  nullable: true
+                  description: Base64-encoded image hash, an empty string for zero bytes, or null when unavailable.
             settings:
               type: object
               properties:
@@ -6485,6 +8150,7 @@ components:
           example: "Success search newsletter directory"
         results:
           type: object
+          required: [data, has_more]
           properties:
             data:
               type: array
@@ -6492,6 +8158,7 @@ components:
                 $ref: '#/components/schemas/Newsletter'
             next_cursor:
               type: string
+              description: Present when has_more is true. Pass this token unchanged to the next request.
               example: "GTby6Oiy0/jOqwPYxYXQtvjOqwPC0uaVue3OqwMZ"
             has_more:
               type: boolean
@@ -6536,7 +8203,10 @@ components:
           example: "Success list newsletter live updates"
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
@@ -6552,16 +8222,45 @@ components:
           example: "Success get newsletter messages"
         results:
           type: object
+          required: [data]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/NewsletterMessage'
+            next_before:
+              type: integer
+              format: int64
+              minimum: 1
+              description: Smallest server_id in this nonempty page. Pass as before to continue. Omitted on an empty page.
+    NewsletterMessageUpdatesResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: "SUCCESS"
+        message:
+          type: string
+          example: "Success get newsletter message updates"
+        results:
+          type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/NewsletterMessage'
+            next_after:
+              type: integer
+              format: int64
+              minimum: 1
+              description: Largest server_id in this nonempty page. Pass as after with the original since filter to continue. Omitted on an empty page.
     NewsletterMessage:
       type: object
       properties:
         server_id:
           type: integer
+          format: int64
           example: 123
         message_id:
           type: string
@@ -6574,15 +8273,18 @@ components:
           example: "2026-06-30T10:00:00Z"
         views_count:
           type: integer
+          format: int64
           description: Only reported to channel admins; 0 otherwise
           example: 42
         forwards_count:
           type: integer
+          format: int64
           example: 7
         reaction_counts:
           type: object
           additionalProperties:
             type: integer
+            format: int64
           example: { "😀": 3, "👍": 5 }
         text:
           type: string
@@ -6590,9 +8292,6 @@ components:
     NewsletterMediaDownloadResponse:
       type: object
       properties:
-        status:
-          type: integer
-          example: 200
         code:
           type: string
           example: SUCCESS
@@ -6604,6 +8303,7 @@ components:
           properties:
             server_id:
               type: integer
+              format: int64
               example: 8872
             message_id:
               type: string
@@ -6623,11 +8323,11 @@ components:
               example: image.jpg
             file_path:
               type: string
-              description: Local server path where the downloaded media was saved
+              description: Relative GOWA path under statics/media for local or S3 storage. Use file_url to fetch the file.
               example: statics/media/120363024512399999/2026-08-28/image.jpg
             file_url:
               type: string
-              description: Public URL for the saved media file
+              description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
               example: http://localhost:3000/statics/media/120363024512399999/2026-08-28/image.jpg
             file_size:
               type: integer
@@ -6644,13 +8344,17 @@ components:
           example: "Success get list contacts"
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
                 $ref: '#/components/schemas/MyListContacts'
     MyListContacts:
       type: object
+      required: [jid, name]
       properties:
         jid:
           type: string
@@ -6669,7 +8373,10 @@ components:
           example: "Success get detailed contacts"
         results:
           type: object
+          required: [data, pagination]
           properties:
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
             data:
               type: array
               items:
@@ -6710,8 +8417,8 @@ components:
       description: >-
         Each block or unblock request is a new change. WhatsApp may apply overlapping
         changes in a different order than you sent them. Send one change at a time
-        for the same device and contact. After a timeout, read the blocklist and
-        retry only if you still want the change.
+        for the same device and contact. After a timeout, check the blocklist,
+        following subsequent pages as needed, before retrying the change.
       required:
         - phone
       properties:
@@ -6719,7 +8426,23 @@ components:
           type: string
           example: '628912344551@s.whatsapp.net'
           description: International phone number, phone JID (@s.whatsapp.net), or contact LID (@lid).
-    BlocklistResponse:
+    BlocklistItem:
+      type: object
+      required: [lid, active]
+      properties:
+        lid:
+          type: string
+          description: Blocklist entry JID as identified by WhatsApp. This can be a phone JID.
+          example: "123456789@lid"
+        pn:
+          type: string
+          description: Phone JID when supplied by WhatsApp.
+          example: "628912344551@s.whatsapp.net"
+        active:
+          type: boolean
+          nullable: true
+          description: True when WhatsApp explicitly marks the entry active. Null denotes unknown activity because whatsmeow maps both false and a missing attribute to false. Only true confirms an active block.
+    MyBlocklistResponse:
       type: object
       properties:
         code:
@@ -6730,23 +8453,31 @@ components:
           example: "Success get blocklist"
         results:
           type: object
+          required: [data, pagination]
           properties:
             data:
               type: array
               items:
-                type: object
-                properties:
-                  active:
-                    type: boolean
-                    nullable: true
-                    description: True when WhatsApp explicitly marks the entry active. Null when activity is unknown because whatsmeow represents both false and an omitted attribute as false. Presence alone does not establish that the contact is blocked.
-                  lid:
-                    type: string
-                    example: "123456789@lid"
-                  pn:
-                    type: string
-                    example: "628912344551@s.whatsapp.net"
-
+                $ref: '#/components/schemas/BlocklistItem'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
+    BlocklistResponse:
+      type: object
+      description: Result of a block or unblock command.
+      properties:
+        code:
+          type: string
+          example: "SUCCESS"
+        message:
+          type: string
+          example: "Success block user"
+        results:
+          type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/BlocklistItem'
 
     GroupParticipantRequestItem:
       type: object
@@ -6780,10 +8511,15 @@ components:
           type: string
           example: "Success getting list requested participants"
         results:
-          type: array
-          description: Pending join requests for the group (not wrapped in `data`).
-          items:
-            $ref: '#/components/schemas/GroupParticipantRequestItem'
+          type: object
+          required: [data, pagination]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/GroupParticipantRequestItem'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
     UserCheckResponse:
       type: object
       properties:
@@ -6864,6 +8600,104 @@ components:
                     type: string
                     example: '18:00'
 
+    VoiceCallID:
+      type: string
+      minLength: 1
+      maxLength: 128
+      example: ABC123DEF456
+    CallTestTone:
+      type: boolean
+      default: false
+      description: Play two short beeps after acceptance. Mutually exclusive with browser_audio and media_control.
+    CallMediaControl:
+      type: boolean
+      default: false
+      description: Request a private media_token for playback and recording. May be used with browser_audio.
+    CallMediaCommand:
+      type: object
+      required: [call_id, action]
+      properties:
+        call_id:
+          $ref: '#/components/schemas/VoiceCallID'
+        action:
+          type: string
+          enum: [stop_playback, start_recording, stop_recording, discard_recording]
+        consent:
+          type: boolean
+          description: Must be true for start_recording after everyone agrees
+    BrowserCallAudio:
+      type: boolean
+      default: false
+      description: Request a one-use audio_token and attach the browser within 15 seconds. Mutually exclusive with test_tone.
+    BrowserCallVideo:
+      type: boolean
+      default: false
+      description: Request experimental browser video and a separate one-use video_token. Requires video_calls, browser_audio=true and test_tone=false. Must match the offer when answering.
+    VoiceCallResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Voice call status
+        results:
+          type: object
+          required: [state, received_frames, audio_detected]
+          properties:
+            call_id:
+              $ref: '#/components/schemas/VoiceCallID'
+            peer_jid:
+              type: string
+              description: JID of the other participant
+            video:
+              type: boolean
+              default: false
+              description: Whether this call or incoming offer includes video
+            audio_token:
+              type: string
+              readOnly: true
+              description: Only returned on start or answer with browser_audio enabled. Never logged or returned by status.
+            video_token:
+              type: string
+              readOnly: true
+              description: Only returned on start or answer with video enabled. Send once as the first text message on /call/video.
+            media_token:
+              type: string
+              readOnly: true
+              description: Returned only on start or answer with media_control enabled. Use as X-Call-Token.
+            playing:
+              type: boolean
+              default: false
+              description: Audio clip queued or playing
+            recording:
+              type: boolean
+              default: false
+              description: Currently capturing both channels
+            recording_ready:
+              type: boolean
+              default: false
+              description: The completed WAV is available to the media token holder
+            direction:
+              type: string
+              enum: [incoming, outgoing]
+            state:
+              type: string
+              enum: [idle, calling, ringing, connecting, active, ended]
+              description: Connecting means acceptance. Active means GOWA has received decoded audio or an H.264 access unit.
+            received_frames:
+              type: integer
+              minimum: 0
+              description: Decoded audio frames delivered after acceptance
+            received_video_frames:
+              type: integer
+              minimum: 0
+              description: Received H.264 access units. This count does not confirm browser decoding or display.
+            audio_detected:
+              type: boolean
+              description: A sample exceeded 1% of full scale. Background noise can also trigger this.
+
     CallLogListResponse:
       type: object
       properties:
@@ -6875,23 +8709,14 @@ components:
           example: Success get call logs
         results:
           type: object
+          required: [data, pagination]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/CallLog'
             pagination:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  example: 25
-                offset:
-                  type: integer
-                  example: 0
-                total:
-                  type: integer
-                  example: 12
+              $ref: '#/components/schemas/OffsetPagination'
 
     CallLog:
       type: object
@@ -6952,23 +8777,14 @@ components:
           example: Success get chat list
         results:
           type: object
+          required: [data, pagination]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/Chat'
             pagination:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  example: 25
-                offset:
-                  type: integer
-                  example: 0
-                total:
-                  type: integer
-                  example: 150
+              $ref: '#/components/schemas/OffsetPagination'
 
     Chat:
       type: object
@@ -7016,23 +8832,14 @@ components:
           example: Success get chat messages
         results:
           type: object
+          required: [data, pagination, chat_info]
           properties:
             data:
               type: array
               items:
                 $ref: '#/components/schemas/ChatMessage'
             pagination:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  example: 50
-                offset:
-                  type: integer
-                  example: 0
-                total:
-                  type: integer
-                  example: 1250
+              $ref: '#/components/schemas/OffsetPagination'
             chat_info:
               $ref: '#/components/schemas/Chat'
 
@@ -7156,9 +8963,6 @@ components:
     RequestChatHistoryResponse:
       type: object
       properties:
-        status:
-          type: integer
-          example: 200
         code:
           type: string
           example: SUCCESS
@@ -7211,9 +9015,6 @@ components:
     SetDisappearingTimerResponse:
       type: object
       properties:
-        status:
-          type: integer
-          example: 200
         code:
           type: string
           example: SUCCESS
@@ -7238,9 +9039,6 @@ components:
     ArchiveChatResponse:
       type: object
       properties:
-        status:
-          type: integer
-          example: 200
         code:
           type: string
           example: SUCCESS
@@ -7289,9 +9087,6 @@ components:
     GroupInfoResponse:
       type: object
       properties:
-        status:
-          type: integer
-          example: 200
         code:
           type: string
           example: SUCCESS
@@ -7300,8 +9095,35 @@ components:
           example: Success get group info
         results:
           type: object
-          description: Group information object (structure may vary)
-          additionalProperties: true
+          description: >-
+            Group summary and settings. Members are not included; read them from
+            GET /group/participants.
+          required: [jid, name, participant_count, admin_count, created_at]
+          properties:
+            jid: {type: string, example: '120363025982934543@g.us'}
+            name: {type: string, example: 'Team'}
+            name_set_at: {type: string, format: date-time}
+            topic: {type: string, example: 'Weekly planning'}
+            topic_set_at: {type: string, format: date-time}
+            topic_deleted: {type: boolean}
+            owner_jid: {type: string, example: '6289685028129@s.whatsapp.net'}
+            owner_pn: {type: string, description: Owner phone JID when WhatsApp sends it next to a LID owner}
+            created_at: {type: string, format: date-time}
+            creator_country_code: {type: string, example: 'ID'}
+            participant_count: {type: integer, minimum: 0, example: 26}
+            admin_count: {type: integer, minimum: 0, example: 2}
+            is_locked: {type: boolean, description: Only admins can edit group info}
+            is_announce: {type: boolean, description: Only admins can send messages}
+            is_ephemeral: {type: boolean}
+            disappearing_timer: {type: integer, minimum: 0, description: Disappearing messages timer in seconds}
+            is_incognito: {type: boolean}
+            is_join_approval_required: {type: boolean}
+            member_add_mode: {type: string, example: 'admin_add'}
+            addressing_mode: {type: string, example: 'lid'}
+            is_parent: {type: boolean, description: The group is a community}
+            linked_parent_jid: {type: string, description: Community this group belongs to}
+            is_default_sub_group: {type: boolean}
+            is_suspended: {type: boolean}
 
     GetGroupInviteLinkResponse:
       type: object
@@ -7327,9 +9149,6 @@ components:
     ChatwootSyncResponse:
       type: object
       properties:
-        status:
-          type: integer
-          example: 200
         code:
           type: string
           example: SYNC_STARTED
@@ -7354,9 +9173,6 @@ components:
     ChatwootSyncStatusResponse:
       type: object
       properties:
-        status:
-          type: integer
-          example: 200
         code:
           type: string
           example: SUCCESS
