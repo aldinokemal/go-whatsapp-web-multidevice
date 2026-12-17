@@ -334,9 +334,9 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   | `device.paired`      | A QR code or pairing code was accepted        |
   | `device.connected`   | The device connected                          |
   | `device.disconnected` | The connection closed, with the reason       |
-  | `device.qr`          | A login QR code was generated, or the QR window ended |
+  | `device.qr`          | QR login state; sent only when listed explicitly |
 
-  If this setting is empty, all events are forwarded.
+  If this setting is empty, all events except `device.qr` are forwarded.
 - **Webhook JID filtering**
 
   You can skip events for specific chats or senders (for example, mute all groups) before they are forwarded:
@@ -445,7 +445,7 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK`                      | Webhook URL(s) for events (comma-separated)                   | -                                            | `WHATSAPP_WEBHOOK=https://webhook.site/xxx`   |
 | `WHATSAPP_WEBHOOK_SECRET`               | Webhook HMAC secret; generate one with `openssl rand -hex 32`. Empty or a published value (`secret`, `super-secret-key`, `your-private-key`) is replaced by a random per-process key | -            | `WHATSAPP_WEBHOOK_SECRET=<generated key>`    |
 | `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY` | Skip TLS verification for webhooks (insecure)                 | `false`                                      | `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY=true`  |
-| `WHATSAPP_WEBHOOK_EVENTS`               | Whitelist of events to forward (comma-separated, empty = all) | -                                            | `WHATSAPP_WEBHOOK_EVENTS=message,message.ack` |
+| `WHATSAPP_WEBHOOK_EVENTS`               | Whitelist of events to forward (comma-separated, empty = all except `device.qr`) | -                                            | `WHATSAPP_WEBHOOK_EVENTS=message,message.ack` |
 | `WHATSAPP_WEBHOOK_IGNORE_JIDS`          | JIDs/wildcards to skip when forwarding (comma-separated)      | -                                            | `WHATSAPP_WEBHOOK_IGNORE_JIDS=@g.us`          |
 | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`  | Forward all linked-device receipts; consumers must handle duplicates and out-of-order updates   | `false`                                      | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS=true`   |
 | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`     | Also send messages sent through the API as `message` events (`is_from_me: true`, `source: "api"`) | `false` | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` |

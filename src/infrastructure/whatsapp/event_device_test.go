@@ -365,9 +365,29 @@ func TestQRPayload(t *testing.T) {
 		"code":            "2@ref,key",
 		"timeout_seconds": int64(60),
 		"expires_at":      "2026-12-18T09:01:00Z",
-		"image_path":      "statics/qrcode/scan-qr-1.png",
-	}, qrPayload(code, 1, "statics/qrcode/scan-qr-1.png", now))
-	assert.Equal(t, map[string]any{"status": "timeout", "sequence": 6}, qrPayload(whatsmeow.QRChannelTimeout, 6, "", now))
+	}, qrPayload(code, 1, now))
+	assert.Equal(t, map[string]any{"status": "timeout", "sequence": 6}, qrPayload(whatsmeow.QRChannelTimeout, 6, now))
+	assert.Equal(t, map[string]any{"status": "err-unexpected-state", "sequence": 0}, qrPayload(whatsmeow.QRChannelErrUnexpectedEvent, 0, now))
+}
+
+// A live QR code lets whoever scans it link their own account to the slot, so
+// device.qr reaches a webhook only when its event list names it.
+func TestDeviceQRIsOptInForWebhooks(t *testing.T) {
+	original := config.WhatsappWebhookEvents
+	t.Cleanup(func() { config.WhatsappWebhookEvents = original })
+	listed, other := "message, DEVICE.QR", "message"
+
+	config.WhatsappWebhookEvents = nil
+	assert.True(t, isEventWhitelistedForDevice(EventTypeDeviceConnected, nil), "an empty list still allows other events")
+	assert.False(t, isEventWhitelistedForDevice(EventTypeDeviceQR, nil))
+	assert.False(t, isEventWhitelistedForDevice(EventTypeDeviceQR, &domainChatStorage.DeviceWebhookConfig{}), "inherits the empty global list")
+	assert.False(t, isEventWhitelistedForDevice(EventTypeDeviceQR, &domainChatStorage.DeviceWebhookConfig{WebhookEvents: other}))
+	assert.True(t, isEventWhitelistedForDevice(EventTypeDeviceQR, &domainChatStorage.DeviceWebhookConfig{WebhookEvents: listed}))
+
+	config.WhatsappWebhookEvents = []string{"device.qr"}
+	assert.True(t, isEventWhitelistedForDevice(EventTypeDeviceQR, nil))
+	assert.True(t, isEventWhitelistedForDevice(EventTypeDeviceQR, &domainChatStorage.DeviceWebhookConfig{}))
+	assert.False(t, isEventWhitelistedForDevice(EventTypeDeviceQR, &domainChatStorage.DeviceWebhookConfig{WebhookEvents: other}), "a device list replaces the global one")
 }
 
 // Without any webhook URL a device event used to be dropped before its body
@@ -381,7 +401,7 @@ func TestLoginQRReachesSubscribedWebsocketWithoutWebhook(t *testing.T) {
 
 	inst := &DeviceInstance{id: "slot-qr", createdAt: time.Now()}
 	item := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@second", Timeout: 20 * time.Second}
-	go ForwardLoginQR(context.Background(), inst, item, 2, "")
+	go ForwardLoginQR(context.Background(), inst, item, 2)
 
 	msg := recvBroadcast(t)
 	assert.Equal(t, "slot-qr", msg.DeviceID)
@@ -406,13 +426,14 @@ func TestLoginQRReachesSubscribedWebsocketWithoutWebhook(t *testing.T) {
 	default:
 	}
 
-	// A configured webhook receives the same event through the device policy.
+	// A webhook that lists device.qr receives the same event through the device policy.
 	config.WhatsappWebhook = []string{"https://global.example.test/webhook"}
+	config.WhatsappWebhookEvents = []string{EventTypeDeviceQR}
 	wsSubscribedFn = original
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		ForwardLoginQR(context.Background(), inst, whatsmeow.QRChannelTimeout, 6, "")
+		ForwardLoginQR(context.Background(), inst, whatsmeow.QRChannelTimeout, 6)
 	}()
 	delivered := recvWebhook(t, got)
 	<-returned

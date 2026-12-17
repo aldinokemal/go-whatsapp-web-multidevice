@@ -19,6 +19,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -154,6 +155,27 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		}
 	}
 	return forwardPayloadWithWebhookConfig(ctx, payload, eventName, webhookConfig)
+}
+
+var wsSubscribedFn = websocket.Subscribed
+
+// publishWebhookEvent sends a finished webhook body to the /ws subscribers of
+// the slot that requested the event, whether or not any webhook URL is set.
+func publishWebhookEvent(slotID, eventName string, body map[string]any) {
+	if !wsSubscribedFn(slotID, eventName) {
+		return
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		logrus.Warnf("Dropped websocket %s for device %s: %v", eventName, slotID, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	message := websocket.BroadcastMessage{DeviceID: slotID, Event: eventName, Code: "WEBHOOK_EVENT", Message: eventName, Result: json.RawMessage(data)}
+	if !websocket.Publish(ctx, message) {
+		logrus.Warnf("Dropped websocket %s for device %s: hub unavailable", eventName, slotID)
+	}
 }
 
 // retryWebhookConfig retries a failed policy read before attempting any HTTP delivery.
@@ -391,7 +413,8 @@ func isEventWhitelistedForDevice(eventName string, deviceConfig *domainChatStora
 		}
 		return false
 	}
-	return len(config.WhatsappWebhookEvents) == 0 || isEventWhitelisted(eventName)
+	// device.qr is opt-in: its live pairing code would link a scanner's own account to the slot.
+	return (len(config.WhatsappWebhookEvents) == 0 && eventName != EventTypeDeviceQR) || isEventWhitelisted(eventName)
 }
 
 // shouldIgnoreWebhookJID reports whether an event should be skipped for WHATSAPP_WEBHOOK

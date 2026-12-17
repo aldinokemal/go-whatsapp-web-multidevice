@@ -123,7 +123,7 @@ func rawMessagePayload(evt *events.Message) map[string]any {
 	if message, err := protojson.Marshal(evt.Message); err == nil {
 		raw["message"] = json.RawMessage(message)
 	} else {
-		logrus.Warnf("Omitting raw content of message %s: %v", evt.Info.ID, err)
+		logrus.Warnf("Omitting raw content of message %s: %v", sanitizeLogText(evt.Info.ID), err)
 	}
 	return raw
 }

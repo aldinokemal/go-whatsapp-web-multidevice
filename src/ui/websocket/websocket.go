@@ -41,16 +41,23 @@ type subscriber struct {
 // queue disconnects that client instead of stalling the hub.
 var clientQueueSize = 16
 
+// eventQueueSize replaces it for sockets subscribed to webhook events, which
+// arrive far more often than device codes.
+var eventQueueSize = 256
+
 // writeTimeout is the deadline for a single client write. A client that
 // stops reading is disconnected when the deadline passes.
 var writeTimeout = 10 * time.Second
 
-func newSubscriber(conn wsConn) *subscriber {
+func newSubscriber(conn wsConn, events []string) *subscriber {
 	size := clientQueueSize
+	if len(events) > 0 {
+		size = eventQueueSize
+	}
 	if size < 1 {
 		size = 1
 	}
-	return &subscriber{conn: conn, send: make(chan []byte, size), done: make(chan struct{})}
+	return &subscriber{conn: conn, events: events, send: make(chan []byte, size), done: make(chan struct{})}
 }
 
 // trySend enqueues payload without blocking. A full or closed queue reports
@@ -255,13 +262,14 @@ func RegisterRoutes(app fiber.Router, service deviceReader) {
 			return c.SendStatus(fiber.StatusBadRequest)
 		}
 		return upgrade(c, func(conn *websocket.Conn) {
-			sub := newSubscriber(conn)
-			sub.deviceID = conn.Query("device_id")
+			var events []string
 			for _, event := range strings.Split(conn.Query("events"), ",") {
 				if event = strings.ToLower(strings.TrimSpace(event)); event != "" {
-					sub.events = append(sub.events, event)
+					events = append(events, event)
 				}
 			}
+			sub := newSubscriber(conn, events)
+			sub.deviceID = conn.Query("device_id")
 			defer func() {
 				sub.failSlow()
 				// The adapter recycles conn once this handler returns, so the

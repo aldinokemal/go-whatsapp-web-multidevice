@@ -41,7 +41,7 @@ The following events can be received via webhook:
 | `device.paired`      | A QR code or pairing code was accepted                  |
 | `device.connected`   | The device connected and authenticated                  |
 | `device.disconnected` | The connection closed, with the reason              |
-| `device.qr`          | A login QR code was generated, or the QR window ended    |
+| `device.qr`          | QR login state: a new QR code, or the end of the QR window. Opt-in: sent only when listed |
 
 ## Event Filtering
 
@@ -90,7 +90,9 @@ WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.jo
 
 **Behavior:**
 
-- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** are forwarded (default behavior)
+- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** are forwarded (default behavior), except
+  `device.qr`
+- `device.qr` is forwarded only when the global `WHATSAPP_WEBHOOK_EVENTS` or the device's `webhook_events` lists it
 - If configured, only the specified events are forwarded to webhooks
 - Event names are case-insensitive
 
@@ -1476,15 +1478,26 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 
 ### Device QR
 
-Sent while a QR login (`GET /devices/{device_id}/login`) waits for a scan. Every QR code WhatsApp issues is sent with
-`status: "code"`. `sequence` counts the codes of that login from 1, so a receiver can stop a login that keeps
-rotating. `image_path` is the PNG GOWA already wrote for the code returned by the login request; it is set on the first
-code only and is removed after half its timeout. When the codes run out without a scan, GOWA sends `status: "timeout"`
-with the number of codes shown, and whatsmeow disconnects the device. A successful scan is reported as `device.paired`.
-Pairing codes are returned to the caller only and have no event.
+Sent while a QR login (`GET /devices/{device_id}/login`) waits for a scan, in the order whatsmeow reports it. Every QR
+code is sent with `status: "code"`, including the one the login request returns. `sequence` counts the codes of that
+login from 1, so a receiver can stop a login that keeps rotating. Other statuses carry the number of codes shown so
+far and no code:
 
-The QR code links a scanning phone to this device slot while it is valid. Keep it out of logs, and use the event list
-to leave `device.qr` out of receivers that do not need it.
+| **`status`**                       | **Meaning**                                                                                   |
+|------------------------------------|-----------------------------------------------------------------------------------------------|
+| `code`                             | A new QR code to show                                                                         |
+| `timeout`                          | The codes ran out without a scan, or the server closed the connection; the QR window ended   |
+| `error`                            | Pairing failed after a scan, or a passkey step failed                                         |
+| `err-unexpected-state`             | A connect, connect failure, logout or ban arrived during the QR login; the QR window ended     |
+| `err-client-outdated`              | WhatsApp rejected this GOWA version; the QR window ended                                      |
+| `err-scanned-without-multidevice`  | A phone without multi-device support scanned the code; codes continue                         |
+
+After `timeout`, whatsmeow disconnects the device. A server-side close also sends `device.disconnected`. A successful
+scan is reported as `device.paired`. Pairing codes are returned to the caller only and have no event.
+
+The QR code lets whoever scans it link their own account to this device slot while it is valid. Webhooks therefore
+receive `device.qr` only when `WHATSAPP_WEBHOOK_EVENTS` or the device's `webhook_events` lists it; an empty list does
+not include it. Keep the code out of logs.
 
 ```json
 {
@@ -1496,8 +1509,7 @@ to leave `device.qr` out of receivers that do not need it.
     "sequence": 1,
     "code": "2@AbCdEf...,Base64Key...,Base64Key...,Base64Key...",
     "timeout_seconds": 60,
-    "expires_at": "2026-12-18T09:01:00Z",
-    "image_path": "statics/qrcode/scan-qr-6d1f8a3e-0c3b-4c5e-9a0e-1f2b3c4d5e6f.png"
+    "expires_at": "2026-12-18T09:01:00Z"
   }
 }
 ```
@@ -1521,12 +1533,11 @@ to leave `device.qr` out of receivers that do not need it.
 | `payload.jid`                | string   | Paired: JID of the paired account                                                                                   |
 | `payload.reason`             | string   | Disconnected: `connection_lost`, `stream_replaced`, `connect_failure` or `client_outdated`                          |
 | `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
-| `payload.status`             | string   | QR: `code` for a new QR code, `timeout` when the QR window ended without a scan                                     |
-| `payload.sequence`           | number   | QR: number of this code within the login, from 1; on `timeout`, the number of codes shown                           |
+| `payload.status`             | string   | QR: `code` for a new QR code, otherwise whatsmeow's QR state such as `timeout` or `error`                           |
+| `payload.sequence`           | number   | QR: number of this code within the login, from 1; on other statuses, the number of codes shown so far               |
 | `payload.code`               | string   | QR: the QR code content to render                                                                                   |
 | `payload.timeout_seconds`    | number   | QR: seconds until whatsmeow issues the next code                                                                    |
 | `payload.expires_at`         | string   | QR: RFC3339 time the code is replaced                                                                               |
-| `payload.image_path`         | string   | QR: PNG of the first code under `/statics`; omitted on later codes                                                  |
 
 ## Media Messages
 
