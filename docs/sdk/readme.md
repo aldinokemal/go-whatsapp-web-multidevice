@@ -1,13 +1,54 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. For GOWA v10.4.0, use the packages for OpenAPI 10.4.0.
+compatible SDK. For GOWA v10.6.0, use the packages for OpenAPI 10.6.0.
 
-| SDK | Install for OpenAPI 10.4.0 |
+| SDK | Install for OpenAPI 10.6.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.4.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.4.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.4.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.6.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.6.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.6.0` |
+
+## Video calls and Chatwoot inboxes
+
+The SDKs ship separately. If a package is still pending, generate from the
+[server contract](../openapi.yaml). Upgrade Go clients that poll `GET /call/status`
+before enabling video. The v10.5.0 Go client rejects video status fields.
+
+Check `results.video_calls` in `GET /app/info`. For a video call set both
+`video` and `browser_audio` to true on start or answer. A separate WebSocket
+client handles [audio and video](../voice-calls.md#browser-video-protocol).
+For [automatic Chatwoot inbox setup](../chatwoot.md#creating-the-inbox-automatically),
+set `auto_create` and omit `inbox_id` in the device configuration.
+
+## Profile photos and channels
+
+OpenAPI 10.6.0 adds these [device-scoped actions](../migrasi-v10.md#profile-photos-and-channels-in-v1060).
+Use the channel ID returned by creation to mute or unmute notifications.
+
+| Operation | Go service and method | TypeScript and PHP class and method |
+| --- | --- | --- |
+| Remove the account photo | `UserAPI.UserRemoveAvatar` | `UserApi.userRemoveAvatar` |
+| Create a channel | `NewsletterAPI.CreateNewsletter` | `NewsletterApi.createNewsletter` |
+| Mute a channel | `NewsletterAPI.MuteNewsletter` | `NewsletterApi.muteNewsletter` |
+| Unmute a channel | `NewsletterAPI.UnmuteNewsletter` | `NewsletterApi.unmuteNewsletter` |
+
+## Account and messaging methods
+
+These methods first appeared in OpenAPI 10.5.0. Check the [server flags](../migrasi-v10.md#account-and-messaging-updates) on the deployment you use.
+
+| Operation | Go service and method | TypeScript and PHP class and method |
+| --- | --- | --- |
+| Profile About | `UserAPI.UserChangeAbout` | `UserApi.userChangeAbout` |
+| Poll vote | `MessageAPI.VoteInPoll` | `MessageApi.voteInPoll` |
+| Chat deletion | `ChatAPI.DeleteChat` | `ChatApi.deleteChat` |
+| Member add mode | `GroupAPI.SetGroupMemberAddMode` | `GroupApi.setGroupMemberAddMode` |
+| Join approval | `GroupAPI.SetGroupJoinApproval` | `GroupApi.setGroupJoinApproval` |
+| Styled text status | `SendAPI.SendMessage` | `SendApi.sendMessage` |
+| Custom link preview | `SendAPI.SendLink` | `SendApi.sendLink` |
+| Business indicator | `DeviceAPI.GetDeviceStatus` | `DeviceApi.getDeviceStatus` |
+
+A poll vote uses the original message ID, a request body and the device selector. In Go, pass a non-nil empty slice to withdraw. Node.js and PHP accept an empty array. Sending a link or a text status still takes the device selector and optional idempotency key before the request body in Node.js and PHP. The poll vote action has no idempotency key parameter.
 
 ## Joined groups
 

@@ -320,7 +320,7 @@ config or its messages are skipped (fail-fast) rather than misrouted to the env 
 curl 'http://your-api:3000/chatwoot/configs?limit=25&offset=0'
 
 # Create/update a device's Chatwoot destination
-curl -X PUT http://your-api:3000/devices/<device_id>/chatwoot/config \
+curl -X PUT 'http://your-api:3000/devices/<device_id>/chatwoot/config' \
   -H 'Content-Type: application/json' \
   -d '{
     "chatwoot_url": "https://app.chatwoot.com",
@@ -343,6 +343,43 @@ GOWA checks the account and inbox against the device named in the path.
 The config API omits credentials, query parameters and fragments from the displayed URL.
 Configure the API channel's signing secret separately.
 
+### Creating the inbox automatically
+
+Send `"auto_create": true` and leave out `inbox_id` to let GOWA set up the device's inbox:
+
+```bash
+curl -X PUT 'http://your-api:3000/devices/<device_id>/chatwoot/config' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "chatwoot_url": "https://app.chatwoot.com",
+    "account_id": 12345,
+    "api_token": "administrator-token",
+    "auto_create": true,
+    "inbox_name": "WhatsApp Sales"
+  }'
+```
+
+Set `CHATWOOT_WEBHOOK_URL` to the public HTTP(S) endpoint, for example
+`https://your-gowa.example.com/chatwoot/webhook`. Use an administrator token to create
+inboxes and read their signing secrets. Supply a new token when provisioning on a different server.
+
+GOWA looks for an API inbox whose webhook matches this device's URL. If none matches,
+GOWA creates one with that webhook. The default name is `WhatsApp <number>` after pairing
+and `WhatsApp <device_id>` before pairing. The response includes `inbox_created` only
+when GOWA contacts Chatwoot. An existing binding on the same server and account skips
+the lookup. An explicit `inbox_id` always selects manual setup.
+
+GOWA stores the inbox ID and signing secret. An explicit `webhook_secret` takes precedence.
+During automatic setup, an empty string selects the global secret only if one is configured.
+If Chatwoot omits the secret and you did not supply one, GOWA refuses the save with
+`CHATWOOT_UNAUTHORIZED`. The same error applies to 401 and 403 responses. An invalid
+webhook base returns `WEBHOOK_URL_REQUIRED`. Other Chatwoot failures return
+`CHATWOOT_UNAVAILABLE` (502).
+
+GOWA serializes saves for each device and checks linked conversations before provisioning
+and again when it writes the config. If the local save fails after creation, the inbox
+stays in Chatwoot. Retry with the same webhook URL to reuse it.
+
 ### Behavior & safety notes
 
 - **api_token** is stored as-is in GOWA's configured database and is masked (last 4 chars) in all API
@@ -351,8 +388,8 @@ Configure the API channel's signing secret separately.
   protects every webhook routed to this device, on `/chatwoot/webhook/<device_id>` and on the
   shared `/chatwoot/webhook`, in place of the global `CHATWOOT_WEBHOOK_SECRET` and with the same
   accepted methods (see [Which secret protects a delivery](#which-secret-protects-a-delivery)).
-  It is never returned: reads only report `webhook_secret_set`. Omit the field on update to keep
-  the stored value; send an empty string to remove it.
+  Reads only report `webhook_secret_set`. For an existing binding, omit the field to keep
+  the stored value or send an empty string to remove it.
 - **sign_msg** and **sign_delimiter** (optional) replace `CHATWOOT_SIGN_MSG` and
   `CHATWOOT_SIGN_DELIMITER` for replies sent from this device. `false` switches the signature off
   even when the global setting is on. Omit a field on update to keep the stored value; send `null`

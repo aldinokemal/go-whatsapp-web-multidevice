@@ -94,3 +94,12 @@ func ValidateBusinessProfile(ctx context.Context, request domainUser.BusinessPro
 
 	return nil
 }
+
+func ValidateChangeAbout(ctx context.Context, request domainUser.ChangeAboutRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.About, validation.Required, validation.RuneLength(1, 139)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+	return nil
+}

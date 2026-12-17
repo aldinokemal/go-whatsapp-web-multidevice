@@ -26,7 +26,7 @@ type IDeviceUsecase interface {
 	LoginDeviceWithCode(ctx context.Context, deviceID string, phone string) (string, error)
 	LogoutDevice(ctx context.Context, deviceID string) error
 	ReconnectDevice(ctx context.Context, deviceID string) error
-	GetStatus(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
+	GetStatus(ctx context.Context, deviceID string) (app.StatusResponse, error)
 	// PasskeyChallenge, PasskeyResponse, and PasskeyConfirm drive passkey pairing.
 	PasskeyChallenge(ctx context.Context, deviceID string) (app.PasskeyChallengeResponse, error)
 	PasskeyResponse(ctx context.Context, deviceID string, assertion *types.WebAuthnResponse) error

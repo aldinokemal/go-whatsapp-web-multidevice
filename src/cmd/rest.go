@@ -328,6 +328,7 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	rest.InitRestCall(r, svc.Call)
 	if config.WhatsappVoIPEnabled {
 		websocket.RegisterCallAudio(r, svc.Call)
+		websocket.RegisterCallVideo(r, svc.Call)
 	}
 	rest.InitRestChat(r, svc.Chat)
 	rest.InitRestSend(r, svc.Send)

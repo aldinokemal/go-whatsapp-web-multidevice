@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -26,10 +25,6 @@ type ChatwootHandler struct {
 	SendUsecase     domainSend.ISendUsecase
 	DeviceManager   *whatsapp.DeviceManager
 	ChatStorageRepo domainChatStorage.IChatStorageRepository
-
-	// configWrites covers a config update from reading the stored row to saving
-	// it. The update keeps omitted fields, so two at once could undo each other.
-	configWrites sync.Mutex
 }
 
 func NewChatwootHandler(

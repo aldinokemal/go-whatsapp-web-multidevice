@@ -85,6 +85,41 @@ func (service serviceNewsletter) Unfollow(ctx context.Context, request domainNew
 	return client.UnfollowNewsletter(ctx, JID)
 }
 
+func (service serviceNewsletter) Create(ctx context.Context, request domainNewsletter.CreateRequest) (response domainNewsletter.Metadata, err error) {
+	request.Name = strings.TrimSpace(request.Name)
+	request.Description = strings.TrimSpace(request.Description)
+	if err = validations.ValidateCreateNewsletter(ctx, request); err != nil {
+		return response, err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if err = utils.CheckLogin(client); err != nil {
+		return response, err
+	}
+	metadata, err := client.CreateNewsletter(ctx, whatsmeow.CreateNewsletterParams{
+		Name:        request.Name,
+		Description: request.Description,
+	})
+	if err != nil {
+		return response, err
+	}
+	if metadata == nil {
+		return response, fmt.Errorf("WhatsApp did not return the created channel")
+	}
+	return newsletterMetadata(metadata), nil
+}
+
+func (service serviceNewsletter) SetMute(ctx context.Context, request domainNewsletter.MuteRequest, mute bool) error {
+	if err := validations.ValidateMuteNewsletter(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	jid, err := utils.ValidateJidWithLoginContext(ctx, client, request.NewsletterID)
+	if err != nil {
+		return err
+	}
+	return client.NewsletterToggleMute(ctx, jid, mute)
+}
+
 func (service serviceNewsletter) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (response domainNewsletter.Metadata, err error) {
 	if err = validations.ValidateGetNewsletterInfo(ctx, request); err != nil {
 		return response, err

@@ -28,19 +28,22 @@ type pluginCall struct {
 	ctx                              context.Context
 	cancel                           context.CancelFunc
 
-	command  sync.Mutex
-	reply    chan struct{}
-	mu       sync.Mutex
-	proc     *voip.Process
-	request  string
-	seen     bool
-	sent     map[string]bool
-	targets  []types.JID
-	accepted bool
-	end      func()
-	accept   func()
-	sink     voiceSink
-	source   voiceSource
+	command   sync.Mutex
+	reply     chan struct{}
+	mu        sync.Mutex
+	proc      *voip.Process
+	request   string
+	seen      bool
+	sent      map[string]bool
+	targets   []types.JID
+	accepted  bool
+	end       func()
+	accept    func()
+	sink      voiceSink
+	source    voiceSource
+	video     bool
+	videoSink func([]byte, int)
+	keyframe  func()
 }
 
 func newPluginCall(wa *whatsmeow.Client, id string, peer, from, creator types.JID) *pluginCall {
@@ -105,10 +108,16 @@ func (c *pluginCall) start(ctx context.Context, direction string, key []byte, n 
 		p.Close()
 		return errVoiceScope
 	}
+	if c.video && !p.SupportsVideo() {
+		c.mu.Unlock()
+		p.Close()
+		c.Abort()
+		return errVoiceScope
+	}
 	c.proc = p
 	c.mu.Unlock()
 	go c.read(p)
-	m := wire.Message{Op: direction, ID: c.id, Self: c.self.String(), Peer: c.peer.String(), From: c.from.String(), Key: key}
+	m := wire.Message{Op: direction, ID: c.id, Self: c.self.String(), Peer: c.peer.String(), From: c.from.String(), Key: key, Video: c.video}
 	for _, dev := range c.devices {
 		m.Devices = append(m.Devices, dev.String())
 	}
@@ -270,6 +279,19 @@ func (c *pluginCall) read(p *voip.Process) {
 				if p.Send(wire.Message{Op: "pcm", ID: c.id, PCM: pcm}) != nil {
 					return
 				}
+			case "video", "keyframe":
+				if !c.video || (m.Op == "video" && !wire.ValidVideo(m.Frame, m.Orientation)) {
+					return
+				}
+				c.mu.Lock()
+				sink, keyframe := c.videoSink, c.keyframe
+				c.mu.Unlock()
+				if m.Op == "video" && sink != nil {
+					sink(m.Frame, m.Orientation)
+				}
+				if m.Op == "keyframe" && keyframe != nil {
+					keyframe()
+				}
 			case "speaker":
 				if len(m.PCM) != wire.FrameBytes {
 					return
@@ -357,7 +379,20 @@ func (c *pluginCall) action(part wire.Part) (b.Node, error) {
 	if part.Tag == "offer" && len(c.privacy) > 0 {
 		children = append(children, b.Node{Tag: "privacy", Content: c.privacy})
 	}
+	seenVideo := false
 	for _, p := range part.Children {
+		if p.Tag == "video" {
+			if !c.video || seenVideo || !validVideoSignal(part.Tag, p) {
+				return b.Node{}, errVoiceScope
+			}
+			seenVideo = true
+			attrs := b.Attrs{}
+			for k, v := range p.Attrs {
+				attrs[k] = v
+			}
+			children = append(children, b.Node{Tag: "video", Attrs: attrs})
+			continue
+		}
 		attr := b.Attrs{}
 		for k, v := range p.Attrs {
 			switch k {
@@ -400,6 +435,9 @@ func (c *pluginCall) action(part wire.Part) (b.Node, error) {
 			return b.Node{}, errVoiceScope
 		}
 		children = append(children, node)
+	}
+	if c.video && !seenVideo && (part.Tag == "offer" || part.Tag == "preaccept" || part.Tag == "accept") {
+		return b.Node{}, errVoiceScope
 	}
 	if part.Tag == "offer" && len(c.identity) > 0 {
 		children = append(children, b.Node{Tag: "device-identity", Content: c.identity})

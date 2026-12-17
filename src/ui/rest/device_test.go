@@ -21,6 +21,10 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
 )
 
 // addDeviceStubUsecase implements domainDevice.IDeviceUsecase by embedding the
@@ -47,6 +51,68 @@ func newAddDeviceTestApp(service domainDevice.IDeviceUsecase) *fiber.App {
 	app.Use(middleware.Recovery())
 	InitRestDevice(app, service)
 	return app
+}
+
+// Force logout between the status read and HTTP serialization. A second
+// device lookup in the handler would now return a different identity.
+type logoutAfterStatus struct {
+	domainDevice.IDeviceUsecase
+	slot *whatsapp.DeviceInstance
+}
+
+func (s logoutAfterStatus) GetStatus(ctx context.Context, id string) (domainApp.StatusResponse, error) {
+	status, err := s.IDeviceUsecase.GetStatus(ctx, id)
+	if status.IsLoggedIn {
+		s.slot.ResetClient()
+	}
+	return status, err
+}
+
+func TestDeviceStatusBusinessBelongsToLoggedInAccount(t *testing.T) {
+	manager := whatsapp.NewDeviceManager(nil, nil, nil)
+	slot := whatsapp.NewDeviceInstance("sales", nil, nil)
+	require.NoError(t, manager.AddDevice(slot))
+	devices := usecase.NewDeviceService(manager, usecase.NewAppService(manager, nil), nil)
+	app := newAddDeviceTestApp(logoutAfterStatus{devices, slot})
+	t.Cleanup(func() { require.NoError(t, app.Shutdown()) })
+	check := func(jid string, loggedIn, business bool) {
+		t.Helper()
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/devices/sales/status", nil))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var body struct{ Results map[string]any }
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		require.Equal(t, map[string]any{
+			"device_id": "sales", "jid": jid, "is_connected": false,
+			"is_logged_in": loggedIn, "is_business": business,
+		}, body.Results)
+	}
+	check("", false, false)
+	for _, account := range []struct {
+		phone, platform, name string
+		business              bool
+	}{
+		{"12025550101", "smba", "", true},
+		{"12025550102", "iphone", "", false},
+		{"12025550103", "smbi", "", true},
+		{"12025550104", "android", "  ", false},
+		{"12025550105", "unknown", "Test Shop", true},
+		{"12025550106", "smb-unknown", "", false},
+		{"12025550107", " SMB_ANDROID ", "", true},
+		{"12025550108", "smb_ios", "", true},
+	} {
+		id := types.NewADJID(account.phone, 0, 3)
+		device := &store.Device{ID: &id, Platform: account.platform, BusinessName: account.name}
+		device.SetAllStores(&store.NoopStore{})
+		client := whatsmeow.NewClient(device, nil)
+		slot.SetClient(client)
+		check(id.ToNonAD().String(), false, false)
+		// Exercise the pinned client's login flag without opening a socket.
+		client.DangerousInternals().HandleConnectSuccess(t.Context(), &waBinary.Node{})
+		check(id.ToNonAD().String(), true, account.business)
+		check("", false, false)
+	}
 }
 
 // TestAddDevice_ForwardsFullWebhookConfig verifies that POST /devices accepts the

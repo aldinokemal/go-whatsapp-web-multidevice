@@ -411,6 +411,17 @@ func (service serviceUser) ChangeAvatar(ctx context.Context, request domainUser.
 	return err
 }
 
+// RemoveAvatar deletes this account's profile photo. whatsmeow targets the own
+// profile when the JID is empty and removes the picture when the bytes are nil.
+func (service serviceUser) RemoveAvatar(ctx context.Context) error {
+	client := whatsapp.ClientFromContext(ctx)
+	if err := utils.CheckLogin(client); err != nil {
+		return err
+	}
+	_, err := client.SetGroupPhoto(ctx, types.JID{}, nil)
+	return err
+}
+
 // Keep the full centered square, scaling it down only when necessary.
 func decodeAvatarImage(r io.Reader) (image.Image, error) {
 	img, _, err := utils.DecodeImageWithinBudget(r)
@@ -419,6 +430,18 @@ func decodeAvatarImage(r io.Reader) (image.Image, error) {
 	}
 	size := min(img.Bounds().Dx(), img.Bounds().Dy(), 640)
 	return imaging.Fill(img, size, size, imaging.Center, imaging.Lanczos), nil
+}
+
+func (service serviceUser) ChangeAbout(ctx context.Context, request domainUser.ChangeAboutRequest) error {
+	request.About = strings.TrimSpace(request.About)
+	if err := validations.ValidateChangeAbout(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if err := utils.CheckLogin(client); err != nil {
+		return err
+	}
+	return client.SetStatusMessage(ctx, types.SetStatusInput{Text: &request.About})
 }
 
 func (service serviceUser) ChangePushName(ctx context.Context, request domainUser.ChangePushNameRequest) (err error) {
@@ -445,7 +468,7 @@ func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.
 	}
 	utils.MustLogin(client)
 
-	_, response.IsOnWhatsApp, err = utils.ResolveOnWhatsapp(client, jid)
+	_, response.IsOnWhatsApp, err = utils.ResolveOnWhatsapp(ctx, client, jid)
 	return response, err
 }
 

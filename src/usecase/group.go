@@ -159,15 +159,8 @@ func (service serviceGroup) ManageParticipant(ctx context.Context, request domai
 	return participantStatuses(participants, string(request.Action)), nil
 }
 
-func groupListJID(client *whatsmeow.Client, groupID string) (types.JID, error) {
-	if client == nil {
-		return types.EmptyJID, pkgError.ErrWaCLI
-	}
-	return utils.ValidateJidWithLogin(client, groupID)
-}
-
 func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID string) (*types.GroupInfo, error) {
-	jid, err := groupListJID(client, groupID)
+	jid, err := utils.ValidateJidWithLogin(client, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +168,7 @@ func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID strin
 }
 
 func fetchJoinRequests(ctx context.Context, client *whatsmeow.Client, groupID string) ([]types.GroupParticipantRequest, error) {
-	jid, err := groupListJID(client, groupID)
+	jid, err := utils.ValidateJidWithLogin(client, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +327,7 @@ func (service serviceGroup) participantToJID(ctx context.Context, participants [
 			return nil, pkgError.ErrUserNotRegistered
 		}
 
-		participantJID, onWhatsapp, err := utils.ResolveOnWhatsapp(client, participantJID)
+		participantJID, onWhatsapp, err := utils.ResolveOnWhatsapp(ctx, client, participantJID)
 		if err != nil {
 			return nil, err
 		}
@@ -453,6 +446,30 @@ func (service serviceGroup) SetGroupAnnounce(ctx context.Context, request domain
 	}
 
 	return client.SetGroupAnnounce(ctx, groupJID, request.Announce)
+}
+
+func (service serviceGroup) SetGroupMemberAddMode(ctx context.Context, request domainGroup.SetGroupMemberAddModeRequest) error {
+	if err := validations.ValidateSetGroupMemberAddMode(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	jid, err := utils.ValidateJidWithLogin(client, request.GroupID)
+	if err != nil {
+		return err
+	}
+	return client.SetGroupMemberAddMode(ctx, jid, types.GroupMemberAddMode(request.MemberAddMode))
+}
+
+func (service serviceGroup) SetGroupJoinApproval(ctx context.Context, request domainGroup.SetGroupJoinApprovalRequest) error {
+	if err := validations.ValidateSetGroupJoinApproval(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	jid, err := utils.ValidateJidWithLogin(client, request.GroupID)
+	if err != nil {
+		return err
+	}
+	return client.SetGroupJoinApprovalMode(ctx, jid, *request.JoinApproval)
 }
 
 func (service serviceGroup) SetGroupTopic(ctx context.Context, request domainGroup.SetGroupTopicRequest) (err error) {

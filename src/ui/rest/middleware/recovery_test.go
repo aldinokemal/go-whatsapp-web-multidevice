@@ -11,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 )
 
 func TestDeviceStateFailuresDoNotChallengeCredentials(t *testing.T) {
@@ -38,4 +39,20 @@ func TestRecoveryMapsWrappedDeadlineToGatewayTimeout(t *testing.T) {
 	resp, err := app.Test(httptest.NewRequest("GET", "/slow", nil))
 	assert.NoError(t, err)
 	assert.Equal(t, 504, resp.StatusCode)
+}
+
+func TestRecoveryMapsUnregisteredRecipientToInvalidJID(t *testing.T) {
+	app := fiber.New()
+	app.Use(Recovery())
+	app.Post("/send/message", func(fiber.Ctx) error {
+		panic(fmt.Errorf("%w: no LID found for 628123@s.whatsapp.net from server", whatsmeow.ErrRecipientNotOnWhatsApp))
+	})
+
+	resp, err := app.Test(httptest.NewRequest("POST", "/send/message", nil))
+	require.NoError(t, err)
+	require.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Contains(t, string(body), "INVALID_JID")
 }

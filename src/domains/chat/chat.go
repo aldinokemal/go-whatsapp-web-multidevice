@@ -134,3 +134,7 @@ type ArchiveChatResponse struct {
 	ChatJID  string `json:"chat_jid"`
 	Archived bool   `json:"archived"`
 }
+
+type DeleteChatRequest struct {
+	ChatJID string `json:"chat_jid" uri:"chat_jid"`
+}

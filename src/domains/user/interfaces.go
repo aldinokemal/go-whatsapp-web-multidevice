@@ -18,6 +18,8 @@ type IUserInfo interface {
 type IUserProfile interface {
 	Avatar(ctx context.Context, request AvatarRequest) (response AvatarResponse, err error)
 	ChangeAvatar(ctx context.Context, request ChangeAvatarRequest) (err error)
+	RemoveAvatar(ctx context.Context) error
+	ChangeAbout(ctx context.Context, request ChangeAboutRequest) error
 	ChangePushName(ctx context.Context, request ChangePushNameRequest) (err error)
 }
 

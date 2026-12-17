@@ -18,6 +18,8 @@ type userToolService interface {
 	domainUser.IUserInfo
 	domainUser.IUserPrivacy
 	Avatar(context.Context, domainUser.AvatarRequest) (domainUser.AvatarResponse, error)
+	ChangeAbout(context.Context, domainUser.ChangeAboutRequest) error
+	RemoveAvatar(context.Context) error
 	ChangePushName(context.Context, domainUser.ChangePushNameRequest) error
 	MyListGroups(context.Context, domainUser.MyListGroupsRequest) (domainUser.MyListGroupsResponse, error)
 	MyListNewsletter(context.Context, pagination.Request) (domainUser.MyListNewsletterResponse, error)
@@ -35,7 +37,7 @@ func InitMcpUser(userService userToolService, resolver deviceResolver) *UserHand
 
 func (h *UserHandler) AddUserTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_user",
-		mcpg.WithDescription("Look up WhatsApp users and this account: info, check (is the number on WhatsApp), business_profile, avatar, subscribe_presence, set_push_name (change this account's display name), my_privacy, my_groups (group summaries with optional participants), my_newsletters, my_contacts_detailed."),
+		mcpg.WithDescription("Look up WhatsApp users and this account: info, check (is the number on WhatsApp), business_profile, avatar, subscribe_presence, set_about (update profile About), set_push_name (change this account's display name), remove_avatar (delete this account's profile photo), my_privacy, my_groups (group summaries with optional participants), my_newsletters, my_contacts_detailed."),
 		mcpg.WithTitleAnnotation("User and Account"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -77,6 +79,16 @@ func (h *UserHandler) handleUser(ctx context.Context, request mcpg.CallToolReque
 		})
 	case "subscribe_presence":
 		resp, err = h.userService.SubscribePresence(ctx, domainUser.SubscribePresenceRequest{Phone: phone})
+	case "set_about":
+		if err := h.userService.ChangeAbout(ctx, domainUser.ChangeAboutRequest{About: request.GetString("about", "")}); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultText("Profile About updated"), nil
+	case "remove_avatar":
+		if err := h.userService.RemoveAvatar(ctx); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultText("Profile photo removed"), nil
 	case "set_push_name":
 		pushName := request.GetString("push_name", "")
 		if err := h.userService.ChangePushName(ctx, domainUser.ChangePushNameRequest{PushName: pushName}); err != nil {

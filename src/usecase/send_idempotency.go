@@ -13,6 +13,7 @@ import (
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/metrics"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -40,6 +41,7 @@ type sentRecord struct {
 	recipient       string
 	expires         time.Time
 	animatedSticker bool
+	pendingPoll     *waE2E.PollCreationMessage // Only retained when the acknowledged write failed.
 }
 
 // idempotencyGuard serialises sends that share a message id and remembers
@@ -149,36 +151,30 @@ func priorIdempotentSend(repo messageLookup, account string, id types.MessageID,
 	return &sentRecord{resp: whatsmeow.SendResponse{ID: id, Timestamp: stored.Timestamp}, animatedSticker: stored.Content == animatedStickerContent}, nil
 }
 
-// beginIdempotentSend prepares a send that carries an Idempotency-Key. When a
-// send with the same key already succeeded it returns that result and
-// replayed=true; otherwise it returns ctx pinned to the derived id and a
-// finish func the caller must call with the send's outcome.
-func beginIdempotentSend(ctx context.Context, repo messageLookup, account string, recipient types.JID, animatedSticker bool) (context.Context, whatsmeow.SendResponse, bool, func(*whatsmeow.SendResponse), error) {
+// Hold the key until the acknowledgement and any required poll write settle.
+// A nil result releases the key without changing its cached response.
+func beginIdempotentSend(ctx context.Context, repo messageLookup, account string, recipient types.JID) (context.Context, *sentRecord, func(*sentRecord), error) {
 	key := whatsapp.IdempotencyKeyFromContext(ctx)
 	if key == "" {
-		return ctx, whatsmeow.SendResponse{}, false, func(*whatsmeow.SendResponse) {}, nil
+		return ctx, nil, func(*sentRecord) {}, nil
 	}
 	id := idempotentMessageID(account, key)
 	guardKey := account + "/" + string(id)
 
 	release, err := sendIdempotency.acquire(ctx, guardKey)
 	if err != nil {
-		return ctx, whatsmeow.SendResponse{}, false, nil, err
+		return ctx, nil, nil, err
 	}
 	prior, err := priorIdempotentSend(repo, account, id, recipient)
 	if err != nil {
 		release()
-		return ctx, whatsmeow.SendResponse{}, false, nil, err
+		return ctx, nil, nil, err
 	}
-	if prior != nil {
-		release()
-		return ctx, prior.resp, true, nil, nil
-	}
-	finish := func(sent *whatsmeow.SendResponse) {
+	finish := func(sent *sentRecord) {
 		if sent != nil {
-			sendIdempotency.remember(guardKey, sentRecord{resp: *sent, recipient: recipient.String(), animatedSticker: animatedSticker}, time.Now())
+			sendIdempotency.remember(guardKey, *sent, time.Now())
 		}
 		release()
 	}
-	return whatsapp.ContextWithSendMessageID(ctx, string(id)), whatsmeow.SendResponse{}, false, finish, nil
+	return whatsapp.ContextWithSendMessageID(ctx, string(id)), prior, finish, nil
 }

@@ -7,6 +7,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   `PurgeDevice` for persistent deletion. `RemoveDevice` only detaches the slot.
   Registry aliases differ from logged-in storage identities: use
   `client.Store.ID.ToNonAD().String()` for chat/message `device_id`, not `instance.ID()`.
+  Use `ConnectionStatus` for a single session's login state, JID and Business
+  indicator. Only read pairing metadata when adopting a confirmed identity.
 - Shutdown: cancel the boot and retry workers, drain HTTP, then call
   `DeviceManager.DisconnectAll` before closing chat storage. Keep client lookup
   scoped to the context. whatsmeow owns reconnects after startup.
@@ -18,6 +20,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   alive through history and webhook work. Use the captured contact store
   for deferred lookups. Adopt the session stores only on client restoration,
   PairSuccess or Connected. Polling must not publish a provisional pairing.
+  A restored session can receive its first LID at Connected. Keep that LID
+  with the paired sender snapshot so poll encryption survives identity changes.
   Purge and explicit logout drain that slot before
   detaching it. Before deleting an account partition, also wait for admitted
   writers from remotely logged-out companions. Queue restriction events for
@@ -33,7 +37,10 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   identity store, privacy tokens and outgoing addressing. Keep the plugin
   independent of whatsmeow. Use the exact client, call and generation when
   admitting media. Revoke pending work on disconnect or replacement. Leave
-  auto-reject, group, video and proxy-routed calls on the native path.
+  auto-reject, group, unsupported video and proxy-routed calls on the native path.
+  Only initial H.264 video calls with a verified video-capable worker can use
+  the two browser sockets. Never activate a camera through an audio-only
+  request or send browser video before the peer has accepted.
   Keep browser tokens and the bounded WAV cache local to their owner.
   See [the IPC contract](../../../docs/voice-plugin.md).
 - Events: register event types in `event_handler.go` and carry
@@ -86,7 +93,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - History: `history_sync.go` reads group subjects from `Conversation.Name` before
   `DisplayName`. Only a rename event may replace a saved subject. Joins and
   `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.
-  Import sync data directly into storage. Never dump raw history to disk.
+  Map live, sent and imported poll options onto the same storage message.
+  Webhook preparation only formats creation data. Never dump raw history to disk.
 
 Tests commonly exercise unexported helpers and replace package globals. Restore
 replacements and keep scheduler tests serial; use fake clients/clocks and bounded

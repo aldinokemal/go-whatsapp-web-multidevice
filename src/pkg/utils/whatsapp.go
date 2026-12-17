@@ -1518,11 +1518,7 @@ type whatsappLookup interface {
 
 // ResolveOnWhatsapp reports whether a phone JID is on WhatsApp and returns the JID
 // to message. Other JIDs (groups, newsletters, LIDs) are returned unchecked.
-func ResolveOnWhatsapp(lookup whatsappLookup, jid types.JID) (types.JID, bool, error) {
-	return resolveOnWhatsapp(context.Background(), lookup, jid)
-}
-
-func resolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID) (types.JID, bool, error) {
+func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID) (types.JID, bool, error) {
 	if jid.Server != types.DefaultUserServer {
 		return jid, true, nil
 	}
@@ -1569,7 +1565,9 @@ func ValidateJidWithLogin(client *whatsmeow.Client, jid string) (types.JID, erro
 
 // ValidateJidWithLoginContext keeps recipient and mention lookups within the send deadline.
 func ValidateJidWithLoginContext(ctx context.Context, client *whatsmeow.Client, jid string) (types.JID, error) {
-	MustLogin(client)
+	if err := CheckLogin(client); err != nil {
+		return types.EmptyJID, err
+	}
 
 	parsedJID, err := ParseJID(jid)
 	if err != nil {
@@ -1586,30 +1584,26 @@ func ValidateJidWithLoginContext(ctx context.Context, client *whatsmeow.Client, 
 		return parsedJID, nil
 	}
 
-	if config.WhatsappAccountValidation {
-		resolved, onWhatsapp, err := resolveOnWhatsapp(ctx, client, parsedJID)
-		if err != nil {
-			return types.JID{}, err
-		}
-		if !onWhatsapp {
-			return types.JID{}, pkgError.InvalidJID(fmt.Sprintf("Phone %s is not on whatsapp", jid))
-		}
-		parsedJID = resolved
-	}
-
 	return parsedJID, nil
 }
 
-// MustLogin ensures the WhatsApp client is logged in
+// CheckLogin reports the selected device's state to REST and MCP callers.
+func CheckLogin(client *whatsmeow.Client) error {
+	switch {
+	case client == nil:
+		return pkgError.ErrWaCLI
+	case !client.IsConnected():
+		return pkgError.ErrNotConnected
+	case !client.IsLoggedIn():
+		return pkgError.ErrNotLoggedIn
+	default:
+		return nil
+	}
+}
+
+// MustLogin keeps the panic contract for callers that rely on recovery.
 func MustLogin(client *whatsmeow.Client) {
-	if client == nil {
-		panic(pkgError.ErrWaCLI)
-	}
-	if !client.IsConnected() {
-		panic(pkgError.ErrNotConnected)
-	} else if !client.IsLoggedIn() {
-		panic(pkgError.ErrNotLoggedIn)
-	}
+	PanicIfNeeded(CheckLogin(client))
 }
 
 // ResolveLIDToPhone converts @lid JIDs to their corresponding @s.whatsapp.net JIDs

@@ -32,11 +32,12 @@ type scopeOption struct {
 }
 
 var scopeLabels = map[string]struct{ title, description string }{
-	ScopeRead:    {"Read messages", "View chats, contacts, groups, channels and schedules. Download media."},
-	ScopeSend:    {"Send messages", "Schedule, edit and react to messages."},
-	ScopeManage:  {"Manage WhatsApp", "Update chats, groups, channels, your profile and schedules."},
-	ScopeDelete:  {"Delete messages", "Revoke messages, leave groups and remove group members."},
-	ScopeSession: {"Control sessions", "Log in, log out and reconnect devices."},
+	ScopeRead:       {"Read messages", "View chats, contacts, groups, channels and schedules. Download media."},
+	ScopeSend:       {"Send messages", "Schedule, edit and react to messages. Vote in polls."},
+	ScopeManage:     {"Manage WhatsApp", "Update chats, groups, channels, your profile and schedules."},
+	ScopeDelete:     {"Delete messages", "Revoke messages, leave groups and remove group members."},
+	ScopeDeleteChat: {"Delete chats", "Remove entire chats from this account’s linked devices and erase their local history."},
+	ScopeSession:    {"Control sessions", "Log in, log out and reconnect devices."},
 }
 
 type authorizePageData struct {
@@ -116,7 +117,7 @@ func scopeOptions(requested string) []scopeOption {
 	asked := ParseScope(requested)
 	options := make([]scopeOption, len(SupportedScopes))
 	for i, scope := range SupportedScopes {
-		risky := scope == ScopeDelete || scope == ScopeSession
+		risky := scope == ScopeDelete || scope == ScopeDeleteChat || scope == ScopeSession
 		checked := !risky && (len(asked.Scopes) == 0 || asked.Allows(scope))
 		label := scopeLabels[scope]
 		options[i] = scopeOption{Value: scope, Label: label.title, Description: label.description, Checked: checked}

@@ -244,6 +244,8 @@ func TestAppInfo(t *testing.T) {
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
 		assert.Equal(t, "SUCCESS", payload.Code)
 		assert.Equal(t, config.AppVersion, payload.Results["version"])
+		assert.Equal(t, true, payload.Results["remove_avatar"])
+		assert.Equal(t, true, payload.Results["newsletter_management"])
 		assert.EqualValues(t, config.WhatsappSettingMaxFileSize, payload.Results["max_file_size"])
 		assert.EqualValues(t, config.WhatsappSettingMaxVideoSize, payload.Results["max_video_size"])
 		assert.EqualValues(t, config.WhatsappSettingMaxImageSize, payload.Results["max_image_size"])

@@ -57,6 +57,10 @@ func TestPostgresChatwootScopeAndPurge(t *testing.T) {
 		link := replyLink(slot, now)
 		link.ChatwootConfigID = cfg.ID
 		require.NoError(t, r.UpsertChatwootMessageLink(link))
+		cfg.APIToken = "rotated"
+		require.NoError(t, r.SaveChatwootDeviceConfig(cfg))
+		cfg.InboxID++
+		require.ErrorIs(t, r.SaveChatwootDeviceConfig(cfg), domain.ErrChatwootConfigLinked)
 		createTestBlast(t, r, slot, "account", slot, now, 2)
 	}
 	page, err := r.ListChatwootDeviceConfigsPage(t.Context(), pagination.Request{Offset: 1})

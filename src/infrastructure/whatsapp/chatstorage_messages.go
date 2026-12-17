@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -51,7 +52,7 @@ func chatNameFallback(existing *domainChatStorage.Chat, jid types.JID, senderUse
 // Store the chat once per event. An edit can create a missing chat but
 // must not bump an existing chat's timestamp or change its settings.
 func storeEventChat(ctx context.Context, repo domainChatStorage.ChatEventStore, chat *domainChatStorage.Chat, jid types.JID, senderUser, pushName string, edit bool) error {
-	existing, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
+	existing, err := repo.GetChatByDeviceContext(ctx, chat.DeviceID, chat.JID)
 	if err != nil {
 		return fmt.Errorf("failed to get existing chat: %w", err)
 	}
@@ -74,6 +75,14 @@ func messageMetadata(message *domainChatStorage.Message, msg *waE2E.Message) {
 	message.MediaType, message.Filename, message.URL, message.DirectPath, message.MediaKey,
 		message.FileSHA256, message.FileEncSHA256, message.FileLength = utils.ExtractMediaInfo(msg)
 	message.ContextMetadata = utils.ExtractContextMetadata(msg)
+	poll, version := utils.ExtractPollCreationMessage(msg)
+	if poll == nil {
+		return
+	}
+	if message.Content == "" {
+		message.Content = "📊 " + poll.GetName()
+	}
+	message.Poll = pollDefinitionFromCreation(message.DeviceID, message.ChatJID, message.ID, version, poll, message.Timestamp)
 }
 
 // StoreMessageEvent maps a live event, including edit and revoke permissions,
@@ -127,6 +136,10 @@ func StoreMessageEvent(ctx context.Context, repo domainChatStorage.MessageEventS
 	return repo.StoreMessage(message)
 }
 
+// ErrStoreSentMessage means the message transaction failed, as distinct from
+// a later failure to refresh chat activity.
+var ErrStoreSentMessage = errors.New("failed to store message")
+
 // StoreSentMessage writes the outgoing message before updating chat activity.
 // If the operation expires between the two, the next chat write repairs the timestamp.
 func StoreSentMessage(ctx context.Context, repo domainChatStorage.SentMessageStore, messageID, senderJID, recipientJID, content string, timestamp time.Time, msg *waE2E.Message) error {
@@ -150,7 +163,7 @@ func StoreSentMessage(ctx context.Context, repo domainChatStorage.SentMessageSto
 	}
 	messageMetadata(message, msg)
 	if err := repo.StoreSentMessage(ctx, message); err != nil {
-		return fmt.Errorf("failed to store message: %w", err)
+		return fmt.Errorf("%w: %w", ErrStoreSentMessage, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -173,7 +186,7 @@ func revokeMessageByAuthor(ctx context.Context, r domainChatStorage.MessageEvent
 	rawSender := evt.Info.Sender.ToNonAD().String()
 	fromMe := evt.Info.IsFromMe
 	// This account may revoke anything it sends, including a message it never
-	// stored (a poll) or an admin delete made from the phone. A peer needs the
+	// stored or an admin delete made from the phone. A peer needs the
 	// stored row to establish authorship or the admin delete of that author.
 	authorized := fromMe
 	if !authorized && existing != nil {
