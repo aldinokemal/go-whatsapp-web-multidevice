@@ -328,7 +328,15 @@ func TestValidateSendVideo(t *testing.T) {
 				BaseRequest: domainSend.BaseRequest{Phone: "120363144038483540@newsletter"},
 				Video:       file, AsNote: true,
 			}},
-			err: pkgError.ValidationError("as_note is not supported for channels"),
+			err: pkgError.ValidationError("as_note is not supported for channels or status"),
+		},
+		{
+			name: "should error with as_note to status",
+			args: args{request: domainSend.VideoRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "status@broadcast"},
+				Video:       file, AsNote: true,
+			}},
+			err: pkgError.ValidationError("as_note is not supported for channels or status"),
 		},
 		{
 			name: "should error with empty phone",
@@ -760,6 +768,22 @@ func TestValidateSendContact(t *testing.T) {
 				Contacts:    []domainSend.ContactCard{{Name: "Aldino", Phone: "081234567890"}},
 			}},
 			err: pkgError.ValidationError("contacts[0].phone: phone number must be in international format (should not start with 0). For Indonesian numbers, use 62xxx format instead of 08xxx"),
+		},
+		{
+			name: "should success with one contacts entry to a channel",
+			args: args{request: domainSend.ContactRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "120363144038483540@newsletter"},
+				Contacts:    []domainSend.ContactCard{{Name: "Aldino", Phone: "62788712738123"}},
+			}},
+			err: nil,
+		},
+		{
+			name: "should error with several contacts to a channel",
+			args: args{request: domainSend.ContactRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: "120363144038483540@newsletter"},
+				Contacts:    []domainSend.ContactCard{{Name: "Aldino", Phone: "62788712738123"}, {Name: "Kemal", Phone: "6281234567890"}},
+			}},
+			err: pkgError.ValidationError("contacts with more than one entry are not supported for channels"),
 		},
 	}
 

@@ -2123,7 +2123,7 @@ paths:
                 as_note:
                   type: boolean
                   example: false
-                  description: Send as a round video note. Cannot be combined with `caption`, `view_once`, `gif_playback` or a channel recipient. Check `video_note` in `/app/info` first; older servers ignore this field and send a regular video.
+                  description: Send as a round video note. Cannot be combined with `caption`, `view_once`, `gif_playback`, a channel recipient or `status@broadcast`. Check `video_note` in `/app/info` first; older servers ignore this field and send a regular video.
                 duration:
                   type: integer
                   example: 86400
@@ -2187,7 +2187,7 @@ paths:
                 contacts:
                   type: array
                   minItems: 1
-                  description: Several contact cards in one message. Use this instead of `contact_name` and `contact_phone`; a single entry is sent as one contact card.
+                  description: Several contact cards in one message. Use this instead of `contact_name` and `contact_phone`; a single entry is sent as one contact card. Channels accept only one entry.
                   items:
                     type: object
                     required:
