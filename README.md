@@ -47,9 +47,42 @@ Not ready to sponsor? Reproducible bug reports, documentation improvements, and 
 
 ### Supported by
 
-<a href="https://www.navicat.com">
-  <img src="gallery/navicat.png" alt="Navicat" width="240">
-</a>
+Thanks to **Navicat** and **Unipile** for sponsoring this project!
+
+<table>
+  <thead>
+    <tr>
+      <th width="24%">Sponsor Name</th>
+      <th align="left">Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center">
+        <a href="https://www.navicat.com">
+          <img src="gallery/navicat.png" alt="Navicat" width="150">
+        </a>
+      </td>
+      <td><strong>Navicat Premium</strong> lets developers manage MySQL, PostgreSQL, MongoDB and other databases in one application.</td>
+    </tr>
+    <tr>
+      <td align="center">
+        <a href="https://www.unipile.com/communication-api/messaging-api/whatsapp-api/?utm_source=partner&utm_medium=referral&utm_campaign=gowa">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="gallery/unipile-logo-dark.png">
+            <img src="gallery/unipile-logo-light.png" alt="Unipile" width="140">
+          </picture>
+        </a>
+      </td>
+      <td>
+        <strong>Hosted WhatsApp API and MCP, no server to set up.</strong>
+        Connect your users' WhatsApp accounts by QR code, then send and receive messages through one API.
+        Unipile runs the sessions and infrastructure for you. LinkedIn, email and calendar also available. GDPR, SOC 2 Type II.
+        <a href="https://www.unipile.com/communication-api/messaging-api/whatsapp-api/?utm_source=partner&utm_medium=referral&utm_campaign=gowa"><strong>Try it free for 7 days →</strong></a>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
