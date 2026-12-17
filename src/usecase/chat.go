@@ -477,23 +477,24 @@ func (service serviceChat) MuteChat(ctx context.Context, request domainChat.Mute
 		return response, err
 	}
 
+	muted := *request.Muted
 	// A zero duration mutes until unmuted: BuildMute then sends end timestamp -1.
-	patchInfo := appstate.BuildMute(targetJID, request.Muted, time.Duration(request.DurationSeconds)*time.Second)
+	patchInfo := appstate.BuildMute(targetJID, muted, time.Duration(request.DurationSeconds)*time.Second)
 
 	if err = client.SendAppState(ctx, patchInfo); err != nil {
 		logrus.WithError(err).WithFields(logrus.Fields{
 			"chat_jid": request.ChatJID,
-			"muted":    request.Muted,
+			"muted":    muted,
 		}).Error("Failed to send mute chat app state")
 		return response, err
 	}
 
 	response.Status = "success"
 	response.ChatJID = request.ChatJID
-	response.Muted = request.Muted
+	response.Muted = muted
 	response.DurationSeconds = request.DurationSeconds
 
-	if request.Muted {
+	if muted {
 		response.Message = "Chat muted successfully"
 	} else {
 		response.Message = "Chat unmuted successfully"

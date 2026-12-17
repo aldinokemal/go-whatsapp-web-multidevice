@@ -132,7 +132,8 @@ func ValidateArchiveChat(ctx context.Context, request *domainChat.ArchiveChatReq
 func ValidateMuteChat(ctx context.Context, request *domainChat.MuteChatRequest) error {
 	err := validation.ValidateStructWithContext(ctx, request,
 		validation.Field(&request.ChatJID, validation.Required),
-		validation.Field(&request.DurationSeconds, validation.When(!request.Muted, validation.Empty.Error("must be omitted when muted is false"))),
+		validation.Field(&request.Muted, validation.NotNil),
+		validation.Field(&request.DurationSeconds, validation.When(request.Muted != nil && !*request.Muted, validation.Empty.Error("must be omitted when muted is false"))),
 	)
 
 	if err != nil {

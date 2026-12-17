@@ -140,9 +140,16 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 		if duration < 0 || int64(duration) > math.MaxUint32 {
 			return mcpg.NewToolResultError("duration_seconds must be between 0 and 4294967295"), nil
 		}
+		var muted *bool
+		if args := request.GetArguments(); args != nil {
+			if _, ok := args["muted"]; ok {
+				v := request.GetBool("muted", false)
+				muted = &v
+			}
+		}
 		resp, err := h.chatService.MuteChat(ctx, domainChat.MuteChatRequest{
 			ChatJID:         chatJID,
-			Muted:           request.GetBool("muted", false),
+			Muted:           muted,
 			DurationSeconds: uint32(duration),
 		})
 		if err != nil {
