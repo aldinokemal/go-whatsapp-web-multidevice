@@ -497,10 +497,10 @@ func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.
 	return response, err
 }
 
-// LID returns a contact's LID and phone JID from this account's LID store. An
-// unmapped phone number gets one exact usync lookup, which also stores the
-// mapping. WhatsApp offers no lookup from a LID, so a LID resolves only from
-// the store.
+// LID returns a contact's LID and phone JID from this server's session store.
+// An unmapped phone number is looked up like a send recipient: WhatsApp answers
+// with the spelling the account registered and the lookup stores its LID.
+// WhatsApp offers no lookup from a LID, so a LID resolves only from the store.
 func (service serviceUser) LID(ctx context.Context, request domainUser.LIDRequest) (response domainUser.LIDResponse, err error) {
 	request.Phone = strings.TrimSpace(request.Phone) // a raw + in a query string arrives as a space
 	if err = validations.ValidateLIDLookup(ctx, request); err != nil {
@@ -510,18 +510,18 @@ func (service serviceUser) LID(ctx context.Context, request domainUser.LIDReques
 	if err = utils.CheckLogin(client); err != nil {
 		return response, err
 	}
-	return lookupLID(ctx, client.Store.LIDs, client.GetUserInfo, utils.FormatJID(request.Phone))
+	return lookupLID(ctx, client.Store.LIDs, client, utils.FormatJID(request.Phone))
 }
 
-func lookupLID(ctx context.Context, lids store.LIDStore, userInfo func(context.Context, []types.JID) (map[types.JID]types.UserInfo, error), jid types.JID) (domainUser.LIDResponse, error) {
+func lookupLID(ctx context.Context, lids store.LIDStore, lookup recipientLookup, jid types.JID) (domainUser.LIDResponse, error) {
 	lid, pn := jid, jid
 	var err error
 	if jid.Server == types.HiddenUserServer {
 		pn, err = lids.GetPNForLID(ctx, jid)
 	} else if lid, err = lids.GetLIDForPN(ctx, jid); err == nil && lid.IsEmpty() {
-		var info map[types.JID]types.UserInfo
-		if info, err = userInfo(ctx, []types.JID{jid}); err == nil {
-			lid = info[jid].LID
+		var onWhatsapp bool
+		if pn, onWhatsapp, err = utils.ResolveOnWhatsapp(ctx, lookup, jid); err == nil && onWhatsapp {
+			lid, err = lids.GetLIDForPN(ctx, pn)
 		}
 	}
 	if err != nil {

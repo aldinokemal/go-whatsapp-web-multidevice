@@ -141,7 +141,9 @@ type ArchiveChatResponse struct {
 // Mute Chat operations
 type MuteChatRequest struct {
 	ChatJID string `json:"chat_jid" uri:"chat_jid"`
-	Muted   bool   `json:"muted"`
+	// Muted is required: a pointer, so a request without it is rejected
+	// instead of unmuting the chat.
+	Muted *bool `json:"muted"`
 	// DurationSeconds bounds a mute; 0 mutes until the chat is unmuted.
 	DurationSeconds uint32 `json:"duration_seconds"`
 }

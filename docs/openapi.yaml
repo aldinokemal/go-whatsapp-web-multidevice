@@ -1388,8 +1388,8 @@ paths:
       summary: Change a privacy setting
       description: |
         Change one privacy setting of the selected account and return all of them, read back
-        from WhatsApp. `contact_blacklist` and `contact_allowlist` select the mode only; the
-        contact lists stay as configured on the phone.
+        from WhatsApp. This endpoint sends no contact list with `contact_blacklist` or
+        `contact_allowlist`; manage those lists on the phone.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -1725,9 +1725,11 @@ paths:
         - user
       summary: Look up a contact's LID and phone number
       description: |
-        Return the LID and phone JID of a contact. A phone number missing from this account's
-        LID store is looked up once on WhatsApp, which also stores the pair. WhatsApp offers no
-        lookup by LID, so a LID resolves only when this account already knows its phone number.
+        Return the LID and phone JID of a contact. A phone number missing from this server's
+        session store is looked up on WhatsApp like a send recipient. WhatsApp answers with the
+        spelling the account registered (Brazil's ninth digit, Mexico's 521 or 52), which is
+        returned as `pn`, and the lookup stores the pair. WhatsApp offers no lookup by LID, so a
+        LID resolves only when this server's session store already holds its phone number.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - name: phone

@@ -362,11 +362,12 @@ func TestValidateMuteChat(t *testing.T) {
 		request domainChat.MuteChatRequest
 		err     any
 	}{
-		{"mute until unmuted", domainChat.MuteChatRequest{ChatJID: chat, Muted: true}, nil},
-		{"mute for eight hours", domainChat.MuteChatRequest{ChatJID: chat, Muted: true, DurationSeconds: 28800}, nil},
-		{"unmute", domainChat.MuteChatRequest{ChatJID: chat}, nil},
-		{"unmute with a duration", domainChat.MuteChatRequest{ChatJID: chat, DurationSeconds: 28800}, pkgError.ValidationError("duration_seconds: must be omitted when muted is false.")},
-		{"empty chat_jid", domainChat.MuteChatRequest{Muted: true}, pkgError.ValidationError("chat_jid: cannot be blank.")},
+		{"mute until unmuted", domainChat.MuteChatRequest{ChatJID: chat, Muted: new(true)}, nil},
+		{"mute for eight hours", domainChat.MuteChatRequest{ChatJID: chat, Muted: new(true), DurationSeconds: 28800}, nil},
+		{"unmute", domainChat.MuteChatRequest{ChatJID: chat, Muted: new(false)}, nil},
+		{"unmute with a duration", domainChat.MuteChatRequest{ChatJID: chat, Muted: new(false), DurationSeconds: 28800}, pkgError.ValidationError("duration_seconds: must be omitted when muted is false.")},
+		{"missing muted", domainChat.MuteChatRequest{ChatJID: chat}, pkgError.ValidationError("muted: is required.")},
+		{"empty chat_jid", domainChat.MuteChatRequest{Muted: new(true)}, pkgError.ValidationError("chat_jid: cannot be blank.")},
 	}
 
 	for _, tt := range tests {

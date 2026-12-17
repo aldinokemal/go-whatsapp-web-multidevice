@@ -978,7 +978,7 @@ func TestDeleteChatWaitsForWhatsAppAndUsesBothAliases(t *testing.T) {
 
 // MuteChat documents duration_seconds 0 as "until unmuted"; whatsmeow encodes
 // that as end timestamp -1, and an unmute carries no end timestamp.
-func TestMuteChatPatchSemantics(t *testing.T) {
+func TestWhatsmeowMuteSemantics(t *testing.T) {
 	chat := types.NewJID("628123456789", types.DefaultUserServer)
 	mute := func(muted bool, duration time.Duration) *int64 {
 		return appstate.BuildMute(chat, muted, duration).Mutations[0].Value.GetMuteAction().MuteEndTimestamp

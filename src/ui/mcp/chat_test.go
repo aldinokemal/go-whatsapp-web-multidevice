@@ -196,7 +196,16 @@ func TestHandleChatDispatch(t *testing.T) {
 		}))
 		require.NoError(t, err)
 		assert.False(t, res.IsError)
-		assert.Equal(t, &domainChat.MuteChatRequest{ChatJID: "628@s.whatsapp.net", Muted: true, DurationSeconds: 28800}, cs.muted)
+		assert.Equal(t, &domainChat.MuteChatRequest{ChatJID: "628@s.whatsapp.net", Muted: new(true), DurationSeconds: 28800}, cs.muted)
+	})
+
+	t.Run("mute without the flag", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		_, err := h.handleChat(deviceCtx(), callReq(map[string]any{"action": "mute", "chat_jid": "628@s.whatsapp.net"}))
+		require.NoError(t, err)
+		require.NotNil(t, cs.muted)
+		assert.Nil(t, cs.muted.Muted, "a missing flag must reach validation as nil, not as unmute")
 	})
 
 	t.Run("mute rejects a duration that would wrap", func(t *testing.T) {

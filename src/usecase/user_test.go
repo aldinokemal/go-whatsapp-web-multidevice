@@ -21,6 +21,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -33,40 +34,65 @@ func TestPrivacySettingsResponse(t *testing.T) {
 	require.Equal(t, "match_last_seen", got.Online)
 }
 
+// mappedLIDs is a LID store holding the given phone-to-LID pairs.
+type mappedLIDs struct {
+	store.LIDStore
+	pairs map[types.JID]types.JID
+	err   error
+}
+
+func (m mappedLIDs) GetLIDForPN(_ context.Context, pn types.JID) (types.JID, error) {
+	return m.pairs[pn], m.err
+}
+
+func (m mappedLIDs) GetPNForLID(_ context.Context, lid types.JID) (types.JID, error) {
+	for pn, mapped := range m.pairs {
+		if mapped == lid {
+			return pn, m.err
+		}
+	}
+	return types.EmptyJID, m.err
+}
+
 func TestLookupLID(t *testing.T) {
-	pn := types.NewJID("628123456789", types.DefaultUserServer)
+	typed := types.NewJID("5573912345678", types.DefaultUserServer)
+	registered := types.NewJID("557312345678", types.DefaultUserServer)
 	lid := types.NewJID("123456789012345", types.HiddenUserServer)
-	found := domainUser.LIDResponse{LID: "123456789012345@lid", PN: "628123456789@s.whatsapp.net"}
-	storeErr := errors.New("store down")
+	found := domainUser.LIDResponse{LID: "123456789012345@lid", PN: "557312345678@s.whatsapp.net"}
+	lookupErr := errors.New("lookup failed")
+	// IsOnWhatsApp stores the pair it returns, so the store knows the registered spelling afterwards.
+	stored := mappedLIDs{pairs: map[types.JID]types.JID{registered: lid}}
 
 	for _, tc := range []struct {
 		name      string
 		jid       types.JID
-		lids      lidStoreStub
-		usync     map[types.JID]types.UserInfo
-		usyncErr  error
+		lids      mappedLIDs
+		lookup    *fakeRecipientLookup
 		want      domainUser.LIDResponse
 		wantErr   error
-		wantUsync bool
+		wantCalls int
 	}{
-		{name: "a stored phone mapping costs no lookup", jid: pn, lids: lidStoreStub{lid: lid}, want: found},
-		{name: "an unmapped phone asks WhatsApp once", jid: pn, usync: map[types.JID]types.UserInfo{pn: {LID: lid}}, want: found, wantUsync: true},
-		{name: "a phone WhatsApp does not know", jid: pn, usync: map[types.JID]types.UserInfo{}, wantErr: pkgError.ErrLIDNotFound, wantUsync: true},
-		{name: "a failed usync lookup is reported", jid: pn, usyncErr: storeErr, wantErr: storeErr, wantUsync: true},
-		{name: "a stored LID mapping", jid: lid, lids: lidStoreStub{phone: pn}, want: found},
-		{name: "a LID resolves only from the store", jid: lid, wantErr: pkgError.ErrLIDNotFound},
-		{name: "a store error stops the lookup", jid: pn, lids: lidStoreStub{err: storeErr}, wantErr: storeErr},
+		{name: "a stored phone mapping costs no lookup", jid: registered, lids: stored, lookup: &fakeRecipientLookup{}, want: found},
+		{
+			// Brazil's ninth digit: the typed spelling is not registered, the other one is.
+			name:      "an unmapped phone uses the spelling WhatsApp registered",
+			jid:       typed,
+			lids:      stored,
+			lookup:    &fakeRecipientLookup{numbers: []types.IsOnWhatsAppResponse{{IsIn: true, JID: lid, PhoneNumber: registered}}},
+			want:      found,
+			wantCalls: 1,
+		},
+		{name: "a phone not on WhatsApp", jid: typed, lookup: &fakeRecipientLookup{userInfo: map[types.JID]types.UserInfo{}}, wantErr: pkgError.ErrLIDNotFound, wantCalls: 2},
+		{name: "a failed lookup is reported", jid: typed, lookup: &fakeRecipientLookup{err: lookupErr}, wantErr: lookupErr, wantCalls: 1},
+		{name: "a stored LID mapping", jid: lid, lids: stored, lookup: &fakeRecipientLookup{}, want: found},
+		{name: "a LID resolves only from the store", jid: lid, lookup: &fakeRecipientLookup{}, wantErr: pkgError.ErrLIDNotFound},
+		{name: "a store error stops the lookup", jid: typed, lids: mappedLIDs{err: lookupErr}, lookup: &fakeRecipientLookup{}, wantErr: lookupErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			asked := false
-			got, err := lookupLID(t.Context(), tc.lids, func(_ context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error) {
-				asked = true
-				require.Equal(t, []types.JID{pn}, jids)
-				return tc.usync, tc.usyncErr
-			}, tc.jid)
+			got, err := lookupLID(t.Context(), tc.lids, tc.lookup, tc.jid)
 			require.ErrorIs(t, err, tc.wantErr)
 			require.Equal(t, tc.want, got)
-			require.Equal(t, tc.wantUsync, asked)
+			require.Equal(t, tc.wantCalls, tc.lookup.calls)
 		})
 	}
 }
@@ -143,7 +169,7 @@ func TestAccountActionsReturnDeviceErrors(t *testing.T) {
 			return err
 		},
 		"mute chat": func(ctx context.Context) error {
-			_, err := NewChatService(nil).MuteChat(ctx, domainChat.MuteChatRequest{ChatJID: group, Muted: true})
+			_, err := NewChatService(nil).MuteChat(ctx, domainChat.MuteChatRequest{ChatJID: group, Muted: new(true)})
 			return err
 		},
 		"create channel": func(ctx context.Context) error {
@@ -176,7 +202,7 @@ func TestProfileChangesRejectMissingInputsBeforeLogin(t *testing.T) {
 	require.ErrorAs(t, err, &invalid)
 	_, err = service.LID(ctx, domainUser.LIDRequest{Phone: "123@g.us"})
 	require.ErrorAs(t, err, &invalid)
-	_, err = NewChatService(nil).MuteChat(ctx, domainChat.MuteChatRequest{ChatJID: "123@g.us", DurationSeconds: 60})
+	_, err = NewChatService(nil).MuteChat(ctx, domainChat.MuteChatRequest{ChatJID: "123@g.us"})
 	require.ErrorAs(t, err, &invalid)
 	_, err = NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: " \t ", Description: "Daily"})
 	require.ErrorAs(t, err, &invalid)
