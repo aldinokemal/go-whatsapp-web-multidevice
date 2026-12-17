@@ -89,6 +89,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 ## Breaking Changes
 
+### v10.6.0
+
+- **Account validation removed** — Remove `--account-validation` before upgrading. The server rejects this flag and ignores `WHATSAPP_ACCOUNT_VALIDATION`. Sends no longer check whether a phone number is on WhatsApp first; WhatsApp reports an unregistered recipient when the message is sent. Use `GET /user/check` to check a number explicitly.
+
 ### v10.4.0
 
 - **Webhook retries** — Remove `--webhook-retry-delay` before upgrading. The server rejects this flag and ignores `WHATSAPP_WEBHOOK_RETRY_DELAY`. [Equal jitter](docs/webhook-payload.md#error-handling) spreads retries across time.
@@ -410,7 +414,6 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK_HEADERS`              | Extra headers for the global webhook URLs (`Name: value`, comma-separated) | -                                       | `WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"` |
 | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`         | Delivery attempts per webhook URL, the first included (1-20)  | `5`                                          | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8`             |
 | `WHATSAPP_WEBHOOK_TIMEOUT`              | HTTP timeout of one webhook attempt (at most 2m)              | `10s`                                        | `WHATSAPP_WEBHOOK_TIMEOUT=15s`                |
-| `WHATSAPP_ACCOUNT_VALIDATION`           | Enable account validation                                     | `true`                                       | `WHATSAPP_ACCOUNT_VALIDATION=false`           |
 | `WHATSAPP_PRESENCE_ON_CONNECT`          | Presence on connect: `available`, `unavailable`, or `none`    | `unavailable`                                | `WHATSAPP_PRESENCE_ON_CONNECT=unavailable`    |
 | `WHATSAPP_FULL_HISTORY_SYNC`            | Pair as Desktop and ask the phone for the FULL history (new pairings only) | `false`                                      | `WHATSAPP_FULL_HISTORY_SYNC=true`             |
 | `WHATSAPP_FULL_HISTORY_DAYS`            | Days of history requested when full history sync is on        | `3650`                                       | `WHATSAPP_FULL_HISTORY_DAYS=365`              |
@@ -748,7 +751,6 @@ services:
       - --basic-auth=admin:admin
       - --port=3000
       - --os=Chrome
-      - --account-validation=false
 
 volumes:
   whatsapp_storages:
@@ -773,7 +775,6 @@ services:
       - --basic-auth=admin:admin
       - --port=3000
       - --os=Chrome
-      - --account-validation=false
 
 volumes:
   whatsapp_storages:
@@ -797,7 +798,6 @@ services:
       - APP_BASIC_AUTH=admin:admin
       - APP_PORT=3000
       - APP_OS=Chrome
-      - WHATSAPP_ACCOUNT_VALIDATION=false
 
 volumes:
   whatsapp_storages:
@@ -821,7 +821,6 @@ services:
       - APP_BASIC_AUTH=admin:admin
       - APP_PORT=3000
       - APP_OS=Chrome
-      - WHATSAPP_ACCOUNT_VALIDATION=false
 
 volumes:
   whatsapp_storages:

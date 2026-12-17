@@ -7000,9 +7000,7 @@ components:
             multiline fields are accepted. A `phone` header is required.
             Use international private numbers with 4 to 15 digits, a nonzero
             first digit and an optional leading plus. Duplicate digit strings
-            are invalid. With account validation enabled, if WhatsApp resolves
-            two inputs to the same phone number at send time, the later row
-            fails without another send to that number.
+            are invalid.
             Limits are 100,000 recipient rows, 256 columns, and 256 KiB per record.
         name:
           type: string

@@ -39,9 +39,9 @@ func (*cancelledLookup) IsOnWhatsApp(ctx context.Context, _ []string) ([]types.I
 func TestRecipientLookupHonorsParentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, _, err := resolveOnWhatsapp(ctx, &cancelledLookup{}, types.NewJID("12025550111", types.DefaultUserServer))
+	_, _, err := ResolveOnWhatsapp(ctx, &cancelledLookup{}, types.NewJID("12025550111", types.DefaultUserServer))
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("lookup ignored send cancellation: %v", err)
+		t.Fatalf("lookup ignored request cancellation: %v", err)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestResolveOnWhatsapp(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, on, err := ResolveOnWhatsapp(tc.lookup, tc.jid)
+			got, on, err := ResolveOnWhatsapp(t.Context(), tc.lookup, tc.jid)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("ResolveOnWhatsapp() error = nil, want an error")
@@ -158,15 +158,5 @@ func TestResolveOnWhatsapp(t *testing.T) {
 				t.Errorf("phone-number lookup got %q, want [%s]", tc.lookup.phones, wantPhone)
 			}
 		})
-	}
-}
-
-// status@broadcast is not a phone number: account validation must pass it
-// through without a lookup so status posts can be sent and revoked.
-func TestResolveOnWhatsappSkipsStatusBroadcast(t *testing.T) {
-	lookup := &fakeWhatsappLookup{}
-	got, ok, err := resolveOnWhatsapp(t.Context(), lookup, types.StatusBroadcastJID)
-	if err != nil || !ok || got != types.StatusBroadcastJID || lookup.phones != nil {
-		t.Fatalf("resolveOnWhatsapp(status@broadcast) = %v, %v, %v; lookups %v", got, ok, err, lookup.phones)
 	}
 }

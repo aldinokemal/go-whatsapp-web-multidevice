@@ -1518,11 +1518,7 @@ type whatsappLookup interface {
 
 // ResolveOnWhatsapp reports whether a phone JID is on WhatsApp and returns the JID
 // to message. Other JIDs (groups, newsletters, LIDs) are returned unchecked.
-func ResolveOnWhatsapp(lookup whatsappLookup, jid types.JID) (types.JID, bool, error) {
-	return resolveOnWhatsapp(context.Background(), lookup, jid)
-}
-
-func resolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID) (types.JID, bool, error) {
+func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID) (types.JID, bool, error) {
 	if jid.Server != types.DefaultUserServer {
 		return jid, true, nil
 	}
@@ -1586,17 +1582,6 @@ func ValidateJidWithLoginContext(ctx context.Context, client *whatsmeow.Client, 
 		}
 		// Skip IsOnWhatsapp check for LIDs
 		return parsedJID, nil
-	}
-
-	if config.WhatsappAccountValidation {
-		resolved, onWhatsapp, err := resolveOnWhatsapp(ctx, client, parsedJID)
-		if err != nil {
-			return types.JID{}, err
-		}
-		if !onWhatsapp {
-			return types.JID{}, pkgError.InvalidJID(fmt.Sprintf("Phone %s is not on whatsapp", jid))
-		}
-		parsedJID = resolved
 	}
 
 	return parsedJID, nil
