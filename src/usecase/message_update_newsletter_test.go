@@ -97,6 +97,24 @@ func TestUpdateMessageOnChannelStoresAnUncachedPostAsItsOwnType(t *testing.T) {
 	assert.Equal(t, "second", edited().GetImageMessage().GetCaption())
 }
 
+func TestUpdateMessageOnChannelStoresTheReplacementMedia(t *testing.T) {
+	link := newLinkPreviewPage(t)
+	original := channelMessage("image-1", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		URL: proto.String("https://mmg.whatsapp.net/channel-image"), DirectPath: proto.String("/o1/v/t24/channel-image"), Caption: proto.String("old"),
+	}})
+	service, ctx, _, _ := channelEditTestService(t, original)
+	require.NoError(t, editChannelMessage(service, ctx, domainMessage.UpdateMessageRequest{MessageID: "image-1", Message: "first"}))
+
+	// A link edit replaces the image post with a preview, so the stored image must go too.
+	require.NoError(t, editChannelMessage(service, ctx, domainMessage.UpdateMessageRequest{MessageID: "image-1", Message: "VOD", Link: link}))
+	stored, err := service.storedMessageForAction(ctx, testChannel, "image-1")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.Empty(t, stored.MediaType)
+	assert.Empty(t, stored.DirectPath)
+	assert.Empty(t, stored.URL)
+}
+
 func TestUpdateMessageOnChannelKeepsALinkPreviewOnlyWhileItsURLRemains(t *testing.T) {
 	preview := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 		Text:        proto.String("live now https://twitch.tv/example"),
