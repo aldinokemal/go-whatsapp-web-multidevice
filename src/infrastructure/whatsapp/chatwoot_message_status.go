@@ -29,6 +29,10 @@ type pendingChatwootStatus struct {
 	expires time.Time
 }
 
+// chatwootStatusRetryDelays is the backoff before each retry of a status PATCH
+// that failed with a transient error.
+var chatwootStatusRetryDelays = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second}
+
 var (
 	pendingChatwootStatusMu sync.Mutex
 	pendingChatwootStatuses = make(map[string]pendingChatwootStatus)
@@ -118,6 +122,16 @@ func ApplyPendingChatwootStatus(link *domainChatStorage.ChatwootMessageLink, cw 
 // applyChatwootMessageStatus PATCHes one linked outgoing message, applying the
 // same direction, config and exclusion checks to live and pending receipts.
 func applyChatwootMessageStatus(cw *chatwoot.Client, configID int64, link *domainChatStorage.ChatwootMessageLink, status string) {
+	applyChatwootMessageStatusAttempt(cw, configID, link, status, 0)
+}
+
+// applyChatwootMessageStatusAttempt runs one PATCH. message.ack is not in the
+// forward retry queue, so a transient failure (network, 429, 5xx) puts the
+// status back in the pending buffer and retries it on a short backoff, each
+// time through the same checks. A status still pending after the last retry
+// is applied by the next receipt for the message. Other 4xx answers (deleted
+// message, invalid conversation) are final.
+func applyChatwootMessageStatusAttempt(cw *chatwoot.Client, configID int64, link *domainChatStorage.ChatwootMessageLink, status string, attempt int) {
 	if !cw.IsConfigured() || link.Direction != "outgoing" || link.ChatwootMessageID == 0 || link.ChatwootConversationID == 0 {
 		return
 	}
@@ -129,11 +143,28 @@ func applyChatwootMessageStatus(cw *chatwoot.Client, configID int64, link *domai
 	if !chatwootLinkMatchesClient(link, cw, configID) || chatwootJIDExcluded(link.WhatsAppChatJID) {
 		return
 	}
-	if err := cw.UpdateMessageStatus(link.ChatwootConversationID, link.ChatwootMessageID, status); err != nil {
-		logrus.Warnf("Chatwoot: Failed to mark message %d as %s: %v", link.ChatwootMessageID, status, err)
+	err := cw.UpdateMessageStatus(link.ChatwootConversationID, link.ChatwootMessageID, status)
+	if err == nil {
+		logrus.Debugf("Chatwoot: message %d marked as %s (wa id %s)", link.ChatwootMessageID, status, link.WhatsAppMessageID)
 		return
 	}
-	logrus.Debugf("Chatwoot: message %d marked as %s (wa id %s)", link.ChatwootMessageID, status, link.WhatsAppMessageID)
+	if !chatwoot.Retryable(err) {
+		logrus.Warnf("Chatwoot: Failed to mark message %d as %s, not retrying: %v", link.ChatwootMessageID, status, err)
+		return
+	}
+	rememberPendingChatwootStatus(link.DeviceID, link.WhatsAppMessageID, status)
+	if attempt >= len(chatwootStatusRetryDelays) {
+		logrus.Warnf("Chatwoot: Failed to mark message %d as %s, kept for its next receipt: %v", link.ChatwootMessageID, status, err)
+		return
+	}
+	logrus.Debugf("Chatwoot: Failed to mark message %d as %s, retrying: %v", link.ChatwootMessageID, status, err)
+	time.AfterFunc(chatwootStatusRetryDelays[attempt], func() {
+		// Whoever takes the entry first applies it: this retry, a later
+		// receipt, or a link write.
+		if entry, ok := takePendingChatwootStatus(link.DeviceID, link.WhatsAppMessageID); ok {
+			applyChatwootMessageStatusAttempt(cw, configID, link, entry.status, attempt+1)
+		}
+	})
 }
 
 // syncMessageStatusToChatwoot moves the linked outgoing Chatwoot messages to
@@ -168,6 +199,12 @@ func syncMessageStatusToChatwoot(cw *chatwoot.Client, deviceID string, linkRepo 
 			}
 			continue
 		}
-		applyChatwootMessageStatus(cw, configID, link, status)
+		// A status kept from a failed PATCH is applied with this receipt,
+		// whichever of the two is higher.
+		linkStatus := status
+		if entry, ok := takePendingChatwootStatus(deviceID, messageID); ok && chatwootStatusRank(entry.status) > chatwootStatusRank(linkStatus) {
+			linkStatus = entry.status
+		}
+		applyChatwootMessageStatus(cw, configID, link, linkStatus)
 	}
 }

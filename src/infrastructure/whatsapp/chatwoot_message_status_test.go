@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -207,4 +208,92 @@ func TestPendingChatwootStatusValidatesDestination(t *testing.T) {
 	rememberPendingChatwootStatus("dev", "m1", "read")
 	ApplyPendingChatwootStatus(link, cw, 3)
 	require.Equal(t, []string{"read"}, statusesOf(*recorded))
+}
+
+// flakyStatusServer answers the first failures PATCHes with code, then 200.
+// Retries run on timers, so the recorded calls are guarded by a mutex.
+type flakyStatusServer struct {
+	mu       sync.Mutex
+	failures int
+	code     int
+	calls    []statusCall
+}
+
+func newFlakyStatusServer(t *testing.T, failures, code int) (*chatwoot.Client, *flakyStatusServer) {
+	t.Helper()
+	f := &flakyStatusServer{failures: failures, code: code}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.calls = append(f.calls, statusCall{r.URL.Path, body["status"]})
+		if len(f.calls) <= f.failures {
+			w.WriteHeader(f.code)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	return &chatwoot.Client{BaseURL: srv.URL, APIToken: "t", AccountID: 1, InboxID: 2, HTTPClient: srv.Client()}, f
+}
+
+func (f *flakyStatusServer) statuses() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return statusesOf(f.calls)
+}
+
+func fastChatwootStatusRetries(t *testing.T) {
+	t.Helper()
+	orig := chatwootStatusRetryDelays
+	chatwootStatusRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { chatwootStatusRetryDelays = orig })
+}
+
+func TestFailedChatwootStatusUpdateIsRetried(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	fastChatwootStatusRetries(t)
+	cw, srv := newFlakyStatusServer(t, 2, http.StatusServiceUnavailable)
+	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
+
+	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("read"))
+	require.Eventually(t, func() bool { return len(srv.statuses()) == 3 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{"read", "read", "read"}, srv.statuses())
+	time.Sleep(20 * time.Millisecond)
+	require.Len(t, srv.statuses(), 3, "a status is not sent again once it succeeds")
+	_, pending := takePendingChatwootStatus("dev", "m1")
+	require.False(t, pending)
+}
+
+func TestRejectedChatwootStatusUpdateIsNotRetried(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	fastChatwootStatusRetries(t)
+	cw, srv := newFlakyStatusServer(t, 100, http.StatusNotFound)
+	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
+
+	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("read"))
+	time.Sleep(20 * time.Millisecond)
+	require.Equal(t, []string{"read"}, srv.statuses(), "a deleted message or invalid conversation is final")
+	_, pending := takePendingChatwootStatus("dev", "m1")
+	require.False(t, pending)
+}
+
+func TestExhaustedChatwootStatusIsAppliedOnNextReceipt(t *testing.T) {
+	resetPendingChatwootStatuses(t)
+	fastChatwootStatusRetries(t)
+	// The first PATCH and its three retries fail with a rate limit.
+	cw, srv := newFlakyStatusServer(t, 4, http.StatusTooManyRequests)
+	repo := &authzLinkRepo{link: statusTestLink("outgoing")}
+
+	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("read"))
+	require.Eventually(t, func() bool { return len(srv.statuses()) == 4 }, time.Second, time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	require.Len(t, srv.statuses(), 4, "retries stop after the backoff schedule")
+
+	// A later, lower receipt for the same link applies the buffered read.
+	syncMessageStatusToChatwoot(cw, "dev", repo, 3, statusTestReceipt("delivered"))
+	require.Equal(t, []string{"read", "read", "read", "read", "read"}, srv.statuses())
+	_, pending := takePendingChatwootStatus("dev", "m1")
+	require.False(t, pending)
 }
