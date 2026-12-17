@@ -7,8 +7,9 @@ import (
 )
 
 const (
-	upsertLabel sqlTemplate = `INSERT INTO labels (device_id, id, name, color, type) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(device_id, id) DO UPDATE SET name = excluded.name, color = excluded.color, type = excluded.type`
+	upsertLabel sqlTemplate = `INSERT INTO labels (device_id, id, name, color, type, deleted, action) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(device_id, id) DO UPDATE SET name = excluded.name, color = excluded.color, type = excluded.type,
+			deleted = excluded.deleted, action = excluded.action`
 	insertChatLabel sqlTemplate = `INSERT INTO chat_labels (device_id, chat_jid, label_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`
 )
 
@@ -24,7 +25,7 @@ func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorag
 		}
 	}
 	for _, label := range labels {
-		if _, err := r.bind(upsertLabel).exec(tx, deviceID, label.ID, label.Name, label.Color, label.Type); err != nil {
+		if _, err := r.bind(upsertLabel).exec(tx, deviceID, label.ID, label.Name, label.Color, label.Type, label.Deleted, label.Action); err != nil {
 			return err
 		}
 	}
@@ -37,18 +38,16 @@ func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorag
 }
 
 func (r *SQLRepository) UpsertLabel(deviceID string, label domainChatStorage.Label) error {
-	_, err := r.bind(upsertLabel).exec(r.db, deviceID, label.ID, label.Name, label.Color, label.Type)
-	return err
-}
-
-func (r *SQLRepository) DeleteLabel(deviceID, labelID string) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, query := range []sqlTemplate{"DELETE FROM chat_labels WHERE device_id = ? AND label_id = ?", "DELETE FROM labels WHERE device_id = ? AND id = ?"} {
-		if _, err := r.bind(query).exec(tx, deviceID, labelID); err != nil {
+	if _, err := r.bind(upsertLabel).exec(tx, deviceID, label.ID, label.Name, label.Color, label.Type, label.Deleted, label.Action); err != nil {
+		return err
+	}
+	if label.Deleted {
+		if _, err := r.bind("DELETE FROM chat_labels WHERE device_id = ? AND label_id = ?").exec(tx, deviceID, label.ID); err != nil {
 			return err
 		}
 	}
@@ -66,7 +65,7 @@ func (r *SQLRepository) SetChatLabel(deviceID, chatJID, labelID string, labeled 
 
 // ListLabels orders numeric IDs numerically.
 func (r *SQLRepository) ListLabels(deviceID string) ([]domainChatStorage.Label, error) {
-	rows, err := r.bind("SELECT id, name, color, type FROM labels WHERE device_id = ? ORDER BY length(id), id").query(r.db, deviceID)
+	rows, err := r.bind("SELECT id, name, color, type, deleted, action FROM labels WHERE device_id = ? ORDER BY length(id), id").query(r.db, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +73,7 @@ func (r *SQLRepository) ListLabels(deviceID string) ([]domainChatStorage.Label, 
 	labels := []domainChatStorage.Label{}
 	for rows.Next() {
 		var label domainChatStorage.Label
-		if err := rows.Scan(&label.ID, &label.Name, &label.Color, &label.Type); err != nil {
+		if err := rows.Scan(&label.ID, &label.Name, &label.Color, &label.Type, &label.Deleted, &label.Action); err != nil {
 			return nil, err
 		}
 		labels = append(labels, label)
@@ -88,12 +87,8 @@ func (r *SQLRepository) ListChatLabels(deviceID string, chatJIDs []string) (map[
 		return labels, nil
 	}
 	jids, _ := json.Marshal(chatJIDs) // []string always encodes
-	var entries sqlTemplate = "json_each(?)"
-	if r.postgres {
-		entries = "json_array_elements_text(?::json)"
-	}
-	rows, err := r.bind(`SELECT chat_jid, label_id FROM chat_labels
-		WHERE device_id = ? AND chat_jid IN (SELECT value FROM `+entries+`) ORDER BY chat_jid, length(label_id), label_id`).query(r.db, deviceID, string(jids))
+	rows, err := r.bind(`SELECT chat_jid, label_id FROM chat_labels WHERE device_id = ? AND chat_jid IN (`+
+		r.jsonArrayValues()+`) ORDER BY chat_jid, length(label_id), label_id`).query(r.db, deviceID, string(jids))
 	if err != nil {
 		return nil, err
 	}

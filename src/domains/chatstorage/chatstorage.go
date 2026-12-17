@@ -275,6 +275,11 @@ type Label struct {
 	Name  string
 	Color int
 	Type  string
+	// Deleted keeps a tombstone that is hidden from lists but keeps its ID taken.
+	Deleted bool
+	// Action is WhatsApp's whole encoded label value; edits start from it so
+	// fields GOWA does not model survive.
+	Action []byte
 }
 
 // ChatLabel puts a chat under a label.
