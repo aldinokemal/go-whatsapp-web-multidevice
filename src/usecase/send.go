@@ -1297,6 +1297,7 @@ func buildContactMessage(request domainSend.ContactRequest) (*waE2E.Message, str
 		cards = []domainSend.ContactCard{{Name: request.ContactName, Phone: request.ContactPhone}}
 	}
 	contacts := make([]*waE2E.ContactMessage, len(cards))
+	var content string
 	for i, card := range cards {
 		name := strings.TrimSpace(card.Name)
 		phone := utils.CleanPhoneForWhatsApp(card.Phone)
@@ -1305,12 +1306,12 @@ func buildContactMessage(request domainSend.ContactRequest) (*waE2E.Message, str
 			Vcard: proto.String(fmt.Sprintf("BEGIN:VCARD\nVERSION:3.0\nN:;%v;;;\nFN:%v\nTEL;type=CELL;waid=%v:+%v\nEND:VCARD",
 				name, name, phone, phone)),
 		}
+		content = "👤 " + name
+		if phone != "" {
+			content = fmt.Sprintf("👤 %s (+%s)", name, phone)
+		}
 	}
 	if len(contacts) == 1 {
-		content := "👤 " + contacts[0].GetDisplayName()
-		if phone := utils.CleanPhoneForWhatsApp(cards[0].Phone); phone != "" {
-			content = fmt.Sprintf("👤 %s (+%s)", contacts[0].GetDisplayName(), phone)
-		}
 		return &waE2E.Message{ContactMessage: contacts[0]}, content
 	}
 	displayName := fmt.Sprintf("%d contacts", len(contacts))

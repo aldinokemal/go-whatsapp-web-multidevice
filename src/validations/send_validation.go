@@ -53,6 +53,10 @@ func validateAllowReshare(allow bool, phone string) error {
 	return nil
 }
 
+func isNewsletterPhone(phone string) bool {
+	return strings.HasSuffix(phone, "@"+types.NewsletterServer)
+}
+
 // validatePhoneNumber validates that the phone number is in international format (not starting with 0)
 func validatePhoneNumber(phone string) error {
 	phoneNumber := strings.TrimSpace(phone)
@@ -318,14 +322,14 @@ func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) err
 		return err
 	}
 
-	// Video notes have no caption, view-once or GIF rendering, and whatsmeow
-	// would post one to a channel without the media type channels require.
+	// Video notes have no caption, view-once or GIF rendering. whatsmeow gives
+	// PTV no media type, which channels and the status sender-key path need.
 	if request.AsNote {
 		if request.Caption != "" || request.ViewOnce || request.GifPlayback {
 			return pkgError.ValidationError("as_note cannot be combined with caption, view_once or gif_playback")
 		}
-		if strings.HasSuffix(strings.TrimSpace(request.Phone), "@"+types.NewsletterServer) {
-			return pkgError.ValidationError("as_note is not supported for channels")
+		if phone := strings.TrimSpace(request.Phone); isNewsletterPhone(phone) || phone == types.StatusBroadcastJID.String() {
+			return pkgError.ValidationError("as_note is not supported for channels or status")
 		}
 	}
 
@@ -363,6 +367,10 @@ func ValidateSendContact(ctx context.Context, request domainSend.ContactRequest)
 		if err := validatePhoneNumber(request.ContactPhone); err != nil {
 			return pkgError.ValidationError("contact " + err.Error())
 		}
+	}
+	// Channels accept a single vcard but not a contact_array (Baileys NEWSLETTER_MEDIA_TYPES).
+	if len(request.Contacts) > 1 && isNewsletterPhone(strings.TrimSpace(request.Phone)) {
+		return pkgError.ValidationError("contacts with more than one entry are not supported for channels")
 	}
 	for i, contact := range request.Contacts {
 		if strings.TrimSpace(contact.Name) == "" {
