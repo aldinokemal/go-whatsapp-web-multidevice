@@ -265,4 +265,20 @@ type ChatFilter struct {
 	UnnamedGroups bool              // only group chats eligible for FillGroupSubject
 	HasMedia      bool
 	IsArchived    *bool
+	LabelID       string // only chats carrying this label
+}
+
+// Label is one of an account's WhatsApp labels. WhatsApp keeps its chat lists
+// (Unread, Favorites, ...) in the same place; Type tells them apart.
+type Label struct {
+	ID    string
+	Name  string
+	Color int
+	Type  string
+}
+
+// ChatLabel puts a chat under a label.
+type ChatLabel struct {
+	ChatJID string
+	LabelID string
 }

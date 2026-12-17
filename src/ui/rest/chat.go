@@ -25,6 +25,11 @@ func InitRestChat(app fiber.Router, service domainChat.IChatUsecase) Chat {
 	app.Post("/chat/:chat_jid/archive", rest.ArchiveChat)
 	app.Post("/chat/:chat_jid/read", rest.MarkChatAsRead)
 	app.Post("/chat/:chat_jid/history", rest.RequestChatHistory)
+	app.Post("/chat/:chat_jid/label", rest.LabelChat)
+	app.Get("/labels", rest.ListLabels)
+	app.Post("/labels", rest.CreateLabel)
+	app.Patch("/labels/:label_id", rest.UpdateLabel)
+	app.Delete("/labels/:label_id", rest.DeleteLabel)
 
 	return rest
 }
@@ -50,6 +55,7 @@ func (controller *Chat) ListChats(c fiber.Ctx) error {
 		request.HasMedia = *filter
 	}
 	request.Archived = optionalQueryBool(c, "archived")
+	request.LabelID = c.Query("label_id", "")
 
 	response, err := controller.Service.ListChats(c.Context(), request)
 	utils.PanicIfNeeded(err)

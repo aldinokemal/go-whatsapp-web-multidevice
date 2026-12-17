@@ -486,5 +486,24 @@ func (r *SQLRepository) getMigrations() []string {
 		// Migration 64: A slot's creation time is part of its Blast retry identity.
 		// Keep its exact instant even when the server switches SQLite drivers.
 		updateDeviceCreationTime,
+
+		// Migration 65: WhatsApp labels and the chats under them, per account.
+		labelTables,
 	}
 }
+
+// labelTables is shared by both dialects.
+const labelTables = `CREATE TABLE labels (
+	device_id TEXT NOT NULL,
+	id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	color INTEGER NOT NULL,
+	type TEXT NOT NULL,
+	PRIMARY KEY (device_id, id)
+);
+CREATE TABLE chat_labels (
+	device_id TEXT NOT NULL,
+	chat_jid TEXT NOT NULL,
+	label_id TEXT NOT NULL,
+	PRIMARY KEY (device_id, chat_jid, label_id)
+)`
