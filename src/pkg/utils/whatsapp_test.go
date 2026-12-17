@@ -1127,6 +1127,15 @@ func TestExtractMessageTextFromProtoLocationMessages(t *testing.T) {
 	}
 }
 
+func TestGroupInviteCaptionIsMessageText(t *testing.T) {
+	invite := &waE2E.Message{GroupInviteMessage: &waE2E.GroupInviteMessage{
+		GroupJID: proto.String("120363@g.us"), InviteCode: proto.String("code"), Caption: proto.String("Join us"),
+	}}
+	require.Equal(t, "Join us", ExtractMessageTextFromProto(invite))
+	require.Equal(t, "Join us", ExtractMediaCaption(invite))
+	require.Empty(t, ExtractMessageTextFromProto(&waE2E.Message{GroupInviteMessage: &waE2E.GroupInviteMessage{InviteCode: proto.String("code")}}))
+}
+
 func TestExtractMessageTextFromProtoExtendedTextMessage(t *testing.T) {
 	tests := []struct {
 		name string

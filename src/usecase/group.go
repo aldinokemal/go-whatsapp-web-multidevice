@@ -182,8 +182,10 @@ func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeo
 			continue
 		}
 		if group == nil {
+			var err error
 			// The name and community type only label the invite; send it without them.
-			if group, _ = service.fetchGroupInfo(ctx, client, groupJID.String()); group == nil {
+			if group, err = service.fetchGroupInfo(ctx, client, groupJID.String()); group == nil {
+				logrus.Debugf("Sending invites for %s without the group name: %v", groupJID, err)
 				group = &types.GroupInfo{}
 			}
 		}
@@ -199,8 +201,7 @@ func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeo
 		}
 		sendCtx := ctx
 		if key := whatsapp.IdempotencyKeyFromContext(ctx); key != "" {
-			// One request key covers several invites; scope it per recipient so a retry resends none.
-			sendCtx = whatsapp.ContextWithIdempotencyKey(ctx, key+"\x00group-invite\x00"+participant.JID.String())
+			sendCtx = whatsapp.ContextWithIdempotencyKey(ctx, inviteIdempotencyKey(key, groupJID, participant.JID))
 		}
 		resp, err := service.sendMessage(sendCtx, client, participant.JID, &waE2E.Message{GroupInviteMessage: invite}, caption)
 		if err != nil {
@@ -210,6 +211,12 @@ func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeo
 		addRequest.InviteSent = true
 		addRequest.InviteMessageID = resp.ID
 	}
+}
+
+// inviteIdempotencyKey scopes a request key to one group and recipient: a
+// retry resends no invite, and the key can still invite someone to another group.
+func inviteIdempotencyKey(key string, group, recipient types.JID) string {
+	return key + "\x00group-invite\x00" + group.String() + "\x00" + recipient.String()
 }
 
 func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID string) (*types.GroupInfo, error) {

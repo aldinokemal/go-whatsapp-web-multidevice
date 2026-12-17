@@ -1869,6 +1869,11 @@ Live locations can also include `caption`, `sequence_number` and `time_offset`.
 }
 ```
 
+### Group Invite Message
+
+A private group invite, such as the one `POST /group/participants` sends with `send_invite`, carries its
+caption in `body`. The payload does not include the invite code.
+
 ## Protocol Messages
 
 ### Message Deleted

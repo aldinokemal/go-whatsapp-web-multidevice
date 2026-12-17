@@ -48,6 +48,14 @@ func TestParticipantStatusesReportAddRequests(t *testing.T) {
 	require.Contains(t, string(body), `"invite_sent":false`)
 }
 
+func TestInviteIdempotencyKeyIsStablePerGroupAndRecipient(t *testing.T) {
+	group := types.NewJID("120363", types.GroupServer)
+	other := types.NewJID("120364", types.GroupServer)
+	recipient := types.NewJID("200", types.DefaultUserServer)
+	require.Equal(t, inviteIdempotencyKey("k", group, recipient), inviteIdempotencyKey("k", group, recipient), "a retry must derive the same key")
+	require.NotEqual(t, inviteIdempotencyKey("k", group, recipient), inviteIdempotencyKey("k", other, recipient), "another group must send its own invite")
+}
+
 func TestSendAddInvitesMessagesOnlyRefusedParticipants(t *testing.T) {
 	groupJID := types.NewJID("120363", types.GroupServer)
 	added := types.NewJID("100", types.DefaultUserServer)
@@ -95,8 +103,8 @@ func TestSendAddInvitesMessagesOnlyRefusedParticipants(t *testing.T) {
 	require.Equal(t, defaultGroupInviteCaption, invite.GetCaption())
 	require.Equal(t, waE2E.GroupInviteMessage_PARENT, invite.GetGroupType())
 	require.Equal(t, defaultGroupInviteCaption, sends[0].content)
+	require.Equal(t, inviteIdempotencyKey("retry-1", groupJID, blocked), sends[0].key)
 	require.NotEqual(t, sends[0].key, sends[1].key, "each invite needs its own idempotency key")
-	require.Contains(t, sends[0].key, "retry-1")
 
 	require.Nil(t, rows[0].AddRequest)
 	require.Equal(t, &domainGroup.ParticipantAddRequest{Code: "code-200", Expiration: expires, InviteSent: true, InviteMessageID: "3EB0INVITE"}, rows[1].AddRequest)

@@ -61,4 +61,7 @@ func TestSendInviteNeedsSendScope(t *testing.T) {
 	plain := callReq(map[string]any{"action": "add_participants"})
 	plain.Params.Name = "whatsapp_group"
 	assert.Empty(t, argumentScope(plain))
+	other := callReq(map[string]any{"action": "remove_participants", "send_invite": true})
+	other.Params.Name = "whatsapp_group"
+	assert.Empty(t, argumentScope(other), "only an add sends invites")
 }
