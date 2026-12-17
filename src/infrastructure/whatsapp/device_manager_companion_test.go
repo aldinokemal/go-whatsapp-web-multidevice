@@ -392,6 +392,48 @@ func TestLoadFromRegistry_AutoCreatedDuplicateSkippedNotDeleted(t *testing.T) {
 	}
 }
 
+func TestLoadFromRegistryNamedAliasOnlyReplacesItsOwnCompanion(t *testing.T) {
+	manager := NewDeviceManager(nil, nil, nil)
+	a := types.NewADJID("12025550107", types.WhatsAppDomain, 28)
+	b := types.NewADJID(a.User, types.WhatsAppDomain, 32)
+	number := a.ToNonAD().String()
+	const named = "ops@example.test"
+	manager.loadFromRegistry([]*domainChatStorage.DeviceRecord{
+		{DeviceID: number, JID: number, ADJID: a.String()},
+		{DeviceID: b.String(), JID: number, ADJID: b.String()},
+		{DeviceID: named, JID: number, ADJID: b.String()},
+	})
+	if _, found := manager.GetDevice(b.String()); found {
+		t.Fatal("duplicate auto-created slot displaced the named alias")
+	}
+	for id, jid := range map[string]string{number: a.String(), named: b.String()} {
+		slot, ok := manager.GetDevice(id)
+		if !ok || slot.ADJID() != jid {
+			t.Fatalf("slot %q lost companion %s", id, jid)
+		}
+	}
+}
+
+func TestLoadExistingDevicesRequiresStableSlotCreationTime(t *testing.T) {
+	container := newTestSQLStore(t)
+	jid := types.NewADJID("12025550107", types.WhatsAppDomain, 28)
+	device := newTestStoreDevice(container, jid, "Sales")
+	if err := device.Save(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, startup := range []bool{false, true} {
+		registry := &registryStubStorage{}
+		registry.saveErr = errors.New("registry unavailable")
+		manager := NewDeviceManager(container, nil, registry)
+		if startup {
+			manager.EnsureDefault(NewDeviceInstance(jid.String(), whatsmeow.NewClient(device, nil), registry))
+		}
+		if err := manager.LoadExistingDevices(t.Context()); !errors.Is(err, registry.saveErr) {
+			t.Fatalf("startup=%t: accepted a slot with no durable creation time: %v", startup, err)
+		}
+	}
+}
+
 func TestLoadExistingDevicesStopsOnRegistryFailure(t *testing.T) {
 	store := newTestSQLStore(t)
 	jid := types.NewADJID("6281777000003", types.WhatsAppDomain, 28)

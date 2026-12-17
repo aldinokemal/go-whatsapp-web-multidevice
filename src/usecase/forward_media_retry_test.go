@@ -87,9 +87,7 @@ func TestForwardReuploadKeepsOriginalErrorWhenPhoneDoesNotAnswer(t *testing.T) {
 
 func TestForwardTimeoutDoesNotReuploadOrSendAgain(t *testing.T) {
 	f := newForwardRetryFixture(t)
-	f.send.validateRecipient = func(_ context.Context, client *whatsmeow.Client, jid string) (types.JID, error) {
-		return f.service.validateJIDFn(client, jid)
-	}
+	f.send.validateRecipient = f.service.validateJIDFn
 	sends := 0
 	f.send.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, _ *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		sends++
@@ -108,7 +106,7 @@ func TestForwardTimeoutDoesNotReuploadOrSendAgain(t *testing.T) {
 func TestForwardNewsletterUploadsBeforeSendingWithPinnedID(t *testing.T) {
 	f := newForwardRetryFixture(t)
 	newsletter := types.NewJID("123456", types.NewsletterServer)
-	f.send.validateRecipient = func(context.Context, *whatsmeow.Client, string) (types.JID, error) { return newsletter, nil }
+	f.send.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return newsletter, nil }
 	f.send.uploadMediaFn = func(_ context.Context, _ *whatsmeow.Client, _ whatsmeow.MediaType, data []byte, to types.JID) (whatsmeow.UploadResponse, error) {
 		require.Equal(t, newsletter, to)
 		require.Equal(t, "jpeg", string(data))

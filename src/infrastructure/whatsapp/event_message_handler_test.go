@@ -11,6 +11,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -138,7 +139,7 @@ func TestHandleMessagePersistsPollBeforeForwardingWebhook(t *testing.T) {
 	config.WhatsappWebhook = []string{"https://example.test/webhook"}
 	config.WhatsappWebhookEvents = nil
 
-	repo := &messageHandlerRepoSpy{IChatStorageRepository: eventTestStore(t)}
+	repo := deleteBeforePollWrite{eventTestStore(t)}
 	done := make(chan map[string]any, 1)
 	submitWebhookFn = func(_ context.Context, payload map[string]any, _ string, _ *domainChatStorage.DeviceWebhookConfig) error {
 		done <- payload
@@ -168,12 +169,16 @@ func TestHandleMessagePersistsPollBeforeForwardingWebhook(t *testing.T) {
 		if !ok || poll.Type != "creation" || len(poll.Options) != 2 || payload["body"] != "Poll: Lunch?" {
 			t.Fatalf("unexpected webhook payload: %+v", payload)
 		}
-		repo.mu.Lock()
-		definition := repo.pollDefinition
-		repo.mu.Unlock()
-		if definition == nil || definition.PollMessageID != "POLL-HANDLER-1" {
-			t.Fatalf("poll was not persisted before webhook delivery: %+v", definition)
-		}
+		chat := evt.Info.Chat.String()
+		message, err := repo.GetMessageByIDChatAndDevice("device-a", chat, evt.Info.ID)
+		require.NoError(t, err)
+		require.NotNil(t, message)
+		definition, err := repo.GetPollDefinition("device-a", chat, evt.Info.ID)
+		require.NoError(t, err)
+		require.NotNil(t, definition, "a surviving poll needs its options after a same-second deletion")
+		require.Equal(t, "v3", definition.Version)
+		require.Len(t, definition.Options, 2)
+		require.Equal(t, "Sushi", definition.Options[1].Name)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for poll webhook")
 	}
@@ -264,30 +269,7 @@ type messageHandlerRepoSpy struct {
 	mu                  sync.Mutex
 	createMessageCalls  int
 	createReactionCalls int
-	pollDefinition      *domainChatStorage.PollDefinition
 	storedReaction      *domainChatStorage.Reaction
-}
-
-func (r *messageHandlerRepoSpy) UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.pollDefinition = definition
-	return nil
-}
-
-func (r *messageHandlerRepoSpy) GetPollDefinition(_, _, _ string) (*domainChatStorage.PollDefinition, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.pollDefinition, nil
-}
-
-func (r *messageHandlerRepoSpy) AppendPollOption(_, _, _ string, option domainChatStorage.PollOption) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.pollDefinition != nil {
-		r.pollDefinition.Options = append(r.pollDefinition.Options, option)
-	}
-	return nil
 }
 
 func (r *messageHandlerRepoSpy) StoreMessage(*domainChatStorage.Message) error {

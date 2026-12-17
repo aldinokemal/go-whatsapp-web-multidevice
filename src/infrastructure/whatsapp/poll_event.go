@@ -215,11 +215,7 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 
 	if poll, version := utils.ExtractPollCreationMessage(msg); poll != nil {
 		definition := pollDefinitionFromCreation(deviceID, chatJID, evt.Info.ID, version, poll, evt.Info.Timestamp)
-		if store != nil && definition.DeviceID != "" && definition.ChatJID != "" {
-			if err := store.UpsertPollDefinition(definition); err != nil {
-				logrus.Warnf("Failed to persist poll definition %s: %v", evt.Info.ID, err)
-			}
-		}
+		// StoreMessageEvent commits the creation and its options together.
 		return webhookPollFromDefinition("creation", definition)
 	}
 

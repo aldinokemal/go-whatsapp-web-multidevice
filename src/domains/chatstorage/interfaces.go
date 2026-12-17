@@ -50,6 +50,8 @@ type ScheduledSendRepository interface {
 type ChatEventStore interface {
 	StoreChat(chat *Chat) error
 	GetChatByDevice(deviceID, jid string) (*Chat, error)
+	StoreChatContext(ctx context.Context, chat *Chat) error
+	GetChatByDeviceContext(ctx context.Context, deviceID, jid string) (*Chat, error)
 	GetChats(filter *ChatFilter) ([]*Chat, error)
 	// UpdateGroupSubject renames an existing group for one device and reports whether the row exists.
 	UpdateGroupSubject(deviceID, groupJID, subject string) (bool, error)
@@ -79,6 +81,7 @@ type MediaUpdater interface {
 }
 
 type IChatStorageRepository interface {
+	BlastRepository
 	ScheduledSendRepository
 	MessageEventStore
 	SentMessageStore
@@ -97,6 +100,7 @@ type IChatStorageRepository interface {
 	GetOldestMessageByDevice(deviceID, chatJID string) (*Message, error)
 	// GetNewestMessageAnchor returns only the identity, sender, direction and time of the newest non-call message.
 	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*Message, error)
+	DeleteChatByDevice(deviceID string, through, storedBefore time.Time, chatJIDs ...string) error
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
 	StoreReaction(reaction *Reaction) error
@@ -169,6 +173,8 @@ type IChatStorageRepository interface {
 
 	// Device registry operations
 	SaveDeviceRecord(record *DeviceRecord) error
+	// UpdateDeviceSession returns false if a callback's slot was purged or replaced.
+	UpdateDeviceSession(record *DeviceRecord) (bool, error)
 	ListDeviceRecords() ([]*DeviceRecord, error)
 	// GetDeviceRecordByJID fetches a device record by its JID. A full AD JID resolves
 	// the exact slot; a bare-number JID resolves only while unambiguous — when several

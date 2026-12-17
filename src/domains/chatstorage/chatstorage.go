@@ -40,6 +40,9 @@ type Message struct {
 	Reactions        []Reaction `db:"-"`
 	CreatedAt        time.Time  `db:"created_at"`
 	UpdatedAt        time.Time  `db:"updated_at"`
+
+	// Only supplied for poll creation. Storage writes the options with the message.
+	Poll *PollDefinition `db:"-" json:"-"`
 }
 
 // MessageMedia is the location and integrity metadata of a stored message's

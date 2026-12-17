@@ -43,27 +43,19 @@ func NewDeviceManager(store *sqlstore.Container, keys *sqlstore.Container, chatS
 	}
 }
 
-func (m *DeviceManager) AddDevice(instance *DeviceInstance) {
+func (m *DeviceManager) AddDevice(instance *DeviceInstance) error {
 	if instance == nil || instance.ID() == "" {
-		return
+		return pkgError.ErrDeviceNotFound
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.persistInstanceRecord(instance); err != nil {
+		return err
+	}
 	m.attachClientLocked(instance, instance.GetClient())
 	m.devices[instance.ID()] = instance
-
-	// Persist registry entry if available
-	if m.storage != nil {
-		_ = m.storage.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
-			DeviceID:    instance.ID(),
-			DisplayName: instance.DisplayName(),
-			JID:         instance.JID(),
-			ADJID:       instance.ADJID(),
-			CreatedAt:   instance.CreatedAt(),
-			UpdatedAt:   time.Now(),
-		})
-	}
+	return nil
 }
 
 func (m *DeviceManager) GetDevice(id string) (*DeviceInstance, bool) {
@@ -162,22 +154,21 @@ func (m *DeviceManager) DefaultDevice() *DeviceInstance {
 	return nil
 }
 
-// ResolveDevice attempts to locate a device by ID or falls back to the default/only device.
-// It returns the resolved instance, the ID used, or an error when no suitable device is found.
+// ResolveDevice matches the exact registered ID or a unique JID. CreateDevice
+// stores IDs verbatim, so only an omitted ID may select the default device.
 func (m *DeviceManager) ResolveDevice(deviceID string) (*DeviceInstance, string, error) {
 	if m == nil {
 		return nil, "", fmt.Errorf("device manager not initialized")
 	}
 
-	trimmedID := strings.TrimSpace(deviceID)
-	if trimmedID != "" {
-		if inst, ok := m.GetDevice(trimmedID); ok && inst != nil {
-			return inst, trimmedID, nil
+	if deviceID != "" {
+		if inst, ok := m.GetDevice(deviceID); ok && inst != nil {
+			return inst, deviceID, nil
 		}
-		if inst, ok := m.getDeviceByJID(trimmedID); ok && inst != nil {
+		if inst, ok := m.getDeviceByJID(deviceID); ok && inst != nil {
 			return inst, inst.ID(), nil
 		}
-		return nil, trimmedID, fmt.Errorf("device %s not found", trimmedID)
+		return nil, deviceID, fmt.Errorf("device %s not found", deviceID)
 	}
 
 	if inst := m.DefaultDevice(); inst != nil {
@@ -187,9 +178,7 @@ func (m *DeviceManager) ResolveDevice(deviceID string) (*DeviceInstance, string,
 	return nil, "", fmt.Errorf("device id is required")
 }
 
-// resolveDeviceForPurge locates a slot for destructive cleanup without trimming the
-// requested id. CreateDevice stores ids verbatim, so "sales" and " sales" are distinct
-// slots; ResolveDevice trims and must not be used for DELETE/purge.
+// Purge must never fall back to the only device when the ID is missing.
 func (m *DeviceManager) resolveDeviceForPurge(deviceID string) (*DeviceInstance, string, error) {
 	if m == nil {
 		return nil, "", fmt.Errorf("device manager not initialized")
@@ -197,13 +186,11 @@ func (m *DeviceManager) resolveDeviceForPurge(deviceID string) (*DeviceInstance,
 	if deviceID == "" {
 		return nil, "", fmt.Errorf("device id is required")
 	}
-	if inst, ok := m.GetDevice(deviceID); ok && inst != nil {
-		return inst, deviceID, nil
+	inst, resolvedID, err := m.ResolveDevice(deviceID)
+	if err != nil {
+		return nil, deviceID, pkgError.ErrDeviceNotFound
 	}
-	if inst, ok := m.getDeviceByJID(deviceID); ok && inst != nil {
-		return inst, inst.ID(), nil
-	}
-	return nil, deviceID, pkgError.ErrDeviceNotFound
+	return inst, resolvedID, nil
 }
 
 // RemoveDevice detaches a slot from memory. Use PurgeDevice for a durable delete.
@@ -291,11 +278,23 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 		return err
 	}
 	defer unlock()
+	resume, err := inst.drainSends(ctx)
+	if err != nil {
+		return err
+	}
+	defer resume()
 	inst.ensureMu.Lock()
 	defer inst.ensureMu.Unlock()
 	if current, _ := m.GetDevice(resolvedID); current != inst {
 		return pkgError.ErrDeviceNotFound
 	}
+
+	// Wait before unlinking so a timeout on an old companion's writer leaves
+	// this client intact. Recheck after unlinking in case ownership changed.
+	if _, err := m.lockPurgePartitions(ctx, inst); err != nil {
+		return err
+	}
+	m.purgeMu.Unlock()
 
 	// Resolve the device's WhatsApp identity before tearing anything down so we can
 	// delete its whatsmeow store rows even when no live client is attached.
@@ -321,10 +320,13 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	}
 	// Two concurrent purges of sibling slots must let the last one remove
 	// the account partition. Don't block unrelated device lookups on SQL.
-	m.purgeMu.Lock()
+	partitions, err := m.lockPurgePartitions(ctx, inst)
+	if err != nil {
+		return err
+	}
 	defer m.purgeMu.Unlock()
 	if m.storage != nil {
-		if err := m.storage.PurgeDeviceData(resolvedID, m.purgePartitions(inst)...); err != nil {
+		if err := m.storage.PurgeDeviceData(resolvedID, partitions...); err != nil {
 			return err
 		}
 	}
@@ -335,16 +337,37 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	return nil
 }
 
+// On success the caller owns purgeMu. Release it while waiting so unrelated
+// purges can finish, then recompute which partitions are still ours to delete.
+func (m *DeviceManager) lockPurgePartitions(ctx context.Context, inst *DeviceInstance) ([]string, error) {
+	for {
+		m.purgeMu.Lock()
+		if m.storage == nil {
+			return nil, nil
+		}
+		keys, pending := m.purgePartitions(inst)
+		if pending == nil {
+			return keys, nil
+		}
+		m.purgeMu.Unlock()
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // Include both pre-pairing and account data, unless another live slot uses
 // the partition. The repository also checks persisted slots in its transaction.
-func (m *DeviceManager) purgePartitions(inst *DeviceInstance) []string {
+func (m *DeviceManager) purgePartitions(inst *DeviceInstance) ([]string, <-chan struct{}) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	keys := []string{inst.ID()}
 	if jid := strings.TrimSpace(inst.JID()); jid != "" && jid != inst.ID() {
 		keys = append(keys, jid)
 	}
-	return slices.DeleteFunc(keys, func(key string) bool {
+	keys = slices.DeleteFunc(keys, func(key string) bool {
 		for id, other := range m.devices {
 			if other != nil && other != inst && (id == key || strings.TrimSpace(other.JID()) == key) {
 				return true
@@ -352,6 +375,14 @@ func (m *DeviceManager) purgePartitions(inst *DeviceInstance) []string {
 		}
 		return false
 	})
+	for _, other := range m.devices {
+		if other != nil && other != inst {
+			if pending := other.pendingPartitionSend(keys); pending != nil {
+				return nil, pending
+			}
+		}
+	}
+	return keys, nil
 }
 
 // LogoutDeviceKeepSlot logs the device out of WhatsApp (clearing its session/keys)
@@ -368,6 +399,28 @@ func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID strin
 		return pkgError.ErrDeviceNotFound
 	}
 
+	// Preserve cleanup of an idle slot even when its caller has already
+	// cancelled. Only wait for a busy slot while the request is active.
+	unlock, acquired := inst.TryLockLogin()
+	if !acquired {
+		var err error
+		unlock, err = inst.LockLogin(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	defer unlock()
+	resume, err := inst.drainSends(ctx)
+	if err != nil {
+		return err
+	}
+	defer resume()
+	inst.ensureMu.Lock()
+	defer inst.ensureMu.Unlock()
+	if current, _ := m.GetDevice(deviceID); current != inst {
+		return pkgError.ErrDeviceNotFound
+	}
+
 	if cli := inst.GetClient(); cli != nil {
 		inst.VoiceCalls(cli).close()
 		// Attempt the unlink whenever the client is paired (Store.ID set), not only when
@@ -376,7 +429,7 @@ func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID strin
 		// forever (the local session is deleted below, so it can never unlink later).
 		// The WhatsApp unlink is best-effort: a dead/expired session may fail
 		// here, but that must not block the local keep-slot cleanup below.
-		if cli.Store != nil && cli.Store.ID != nil {
+		if inst.PairedSender() != nil {
 			if err := cli.Logout(ctx); err != nil {
 				logrus.WithError(err).Warnf("[DEVICE_MANAGER] remote unlink failed for device %s (best-effort)", deviceID)
 			}
@@ -387,21 +440,13 @@ func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID strin
 	return m.keepSlotLogout(ctx, deviceID)
 }
 
-// keepSlotLogout is the shared "logout but keep the slot" cleanup used by both explicit
-// logout and the remote LoggedOut callbacks. It deletes the device's whatsmeow store
-// rows (by JID, resolved before the reset clears it) and resets the in-memory client +
-// persisted JID, keeping the slot (id + display name) for re-pairing. It does NOT call
-// cli.Logout — explicit logout handles the unlink before delegating here, and a remote
-// LoggedOut has already been unlinked on the phone.
+// keepSlotLogout resolves an ID for local cleanup. Remote logout callbacks
+// already know the slot and must not resolve their alias again.
 func (m *DeviceManager) keepSlotLogout(ctx context.Context, deviceID string) error {
 	inst, ok := m.GetDevice(deviceID)
 	if !ok || inst == nil {
-		// The remote-logout callback can hold a stale id: InitWaCLI keys its instance by
-		// the AD JID string, but loadFromRegistry may replace it with a registry slot
-		// keyed by uuid. Fall back to JID resolution — exact AD JID first so siblings on
-		// the same number stay distinct, then the bare number for legacy slots — so the
-		// cleanup still lands on the surviving slot instead of leaving a stale JID and
-		// an orphan keys-container row.
+		// Startup may have moved the client from its original AD JID to a named slot.
+		// Prefer an exact companion match, then an unambiguous legacy number.
 		if parsed, err := types.ParseJID(deviceID); err == nil && parsed.User != "" {
 			inst, ok = m.getDeviceByJID(parsed.String())
 			if !ok {
@@ -411,53 +456,60 @@ func (m *DeviceManager) keepSlotLogout(ctx context.Context, deviceID string) err
 		if !ok || inst == nil {
 			return pkgError.ErrDeviceNotFound
 		}
-		deviceID = inst.ID()
 	}
+	return m.clearDeviceSession(ctx, inst, inst.GetClient())
+}
 
+func (m *DeviceManager) clearDeviceSession(ctx context.Context, inst *DeviceInstance, client *whatsmeow.Client) error {
 	// Resolve the identity before resetDeviceKeepSlot clears it, so we can delete the
 	// stored whatsmeow rows even when no live client is attached (slot loaded from
 	// storage). Always delete (don't rely on cli.Logout having done it): an orphan row
 	// would otherwise get matched back on restart. Idempotent when the row is already gone.
 	jid := m.cleanupIdentity(inst)
-	newsletterLiveUpdates.stopDevice(deviceID)
+	newsletterLiveUpdates.stopDevice(inst.ID())
 
 	if err := m.deleteStoreRowsForJID(ctx, jid); err != nil {
 		// Keep the exact companion JID for retry, but never reconnect the surviving row.
 		m.mu.Lock()
-		inst.logoutPending = true
-		inst.SetClient(nil)
+		if inst.GetClient() == client {
+			inst.logoutPending = true
+			inst.SetClient(nil)
+		}
 		m.mu.Unlock()
 		return err
 	}
-	return m.resetDeviceKeepSlot(deviceID)
+	return m.resetDeviceKeepSlot(inst, client)
 }
 
 // resetDeviceKeepSlot detaches the in-memory client and clears the persisted session
 // identity (jid) while keeping the device slot (id + display name) in both the
 // in-memory registry and the persisted device registry. EnsureClient rebuilds a
 // fresh client on the next login, so the slot can be re-paired under the same id.
-func (m *DeviceManager) resetDeviceKeepSlot(deviceID string) error {
-	inst, ok := m.GetDevice(deviceID)
-	if !ok || inst == nil {
+func (m *DeviceManager) resetDeviceKeepSlot(inst *DeviceInstance, client *whatsmeow.Client) error {
+	deviceID := inst.ID()
+	m.mu.Lock()
+	if m.devices[deviceID] != inst || inst.GetClient() != client {
+		m.mu.Unlock()
 		return pkgError.ErrDeviceNotFound
 	}
-	m.mu.Lock()
 	inst.ResetClient()
-	inst.logoutPending = false
+	// A retained slot can be paired again as soon as the client goes away.
+	// Keep EnsureClient from attaching a new session until this write settles.
+	inst.logoutPending = true
 	m.mu.Unlock()
 
 	if m.storage != nil && strings.TrimSpace(deviceID) != "" {
-		if err := m.storage.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
+		if _, err := m.storage.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
 			DeviceID:    deviceID,
 			DisplayName: inst.DisplayName(),
-			JID:         "",
-			ADJID:       "",
 			CreatedAt:   inst.CreatedAt(),
-			UpdatedAt:   time.Now(),
 		}); err != nil {
 			return fmt.Errorf("persist logged-out device %s: %w", deviceID, err)
 		}
 	}
+	m.mu.Lock()
+	inst.logoutPending = false
+	m.mu.Unlock()
 	return nil
 }
 
@@ -566,6 +618,13 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 		// Slot already mapped to this exact companion session.
 		if exactMatch != nil {
 			m.applyStoreJID(exactMatch, *dev.ID)
+			// EnsureDefault can adopt an existing session before there is a
+			// registry record. Persist the final slot only after reconciliation.
+			if exactMatch.ID() == adJID {
+				if err := m.persistInstanceRecord(exactMatch); err != nil {
+					return fmt.Errorf("persist startup device: %w", err)
+				}
+			}
 			continue
 		}
 
@@ -599,7 +658,9 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 		instance := NewDeviceInstance(nonAD, nil, newDeviceChatStorage(nonAD, m.storage))
 		instance.SetState(domainDevice.DeviceStateDisconnected)
 		m.applyStoreJID(instance, *dev.ID)
-		m.AddDevice(instance)
+		if err := m.AddDevice(instance); err != nil {
+			return fmt.Errorf("persist discovered device: %w", err)
+		}
 	}
 
 	return nil
@@ -622,11 +683,11 @@ func (m *DeviceManager) applyStoreJID(instance *DeviceInstance, storeJID types.J
 }
 
 // persistInstanceRecord upserts the slot's registry record from its in-memory state.
-func (m *DeviceManager) persistInstanceRecord(inst *DeviceInstance) {
+func (m *DeviceManager) persistInstanceRecord(inst *DeviceInstance) error {
 	if m.storage == nil || inst == nil || strings.TrimSpace(inst.ID()) == "" {
-		return
+		return nil
 	}
-	_ = m.storage.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
+	return m.storage.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
 		DeviceID:    inst.ID(),
 		DisplayName: inst.DisplayName(),
 		JID:         inst.JID(),
@@ -641,14 +702,15 @@ func (m *DeviceManager) persistInstanceRecord(inst *DeviceInstance) {
 // companion sessions (issue #760), and even a genuinely stale record is only skipped
 // here — deletion belongs to explicit remove/purge.
 func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceRecord) {
-	// Collect JIDs from manual devices (device_id doesn't contain @)
-	manualDeviceJIDs := make(map[string]bool)
+	// A named alias can contain '@'. Only an exact account or companion
+	// identifier could have been generated from this session by startup.
+	namedCompanions := make(map[string][]string)
 	for _, rec := range records {
 		if rec == nil || strings.TrimSpace(rec.DeviceID) == "" {
 			continue
 		}
-		if !strings.Contains(rec.DeviceID, "@") && rec.JID != "" {
-			manualDeviceJIDs[rec.JID] = true
+		if rec.JID != "" && rec.DeviceID != rec.JID && rec.DeviceID != rec.ADJID {
+			namedCompanions[rec.JID] = append(namedCompanions[rec.JID], rec.ADJID)
 		}
 	}
 
@@ -661,10 +723,11 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 			continue
 		}
 
-		// Skip auto-created devices if manual device with same JID exists
-		isAutoCreated := strings.Contains(rec.DeviceID, "@")
-		if isAutoCreated && manualDeviceJIDs[rec.DeviceID] {
-			logrus.Warnf("[DEVICE_MANAGER] skipping auto-created device %s: a named slot claims this number", rec.DeviceID)
+		// A different, known companion on this number still owns its own slot.
+		owners := namedCompanions[rec.JID]
+		if (rec.DeviceID == rec.JID || rec.DeviceID == rec.ADJID) && len(owners) != 0 &&
+			(rec.ADJID == "" || slices.Contains(owners, "") || slices.Contains(owners, rec.ADJID)) {
+			logrus.Warnf("[DEVICE_MANAGER] skipping auto-created device %s: a named slot claims this session", rec.DeviceID)
 			continue
 		}
 
@@ -681,6 +744,9 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		}
 
 		instance := NewDeviceInstance(rec.DeviceID, nil, newDeviceChatStorage(rec.DeviceID, m.storage))
+		if !rec.CreatedAt.IsZero() {
+			instance.createdAt = rec.CreatedAt
+		}
 		instance.displayName = rec.DisplayName
 		instance.registryOnly = true
 		instance.jid = rec.JID

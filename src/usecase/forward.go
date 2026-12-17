@@ -39,7 +39,7 @@ func (service *serviceSend) SendForward(ctx context.Context, request domainSend.
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateRecipient(ctx, client, request.Phone)
+	dataWaRecipient, err := service.resolveRecipient(ctx, client, request.Phone)
 	if err != nil {
 		return response, err
 	}

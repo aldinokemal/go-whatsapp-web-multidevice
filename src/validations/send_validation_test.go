@@ -373,6 +373,24 @@ func TestValidateSendVideo(t *testing.T) {
 	}
 }
 
+func TestMediaAndPreviewURLUserInfo(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{
+		{"http://example.com/image.png?name=user@example.com", true},
+		{"https://demo@example.com/image.png", true},
+		{"http://demo@example.com/image.png", false},
+	} {
+		link := domainSend.LinkRequest{
+			BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+			Link:        "https://example.com", Caption: "News", PreviewThumbnailURL: tc.raw,
+		}
+		assert.Equal(t, tc.valid, ValidateSendLink(t.Context(), link) == nil)
+		assert.Equal(t, tc.valid, validateMediaSource("image", nil, &tc.raw) == nil)
+	}
+}
+
 func TestValidateSendLink(t *testing.T) {
 	type args struct {
 		request domainSend.LinkRequest

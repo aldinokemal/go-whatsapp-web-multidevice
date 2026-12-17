@@ -27,11 +27,13 @@ import (
 	"go.mau.fi/whatsmeow/socket"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"go.mau.fi/whatsmeow/util/cbcutil"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"go.mau.fi/whatsmeow"
 )
 
@@ -960,6 +962,7 @@ func FormatJID(jid string) types.JID {
 // ExtractedMedia represents extracted media information
 type ExtractedMedia struct {
 	MediaPath string `json:"media_path"`
+	FileSize  int64  `json:"-"`
 	MimeType  string `json:"mime_type"`
 	Caption   string `json:"caption"`
 }
@@ -1087,6 +1090,79 @@ func mediaStorageName(displayName, extension string) string {
 	return name + extension
 }
 
+// A sender may reuse a photo upload when sending the same bytes as a document.
+// Only retry an encrypted image or untyped document with complete integrity data.
+func canRetryDocumentWithImageKey(doc *waE2E.DocumentMessage) bool {
+	kind, _, _ := strings.Cut(doc.GetMimetype(), ";")
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind != "" && kind != "application/octet-stream" && !strings.HasPrefix(kind, "image/") {
+		return false
+	}
+	path := doc.GetDirectPath()
+	enc, plain := doc.GetFileEncSHA256(), doc.GetFileSHA256()
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") &&
+		len(doc.GetMediaKey()) == 32 && len(enc) == sha256.Size &&
+		len(plain) == sha256.Size && !bytes.Equal(enc, plain)
+}
+
+// whatsmeow verifies the encrypted hash before checking the MAC. A failed
+// MAC leaves the ciphertext untouched in the temp file.
+func downloadWithImageRetry(ctx context.Context, msg whatsmeow.DownloadableMessage, writer downloadFile,
+	download func(context.Context, whatsmeow.DownloadableMessage, whatsmeow.File) error) error {
+	doc, ok := msg.(*waE2E.DocumentMessage)
+	if !ok || !canRetryDocumentWithImageKey(doc) {
+		return download(ctx, msg, writer)
+	}
+	var trailer mediaTrailer
+	writer.trailer = &trailer
+	err := download(ctx, msg, writer)
+	if !errors.Is(err, whatsmeow.ErrInvalidMediaHMAC) {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if trailer.ciphertextSize == 0 {
+		return err
+	}
+
+	file := writer.File
+	// Use the original wire length minus the tag. whatsmeow may already have
+	// removed the tag, so subtracting it from the current file size is unsafe.
+	ciphertext := io.NewSectionReader(file, 0, trailer.ciphertextSize)
+	iv, key, err := authenticatedMediaKeys(ciphertext, trailer.mac[:], doc.GetMediaKey(), whatsmeow.MediaImage)
+	if err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	// DecryptFile processes the entire file, including any bytes after the reader.
+	if err = file.Truncate(trailer.ciphertextSize); err != nil {
+		return err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err = cbcutil.DecryptFile(key, iv, file); err != nil {
+		return fmt.Errorf("failed to decrypt image document: %w", err)
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	plain := sha256.New()
+	if _, err = io.Copy(plain, file); err != nil {
+		return err
+	}
+	if !hmac.Equal(plain.Sum(nil), doc.GetFileSHA256()) {
+		return whatsmeow.ErrInvalidMediaSHA256
+	}
+	return ctx.Err()
+}
+
 // DownloadMediaToFile streams and verifies WhatsApp media using the same
 // limits for history imports and user downloads. The caller owns the file,
 // including closing and removing partial data on failure.
@@ -1106,7 +1182,7 @@ func DownloadMediaToFile(ctx context.Context, client *whatsmeow.Client, mediaFil
 	encrypted := encHash != nil && !bytes.Equal(encHash, mediaFile.GetFileSHA256())
 	writer := downloadFile{File: file, maxWireBytes: downloadWireLimit(ctx, encrypted)}
 	inlineType := inlineMediaType(ctx)
-	err := client.DownloadToFile(ctx, mediaFile, writer)
+	err := downloadWithImageRetry(ctx, mediaFile, writer, client.DownloadToFile)
 	if errors.Is(err, errFileTooLarge) {
 		// Cancellation stops whatsmeow retries. Report the size error to callers.
 		err = errFileTooLarge
@@ -1132,39 +1208,55 @@ func DownloadMediaToFile(ctx context.Context, client *whatsmeow.Client, mediaFil
 }
 
 // ExtractMedia stores a verified download under a unique, sanitized name.
-func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (extractedMedia ExtractedMedia, err error) {
+func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation string, mediaFile whatsmeow.DownloadableMessage) (ExtractedMedia, error) {
 	if mediaFile == nil {
 		logrus.Info("Skip download because data is nil")
-		return extractedMedia, nil
+		return ExtractedMedia{}, nil
 	}
+	return storeDownloadedMedia(ctx, storageLocation, mediaFile, func(file *os.File) error {
+		return DownloadMediaToFile(ctx, client, mediaFile, file)
+	})
+}
 
-	file, err := os.CreateTemp(storageLocation, ".download-*")
+func storeDownloadedMedia(ctx context.Context, dir string, media whatsmeow.DownloadableMessage, download func(*os.File) error) (extracted ExtractedMedia, err error) {
+	// whatsmeow decrypts and verifies in place. Keep S3 staging outside
+	// /statics and delete it even when the upload fails.
+	remote := mediastore.IsRemoteDir(dir)
+	tempDir := dir
+	if remote {
+		tempDir = ""
+	}
+	file, err := os.CreateTemp(tempDir, ".download-*")
 	if err != nil {
-		return extractedMedia, err
+		return extracted, err
 	}
 	defer func() {
-		if err != nil {
+		if remote || err != nil {
+			_ = file.Close()
 			_ = os.Remove(file.Name())
 		}
 	}()
-	err = DownloadMediaToFile(ctx, client, mediaFile, file)
-	head := make([]byte, mediaSniffLength)
-	var n int
-	if err == nil {
-		n, err = file.ReadAt(head, 0)
-		if errors.Is(err, io.EOF) {
-			err = nil
-		}
+	if err = download(file); err != nil {
+		return extracted, err
 	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
+	info, err := file.Stat()
 	if err != nil {
-		return extractedMedia, err
+		return extracted, err
 	}
-	extractedMedia = describeExtractedMedia(storageLocation, mediaFile, head[:n])
-	err = os.Rename(file.Name(), extractedMedia.MediaPath)
-	return extractedMedia, err
+	head := make([]byte, min(info.Size(), mediaSniffLength))
+	if _, err := file.ReadAt(head, 0); err != nil {
+		return extracted, err
+	}
+	extracted = describeExtractedMedia(dir, media, head)
+	extracted.FileSize = info.Size()
+	if remote {
+		body := io.NewSectionReader(file, 0, info.Size())
+		return extracted, mediastore.Remote.Put(ctx, extracted.MediaPath, body, info.Size(), extracted.MimeType)
+	}
+	if err := file.Close(); err != nil {
+		return extracted, err
+	}
+	return extracted, os.Rename(file.Name(), extracted.MediaPath)
 }
 
 // mediaSniffLength is enough of a file for describeExtractedMedia's audio
@@ -1186,6 +1278,11 @@ func downloadWireLimit(ctx context.Context, encrypted bool) int64 {
 	return min(limit, math.MaxInt64-1)
 }
 
+type mediaTrailer struct {
+	ciphertextSize int64
+	mac            [mediaHMACLength]byte
+}
+
 // downloadFile is the file GOWA hands to DownloadToFile. Not being an
 // *os.File, it skips whatsmeow's fallocate, which fails on filesystems that do
 // not support it. whatsmeow copies each download attempt into the file with
@@ -1194,9 +1291,13 @@ func downloadWireLimit(ctx context.Context, encrypted bool) int64 {
 type downloadFile struct {
 	*os.File
 	maxWireBytes int64
+	trailer      *mediaTrailer // Only for documents eligible for local retry.
 }
 
 func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
+	if f.trailer != nil {
+		*f.trailer = mediaTrailer{}
+	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return 0, err
 	}
@@ -1208,23 +1309,38 @@ func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
 		// Whatsmeow stops trying other hosts when this download is canceled.
 		return n, errors.Join(errFileTooLarge, context.Canceled)
 	}
+	if f.trailer != nil && err == nil && n > mediaHMACLength {
+		size := n - mediaHMACLength
+		if _, err = f.ReadAt(f.trailer.mac[:], size); err == nil {
+			f.trailer.ciphertextSize = size
+		}
+	}
 	return n, err
 }
 
-func storeExtractedMedia(storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
-	// Validate file size before writing to disk
+func storeExtractedMedia(ctx context.Context, storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
+	// Validate file size before persisting a re-upload.
 	maxFileSize := config.WhatsappSettingMaxDownloadSize
 	if int64(len(data)) > maxFileSize {
 		return extractedMedia, fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
 	}
 
-	return StoreMediaBytes(storageLocation, mediaFile, data)
+	return StoreMediaBytesWithContext(ctx, storageLocation, mediaFile, data)
 }
 
-// StoreMediaBytes stores already validated plaintext using the same private file
-// permissions and unique, sanitized name as a downloaded WhatsApp attachment.
-func StoreMediaBytes(storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
+// StoreMediaBytes stores validated plaintext for callers without a request context.
+func StoreMediaBytes(storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (ExtractedMedia, error) {
+	return StoreMediaBytesWithContext(context.Background(), storageLocation, mediaFile, data)
+}
+
+// StoreMediaBytesWithContext lets the caller cancel an S3 upload.
+func StoreMediaBytesWithContext(ctx context.Context, storageLocation string, mediaFile whatsmeow.DownloadableMessage, data []byte) (extractedMedia ExtractedMedia, err error) {
 	extractedMedia = describeExtractedMedia(storageLocation, mediaFile, data)
+	extractedMedia.FileSize = int64(len(data))
+	if mediastore.IsRemoteDir(storageLocation) {
+		err = mediastore.Remote.Put(ctx, extractedMedia.MediaPath, bytes.NewReader(data), extractedMedia.FileSize, extractedMedia.MimeType)
+		return extractedMedia, err
+	}
 	err = os.WriteFile(extractedMedia.MediaPath, data, 0600)
 	if err != nil {
 		_ = os.Remove(extractedMedia.MediaPath)
@@ -1482,9 +1598,11 @@ func ValidateJidWithLogin(client *whatsmeow.Client, jid string) (types.JID, erro
 	return ValidateJidWithLoginContext(context.Background(), client, jid)
 }
 
-// ValidateJidWithLoginContext is ValidateJidWithLogin bounded by the caller's context.
+// ValidateJidWithLoginContext keeps recipient and mention lookups within the send deadline.
 func ValidateJidWithLoginContext(ctx context.Context, client *whatsmeow.Client, jid string) (types.JID, error) {
-	MustLogin(client)
+	if err := CheckLogin(client); err != nil {
+		return types.EmptyJID, err
+	}
 
 	parsedJID, err := ParseJID(jid)
 	if err != nil {
@@ -1501,30 +1619,26 @@ func ValidateJidWithLoginContext(ctx context.Context, client *whatsmeow.Client, 
 		return parsedJID, nil
 	}
 
-	if config.WhatsappAccountValidation {
-		resolved, onWhatsapp, err := ResolveOnWhatsapp(ctx, client, parsedJID)
-		if err != nil {
-			return types.JID{}, err
-		}
-		if !onWhatsapp {
-			return types.JID{}, pkgError.InvalidJID(fmt.Sprintf("Phone %s is not on whatsapp", jid))
-		}
-		parsedJID = resolved
-	}
-
 	return parsedJID, nil
 }
 
-// MustLogin ensures the WhatsApp client is logged in
+// CheckLogin reports the selected device's state to REST and MCP callers.
+func CheckLogin(client *whatsmeow.Client) error {
+	switch {
+	case client == nil:
+		return pkgError.ErrWaCLI
+	case !client.IsConnected():
+		return pkgError.ErrNotConnected
+	case !client.IsLoggedIn():
+		return pkgError.ErrNotLoggedIn
+	default:
+		return nil
+	}
+}
+
+// MustLogin keeps the panic contract for callers that rely on recovery.
 func MustLogin(client *whatsmeow.Client) {
-	if client == nil {
-		panic(pkgError.ErrWaCLI)
-	}
-	if !client.IsConnected() {
-		panic(pkgError.ErrNotConnected)
-	} else if !client.IsLoggedIn() {
-		panic(pkgError.ErrNotLoggedIn)
-	}
+	PanicIfNeeded(CheckLogin(client))
 }
 
 // ResolveLIDToPhone converts @lid JIDs to their corresponding @s.whatsapp.net JIDs

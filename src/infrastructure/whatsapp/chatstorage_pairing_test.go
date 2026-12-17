@@ -81,9 +81,8 @@ func TestChatStorageFollowsPairedAccount(t *testing.T) {
 		client := instance.GetClient()
 		require.Nil(t, client.Store.ID)
 		client.Store.ID = &ad
-		if i == 0 {
-			whatsapp.HandleDeviceEventForTest(ctx, instance, &events.Connected{})
-		} else {
+		whatsapp.HandleDeviceEventForTest(ctx, instance, &events.Connected{})
+		if i > 0 {
 			_, err = manager.EnsureClient(ctx, slot)
 			require.NoError(t, err)
 		}
@@ -145,7 +144,7 @@ func TestPendingStorageWritesKeepTheirPairedAccount(t *testing.T) {
 	require.NoError(t, err)
 	first := types.NewADJID("15550100001", types.WhatsAppDomain, 11)
 	slot.GetClient().Store.ID = &first
-	slot.UpdateStateFromClient()
+	whatsapp.HandleDeviceEventForTest(t.Context(), slot, &events.Connected{})
 	pending := slot.GetChatStorage()
 	ctx := whatsapp.ContextWithDevice(t.Context(), slot)
 
@@ -154,7 +153,7 @@ func TestPendingStorageWritesKeepTheirPairedAccount(t *testing.T) {
 	require.NoError(t, err)
 	second := types.NewADJID("15550100002", types.WhatsAppDomain, 12)
 	slot.GetClient().Store.ID = &second
-	slot.UpdateStateFromClient()
+	whatsapp.HandleDeviceEventForTest(t.Context(), slot, &events.Connected{})
 
 	peer := types.NewJID("15550100003", types.DefaultUserServer)
 	require.NoError(t, whatsapp.StoreSentMessage(ctx, pending, "sent", first.ToNonAD().String(), peer.String(), "sent", time.Now(), nil))

@@ -109,13 +109,18 @@ func (s *requestChatHistorySpy) SetDisappearingTimer(_ context.Context, req doma
 	return domainChat.SetDisappearingTimerResponse{}, nil
 }
 
+func (s *requestChatHistorySpy) DeleteChat(_ context.Context, req domainChat.DeleteChatRequest) error {
+	s.lastJID = req.ChatJID
+	return nil
+}
+
 func (s *requestChatHistorySpy) ArchiveChat(_ context.Context, req domainChat.ArchiveChatRequest) (domainChat.ArchiveChatResponse, error) {
 	s.lastJID = req.ChatJID
 	return domainChat.ArchiveChatResponse{}, nil
 }
 
 func TestChatActionsUseRouteJID(t *testing.T) {
-	for _, action := range []string{"pin", "archive", "disappearing"} {
+	for _, action := range []string{"pin", "archive", "disappearing", "delete"} {
 		t.Run(action, func(t *testing.T) {
 			app := fiber.New()
 			spy := &requestChatHistorySpy{}

@@ -38,7 +38,7 @@ func init() {
 		&config.McpOAuthDBURI,
 		"mcp-oauth-db-uri",
 		config.McpOAuthDBURI,
-		"SQLite URI for OAuth clients, authorization codes, and tokens",
+		"OAuth storage URI (keeps an existing storages/oauth.db, otherwise defaults to PostgreSQL DB_URI or file:storages/oauth.db)",
 	)
 }
 
@@ -69,13 +69,24 @@ func loadMcpOAuthEnvConfig() {
 	}
 }
 
+func mcpOAuthStorageURI() (string, error) {
+	if uri := strings.TrimSpace(config.McpOAuthDBURI); uri != "" {
+		return uri, nil
+	}
+	return defaultStoreURI(mcpoauth.DefaultStorageURI)
+}
+
 // registerMcpOAuth must run before the application's global Basic Auth
 // middleware is installed so standards discovery, authorization, registration,
 // and token endpoints remain reachable by OAuth clients.
 func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Deps, accounts basicAuthAccounts) (*mcpoauth.Server, error) {
 	usernames := slices.Collect(maps.Keys(accounts))
+	uri, err := mcpOAuthStorageURI()
+	if err != nil {
+		return nil, err
+	}
 	if !config.McpEnabled || !config.McpOAuthEnabled {
-		return nil, mcpoauth.RevokeStoredGrants(config.McpOAuthDBURI, usernames)
+		return nil, mcpoauth.RevokeStoredGrants(uri, usernames)
 	}
 	if len(accounts) == 0 {
 		return nil, errors.New("MCP OAuth requires APP_BASIC_AUTH credentials")
@@ -86,7 +97,6 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Dep
 		}
 	}
 
-	var err error
 	resourceURL := strings.TrimSpace(config.McpOAuthResourceURL)
 	if resourceURL == "" {
 		resourceURL, err = mcpoauth.DefaultResourceURL(config.McpOAuthIssuerURL, config.AppBasePath)
@@ -98,7 +108,7 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Dep
 	oauthServer, err := mcpoauth.New(mcpoauth.Config{
 		IssuerURL:   config.McpOAuthIssuerURL,
 		ResourceURL: resourceURL,
-		StorageURI:  config.McpOAuthDBURI,
+		StorageURI:  uri,
 		Usernames:   usernames,
 		DeviceIDs:   deviceIDs(dm),
 	}, accounts.validate)

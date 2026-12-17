@@ -377,6 +377,10 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 	}))
 	now := time.Now()
 	require.NoError(t, repo.CreateScheduledSend(newScheduledSendFixture("job", slot, "active", now)))
+	var removed []string
+	repo.removeBlastAsset = func(id, asset string) { removed = append(removed, id, asset) }
+	blast := domainChatStorage.Blast{ID: "blast", DeviceID: slot, Account: account, IntervalSeconds: 2, AssetJSON: "upload"}
+	require.NoError(t, repo.CreateBlast(&blast, []domainChatStorage.BlastRecipient{{Row: 2}}))
 	for _, partition := range []string{slot, account} {
 		seedChatMessage(t, repo, partition, peer, "msg", "hello", now)
 	}
@@ -384,6 +388,7 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
 	require.NoError(t, err)
 	require.ErrorContains(t, repo.PurgeDeviceData(slot, slot, account), "injected failure")
+	require.Empty(t, removed)
 	checkRows := func(want int) {
 		t.Helper()
 		for query, n := range map[string]int{
@@ -391,6 +396,8 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 			"SELECT count(*) FROM chatwoot_device_configs": 1,
 			"SELECT count(*) FROM chatwoot_message_links":  1,
 			"SELECT count(*) FROM scheduled_sends":         1,
+			"SELECT count(*) FROM blasts":                  1,
+			"SELECT count(*) FROM blast_recipients":        1,
 			"SELECT count(*) FROM messages":                2,
 			"SELECT count(*) FROM chats":                   2,
 		} {
@@ -403,6 +410,7 @@ func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 	_, err = repo.db.Exec("DROP TRIGGER fail_purge")
 	require.NoError(t, err)
 	require.NoError(t, repo.PurgeDeviceData(slot, slot, account))
+	require.Equal(t, []string{"blast", "upload"}, removed)
 	checkRows(0)
 }
 
@@ -427,4 +435,146 @@ func TestPurgeDeviceDataKeepsSharedHistoryAndSiblingSchedule(t *testing.T) {
 	got, err = repo.GetMessageByIDAndDevice(account, "msg")
 	require.NoError(t, err)
 	require.Nil(t, got)
+}
+
+func TestDeleteChatByDevice(t *testing.T) {
+	t.Run("SQLite", func(t *testing.T) { checkDeleteChat(t, newTestSQLiteRepository(t)) })
+	t.Run("Postgres", func(t *testing.T) { checkDeleteChat(t, newPostgresTestRepository(t)) })
+}
+
+func TestDeleteChatAcrossSQLiteTimeZones(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	const chat = "123@g.us"
+	cutoff := time.Date(2026, 12, 16, 10, 5, 0, 123456789, time.UTC)
+	for id, created := range map[string]string{
+		"old":   "2026-12-16 17:00:00+07:00",
+		"same":  "2026-12-16 17:05:00.123456789 +0700 WIB",
+		"later": "2026-12-16 05:05:00.123456790-05:00",
+	} {
+		seedChatMessage(t, repo, "a", chat, id, "message", cutoff)
+		_, err := repo.db.Exec("UPDATE messages SET created_at = ? WHERE id = ?", created, id)
+		require.NoError(t, err)
+	}
+	_, err := repo.db.Exec("UPDATE chats SET updated_at = '2026-12-16 17:00:00 +0700 WIB'")
+	require.NoError(t, err)
+	require.NoError(t, repo.DeleteChatByDevice("a", cutoff, cutoff, chat))
+	remaining := getMessagesForTest(t, repo, "a", chat)
+	require.Equal(t, "later", remaining[0].ID)
+	require.NoError(t, repo.DeleteChatByDevice("a", cutoff, cutoff.Add(time.Second), chat))
+	gone, err := repo.GetChatByDevice("a", chat)
+	require.NoError(t, err)
+	require.Nil(t, gone)
+}
+
+func checkDeleteChat(t *testing.T, repo *SQLRepository) {
+	at := time.Now().UTC()
+	const chat = "123@g.us"
+	for _, device := range []string{"a", "b"} {
+		seedChatMessage(t, repo, device, chat, "poll", "Lunch?", at)
+		seedReaction(t, repo, device, chat, "poll", "123@s.whatsapp.net")
+		require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{DeviceID: device, ChatJID: chat, PollMessageID: "poll", Options: []domainChatStorage.PollOption{{Name: "Pizza"}}}))
+	}
+	storedBefore := time.Now()
+	seedChatMessage(t, repo, "a", chat, "concurrent", "same WhatsApp timestamp", at)
+	seedChatMessage(t, repo, "a", chat, "new", "after acknowledgement", at.Add(time.Second))
+	seedChatMessage(t, repo, "a", "456@g.us", "poll", "other chat", at)
+	require.Error(t, repo.DeleteChatByDevice("a", at, storedBefore, chat, ""))
+	require.Equal(t, 2, countMessageReactions(t, repo))
+	require.NoError(t, repo.DeleteChatByDevice("a", at, storedBefore, chat))
+	require.Equal(t, 1, countMessageReactions(t, repo))
+	old, err := repo.GetMessageByIDChatAndDevice("a", chat, "poll")
+	require.NoError(t, err)
+	require.Nil(t, old)
+	def, err := repo.GetPollDefinition("a", chat, "poll")
+	require.NoError(t, err)
+	require.Nil(t, def)
+	for _, row := range [][3]string{{"a", chat, "new"}, {"a", chat, "concurrent"}, {"a", "456@g.us", "poll"}, {"b", chat, "poll"}} {
+		msg, err := repo.GetMessageByIDChatAndDevice(row[0], row[1], row[2])
+		require.NoError(t, err)
+		require.NotNil(t, msg)
+	}
+	kept, err := repo.GetChatByDevice("a", chat)
+	require.NoError(t, err)
+	require.NotNil(t, kept)
+	require.NoError(t, repo.DeleteChatByDevice("a", at.Add(time.Second), time.Now(), chat))
+	gone, err := repo.GetChatByDevice("a", chat)
+	require.NoError(t, err)
+	require.Nil(t, gone)
+
+	// A failed import must not expose a partial catalogue to cleanup.
+	history := []*domainChatStorage.Message{{DeviceID: "a", ChatJID: chat, ID: "history", Content: "Lunch?", Timestamp: at}}
+	poll := &domainChatStorage.PollDefinition{DeviceID: "a", ChatJID: chat, PollMessageID: "history", Question: "Lunch?", UpdatedAt: at}
+	history[0].Poll = poll
+	invalid := &domainChatStorage.Message{ID: "invalid", Content: "Invalid", Poll: &domainChatStorage.PollDefinition{}}
+	require.Error(t, repo.StoreMessagesBatch(append(history, invalid)))
+	partial, err := repo.GetPollDefinition("a", chat, "history")
+	require.NoError(t, err)
+	require.Nil(t, partial)
+	require.NoError(t, repo.StoreMessagesBatch(history))
+	stored, err := repo.GetMessageByIDChatAndDevice("a", chat, "history")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	catalogue, err := repo.GetPollDefinition("a", chat, "history")
+	require.NoError(t, err)
+	require.NotNil(t, catalogue)
+	require.True(t, stored.CreatedAt.Equal(catalogue.CreatedAt), "message and poll must share the deletion cutoff")
+	require.NoError(t, repo.DeleteChatByDevice("a", at.Add(-time.Second), time.Now(), chat))
+	keptPoll, err := repo.GetPollDefinition("a", chat, "history")
+	require.NoError(t, err)
+	require.NotNil(t, keptPoll)
+	require.NoError(t, repo.DeleteChatByDevice("a", at, time.Now(), chat))
+
+	// Before v10.5 an incoming poll could have metadata but no message row.
+	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+		DeviceID: "a", ChatJID: chat, PollMessageID: "legacy", Question: "Old poll", UpdatedAt: at,
+	}))
+	seedReaction(t, repo, "a", chat, "legacy", "123@s.whatsapp.net")
+	require.NoError(t, repo.DeleteChatByDevice("a", at, time.Now(), chat))
+	legacy, err := repo.GetPollDefinition("a", chat, "legacy")
+	require.NoError(t, err)
+	require.Nil(t, legacy)
+	require.Equal(t, 1, countMessageReactions(t, repo))
+
+	// A poll newer than the acknowledged range can arrive before the delete
+	// starts, with its message still waiting to be stored.
+	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+		DeviceID: "a", ChatJID: chat, PollMessageID: "incoming", Question: "Dinner?", UpdatedAt: at.Add(time.Second),
+	}))
+	require.NoError(t, repo.DeleteChatByDevice("a", at, time.Now(), chat))
+	seedChatMessage(t, repo, "a", chat, "incoming", "Dinner?", at.Add(time.Second))
+	incoming, err := repo.GetPollDefinition("a", chat, "incoming")
+	require.NoError(t, err)
+	require.NotNil(t, incoming)
+	require.NoError(t, repo.DeleteChatByDevice("a", at.Add(time.Second), time.Now(), chat))
+
+	// Live events save the poll catalogue and chat before their message row.
+	// An acknowledgement can arrive in between the three writes.
+	seedChatMessage(t, repo, "a", chat, "old", "old message", at)
+	before := time.Now()
+	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+		DeviceID: "a", ChatJID: chat, PollMessageID: "pending", Question: "New poll",
+		UpdatedAt: at, // Same WhatsApp timestamp, stored after the request began.
+	}))
+	require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: "a", JID: chat, Name: "New activity", LastMessageTime: at.Add(time.Second)}))
+	seedReaction(t, repo, "a", chat, "pending", "123@s.whatsapp.net")
+	require.NoError(t, repo.DeleteChatByDevice("a", at, before, chat))
+	pending, err := repo.GetPollDefinition("a", chat, "pending")
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	require.Equal(t, 2, countMessageReactions(t, repo))
+	kept, err = repo.GetChatByDevice("a", chat)
+	require.NoError(t, err)
+	require.NotNil(t, kept)
+
+	// The message can be normalized to a phone while its poll catalogue
+	// was recorded under the LID. They describe the same conversation.
+	const phone, lid = "628123@s.whatsapp.net", "123@lid"
+	seedChatMessage(t, repo, "a", phone, "private", "Dinner?", at)
+	require.NoError(t, repo.UpsertPollDefinition(&domainChatStorage.PollDefinition{
+		DeviceID: "a", ChatJID: lid, PollMessageID: "private", Question: "Dinner?",
+	}))
+	require.NoError(t, repo.DeleteChatByDevice("a", at, time.Now(), phone, lid))
+	removed, err := repo.GetPollDefinition("a", lid, "private")
+	require.NoError(t, err)
+	require.Nil(t, removed)
 }

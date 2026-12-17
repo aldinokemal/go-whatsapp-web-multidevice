@@ -110,9 +110,7 @@ func testRESTTextAndFileMirror(t *testing.T, wantMirror bool, filename string, f
 	if wantMirror {
 		service.chatStorageRepo = history
 	}
-	service.validateRecipient = func(_ context.Context, _ *whatsmeow.Client, phone string) (types.JID, error) {
-		return utils.ParseJID(phone)
-	}
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
 	service.uploadMediaFn = func(_ context.Context, _ *whatsmeow.Client, _ whatsmeow.MediaType, data []byte, _ types.JID) (whatsmeow.UploadResponse, error) {
 		return whatsmeow.UploadResponse{FileLength: uint64(len(data))}, nil
 	}

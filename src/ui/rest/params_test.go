@@ -1,12 +1,16 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
@@ -73,4 +77,56 @@ func TestBindingErrorsReturnJSON(t *testing.T) {
 		require.Equal(t, "INVALID_REQUEST", body.Code)
 		require.Equal(t, tc.message, body.Message)
 	}
+}
+
+type actionRequests struct {
+	group.IGroupUsecase
+	message.IMessageUsecase
+	user.IUserUsecase
+	approval group.SetGroupJoinApprovalRequest
+	mode     group.SetGroupMemberAddModeRequest
+	about    user.ChangeAboutRequest
+	vote     message.PollVoteRequest
+}
+
+func (a *actionRequests) SetGroupJoinApproval(_ context.Context, req group.SetGroupJoinApprovalRequest) error {
+	a.approval = req
+	return nil
+}
+func (a *actionRequests) SetGroupMemberAddMode(_ context.Context, req group.SetGroupMemberAddModeRequest) error {
+	a.mode = req
+	return nil
+}
+func (a *actionRequests) ChangeAbout(_ context.Context, req user.ChangeAboutRequest) error {
+	a.about = req
+	return nil
+}
+func (a *actionRequests) PollVote(_ context.Context, req message.PollVoteRequest) (message.GenericResponse, error) {
+	a.vote = req
+	return message.GenericResponse{MessageID: "vote-id"}, nil
+}
+
+func TestAccountGroupAndPollActions(t *testing.T) {
+	app := fiber.New()
+	actions := &actionRequests{}
+	InitRestUser(app, actions)
+	InitRestGroup(app, actions)
+	InitRestMessage(app, actions, nil)
+	for path, body := range map[string]string{
+		"/user/about":                   `{"about":"Available"}`,
+		"/group/member-add-mode":        `{"group_id":"123@g.us","member_add_mode":"admin_add"}`,
+		"/group/join-approval":          `{"group_id":"123@g.us","join_approval":false}`,
+		"/message/poll%2Fone/poll-vote": `{"phone":"628123","message_id":"wrong","options":[]}`,
+	} {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Content-Type", fiber.MIMEApplicationJSON)
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, 200, resp.StatusCode, path)
+	}
+	require.Equal(t, "Available", actions.about.About)
+	require.Equal(t, group.SetGroupMemberAddModeRequest{GroupID: "123@g.us", MemberAddMode: "admin_add"}, actions.mode)
+	require.Equal(t, group.SetGroupJoinApprovalRequest{GroupID: "123@g.us", JoinApproval: new(false)}, actions.approval)
+	require.Equal(t, message.PollVoteRequest{MessageID: "poll/one", Phone: "628123@s.whatsapp.net", Options: []string{}}, actions.vote)
 }

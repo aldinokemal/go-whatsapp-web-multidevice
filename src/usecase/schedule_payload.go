@@ -22,6 +22,7 @@ type scheduledAsset struct {
 	Path        string `json:"path"`
 	Filename    string `json:"filename"`
 	ContentType string `json:"content_type,omitempty"`
+	Size        int64  `json:"size,omitempty"`
 }
 
 type scheduleOperation struct {
@@ -72,7 +73,8 @@ func scheduled[T any](
 			if attach != nil {
 				form, err := hydrateAsset(asset, job.MessageType)
 				if err != nil {
-					return domainSend.GenericResponse{}, fmt.Errorf("%w: %w", errScheduledPayload, err)
+					// This error is persisted in the public last_error field.
+					return domainSend.GenericResponse{}, fmt.Errorf("%w: attachment is missing or unreadable", errScheduledPayload)
 				}
 				if form != nil {
 					defer form.cleanup()
@@ -138,36 +140,35 @@ func persistAsset(dir, kind string, file *multipart.FileHeader) (map[string]sche
 		return map[string]scheduledAsset{}, nil
 	}
 	if filepath.Base(file.Filename) != file.Filename {
-		return nil, fmt.Errorf("invalid uploaded filename")
+		return nil, pkgError.ValidationError("invalid uploaded filename")
 	}
+	// Each attempt owns its directory. Keep the client filename in metadata
+	// only, and keep storage paths out of errors returned to REST and logs.
+	const name = "attachment"
+	const storeErr = pkgError.InternalServerError("could not store the attachment")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, fmt.Errorf("create scheduled media directory: %w", err)
+		return nil, storeErr
 	}
-	name := kind + "-" + file.Filename
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open scheduled media directory: %w", err)
+		return nil, storeErr
 	}
 	defer root.Close()
 	src, err := file.Open()
 	if err != nil {
-		return nil, fmt.Errorf("open uploaded media: %w", err)
+		return nil, pkgError.InternalServerError("could not read the attachment")
 	}
 	defer src.Close()
 	dst, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
-		return nil, fmt.Errorf("create scheduled media: %w", err)
+		return nil, storeErr
 	}
-	_, copyErr := io.Copy(dst, src)
-	closeErr := dst.Close()
-	if copyErr != nil {
-		return nil, fmt.Errorf("persist uploaded media: %w", copyErr)
-	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("close scheduled media: %w", closeErr)
+	written, copyErr := io.Copy(dst, src)
+	if closeErr := dst.Close(); copyErr != nil || closeErr != nil || written != file.Size {
+		return nil, storeErr
 	}
 	return map[string]scheduledAsset{
-		kind: {Path: filepath.Join(dir, name), Filename: file.Filename, ContentType: file.Header.Get("Content-Type")},
+		kind: {Path: filepath.Join(dir, name), Filename: file.Filename, ContentType: file.Header.Get("Content-Type"), Size: written},
 	}, nil
 }
 
@@ -201,6 +202,11 @@ func hydrateAsset(asset scheduledAsset, field string) (*hydratedAsset, error) {
 	header, cleanup, err := utils.NewMultipartFile(field, asset.Filename, scheduledAssetContentType(asset), src)
 	if err != nil {
 		return nil, fmt.Errorf("read scheduled media: %w", err)
+	}
+	// Older jobs have no recorded length. Check the bytes actually hydrated.
+	if asset.Size != 0 && header.Size != asset.Size {
+		cleanup()
+		return nil, fmt.Errorf("stored attachment size changed")
 	}
 	return &hydratedAsset{Header: header, cleanup: cleanup}, nil
 }

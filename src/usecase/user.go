@@ -239,6 +239,7 @@ func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.
 
 	search := strings.ToLower(strings.TrimSpace(request.Search))
 	summaries := make([]domainUser.GroupSummary, 0, len(groups))
+	members := make(map[string][]types.GroupParticipant, len(groups))
 	for _, group := range groups {
 		if group == nil {
 			continue
@@ -254,6 +255,7 @@ func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.
 		summaries = append(summaries, domainUser.GroupSummary{
 			JID: jid, Name: group.Name, ParticipantCount: count, CreatedAt: group.GroupCreated,
 		})
+		members[jid] = group.Participants
 	}
 	sort.Slice(summaries, func(i, j int) bool {
 		a, b := strings.ToLower(summaries[i].Name), strings.ToLower(summaries[j].Name)
@@ -262,7 +264,14 @@ func (service serviceUser) MyListGroups(ctx context.Context, request domainUser.
 		}
 		return a < b
 	})
-	return pagination.Slice(summaries, request.Limit, request.Offset), nil
+	page := pagination.Slice(summaries, request.Limit, request.Offset)
+	if request.Participants {
+		client := whatsapp.ClientFromContext(ctx)
+		for i := range page.Data {
+			page.Data[i].Participants = groupParticipantRows(ctx, client, members[page.Data[i].JID])
+		}
+	}
+	return page, nil
 }
 
 type subscribedNewsletterClient interface {
@@ -402,6 +411,17 @@ func (service serviceUser) ChangeAvatar(ctx context.Context, request domainUser.
 	return err
 }
 
+// RemoveAvatar deletes this account's profile photo. whatsmeow targets the own
+// profile when the JID is empty and removes the picture when the bytes are nil.
+func (service serviceUser) RemoveAvatar(ctx context.Context) error {
+	client := whatsapp.ClientFromContext(ctx)
+	if err := utils.CheckLogin(client); err != nil {
+		return err
+	}
+	_, err := client.SetGroupPhoto(ctx, types.JID{}, nil)
+	return err
+}
+
 // Keep the full centered square, scaling it down only when necessary.
 func decodeAvatarImage(r io.Reader) (image.Image, error) {
 	img, _, err := utils.DecodeImageWithinBudget(r)
@@ -410,6 +430,18 @@ func decodeAvatarImage(r io.Reader) (image.Image, error) {
 	}
 	size := min(img.Bounds().Dx(), img.Bounds().Dy(), 640)
 	return imaging.Fill(img, size, size, imaging.Center, imaging.Lanczos), nil
+}
+
+func (service serviceUser) ChangeAbout(ctx context.Context, request domainUser.ChangeAboutRequest) error {
+	request.About = strings.TrimSpace(request.About)
+	if err := validations.ValidateChangeAbout(ctx, request); err != nil {
+		return err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if err := utils.CheckLogin(client); err != nil {
+		return err
+	}
+	return client.SetStatusMessage(ctx, types.SetStatusInput{Text: &request.About})
 }
 
 func (service serviceUser) ChangePushName(ctx context.Context, request domainUser.ChangePushNameRequest) (err error) {

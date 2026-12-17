@@ -17,7 +17,6 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -78,7 +77,7 @@ func (service *serviceSend) SendInteractive(ctx context.Context, req domainSend.
 	if client == nil {
 		return response, pkgError.ErrWaCLI
 	}
-	to, err := utils.ValidateJidWithLoginContext(ctx, client, req.Phone)
+	to, err := service.resolveRecipient(ctx, client, req.Phone)
 	if err != nil {
 		return response, err
 	}

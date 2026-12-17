@@ -20,7 +20,7 @@ var toolScopes = map[string]map[string]string{
 	},
 	"whatsapp_message": {
 		"download_media": oauth.ScopeRead,
-		"react":          oauth.ScopeSend, "edit": oauth.ScopeSend,
+		"react":          oauth.ScopeSend, "edit": oauth.ScopeSend, "poll_vote": oauth.ScopeSend,
 		"mark_read": oauth.ScopeManage, "mark_played": oauth.ScopeManage,
 		"star": oauth.ScopeManage, "unstar": oauth.ScopeManage, "pin": oauth.ScopeManage, "unpin": oauth.ScopeManage,
 		"revoke": oauth.ScopeDelete, "delete": oauth.ScopeDelete,
@@ -29,6 +29,7 @@ var toolScopes = map[string]map[string]string{
 		"list_chats": oauth.ScopeRead, "list_contacts": oauth.ScopeRead, "get_messages": oauth.ScopeRead,
 		"archive": oauth.ScopeManage, "pin": oauth.ScopeManage, "read": oauth.ScopeManage,
 		"set_disappearing": oauth.ScopeManage, "request_history": oauth.ScopeManage,
+		"delete": oauth.ScopeDeleteChat,
 	},
 	"whatsapp_group": {
 		"info_from_link": oauth.ScopeRead, "info": oauth.ScopeRead, "participants": oauth.ScopeRead, "join_requests": oauth.ScopeRead,
@@ -45,13 +46,15 @@ var toolScopes = map[string]map[string]string{
 	"whatsapp_newsletter": {
 		"info": oauth.ScopeRead, "directory": oauth.ScopeRead, "messages": oauth.ScopeRead,
 		"message_updates": oauth.ScopeRead, "live_updates_list": oauth.ScopeRead,
-		"follow": oauth.ScopeManage, "unfollow": oauth.ScopeManage,
+		"follow": oauth.ScopeManage, "unfollow": oauth.ScopeManage, "create": oauth.ScopeManage,
+		"mute": oauth.ScopeManage, "unmute": oauth.ScopeManage,
 		"live_updates_subscribe": oauth.ScopeManage, "live_updates_unsubscribe": oauth.ScopeManage,
 	},
 	"whatsapp_user": {
 		"info": oauth.ScopeRead, "check": oauth.ScopeRead, "business_profile": oauth.ScopeRead, "avatar": oauth.ScopeRead,
 		"my_privacy": oauth.ScopeRead, "my_groups": oauth.ScopeRead, "my_newsletters": oauth.ScopeRead, "my_contacts_detailed": oauth.ScopeRead,
-		"subscribe_presence": oauth.ScopeManage, "set_push_name": oauth.ScopeManage,
+		"subscribe_presence": oauth.ScopeManage, "set_push_name": oauth.ScopeManage, "set_about": oauth.ScopeManage,
+		"remove_avatar": oauth.ScopeManage,
 	},
 }
 

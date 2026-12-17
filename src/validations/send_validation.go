@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"mime/multipart"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/dustin/go-humanize"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-ozzo/ozzo-validation/v4/is"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -73,6 +76,8 @@ func validatePhoneNumber(phone string) error {
 	return nil
 }
 
+var statusColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
 func ValidateSendMessage(ctx context.Context, request domainSend.MessageRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
@@ -97,6 +102,20 @@ func ValidateSendMessage(ctx context.Context, request domainSend.MessageRequest)
 		return err
 	}
 
+	if request.BackgroundColor != "" || request.TextColor != "" || request.Font != "" {
+		if strings.TrimSpace(request.Phone) != types.StatusBroadcastJID.String() {
+			return pkgError.ValidationError("text styling requires phone status@broadcast")
+		}
+		for _, color := range []string{request.BackgroundColor, request.TextColor} {
+			if color != "" && !statusColor.MatchString(color) {
+				return pkgError.ValidationError("status colors must use #RRGGBB")
+			}
+		}
+		if _, ok := waE2E.ExtendedTextMessage_FontType_value[strings.ToUpper(request.Font)]; request.Font != "" && !ok {
+			return pkgError.ValidationError("unknown status font")
+		}
+	}
+
 	return validateMentions(request.Mentions)
 }
 
@@ -116,7 +135,11 @@ func validateMentions(mentions []string) error {
 // Only accept URLs the media and preview HTTP clients can fetch. Address
 // and redirect checks still happen at download time, including scheduled sends.
 var httpURL = validation.NewStringRuleWithError(func(raw string) bool {
-	return (strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://")) && is.URL.Validate(raw) == nil
+	if is.URL.Validate(raw) != nil {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Host != "" && (u.Scheme == "https" || (u.Scheme == "http" && u.User == nil))
 }, is.ErrURL)
 
 func validateMediaSource(kind string, file *multipart.FileHeader, rawURL *string) error {
@@ -142,6 +165,25 @@ func validateMediaSource(kind string, file *multipart.FileHeader, rawURL *string
 	return nil
 }
 
+func validateImageSource(file *multipart.FileHeader, rawURL *string) error {
+	if err := validateMediaSource("Image", file, rawURL); err != nil {
+		return err
+	}
+
+	if file != nil {
+		availableMimes := map[string]bool{
+			"image/jpeg": true,
+			"image/jpg":  true,
+			"image/png":  true,
+		}
+
+		if !availableMimes[file.Header.Get("Content-Type")] {
+			return pkgError.ValidationError("your image is not allowed. please use jpg/jpeg/png")
+		}
+	}
+	return nil
+}
+
 func ValidateSendImage(ctx context.Context, request domainSend.ImageRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
@@ -156,20 +198,8 @@ func ValidateSendImage(ctx context.Context, request domainSend.ImageRequest) err
 		return err
 	}
 
-	if err := validateMediaSource("Image", request.Image, request.ImageURL); err != nil {
+	if err := validateImageSource(request.Image, request.ImageURL); err != nil {
 		return err
-	}
-
-	if request.Image != nil {
-		availableMimes := map[string]bool{
-			"image/jpeg": true,
-			"image/jpg":  true,
-			"image/png":  true,
-		}
-
-		if !availableMimes[request.Image.Header.Get("Content-Type")] {
-			return pkgError.ValidationError("your image is not allowed. please use jpg/jpeg/png")
-		}
 	}
 
 	// Validate duration
@@ -249,6 +279,26 @@ func ValidateSendFile(ctx context.Context, request domainSend.FileRequest) error
 	return validateMentions(request.Mentions)
 }
 
+func validateVideoSource(file *multipart.FileHeader, rawURL *string) error {
+	if err := validateMediaSource("Video", file, rawURL); err != nil {
+		return err
+	}
+
+	if file != nil {
+		availableMimes := map[string]bool{
+			"video/mp4":        true,
+			"video/x-matroska": true,
+			"video/avi":        true,
+			"video/x-msvideo":  true,
+		}
+
+		if !availableMimes[file.Header.Get("Content-Type")] {
+			return pkgError.ValidationError("your video type is not allowed. please use mp4/mkv/avi/x-msvideo")
+		}
+	}
+	return nil
+}
+
 func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) error {
 	// Validate common required fields
 	err := validation.ValidateStructWithContext(ctx, &request,
@@ -264,21 +314,8 @@ func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) err
 		return err
 	}
 
-	if err := validateMediaSource("Video", request.Video, request.VideoURL); err != nil {
+	if err := validateVideoSource(request.Video, request.VideoURL); err != nil {
 		return err
-	}
-
-	if request.Video != nil {
-		availableMimes := map[string]bool{
-			"video/mp4":        true,
-			"video/x-matroska": true,
-			"video/avi":        true,
-			"video/x-msvideo":  true,
-		}
-
-		if !availableMimes[request.Video.Header.Get("Content-Type")] {
-			return pkgError.ValidationError("your video type is not allowed. please use mp4/mkv/avi/x-msvideo")
-		}
 	}
 
 	if err := validateDuration(request.Duration); err != nil {
@@ -324,6 +361,9 @@ func ValidateSendLink(ctx context.Context, request domainSend.LinkRequest) error
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
 		validation.Field(&request.Link, validation.Required, httpURL),
+		validation.Field(&request.PreviewTitle, validation.RuneLength(0, 512)),
+		validation.Field(&request.PreviewDescription, validation.RuneLength(0, 2048)),
+		validation.Field(&request.PreviewThumbnailURL, httpURL),
 		validation.Field(&request.Caption, validation.Required),
 	)
 

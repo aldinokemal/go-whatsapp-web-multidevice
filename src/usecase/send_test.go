@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
@@ -54,11 +55,13 @@ func writeOrientedJPEG(t *testing.T, path string, orientation byte) {
 	require.NoError(t, os.WriteFile(path, fixture, 0600))
 }
 
-func TestOpenImageForSendAppliesEXIFOrientationForHD(t *testing.T) {
+func TestPrepareImageUploadAppliesEXIFOrientationForHD(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orientation-6.jpg")
 	writeOrientedJPEG(t, path, 6)
 
-	got, err := openImageForSend(path, true)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	_, got, err := prepareImageUpload(data, false, true)
 	require.NoError(t, err)
 	assert.Equal(t, 3, got.Bounds().Dx())
 	assert.Equal(t, 2, got.Bounds().Dy())
@@ -80,13 +83,34 @@ func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
 	require.Empty(t, files)
 }
 
-func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
+func testAVI(t *testing.T) []byte {
+	t.Helper()
+	return testVideoClip(t, "rawvideo", "avi")
+}
+
+func testVideoClip(t *testing.T, codec, container string) []byte {
+	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg is required to generate and prepare the video")
 	}
 	// A one-second clip has no frame at the one-second mark.
-	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", "rawvideo", "-f", "avi", "pipe:1").Output()
+	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", codec, "-f", container, "pipe:1").Output()
 	require.NoError(t, err)
+	return original
+}
+
+func TestResolveVideoMIME(t *testing.T) {
+	const ebml = "\x1a\x45\xdf\xa3"
+	require.Equal(t, "video/x-matroska", resolveVideoMIME([]byte(ebml+"\x8b\x42\x82\x88matroska")))
+	require.Equal(t, "video/x-matroska", resolveVideoMIME([]byte(ebml+"\x8c\x42\x82\x40\x08matroska")))
+	require.Equal(t, "video/webm", resolveVideoMIME([]byte(ebml+"\x87\x42\x82\x84webm\x42\x82\x88matroska")))
+	require.Equal(t, "video/webm", resolveVideoMIME([]byte(ebml+"\x42\x82\x01")))
+	require.Equal(t, "video/mp4", resolveVideoMIME([]byte("\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00")))
+	require.Equal(t, "video/avi", resolveVideoMIME([]byte("RIFF\x00\x00\x00\x00AVI ")))
+}
+
+func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
+	original := testAVI(t)
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
 	t.Setenv("TMP", directory)
@@ -97,7 +121,7 @@ func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
 	video, err := prepareVideoForSend(context.Background(), domainSend.VideoRequest{Video: upload})
 	require.NoError(t, err)
 	require.Equal(t, original, video.data)
-	_, err = png.Decode(bytes.NewReader(video.thumbnail))
+	_, err = jpeg.Decode(bytes.NewReader(video.thumbnail))
 	require.NoError(t, err)
 	if _, err := exec.LookPath("ffprobe"); err == nil {
 		require.EqualValues(t, 48, video.metadata.Width)
@@ -141,7 +165,7 @@ func TestSendAppliesChatTimerAlongsideMessageOptions(t *testing.T) {
 	f.storeMessage(t, domainChatStorage.Message{ID: "quote", DeviceID: scopeDeviceA, Sender: scopeMember.String(), Content: "original"})
 	ctx := scopeContext(scopeDeviceA)
 	service := NewSendService(f.repo)
-	service.validateRecipient = func(_ context.Context, _ *whatsmeow.Client, phone string) (types.JID, error) {
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) {
 		return types.ParseJID(phone)
 	}
 	service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
@@ -205,14 +229,11 @@ func TestImageMessageForUpload(t *testing.T) {
 	require.Nil(t, original.GetJPEGThumbnail())
 }
 
-func TestSaveProcessedImageUsesJPEGForHDPNG(t *testing.T) {
-	directory := t.TempDir()
-	gotPath, err := saveProcessedImage(image.NewRGBA(image.Rect(0, 0, 32, 16)), directory, "report.png", true)
-	assert.NoError(t, err)
-	assert.Equal(t, filepath.Join(directory, "hd-report.jpg"), gotPath)
-
-	data, err := os.ReadFile(gotPath)
-	assert.NoError(t, err)
+func TestPrepareImageUploadUsesJPEGForHDPNG(t *testing.T) {
+	var src bytes.Buffer
+	require.NoError(t, png.Encode(&src, image.NewRGBA(image.Rect(0, 0, 32, 16))))
+	data, _, err := prepareImageUpload(src.Bytes(), false, true)
+	require.NoError(t, err)
 	assert.Equal(t, "image/jpeg", http.DetectContentType(data))
 }
 
@@ -459,40 +480,44 @@ func TestWithoutCancelPreservesDeviceContext(t *testing.T) {
 	}
 }
 
-type pollDefinitionRepoSpy struct {
-	sendStore
-	definition *domainChatStorage.PollDefinition
-	err        error
-}
-
-func (r *pollDefinitionRepoSpy) UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error {
-	r.definition = definition
-	return r.err
-}
-
-func TestPersistSentPollDefinitionStoresReadableOptions(t *testing.T) {
-	repo := &pollDefinitionRepoSpy{sendStore: newScopeFixture(t).repo}
-	service := serviceSend{chatStorageRepo: repo}
-	deviceID := "628000@s.whatsapp.net"
-	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, nil))
-	recipient := types.NewJID("120363000000", types.GroupServer)
-	request := domainSend.PollRequest{
-		Question:  "Lunch?",
-		Options:   []string{"Pizza", "Sushi"},
-		MaxAnswer: 1,
+func TestSentPollIsReadyForVotingOnReturn(t *testing.T) {
+	f := newScopeFixture(t)
+	f.storeChat(t, scopeDeviceA, 0)
+	repo := f.repo
+	service := NewSendService(repo)
+	t.Cleanup(service.Wait)
+	ctx := scopeContext(scopeDeviceA)
+	service.validateRecipient = func(*whatsmeow.Client, string) (types.JID, error) { return scopeGroup, nil }
+	service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{ID: "POLL-SENT-1", Timestamp: time.Now().Truncate(time.Second)}, nil
 	}
+	req := domainSend.PollRequest{
+		BaseRequest: domainSend.BaseRequest{Phone: scopeGroup.String()},
+		Question:    "Lunch?", Options: []string{"Pizza", "Sushi"}, MaxAnswer: 1,
+	}
+	sent, err := service.SendPoll(ctx, req)
+	require.NoError(t, err)
+	message, err := repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeGroup.String(), sent.MessageID)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+	def, err := repo.GetPollDefinition(scopeDeviceA, scopeGroup.String(), sent.MessageID)
+	require.NoError(t, err)
+	require.NotNil(t, def)
+	assert.Equal(t, req.Question, def.Question)
+	assert.Equal(t, uint32(1), def.SelectableOptionCount)
+	assert.Equal(t, "v1", def.Version)
+	require.Len(t, def.Options, 2)
+	assert.Equal(t, "Sushi", def.Options[1].Name)
+	assert.NotEmpty(t, def.Options[1].Hash)
 
-	require.NoError(t, service.persistSentPollDefinition(ctx, recipient, "POLL-SENT-1", request))
-	require.NotNil(t, repo.definition)
-	assert.Equal(t, deviceID, repo.definition.DeviceID)
-	assert.Equal(t, recipient.String(), repo.definition.ChatJID)
-	assert.Equal(t, "POLL-SENT-1", repo.definition.PollMessageID)
-	assert.Equal(t, "Lunch?", repo.definition.Question)
-	assert.Equal(t, uint32(1), repo.definition.SelectableOptionCount)
-	assert.Equal(t, "v1", repo.definition.Version)
-	require.Len(t, repo.definition.Options, 2)
-	assert.Equal(t, "Sushi", repo.definition.Options[1].Name)
-	assert.NotEmpty(t, repo.definition.Options[1].Hash)
+	require.NoError(t, repo.DeleteChatByDevice(scopeDeviceA, message.Timestamp, time.Now(), scopeGroup.String()))
+	service.Wait()
+	message, err = repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeGroup.String(), sent.MessageID)
+	require.NoError(t, err)
+	require.Nil(t, message, "a background write must not recreate the deleted poll")
+	def, err = repo.GetPollDefinition(scopeDeviceA, scopeGroup.String(), sent.MessageID)
+	require.NoError(t, err)
+	require.Nil(t, def)
 }
 
 func TestBuildDocumentMessageMIME(t *testing.T) {
@@ -922,4 +947,86 @@ func TestSentMessageDeviceKeepsTheSendingAccountAfterRepair(t *testing.T) {
 	require.Equal(t, "sales", sender.ID())
 	require.Same(t, repo, sender.GetChatStorage(), "outgoing webhooks must use the slot policy even when AD lookup is ambiguous")
 	require.Same(t, client, whatsapp.ClientFromContext(storeCtx))
+}
+
+func TestStyledStatusAndCustomPreview(t *testing.T) {
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(newScopeFixture(t).repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	var sent *waE2E.ExtendedTextMessage
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sent = msg.GetExtendedTextMessage()
+		return whatsmeow.SendResponse{ID: sent.GetText()}, nil
+	}
+	req := domainSend.MessageRequest{BaseRequest: domainSend.BaseRequest{Phone: types.StatusBroadcastJID.String()}, Message: "Hello", AllowReshare: true, BackgroundColor: "#00aa33", TextColor: "#FFFFFF", Font: "system"}
+	_, err := service.SendText(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, uint32(0xff00aa33), sent.GetBackgroundArgb())
+	require.Equal(t, uint32(0xffffffff), sent.GetTextArgb())
+	require.NotNil(t, sent.Font)
+	require.Equal(t, waE2E.ExtendedTextMessage_SYSTEM, sent.GetFont())
+	require.True(t, sent.GetContextInfo().GetFeatureEligibilities().GetCanBeReshared())
+	req.AllowReshare = false
+	req.Phone = scopeMember.String()
+	_, err = service.SendText(ctx, req)
+	require.Error(t, err)
+	req.Phone, req.Font = types.StatusBroadcastJID.String(), "unknown"
+	_, err = service.SendText(ctx, req)
+	require.Error(t, err)
+	req.Font, req.TextColor = "system_bold", "#123"
+	_, err = service.SendText(ctx, req)
+	require.Error(t, err)
+
+	link := domainSend.LinkRequest{BaseRequest: domainSend.BaseRequest{Phone: scopeMember.String()}, Link: "https://example.com/offer", Caption: "Summer", PreviewTitle: "Offer", PreviewDescription: "Ends today"}
+	_, err = service.SendLink(ctx, link)
+	require.NoError(t, err)
+	require.Equal(t, link.Link, sent.GetMatchedText())
+	require.Equal(t, link.PreviewTitle, sent.GetTitle())
+	require.Equal(t, link.PreviewDescription, sent.GetDescription())
+	require.Nil(t, sent.Font)
+	require.Nil(t, sent.BackgroundArgb)
+	link.PreviewThumbnailURL = "file:///invalid"
+	_, err = service.SendLink(ctx, link)
+	require.Error(t, err)
+}
+
+func TestCustomLinkThumbnailUsesImageOnly(t *testing.T) {
+	t.Cleanup(utils.AllowUntrustedLoopbackForTest())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/thumb", r.URL.Path)
+		w.Header().Set("Content-Type", "image/png")
+		assert.NoError(t, png.Encode(w, image.NewRGBA(image.Rect(0, 0, 24, 24))))
+	}))
+	t.Cleanup(server.Close)
+	client := whatsmeow.NewClient(&store.Device{}, nil)
+	request := domainSend.LinkRequest{Link: server.URL + "/page", PreviewThumbnailURL: server.URL + "/thumb", PreviewTitle: "Lunch"}
+	msg, err := buildLinkPreviewMessage(t.Context(), client, scopeMember, request.Link, request)
+	require.NoError(t, err)
+	preview := msg.GetExtendedTextMessage()
+	require.Equal(t, "image/jpeg", http.DetectContentType(preview.GetJPEGThumbnail()))
+	require.Equal(t, "Lunch", preview.GetTitle())
+	require.Equal(t, request.Link, preview.GetMatchedText())
+}
+
+func TestPreviewThumbnailErrorsKeepSignedURLPrivate(t *testing.T) {
+	t.Cleanup(utils.AllowUntrustedLoopbackForTest())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/denied":
+			w.WriteHeader(http.StatusForbidden)
+		case "/large":
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", "999999999999")
+		default:
+			w.Header().Set("Content-Type", "image/private-value")
+		}
+	}))
+	t.Cleanup(server.Close)
+	for path, reason := range map[string]string{"/denied": "403", "/large": "maximum allowed size", "/type": "unsupported file type"} {
+		req := domainSend.LinkRequest{PreviewThumbnailURL: server.URL + path + "?signature=private-value"}
+		_, err := buildLinkPreviewMessage(t.Context(), nil, scopeMember, "", req)
+		require.ErrorContains(t, err, reason)
+		require.NotContains(t, err.Error(), "private-value")
+	}
 }

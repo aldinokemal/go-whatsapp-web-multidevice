@@ -12,7 +12,13 @@ import (
 
 const DeviceIDHeader = "X-Device-Id"
 
-// DeviceMiddleware fetches a device instance by header (preferred), path param, or query param
+// Only the new Blast routes use the stricter header contract.
+func isBlastRequest(c fiber.Ctx) bool {
+	path := canonicalRequestPath(c.Path(), config.AppBasePath)
+	return path == "/send/blasts" || strings.HasPrefix(path, "/send/blasts/")
+}
+
+// DeviceMiddleware fetches a device instance by header (preferred) or query param
 // and injects it into the context. It falls back to the default/only device for single-device mode.
 func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 	return func(c fiber.Ctx) error {
@@ -31,19 +37,24 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 			})
 		}
 
-		deviceID := strings.TrimSpace(c.Get(DeviceIDHeader))
-		// URL-decode the header value to support non-ASCII characters
-		if decoded, err := url.QueryUnescape(deviceID); err == nil {
+		// Existing clients form-encode spaces as '+'. Blast treats '+' literally
+		// like /devices/:device_id. Decode once, never try a different slot.
+		deviceID := c.Get(DeviceIDHeader)
+		decode := url.QueryUnescape
+		if isBlastRequest(c) {
+			decode = url.PathUnescape
+		}
+		if decoded, err := decode(deviceID); err == nil {
 			deviceID = decoded
 		}
 		if deviceID == "" {
-			deviceID = strings.TrimSpace(c.Query("device_id"))
+			deviceID = c.Query("device_id")
 		}
 
 		instance, resolvedID, err := dm.ResolveDevice(deviceID)
 		if err != nil {
 			// ResolveDevice returns an ID when provided but missing; use it for payload clarity.
-			if resolvedID != "" || strings.TrimSpace(deviceID) != "" {
+			if resolvedID != "" {
 				return c.Status(fiber.StatusNotFound).JSON(utils.ResponseData{
 					Status:  fiber.StatusNotFound,
 					Code:    "DEVICE_NOT_FOUND",
