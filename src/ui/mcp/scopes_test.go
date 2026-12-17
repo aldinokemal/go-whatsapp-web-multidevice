@@ -45,6 +45,9 @@ func TestEveryToolActionHasAScope(t *testing.T) {
 	assert.Equal(t, oauth.ScopeSend, requiredScope("whatsapp_message", "poll_vote"))
 	assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_user", "set_about"))
 	assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_user", "remove_avatar"))
+	assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_user", "set_privacy"))
+	assert.Equal(t, oauth.ScopeRead, requiredScope("whatsapp_user", "lid"))
+	assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_chat", "mute"))
 	for _, action := range []string{"create", "mute", "unmute"} {
 		assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_newsletter", action))
 	}

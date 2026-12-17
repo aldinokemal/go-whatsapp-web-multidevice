@@ -119,8 +119,13 @@ func (s *requestChatHistorySpy) ArchiveChat(_ context.Context, req domainChat.Ar
 	return domainChat.ArchiveChatResponse{}, nil
 }
 
+func (s *requestChatHistorySpy) MuteChat(_ context.Context, req domainChat.MuteChatRequest) (domainChat.MuteChatResponse, error) {
+	s.lastJID = req.ChatJID
+	return domainChat.MuteChatResponse{}, nil
+}
+
 func TestChatActionsUseRouteJID(t *testing.T) {
-	for _, action := range []string{"pin", "archive", "disappearing", "delete"} {
+	for _, action := range []string{"pin", "archive", "mute", "disappearing", "delete"} {
 		t.Run(action, func(t *testing.T) {
 			app := fiber.New()
 			spy := &requestChatHistorySpy{}

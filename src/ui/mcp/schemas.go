@@ -129,9 +129,9 @@ const chatSchema = `{
   "type": "object",
   "required": ["action"],
   "properties": {
-    "action": {"type": "string", "enum": ["list_chats","list_contacts","get_messages","delete","archive","pin","read","set_disappearing","request_history"], "description": "Chat/contact query or chat setting. request_history asks the phone for older messages, anchored at the oldest stored message; they arrive asynchronously via history sync"},
+    "action": {"type": "string", "enum": ["list_chats","list_contacts","get_messages","delete","archive","pin","mute","read","set_disappearing","request_history"], "description": "Chat/contact query or chat setting. request_history asks the phone for older messages, anchored at the oldest stored message; they arrive asynchronously via history sync"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
-    "chat_jid": {"type": "string", "description": "get_messages/delete/archive/pin/read/set_disappearing/request_history: chat JID (e.g. 628@s.whatsapp.net or group@g.us)"},
+    "chat_jid": {"type": "string", "description": "get_messages/delete/archive/pin/mute/read/set_disappearing/request_history: chat JID (e.g. 628@s.whatsapp.net or group@g.us)"},
     "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "list_chats/get_messages: rows per page, 1-100 (default 25). list_contacts: rows per page; omit or 0 returns all contacts"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "list_chats/list_contacts/get_messages: rows to skip"},
     "search": {"type": "string", "description": "list_chats: filter by chat name; get_messages: full-text search"},
@@ -142,6 +142,8 @@ const chatSchema = `{
     "is_from_me": {"type": "boolean", "description": "get_messages: filter by sender (true = sent by me)"},
     "archived": {"type": "boolean", "description": "list_chats: filter by archive status (omit for all chats). archive: true to archive, false to unarchive"},
     "pinned": {"type": "boolean", "description": "pin: true to pin, false to unpin"},
+    "muted": {"type": "boolean", "description": "mute: true to mute notifications, false to unmute"},
+    "duration_seconds": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "mute: seconds until the mute ends (e.g. 28800 = 8h, 604800 = 1 week); omit or 0 mutes until unmuted. Must be omitted when unmuting"},
     "read": {"type": "boolean", "description": "read: true to mark the chat as read, false to mark it as unread. Chat-level flag only; no read receipts are sent"},
     "timer_seconds": {"type": "integer", "enum": [0, 86400, 604800, 7776000], "description": "set_disappearing: 0 (off), 86400 (24h), 604800 (7d), 7776000 (90d)"},
     "count": {"type": "integer", "minimum": 1, "maximum": 500, "description": "request_history: how many older messages to request (default 50)"}
@@ -151,6 +153,7 @@ const chatSchema = `{
     {"if": {"properties": {"action": {"enum": ["list_chats", "get_messages"]}}}, "then": {"properties": {"limit": {"minimum": 1}}}},
     {"if": {"properties": {"action": {"const": "archive"}}},      "then": {"required": ["chat_jid", "archived"]}},
     {"if": {"properties": {"action": {"const": "pin"}}},          "then": {"required": ["chat_jid", "pinned"]}},
+    {"if": {"properties": {"action": {"const": "mute"}}},         "then": {"required": ["chat_jid", "muted"]}},
     {"if": {"properties": {"action": {"const": "read"}}},         "then": {"required": ["chat_jid", "read"]}},
     {"if": {"properties": {"action": {"const": "set_disappearing"}}}, "then": {"required": ["chat_jid", "timer_seconds"]}},
     {"if": {"properties": {"action": {"const": "request_history"}}},  "then": {"required": ["chat_jid"]}}
@@ -241,20 +244,23 @@ const userSchema = `{
   "type": "object",
   "required": ["action"],
   "properties": {
-    "action": {"type": "string", "enum": ["info","check","business_profile","avatar","subscribe_presence","set_about","set_push_name","remove_avatar","my_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. remove_avatar deletes this account's profile photo. my_* reads this account's own data."},
+    "action": {"type": "string", "enum": ["info","check","lid","business_profile","avatar","subscribe_presence","set_about","set_push_name","remove_avatar","my_privacy","set_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. lid returns a contact's LID and phone JID; a LID resolves only when this account already knows the pair. set_privacy changes one setting and returns all of them. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. remove_avatar deletes this account's profile photo. my_* reads this account's own data."},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "participants": {"type": "boolean", "default": false, "description": "my_groups: include members of each returned group without display_name. Use limit to bound the number of groups."},
     "search": {"type": "string", "description": "my_groups: match a substring of the group name or JID (case-insensitive)"},
     "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "my_groups/my_newsletters/my_contacts_detailed: rows per page; omit or 0 returns all"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "my_groups/my_newsletters/my_contacts_detailed: rows to skip"},
-    "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. avatar also accepts a group JID."},
+    "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. lid also accepts an @lid JID. avatar also accepts a group JID."},
     "is_preview": {"type": "boolean", "description": "avatar: return the low-resolution preview (default false)"},
     "is_community": {"type": "boolean", "description": "avatar: phone is a community group JID (default false)"},
     "about": {"type": "string", "minLength": 1, "maxLength": 139, "description": "set_about: profile About text"},
-    "push_name": {"type": "string", "minLength": 1, "description": "set_push_name: new display name for this account"}
+    "push_name": {"type": "string", "minLength": 1, "description": "set_push_name: new display name for this account"},
+    "setting": {"type": "string", "enum": ["group_add","last_seen","status","profile","read_receipts","online","call_add","messages","defense","stickers"], "description": "set_privacy: the my_privacy field to change"},
+    "value": {"type": "string", "enum": ["all","contacts","contact_allowlist","contact_blacklist","match_last_seen","known","none","on_standard","off"], "description": "set_privacy: group_add/last_seen/status/profile accept all, contacts, contact_blacklist or none; read_receipts all or none; online all or match_last_seen; call_add all or known; messages all or contacts; defense on_standard or off; stickers contacts, contact_allowlist or none"}
   },
   "allOf": [
-    {"if": {"properties": {"action": {"enum": ["info","check","business_profile","avatar","subscribe_presence"]}}}, "then": {"required": ["phone"]}},
+    {"if": {"properties": {"action": {"enum": ["info","check","lid","business_profile","avatar","subscribe_presence"]}}}, "then": {"required": ["phone"]}},
+    {"if": {"properties": {"action": {"const": "set_privacy"}}}, "then": {"required": ["setting", "value"]}},
     {"if": {"properties": {"action": {"const": "set_about"}}}, "then": {"required": ["about"]}},
     {"if": {"properties": {"action": {"const": "set_push_name"}}}, "then": {"required": ["push_name"]}}
   ]

@@ -135,6 +135,22 @@ type ArchiveChatResponse struct {
 	Archived bool   `json:"archived"`
 }
 
+// Mute Chat operations
+type MuteChatRequest struct {
+	ChatJID string `json:"chat_jid" uri:"chat_jid"`
+	Muted   bool   `json:"muted"`
+	// DurationSeconds bounds a mute; 0 mutes until the chat is unmuted.
+	DurationSeconds uint32 `json:"duration_seconds"`
+}
+
+type MuteChatResponse struct {
+	Status          string `json:"status"`
+	Message         string `json:"message"`
+	ChatJID         string `json:"chat_jid"`
+	Muted           bool   `json:"muted"`
+	DurationSeconds uint32 `json:"duration_seconds"`
+}
+
 type DeleteChatRequest struct {
 	ChatJID string `json:"chat_jid" uri:"chat_jid"`
 }

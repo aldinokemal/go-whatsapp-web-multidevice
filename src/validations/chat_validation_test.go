@@ -354,3 +354,24 @@ func TestValidateDeleteChat(t *testing.T) {
 		assert.Error(t, ValidateDeleteChat(t.Context(), domainChat.DeleteChatRequest{ChatJID: jid}))
 	}
 }
+
+func TestValidateMuteChat(t *testing.T) {
+	const chat = "6289685028129@s.whatsapp.net"
+	tests := []struct {
+		name    string
+		request domainChat.MuteChatRequest
+		err     any
+	}{
+		{"mute until unmuted", domainChat.MuteChatRequest{ChatJID: chat, Muted: true}, nil},
+		{"mute for eight hours", domainChat.MuteChatRequest{ChatJID: chat, Muted: true, DurationSeconds: 28800}, nil},
+		{"unmute", domainChat.MuteChatRequest{ChatJID: chat}, nil},
+		{"unmute with a duration", domainChat.MuteChatRequest{ChatJID: chat, DurationSeconds: 28800}, pkgError.ValidationError("duration_seconds: must be omitted when muted is false.")},
+		{"empty chat_jid", domainChat.MuteChatRequest{Muted: true}, pkgError.ValidationError("chat_jid: cannot be blank.")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.err, ValidateMuteChat(context.Background(), &tt.request))
+		})
+	}
+}

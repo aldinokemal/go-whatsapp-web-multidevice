@@ -461,6 +461,47 @@ func (service serviceChat) ArchiveChat(ctx context.Context, request domainChat.A
 	return response, nil
 }
 
+func (service serviceChat) MuteChat(ctx context.Context, request domainChat.MuteChatRequest) (response domainChat.MuteChatResponse, err error) {
+	if err = validations.ValidateMuteChat(ctx, &request); err != nil {
+		return response, err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return response, pkgError.ErrWaCLI
+	}
+
+	// Validate JID and ensure connection
+	targetJID, err := utils.ValidateJidWithLogin(client, request.ChatJID)
+	if err != nil {
+		return response, err
+	}
+
+	// A zero duration mutes until unmuted: BuildMute then sends end timestamp -1.
+	patchInfo := appstate.BuildMute(targetJID, request.Muted, time.Duration(request.DurationSeconds)*time.Second)
+
+	if err = client.SendAppState(ctx, patchInfo); err != nil {
+		logrus.WithError(err).WithFields(logrus.Fields{
+			"chat_jid": request.ChatJID,
+			"muted":    request.Muted,
+		}).Error("Failed to send mute chat app state")
+		return response, err
+	}
+
+	response.Status = "success"
+	response.ChatJID = request.ChatJID
+	response.Muted = request.Muted
+	response.DurationSeconds = request.DurationSeconds
+
+	if request.Muted {
+		response.Message = "Chat muted successfully"
+	} else {
+		response.Message = "Chat unmuted successfully"
+	}
+
+	return response, nil
+}
+
 // DeleteChat uses the requested chat identity, without a fresh registration
 // lookup that could redirect a destructive action to a different number.
 func (service serviceChat) DeleteChat(ctx context.Context, request domainChat.DeleteChatRequest) error {

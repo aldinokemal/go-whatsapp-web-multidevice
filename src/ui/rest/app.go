@@ -127,6 +127,8 @@ func AppInfo(c fiber.Ctx) error {
 			"group_membership_settings": true,
 			"poll_vote":                 true,
 			"delete_chat":               true,
+			"chat_mute":                 true,
+			"privacy_update":            true,
 			"status_styling":            true,
 			"custom_link_preview":       true,
 			"video_note":                true,

@@ -22,12 +22,14 @@ func InitRestUser(app fiber.Router, service domainUser.IUserUsecase) User {
 	app.Post("/user/about", rest.ChangeAbout)
 	app.Post("/user/pushname", rest.UserChangePushName)
 	app.Get("/user/my/privacy", rest.UserMyPrivacySetting)
+	app.Post("/user/my/privacy", rest.UserChangePrivacySetting)
 	app.Get("/user/my/groups", rest.UserMyListGroups)
 	app.Get("/user/my/newsletters", rest.UserMyListNewsletter)
 	app.Get("/user/my/contacts", rest.UserMyListContacts)
 	app.Get("/user/my/contacts/detailed", rest.UserMyListContactsDetailed)
 	app.Get("/user/my/blocklist", rest.UserMyBlocklist)
 	app.Get("/user/check", rest.UserCheck)
+	app.Get("/user/lid", rest.UserLID)
 	app.Post("/user/presence/subscribe", rest.UserSubscribePresence)
 	app.Get("/user/business-profile", rest.UserBusinessProfile)
 	app.Post("/user/block", func(c fiber.Ctx) error {
@@ -126,6 +128,21 @@ func (controller *User) UserMyPrivacySetting(c fiber.Ctx) error {
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Success get privacy",
+		Results: response,
+	})
+}
+
+func (controller *User) UserChangePrivacySetting(c fiber.Ctx) error {
+	var request domainUser.ChangePrivacySettingRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+
+	response, err := controller.Service.ChangePrivacySetting(c.Context(), request)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Success change privacy",
 		Results: response,
 	})
 }
@@ -229,6 +246,21 @@ func (controller *User) UserCheck(c fiber.Ctx) error {
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Success check user",
+		Results: response,
+	})
+}
+
+func (controller *User) UserLID(c fiber.Ctx) error {
+	var request domainUser.LIDRequest
+	utils.PanicIfNeeded(c.Bind().Query(&request))
+
+	response, err := controller.Service.LID(c.Context(), request)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Success get LID",
 		Results: response,
 	})
 }

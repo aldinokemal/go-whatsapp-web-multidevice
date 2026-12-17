@@ -10,6 +10,7 @@ import (
 type IUserInfo interface {
 	Info(ctx context.Context, request InfoRequest) (response InfoResponse, err error)
 	IsOnWhatsApp(ctx context.Context, request CheckRequest) (response CheckResponse, err error)
+	LID(ctx context.Context, request LIDRequest) (response LIDResponse, err error)
 	BusinessProfile(ctx context.Context, request BusinessProfileRequest) (response BusinessProfileResponse, err error)
 	SubscribePresence(ctx context.Context, request SubscribePresenceRequest) (response SubscribePresenceResponse, err error)
 }
@@ -34,6 +35,7 @@ type IUserListing interface {
 // IUserPrivacy handles user privacy operations
 type IUserPrivacy interface {
 	MyPrivacySetting(ctx context.Context) (response MyPrivacySettingResponse, err error)
+	ChangePrivacySetting(ctx context.Context, request ChangePrivacySettingRequest) (response MyPrivacySettingResponse, err error)
 }
 
 // IUserBlocklist handles the account's WhatsApp block list

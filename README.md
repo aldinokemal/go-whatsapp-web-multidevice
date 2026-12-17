@@ -607,11 +607,11 @@ operation:
 | `whatsapp_send`    | `text`, `image`, `video`, `audio`, `document`, `sticker`, `location`, `contact`, `poll`, `link`, `forward`, `interactive`, `chat_presence`, `presence`        |
 | `whatsapp_schedule` | `list`, `get`, `pause`, `resume`, `cancel`                                                                                                                    |
 | `whatsapp_message` | `react`, `poll_vote`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
-| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `read`, `set_disappearing`, `request_history`                                                |
+| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `mute`, `read`, `set_disappearing`, `request_history`                                        |
 | `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
 | `whatsapp_newsletter` | `follow`, `unfollow`, `create`, `mute`, `unmute`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
-| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
+| `whatsapp_user`    | `info`, `check`, `lid`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `set_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
 
 [GOWA v10.5.0](docs/migrasi-v10.md#account-and-messaging-updates) adds actions to existing tools.
 For example, call `whatsapp_message` with `{"action":"poll_vote","phone":"120363025246125486@g.us","message_id":"POLL-1","options":["Sushi"]}`.
@@ -919,9 +919,11 @@ You may also fork or modify the source code.
 | ✅       | List My Groups*                        | GET    | /user/my/groups                     |
 | ✅       | List My Newsletters                    | GET    | /user/my/newsletters                |
 | ✅       | Get My Privacy Settings                | GET    | /user/my/privacy                    |
+| ✅       | Change My Privacy Setting              | POST   | /user/my/privacy                    |
 | ✅       | List My Contacts                       | GET    | /user/my/contacts                   |
 | ✅       | List My Contacts (detailed names)      | GET    | /user/my/contacts/detailed          |
 | ✅       | Check WhatsApp User                    | GET    | /user/check                         |
+| ✅       | Look Up Contact LID and Phone          | GET    | /user/lid                           |
 | ✅       | Get Business Profile                   | GET    | /user/business-profile              |
 | ✅       | Send Message                           | POST   | /send/message                       |
 | ✅       | Send Image                             | POST   | /send/image                         |
@@ -1011,6 +1013,7 @@ You may also fork or modify the source code.
 | ✅       | Pin Chat                               | POST   | /chat/:chat_jid/pin                 |
 | ✅       | Delete Chat                            | POST   | /chat/:chat_jid/delete              |
 | ✅       | Archive Chat                           | POST   | /chat/:chat_jid/archive             |
+| ✅       | Mute or Unmute Chat                    | POST   | /chat/:chat_jid/mute                |
 | ✅       | Mark Chat as Read or Unread            | POST   | /chat/:chat_jid/read                |
 | ✅       | Set Disappearing Messages              | POST   | /chat/:chat_jid/disappearing        |
 | ✅       | Request Chat History (Load Older Msgs) | POST   | /chat/:chat_jid/history             |

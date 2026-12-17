@@ -43,6 +43,11 @@ func TestSchemas(t *testing.T) {
 		{"bad member mode before other changes", groupSchema, `{"action":"set_settings","group_id":"123@g.us","locked":true,"member_add_mode":"bad"}`, true},
 		{"about needs text", userSchema, `{"action":"set_about"}`, true},
 		{"remove avatar needs nothing", userSchema, `{"action":"remove_avatar"}`, false},
+		{"privacy needs a value", userSchema, `{"action":"set_privacy","setting":"last_seen"}`, true},
+		{"privacy change", userSchema, `{"action":"set_privacy","setting":"last_seen","value":"contacts"}`, false},
+		{"lid needs a contact", userSchema, `{"action":"lid"}`, true},
+		{"mute needs the flag", chatSchema, `{"action":"mute","chat_jid":"628@s.whatsapp.net"}`, true},
+		{"mute until unmuted", chatSchema, `{"action":"mute","chat_jid":"628@s.whatsapp.net","muted":true}`, false},
 		// ---- whatsapp_send ----
 		{"send text ok", sendSchema, `{"type":"text","phone":"628","message":"hi"}`, false},
 		{"send text missing message", sendSchema, `{"type":"text","phone":"628"}`, true},
