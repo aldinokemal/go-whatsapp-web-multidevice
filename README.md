@@ -627,6 +627,11 @@ For `whatsapp_message` actions `pin` and `unpin`, supply the chat’s `phone` an
 `message_id` stored for the selected device. `pin` accepts an optional `duration` in seconds
 (`86400`, `604800`, or `2592000`, default `604800`). A successful response acknowledges the request.
 
+For typing indicators, pass `{"type":"chat_presence","phone":"123456789012345@lid","action":"start"}`
+to `whatsapp_send`. Use `"stop"` to clear the indicator. Like `POST /send/chat-presence`, the tool
+keeps explicit LIDs and group JIDs unchanged. For a phone number or phone JID, GOWA uses the
+known LID when available and falls back to the phone JID.
+
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
 
