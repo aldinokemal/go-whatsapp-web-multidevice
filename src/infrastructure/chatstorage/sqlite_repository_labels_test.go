@@ -79,18 +79,18 @@ func TestLabelStorage(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, chats, "a delayed add never shows a deleted label")
 
-		// A full read keeps newer live values and removals.
+		// A full read keeps a newer label edit but decides the associations: the
+		// phone JID's removal at 50 must not hide the chat's LID association at 40.
 		require.NoError(t, r.UpsertLabel(account, domainChatStorage.Label{ID: "3", Name: "Hot", Type: "CUSTOM", Action: []byte{}, UpdatedAt: 50}))
 		require.NoError(t, r.SetChatLabel(account, bob, "3", false, 50))
 		require.NoError(t, r.ReplaceLabels(account, []domainChatStorage.Label{tombstone, {ID: "3", Name: "Lead", Type: "CUSTOM", Action: []byte{}, UpdatedAt: 40}},
 			[]domainChatStorage.ChatLabel{{ChatJID: bob, LabelID: "3", UpdatedAt: 40}}))
-		require.NoError(t, r.SetChatLabel(account, bob, "3", true, 45))
 		labels, err = r.ListLabels(account)
 		require.NoError(t, err)
 		require.Equal(t, "Hot", labels[1].Name)
 		chats, err = r.ListChatLabels(account, []string{bob})
 		require.NoError(t, err)
-		require.Empty(t, chats, "the removal at 50 outlives the read and the older add")
+		require.Equal(t, map[string][]string{bob: {"3"}}, chats)
 
 		chats, err = r.ListChatLabels(other, []string{alice})
 		require.NoError(t, err)

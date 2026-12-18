@@ -28,8 +28,9 @@ func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorag
 		return err
 	}
 	defer tx.Rollback()
-	// The guarded upserts keep a newer live change made while the read ran.
-	// Removed associations stay, so an older add cannot bring them back.
+	// The guarded upserts keep a newer label edit made while the read ran.
+	// Associations are replaced: one stored chat can merge a phone and a LID
+	// association, so only the read knows whether either is still set.
 	ids := make([]string, len(labels))
 	for i, label := range labels {
 		ids[i] = label.ID
@@ -38,7 +39,7 @@ func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorag
 	if _, err := r.bind("DELETE FROM labels WHERE device_id = ? AND id NOT IN ("+r.jsonArrayValues()+")").exec(tx, deviceID, string(idList)); err != nil {
 		return err
 	}
-	if _, err := r.bind("DELETE FROM chat_labels WHERE device_id = ? AND labeled").exec(tx, deviceID); err != nil {
+	if _, err := r.bind("DELETE FROM chat_labels WHERE device_id = ?").exec(tx, deviceID); err != nil {
 		return err
 	}
 	for _, label := range labels {

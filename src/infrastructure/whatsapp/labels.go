@@ -244,8 +244,9 @@ func scheduleLabelSync(ctx context.Context, client *whatsmeow.Client, repo domai
 		defer cancel()
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		// shortcut: a chat label added live while this read runs is dropped
-		// until the next read; newer label edits and removals are kept.
+		// shortcut: a chat label changed live while this read runs, or an older
+		// delayed event after it, shows wrongly until the next read; newer label
+		// edits are kept.
 		if err := state.syncLocked(syncCtx, client, repo, account); err != nil {
 			logrus.WithError(err).WithField("device_id", account).Warn("[LABELS] Failed to read labels from WhatsApp")
 		}
