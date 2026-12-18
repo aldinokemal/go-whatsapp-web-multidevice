@@ -348,5 +348,13 @@ func TestLabelRemovalWebhookPairsAliases(t *testing.T) {
 	require.NoError(t, send(pn, 0, false))
 	require.NoError(t, send(pn, 123, true))
 	require.NoError(t, send(lid, 123, true))
-	require.EqualValues(t, 4, calls.Load())
+	require.EqualValues(t, 4, calls.Swap(0))
+
+	// An ignored LID spelling must not consume the PN removal.
+	oldIgnore := config.WhatsappWebhookIgnoreJids
+	t.Cleanup(func() { config.WhatsappWebhookIgnoreJids = oldIgnore })
+	config.WhatsappWebhookIgnoreJids = []string{"@lid"}
+	require.NoError(t, send(lid, 130, false))
+	require.NoError(t, send(pn, 130, false))
+	require.EqualValues(t, 1, calls.Load())
 }

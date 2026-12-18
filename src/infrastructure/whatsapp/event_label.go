@@ -55,7 +55,7 @@ func pairedLabelRemoval(client *whatsmeow.Client, evt *events.AppState, payload 
 
 func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, deviceID string, client *whatsmeow.Client) error {
 	eventName, payload := buildLabelAppStatePayload(ctx, evt, client)
-	if eventName == "" || (eventName == EventTypeLabelAssociation && pairedLabelRemoval(client, evt, payload)) {
+	if eventName == "" {
 		return nil
 	}
 
@@ -66,6 +66,11 @@ func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, de
 	}
 	if deviceID != "" {
 		body["device_jid"] = deviceID
+	}
+	// Only the LID spelling carries chat_lid. An ignored spelling must not
+	// reserve the pair, or an "@lid" exclusion would drop the PN one too.
+	if eventName == EventTypeLabelAssociation && !shouldIgnoreWebhookJID(body) && pairedLabelRemoval(client, evt, payload) {
+		return nil
 	}
 
 	return forwardPayloadToConfiguredWebhooks(ctx, body, eventName)
