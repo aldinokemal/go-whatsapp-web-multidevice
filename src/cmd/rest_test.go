@@ -245,6 +245,7 @@ func TestAppInfo(t *testing.T) {
 		assert.Equal(t, "SUCCESS", payload.Code)
 		assert.Equal(t, config.AppVersion, payload.Results["version"])
 		assert.Equal(t, true, payload.Results["remove_avatar"])
+		assert.Equal(t, true, payload.Results["chat_mute"])
 		assert.Equal(t, true, payload.Results["newsletter_management"])
 		assert.EqualValues(t, config.WhatsappSettingMaxFileSize, payload.Results["max_file_size"])
 		assert.EqualValues(t, config.WhatsappSettingMaxVideoSize, payload.Results["max_video_size"])

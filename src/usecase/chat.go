@@ -658,6 +658,56 @@ func (service serviceChat) lastMessageKey(ctx context.Context, deviceID string, 
 	return newest.Timestamp, messageKey, nil
 }
 
+func (service serviceChat) MuteChat(ctx context.Context, request domainChat.MuteChatRequest) (response domainChat.MuteChatResponse, err error) {
+	if err = validations.ValidateMuteChat(ctx, &request); err != nil {
+		return response, err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	targetJID, err := utils.ValidateJidWithLoginContext(ctx, client, request.ChatJID)
+	if err != nil {
+		return response, err
+	}
+
+	muted := *request.Muted
+	duration := time.Duration(request.DurationSeconds) * time.Second
+	patchInfo, mutedUntil := buildMuteChatPatch(targetJID, muted, duration, time.Now())
+	if err = client.SendAppState(ctx, patchInfo); err != nil {
+		logrus.WithError(err).WithFields(logrus.Fields{
+			"chat_jid": request.ChatJID,
+			"muted":    muted,
+		}).Error("Failed to send mute chat app state")
+		return response, err
+	}
+
+	response.Status = "success"
+	response.ChatJID = request.ChatJID
+	response.Muted = muted
+	if mutedUntil != nil {
+		response.DurationSeconds = request.DurationSeconds
+		response.MutedUntil = mutedUntil.UTC().Format(time.RFC3339)
+	}
+
+	if muted {
+		response.Message = "Chat muted successfully"
+	} else {
+		response.Message = "Chat unmuted successfully"
+	}
+
+	return response, nil
+}
+
+// Use the same deadline for the WhatsApp patch and the API response.
+func buildMuteChatPatch(target types.JID, muted bool, duration time.Duration, now time.Time) (appstate.PatchInfo, *time.Time) {
+	// The mute is keyed by the conversation, never by one of its devices.
+	target = target.ToNonAD()
+	if !muted || duration <= 0 {
+		return appstate.BuildMuteAbs(target, muted, nil), nil
+	}
+	until := now.Add(duration)
+	return appstate.BuildMuteAbs(target, true, new(until.UnixMilli())), &until
+}
+
 // RequestChatHistory asks the phone for older messages of a chat (what
 // WhatsApp Web does when you scroll up / "load older messages"). It anchors
 // the request at the oldest message currently stored for that chat and sends
