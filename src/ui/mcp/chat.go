@@ -31,7 +31,7 @@ func InitMcpChat(chatService domainChat.IChatUsecase, userService contactLister,
 
 func (h *ChatHandler) AddChatTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_chat",
-		mcpg.WithDescription("Query and manage WhatsApp chats and contacts: list_chats, list_contacts, get_messages (chat history with filters), archive/unarchive, delete (remove this account’s chat and local history), pin/unpin, read (mark the chat as read or unread, without read receipts), set_disappearing (disappearing-message timer), request_history (ask the phone to sync older messages of a chat), or manage labels: list_labels, create_label, update_label, delete_label and label_chat (add or remove a label on a chat)."),
+		mcpg.WithDescription("Query and manage WhatsApp chats and contacts: list_chats, list_contacts, get_messages (chat history with filters), archive/unarchive, delete (remove this account’s chat and local history), pin/unpin, read (mark the chat as read or unread, without read receipts), mute/unmute, set_disappearing (disappearing-message timer), request_history (ask the phone to sync older messages of a chat), or manage labels: list_labels, create_label, update_label, delete_label and label_chat (add or remove a label on a chat)."),
 		mcpg.WithTitleAnnotation("Chat Management"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -147,6 +147,27 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 			ChatJID: chatJID,
 			Read:    read,
 		})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructured(resp, resp.Message), nil
+	case "mute":
+		// JSON binding matches keys case-insensitively, unlike the tool schema.
+		for key, value := range request.GetArguments() {
+			switch {
+			case strings.EqualFold(key, "muted") && key != "muted",
+				strings.EqualFold(key, "duration_seconds") && key != "duration_seconds":
+				return mcpg.NewToolResultError("use lowercase muted and duration_seconds"), nil
+			case key == "duration_seconds" && value == nil:
+				return mcpg.NewToolResultError("duration_seconds cannot be null"), nil
+			}
+		}
+		var req domainChat.MuteChatRequest
+		if err := request.BindArguments(&req); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		req.ChatJID = chatJID
+		resp, err := h.chatService.MuteChat(ctx, req)
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
