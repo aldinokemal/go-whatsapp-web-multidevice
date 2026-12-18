@@ -1289,6 +1289,10 @@ func (service *serviceSend) SendContact(ctx context.Context, request domainSend.
 	return response, nil
 }
 
+// vcardText escapes a value for a vCard 3.0 text property (RFC 2426 section 4),
+// so a comma, semicolon or newline in a name cannot change the card's structure.
+var vcardText = strings.NewReplacer(`\`, `\\`, ",", `\,`, ";", `\;`, "\r\n", `\n`, "\n", `\n`, "\r", `\n`)
+
 // buildContactMessage sends one card as a ContactMessage, like WhatsApp clients,
 // and several as a ContactsArrayMessage. It also returns the stored content.
 func buildContactMessage(request domainSend.ContactRequest) (*waE2E.Message, string) {
@@ -1304,7 +1308,7 @@ func buildContactMessage(request domainSend.ContactRequest) (*waE2E.Message, str
 		contacts[i] = &waE2E.ContactMessage{
 			DisplayName: proto.String(name),
 			Vcard: proto.String(fmt.Sprintf("BEGIN:VCARD\nVERSION:3.0\nN:;%v;;;\nFN:%v\nTEL;type=CELL;waid=%v:+%v\nEND:VCARD",
-				name, name, phone, phone)),
+				vcardText.Replace(name), vcardText.Replace(name), phone, phone)),
 		}
 		content = "👤 " + name
 		if phone != "" {

@@ -1113,3 +1113,12 @@ func TestSendOptionsBuildMessages(t *testing.T) {
 	require.NotNil(t, stored)
 	require.Equal(t, "video_note", stored.MediaType)
 }
+
+func TestBuildContactMessageEscapesVCardNames(t *testing.T) {
+	msg, content := buildContactMessage(domainSend.ContactRequest{ContactName: "Doe, Jane;\nBOSS\\", ContactPhone: "628123"})
+	vcard := msg.GetContactMessage().GetVcard()
+	assert.Contains(t, vcard, "\nN:;Doe\\, Jane\\;\\nBOSS\\\\;;;\nFN:Doe\\, Jane\\;\\nBOSS\\\\\n")
+	assert.Equal(t, "Doe, Jane;\nBOSS\\", msg.GetContactMessage().GetDisplayName())
+	assert.Equal(t, "👤 Doe, Jane;\nBOSS\\ (+628123)", content)
+	assert.Equal(t, 5, strings.Count(vcard, "\n"), "a name must not add vCard lines")
+}
