@@ -28,6 +28,7 @@ type chatLookup interface {
 
 type chatStore interface {
 	chatLookup
+	domainChatStorage.LabelStore
 	StoreChat(*domainChatStorage.Chat) error
 	GetPrivateChatNames(deviceID string) (map[string]string, error)
 	GetChats(*domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error)
@@ -71,6 +72,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		SearchName: request.Search,
 		HasMedia:   request.HasMedia,
 		IsArchived: request.Archived,
+		LabelID:    request.LabelID,
 	}
 
 	if request.Search != "" && client != nil && client.Store != nil && client.Store.Contacts != nil {
@@ -95,6 +97,15 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		return response, err
 	}
 
+	jids := make([]string, 0, len(chats))
+	for _, chat := range chats {
+		jids = append(jids, chat.JID)
+	}
+	labels, err := service.chatStorageRepo.ListChatLabels(deviceID, jids)
+	if err != nil {
+		return response, err
+	}
+
 	// Convert entities to domain objects
 	chatInfos := make([]domainChat.ChatInfo, 0, len(chats))
 	for _, chat := range chats {
@@ -106,6 +117,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 			CreatedAt:           formatTimestamp(chat.CreatedAt),
 			UpdatedAt:           formatTimestamp(chat.UpdatedAt),
 			Archived:            chat.Archived,
+			Labels:              labels[chat.JID],
 		}
 		chatInfos = append(chatInfos, chatInfo)
 	}
@@ -145,6 +157,10 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get chat info")
 		return response, err
 	}
+	labels, err := service.chatStorageRepo.ListChatLabels(deviceID, []string{request.ChatJID})
+	if err != nil {
+		return response, err
+	}
 	if chat == nil {
 		// The chat row has not been persisted for this device yet — e.g. a
 		// conversation that has only just started, or messages received
@@ -160,8 +176,9 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 			Total:  0,
 		}
 		response.ChatInfo = domainChat.ChatInfo{
-			JID:  request.ChatJID,
-			Name: chatDisplayNameResolver.Resolve(ctx, request.ChatJID, ""),
+			JID:    request.ChatJID,
+			Name:   chatDisplayNameResolver.Resolve(ctx, request.ChatJID, ""),
+			Labels: labels[request.ChatJID],
 		}
 		return response, nil
 	}
@@ -259,6 +276,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		CreatedAt:           formatTimestamp(chat.CreatedAt),
 		UpdatedAt:           formatTimestamp(chat.UpdatedAt),
 		Archived:            chat.Archived,
+		Labels:              labels[request.ChatJID],
 	}
 
 	response.Pagination = pagination.Metadata{
@@ -558,8 +576,8 @@ func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainCha
 	return response, nil
 }
 
-// appStateSender sends an app state patch; it is client.SendAppState outside
-// tests.
+// appStateSender sends an app state patch; outside tests it is
+// client.SendAppState, or its form without the conflict resend for label edits.
 type appStateSender func(context.Context, appstate.PatchInfo) error
 
 // sendMarkChatAsRead builds the read or unread patch for a chat and sends it.

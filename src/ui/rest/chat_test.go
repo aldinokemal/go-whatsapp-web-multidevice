@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
@@ -120,8 +121,48 @@ func (s *requestChatHistorySpy) ArchiveChat(_ context.Context, req domainChat.Ar
 	return domainChat.ArchiveChatResponse{}, nil
 }
 
+func (s *requestChatHistorySpy) ListLabels(context.Context, pagination.Request) (pagination.Page[domainChat.Label], error) {
+	return pagination.Page[domainChat.Label]{}, nil
+}
+
+func (s *requestChatHistorySpy) CreateLabel(context.Context, domainChat.CreateLabelRequest) (domainChat.Label, error) {
+	return domainChat.Label{}, nil
+}
+
+func (s *requestChatHistorySpy) UpdateLabel(_ context.Context, req domainChat.UpdateLabelRequest) (domainChat.Label, error) {
+	s.lastJID = req.LabelID
+	return domainChat.Label{}, nil
+}
+
+func (s *requestChatHistorySpy) DeleteLabel(_ context.Context, req domainChat.DeleteLabelRequest) error {
+	s.lastJID = req.LabelID
+	return nil
+}
+
+func (s *requestChatHistorySpy) LabelChat(_ context.Context, req domainChat.LabelChatRequest) (domainChat.LabelChatResponse, error) {
+	s.lastJID = req.ChatJID
+	return domainChat.LabelChatResponse{}, nil
+}
+
+func TestLabelRoutesUsePathLabelID(t *testing.T) {
+	for _, method := range []string{"PATCH", "DELETE"} {
+		t.Run(method, func(t *testing.T) {
+			app := fiber.New()
+			spy := &requestChatHistorySpy{}
+			InitRestChat(app, spy)
+			req := httptest.NewRequest(method, "/labels/7", strings.NewReader(`{"label_id":"9","name":"VIP"}`))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, fiber.StatusOK, resp.StatusCode)
+			require.Equal(t, "7", spy.lastJID)
+		})
+	}
+}
+
 func TestChatActionsUseRouteJID(t *testing.T) {
-	for _, action := range []string{"pin", "archive", "disappearing", "delete"} {
+	for _, action := range []string{"pin", "archive", "disappearing", "delete", "label"} {
 		t.Run(action, func(t *testing.T) {
 			app := fiber.New()
 			spy := &requestChatHistorySpy{}

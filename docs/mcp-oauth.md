@@ -110,10 +110,12 @@ Each OAuth grant carries explicit permission scopes. GOWA advertises them in `sc
 | --- | --- |
 | `whatsapp:read` | Read chats, messages, contacts, groups, channels, schedules, connection status, and download media |
 | `whatsapp:send` | Every `whatsapp_send` type (including scheduled sends), message reactions, poll votes and edits |
-| `whatsapp:manage` | Chat settings (archive, pin, read, mute, disappearing timer, history requests), message read/played/star/pin flags, group and channel management, push name, profile About, profile photo removal, presence subscription, and pausing, resuming, or cancelling schedules |
-| `whatsapp:delete` | Revoke or delete messages, leave groups, remove group members |
+| `whatsapp:manage` | Chat settings (archive, pin, read, mute, disappearing timer, history requests), labels (create, edit, add to or remove from chats), message read/played/star/pin flags, group and channel management, push name, profile About, profile photo removal, presence subscription, and pausing, resuming, or cancelling schedules |
+| `whatsapp:delete` | Revoke or delete messages, leave groups, remove group members, delete labels |
 | `whatsapp:delete_chat` | Delete a conversation across the account’s linked devices and remove its local history |
 | `whatsapp:session` | Log in with a QR or pairing code, log out, reconnect |
+
+Label deletion joins `whatsapp:delete`, so grants that already hold it can delete labels; label creation, edits and chat labels need `whatsapp:manage`.
 
 GOWA v10.5.0 adds `whatsapp:delete_chat`. Existing grants keep their original permissions. To allow chat deletion, authorize the client again and select **Delete chats**.
 

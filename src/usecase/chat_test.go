@@ -450,15 +450,16 @@ func TestGetChatMessagesExposesReferralMetadata(t *testing.T) {
 }
 
 type chatUsecaseRepoStub struct {
-	chat                  *domainChatStorage.Chat
-	chats                 []*domainChatStorage.Chat
-	messages              []*domainChatStorage.Message
-	deviceMessageCounts   map[string]int64
-	oldestMessage         *domainChatStorage.Message
-	oldestMessageErr      error
-	oldestMessageCalled   bool
-	oldestMessageDeviceID string
-	oldestMessageChatJID  string
+	domainChatStorage.LabelStore // label tests use a real repository
+	chat                         *domainChatStorage.Chat
+	chats                        []*domainChatStorage.Chat
+	messages                     []*domainChatStorage.Message
+	deviceMessageCounts          map[string]int64
+	oldestMessage                *domainChatStorage.Message
+	oldestMessageErr             error
+	oldestMessageCalled          bool
+	oldestMessageDeviceID        string
+	oldestMessageChatJID         string
 }
 
 func (r *chatUsecaseRepoStub) GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error) {
@@ -502,6 +503,10 @@ func (r *chatUsecaseRepoStub) GetPrivateChatNames(string) (map[string]string, er
 		names[chat.JID] = chat.Name
 	}
 	return names, nil
+}
+
+func (r *chatUsecaseRepoStub) ListChatLabels(string, []string) (map[string][]string, error) {
+	return nil, nil
 }
 
 func (r *chatUsecaseRepoStub) DeleteChatByDevice(string, time.Time, time.Time, ...string) error {

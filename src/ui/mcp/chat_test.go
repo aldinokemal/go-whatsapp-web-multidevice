@@ -24,6 +24,8 @@ type stubChatService struct {
 	muted    *domainChat.MuteChatRequest
 	timer    *domainChat.SetDisappearingTimerRequest
 	history  *domainChat.RequestChatHistoryRequest
+	label    *domainChat.UpdateLabelRequest
+	labeled  *domainChat.LabelChatRequest
 	err      error
 	listResp domainChat.ListChatsResponse
 	msgResp  domainChat.GetChatMessagesResponse
@@ -60,6 +62,15 @@ func (s *stubChatService) SetDisappearingTimer(_ context.Context, r domainChat.S
 func (s *stubChatService) RequestChatHistory(_ context.Context, r domainChat.RequestChatHistoryRequest) (domainChat.RequestChatHistoryResponse, error) {
 	s.history = &r
 	return domainChat.RequestChatHistoryResponse{ChatJID: r.ChatJID, AnchorMessageID: "OLD1"}, s.err
+}
+
+func (s *stubChatService) UpdateLabel(_ context.Context, r domainChat.UpdateLabelRequest) (domainChat.Label, error) {
+	s.label = &r
+	return domainChat.Label{ID: r.LabelID}, s.err
+}
+func (s *stubChatService) LabelChat(_ context.Context, r domainChat.LabelChatRequest) (domainChat.LabelChatResponse, error) {
+	s.labeled = &r
+	return domainChat.LabelChatResponse{}, s.err
 }
 
 type stubUserService struct {
@@ -191,6 +202,29 @@ func TestHandleChatDispatch(t *testing.T) {
 			require.NotNil(t, cs.read.Read)
 			assert.Equal(t, read, *cs.read.Read)
 		}
+	})
+
+	t.Run("update_label sets only the given fields", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		res, err := h.handleChat(deviceCtx(), callReq(map[string]any{"action": "update_label", "label_id": "3", "color": float64(0)}))
+		require.NoError(t, err)
+		assert.False(t, res.IsError)
+		require.NotNil(t, cs.label)
+		assert.Equal(t, "3", cs.label.LabelID)
+		assert.Nil(t, cs.label.Name)
+		require.NotNil(t, cs.label.Color)
+		assert.Equal(t, 0, *cs.label.Color)
+	})
+
+	t.Run("label_chat keeps a missing flag nil", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		_, err := h.handleChat(deviceCtx(), callReq(map[string]any{"action": "label_chat", "chat_jid": "628", "label_id": "3"}))
+		require.NoError(t, err)
+		require.NotNil(t, cs.labeled)
+		assert.Equal(t, "628@s.whatsapp.net", cs.labeled.ChatJID)
+		assert.Nil(t, cs.labeled.Labeled, "a missing flag must reach validation as nil, not as removal")
 	})
 
 	t.Run("read without the flag", func(t *testing.T) {

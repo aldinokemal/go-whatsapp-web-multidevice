@@ -32,7 +32,7 @@ func (r *SQLRepository) initializePostgres() error {
 	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM gowa_schema").Scan(&version); err != nil {
 		return err
 	}
-	migrations := []string{postgresSchema}
+	migrations := []string{postgresSchema, postgresLabelTables, chatLabelAlias}
 	if version < 0 || version > len(migrations) {
 		return fmt.Errorf("unsupported GOWA PostgreSQL schema version %d", version)
 	}
@@ -46,3 +46,24 @@ func (r *SQLRepository) initializePostgres() error {
 	}
 	return tx.Commit()
 }
+
+// postgresLabelTables matches SQLite migration 65.
+const postgresLabelTables = `CREATE TABLE labels (
+    device_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    color INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    deleted BOOLEAN NOT NULL,
+    action BYTEA NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (device_id, id)
+);
+CREATE TABLE chat_labels (
+    device_id TEXT NOT NULL,
+    chat_jid TEXT NOT NULL,
+    label_id TEXT NOT NULL,
+    labeled BOOLEAN NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (device_id, chat_jid, label_id)
+)`
