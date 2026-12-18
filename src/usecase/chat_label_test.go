@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
@@ -14,6 +15,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
@@ -153,6 +155,40 @@ func TestWriteLabel(t *testing.T) {
 	}
 }
 
+// A rejected label patch is rebuilt from refreshed storage instead of resent,
+// so a label another device created meanwhile keeps its ID.
+func TestLockAndWriteLabelRebuildsAfterConflict(t *testing.T) {
+	ctx, service, repo := labelTestService(t)
+	require.NoError(t, repo.UpsertLabel(labelAccount, domainChatStorage.Label{ID: "7", Name: "Lead", Type: "CUSTOM", Action: []byte{}}))
+	locks := 0
+	lock := func() (func(), error) {
+		// The second lock's refresh brings in the label the phone just created.
+		if locks++; locks == 2 {
+			require.NoError(t, repo.UpsertLabel(labelAccount, domainChatStorage.Label{ID: "8", Name: "Phone", Type: "CUSTOM", Action: []byte{}}))
+		}
+		return func() {}, nil
+	}
+	var sent []string
+	rejections := 1
+	send := func(_ context.Context, patch appstate.PatchInfo) error {
+		sent = append(sent, patch.Mutations[0].Index[1])
+		if len(sent) <= rejections {
+			return fmt.Errorf("%w: conflict", whatsmeow.ErrAppStateUpdate)
+		}
+		return nil
+	}
+	name, color := "VIP", 4
+	label, err := service.lockAndWriteLabel(ctx, lock, send, "", &name, &color, false)
+	require.NoError(t, err)
+	assert.Equal(t, "9", label.ID)
+	assert.Equal(t, []string{"8", "9"}, sent)
+
+	sent, rejections = nil, 2
+	_, err = service.lockAndWriteLabel(ctx, lock, send, "", &name, &color, false)
+	assert.ErrorIs(t, err, whatsmeow.ErrAppStateUpdate)
+	assert.Len(t, sent, 2, "a second rejection is returned, not retried")
+}
+
 func TestSendLabelChat(t *testing.T) {
 	chat := types.NewJID("628123456789", types.DefaultUserServer)
 	lid := types.NewJID("123456789", types.HiddenUserServer)
@@ -190,15 +226,17 @@ func TestSendLabelChat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{chat.String(): {"1"}}, chats)
 
+	// The label may be stored under the LID from before its phone number was known.
+	require.NoError(t, repo.SetChatLabel(labelAccount, lid.String(), "1", true))
 	require.NoError(t, service.sendLabelChat(ctx, lids, send, chat, "1", false))
 	require.Len(t, sent, 2)
 	assert.Equal(t, []string{chat.String(), lid.String()}, targets(sent[1]), "removal clears the LID spelling too")
 	for _, mutation := range sent[1].Mutations {
 		assert.False(t, mutation.Value.GetLabelAssociationAction().GetLabeled())
 	}
-	chats, err = repo.ListChatLabels(labelAccount, []string{chat.String()})
+	chats, err = repo.ListChatLabels(labelAccount, []string{chat.String(), lid.String()})
 	require.NoError(t, err)
-	assert.Empty(t, chats)
+	assert.Empty(t, chats, "removal clears the stored LID spelling too")
 }
 
 func TestListChatsShowsAndFiltersLabels(t *testing.T) {

@@ -570,8 +570,8 @@ func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainCha
 	return response, nil
 }
 
-// appStateSender sends an app state patch; it is client.SendAppState outside
-// tests.
+// appStateSender sends an app state patch; outside tests it is
+// client.SendAppState, or its form without the conflict resend for label edits.
 type appStateSender func(context.Context, appstate.PatchInfo) error
 
 // sendMarkChatAsRead builds the read or unread patch for a chat and sends it.

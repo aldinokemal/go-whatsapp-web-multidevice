@@ -93,7 +93,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - Labels: `labels.go` reads existing labels by decoding `WAPatchRegular` through an
   in-memory store. Never touch the session's app state versions or MACs in
   `client.Store.AppState`. Writes hold `LockLabels`, which first applies newer
-  patches through `FetchAppState`.
+  patches through `FetchAppState`. Label edits send without whatsmeow's conflict
+  resend and are rebuilt once from refreshed storage when WhatsApp rejects them.
 - History: `history_sync.go` reads group subjects from `Conversation.Name` before
   `DisplayName`. Only a rename event may replace a saved subject. Joins and
   `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.
