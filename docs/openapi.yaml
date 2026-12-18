@@ -252,6 +252,9 @@ paths:
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
+                      chatwoot_device_auto_create:
+                        type: boolean
+                        description: Whether PUT /devices/{device_id}/chatwoot/config can use auto_create and inbox_name in place of inbox_id. True only when Chatwoot is enabled and CHATWOOT_WEBHOOK_URL gives an absolute HTTP(S) webhook URL. Unrelated to the CHATWOOT_AUTO_CREATE setting.
                       voip:
                         type: object
                         description: Optional voice worker status. Native call logs and rejection remain independent.

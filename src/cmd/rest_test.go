@@ -251,6 +251,39 @@ func TestAppInfo(t *testing.T) {
 		assert.EqualValues(t, config.WhatsappSettingMaxImageSize, payload.Results["max_image_size"])
 	})
 
+	t.Run("reports device inbox auto-create only when the server can provision", func(t *testing.T) {
+		enabled, webhook := config.ChatwootEnabled, config.ChatwootWebhookURL
+		t.Cleanup(func() { config.ChatwootEnabled, config.ChatwootWebhookURL = enabled, webhook })
+
+		cases := []struct {
+			name    string
+			enabled bool
+			webhook string
+			want    bool
+		}{
+			{"public webhook base", true, "https://gowa.example/chatwoot/webhook", true},
+			{"no webhook base", true, "", false},
+			{"webhook base without a host", true, "/chatwoot/webhook", false},
+			{"chatwoot disabled", false, "https://gowa.example/chatwoot/webhook", false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				config.ChatwootEnabled, config.ChatwootWebhookURL = tc.enabled, tc.webhook
+				app := fiber.New()
+				rest.InitRestAppInfo(app, nil)
+
+				resp, err := app.Test(httptest.NewRequest("GET", "/app/info", nil))
+				require.NoError(t, err)
+				var payload struct {
+					Results map[string]any `json:"results"`
+				}
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
+				assert.Equal(t, tc.want, payload.Results["chatwoot_device_auto_create"])
+				assert.NotContains(t, payload.Results, "chatwoot_auto_create")
+			})
+		}
+	})
+
 	t.Run("requires credentials when basic auth is enabled", func(t *testing.T) {
 		app := fiber.New()
 		app.Use(newBasicAuthMiddleware(map[string]string{"user": "secret"}))
