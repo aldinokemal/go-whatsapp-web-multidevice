@@ -255,6 +255,9 @@ paths:
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
+                      chatwoot_device_auto_create:
+                        type: boolean
+                        description: Whether PUT /devices/{device_id}/chatwoot/config can use auto_create and inbox_name in place of inbox_id. True only when Chatwoot is enabled and CHATWOOT_WEBHOOK_URL gives an absolute HTTP(S) webhook URL. Unrelated to the CHATWOOT_AUTO_CREATE setting.
                       voip:
                         type: object
                         description: Optional voice worker status. Native call logs and rejection remain independent.
@@ -2462,8 +2465,12 @@ paths:
               properties:
                 phone:
                   type: string
-                  example: '6289685024051@s.whatsapp.net'
-                  description: Phone number with country code
+                  example: '123456789012345@lid'
+                  description: >-
+                    Use an international phone number, a phone JID (@s.whatsapp.net),
+                    a WhatsApp LID (@lid), or a group JID (@g.us). GOWA keeps explicit
+                    LIDs and group JIDs unchanged. For a number or phone JID, GOWA uses
+                    the known LID if available and otherwise sends to the phone JID.
                 action:
                   type: string
                   enum: [start, stop]

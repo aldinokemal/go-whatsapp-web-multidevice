@@ -296,6 +296,29 @@ func TestEnqueueChatwootForwardRetrySkipsPermanentFailure(t *testing.T) {
 	}
 }
 
+func TestEnqueueChatwootForwardRetryLeavesOutRawMessage(t *testing.T) {
+	repo := &chatwootForwardQueueTestRepo{}
+	data := map[string]any{
+		"id":   "wa-raw-1",
+		"body": "hi",
+		"raw":  map[string]any{"message": map[string]any{"imageMessage": map[string]any{"mediaKey": "AQID"}}},
+	}
+
+	queued := enqueueChatwootForwardRetry(repo, "device-a@s.whatsapp.net", "message", map[string]any{"payload": data}, &chatwoot.HTTPStatusError{
+		StatusCode: http.StatusInternalServerError,
+		Op:         "create message",
+	})
+	if !queued || len(repo.events) != 1 {
+		t.Fatalf("queued = %v with %d events, want one queued event", queued, len(repo.events))
+	}
+	if got := repo.events[0].PayloadJSON; strings.Contains(got, "mediaKey") || !strings.Contains(got, `"body":"hi"`) {
+		t.Fatalf("queued payload = %s, want the parsed fields without raw", got)
+	}
+	if _, ok := data["raw"]; !ok {
+		t.Fatal("the live payload must keep raw for the webhook legs")
+	}
+}
+
 // retryWorkerTestRepo records which terminal action the retry worker takes for a
 // due event so a test can distinguish "rescheduled" from "marked done/deleted".
 type retryWorkerTestRepo struct {
