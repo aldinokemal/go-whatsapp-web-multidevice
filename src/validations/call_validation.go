@@ -20,18 +20,21 @@ func ValidateStartCall(ctx context.Context, request domainCall.StartCallRequest)
 	); err != nil {
 		return pkgError.ValidationError(err.Error())
 	}
-	return validateCallAudio(request.TestTone, request.BrowserAudio || request.MediaControl)
+	return validateCallOptions(request.TestTone, request.BrowserAudio, request.MediaControl, request.Video)
 }
 
 func ValidateAnswerCall(ctx context.Context, request domainCall.AnswerCallRequest) error {
 	if err := ValidateCallID(ctx, request.CallID); err != nil {
 		return err
 	}
-	return validateCallAudio(request.TestTone, request.BrowserAudio || request.MediaControl)
+	return validateCallOptions(request.TestTone, request.BrowserAudio, request.MediaControl, request.Video)
 }
 
-func validateCallAudio(tone, otherAudio bool) error {
-	if tone && otherAudio {
+func validateCallOptions(tone, browser, media, video bool) error {
+	if video && !browser {
+		return pkgError.ValidationError("video requires browser_audio")
+	}
+	if tone && (browser || media) {
 		return pkgError.ValidationError("test_tone cannot be combined with browser_audio or media_control")
 	}
 	return nil

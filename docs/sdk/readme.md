@@ -1,17 +1,41 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. For GOWA v10.5.0, use the packages for OpenAPI 10.5.0.
+compatible SDK. For GOWA v10.6.0, use the packages for OpenAPI 10.6.0.
 
-| SDK | Install for OpenAPI 10.5.0 |
+| SDK | Install for OpenAPI 10.6.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.5.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.5.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.5.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.6.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.6.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.6.0` |
+
+## Video calls and Chatwoot inboxes
+
+The SDKs ship separately. If a package is still pending, generate from the
+[server contract](../openapi.yaml). Upgrade Go clients that poll `GET /call/status`
+before enabling video. The v10.5.0 Go client rejects video status fields.
+
+Check `results.video_calls` in `GET /app/info`. For a video call set both
+`video` and `browser_audio` to true on start or answer. A separate WebSocket
+client handles [audio and video](../voice-calls.md#browser-video-protocol).
+For [automatic Chatwoot inbox setup](../chatwoot.md#creating-the-inbox-automatically),
+set `auto_create` and omit `inbox_id` in the device configuration.
+
+## Profile photos and channels
+
+OpenAPI 10.6.0 adds these [device-scoped actions](../migrasi-v10.md#profile-photos-and-channels-in-v1060).
+Use the channel ID returned by creation to mute or unmute notifications.
+
+| Operation | Go service and method | TypeScript and PHP class and method |
+| --- | --- | --- |
+| Remove the account photo | `UserAPI.UserRemoveAvatar` | `UserApi.userRemoveAvatar` |
+| Create a channel | `NewsletterAPI.CreateNewsletter` | `NewsletterApi.createNewsletter` |
+| Mute a channel | `NewsletterAPI.MuteNewsletter` | `NewsletterApi.muteNewsletter` |
+| Unmute a channel | `NewsletterAPI.UnmuteNewsletter` | `NewsletterApi.unmuteNewsletter` |
 
 ## Account and messaging methods
 
-GOWA v10.5.0 uses [OpenAPI 10.5.0](../openapi.yaml). The SDKs publish separately after the server build. If you need the new operations before a registry lists 10.5.0, generate from this specification. Check the [server flags](../migrasi-v10.md#account-and-messaging-updates) on the deployment you use.
+These methods first appeared in OpenAPI 10.5.0. Check the [server flags](../migrasi-v10.md#account-and-messaging-updates) on the deployment you use.
 
 | Operation | Go service and method | TypeScript and PHP class and method |
 | --- | --- | --- |

@@ -35,6 +35,7 @@ import (
 	"github.com/valyala/fasthttp"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -345,7 +346,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	}()
 	attempt, _ := ctx.Value(blastAttemptKey{}).(*blastAttempt)
 	if attempt != nil {
-		// Phone validation can map two CSV spellings to one registered number.
+		// Never send a blast twice to one WhatsApp recipient, even from two rows.
 		reserved, err := attempt.repo.ReserveBlastRecipient(sender.ID(), attempt.id,
 			whatsapp.SendMessageIDFromContext(ctx), recipient.ToNonAD().String())
 		if err != nil {
@@ -1654,7 +1655,10 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 		return response, pkgError.ErrWaCLI
 	}
 
-	userJid, err := utils.ValidateJidWithLogin(client, request.Phone)
+	if err := utils.CheckLogin(client); err != nil {
+		return response, err
+	}
+	userJid, err := chatPresenceRecipient(ctx, client, request.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1686,7 +1690,28 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 	return response, nil
 }
 
+func chatPresenceRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {
+	jid, err := utils.ParseJID(phone)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	// Unlike SendMessage, SendChatPresence sends to the given JID as-is.
+	// Preserve explicit LIDs and prefer the known LID for phone recipients.
+	if lid := utils.ResolvePhoneToLID(ctx, jid, client); !lid.IsEmpty() {
+		return lid, nil
+	}
+	return jid, nil
+}
+
 func (service *serviceSend) resolveRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {
+	jid, err := service.parseRecipient(ctx, client, phone)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	return service.registerRecipient(ctx, client, jid)
+}
+
+func (service *serviceSend) parseRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {
 	if err := ctx.Err(); err != nil {
 		return types.EmptyJID, err
 	}
@@ -1694,6 +1719,39 @@ func (service *serviceSend) resolveRecipient(ctx context.Context, client *whatsm
 		return service.validateRecipient(client, phone)
 	}
 	return utils.ValidateJidWithLoginContext(ctx, client, phone)
+}
+
+func (service *serviceSend) registerRecipient(ctx context.Context, client *whatsmeow.Client, jid types.JID) (types.JID, error) {
+	if service.validateRecipient != nil {
+		return jid, nil
+	}
+	return registeredRecipient(ctx, client.Store.LIDs, client, jid)
+}
+
+type recipientLookup interface {
+	IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
+	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
+}
+
+// registeredRecipient returns the phone JID WhatsApp delivers to. Sending looks
+// the number up exactly, but the phone-number lookup also answers with the
+// spelling the account registered (Brazil's ninth digit, Mexico's 521 vs 52).
+// A number with a known LID was already found, so it costs no lookup.
+func registeredRecipient(ctx context.Context, lids store.LIDStore, lookup recipientLookup, jid types.JID) (types.JID, error) {
+	if jid.Server != types.DefaultUserServer {
+		return jid, nil
+	}
+	if lid, err := lids.GetLIDForPN(ctx, jid); err == nil && !lid.IsEmpty() {
+		return jid, nil
+	}
+	resolved, onWhatsapp, err := utils.ResolveOnWhatsapp(ctx, lookup, jid)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	if !onWhatsapp {
+		return types.EmptyJID, fmt.Errorf("%w: %s", whatsmeow.ErrRecipientNotOnWhatsApp, jid.User)
+	}
+	return resolved, nil
 }
 
 // Deduplicate before lookup and again after resolving different spellings to the same JID.
@@ -1706,6 +1764,9 @@ func (service *serviceSend) resolveMentions(ctx context.Context, text string, me
 	if client == nil {
 		return nil
 	}
+	// Mentions share one lookup budget, so they never use up the send deadline.
+	lookupCtx, cancel := context.WithTimeout(ctx, mentionLookupBudget)
+	defer cancel()
 	var result []string
 	for _, mention := range utils.UniqueStrings(input) {
 		if ctx.Err() != nil {
@@ -1724,12 +1785,27 @@ func (service *serviceSend) resolveMentions(ctx context.Context, text string, me
 			continue
 		}
 
-		// Validate phone number/JID with WhatsApp check
-		if dataWaRecipient, err := service.resolveRecipient(ctx, client, mention); err == nil {
-			result = append(result, dataWaRecipient.String())
+		jid, err := service.parseRecipient(ctx, client, mention)
+		if err != nil {
+			continue
 		}
+		if registered, err := service.registerRecipient(lookupCtx, client, jid); err == nil {
+			jid = registered
+		} else if !keepMentionAfterLookupError(ctx, err) {
+			continue
+		}
+		result = append(result, jid.String())
 	}
 	return utils.UniqueStrings(result)
+}
+
+const mentionLookupBudget = 10 * time.Second
+
+// A mention only tags someone, so a failed or timed-out lookup keeps it as
+// typed. A number WhatsApp reports as unregistered, or a cancelled request,
+// still drops it.
+func keepMentionAfterLookupError(ctx context.Context, err error) bool {
+	return !errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) && ctx.Err() == nil
 }
 
 const animatedStickerContent = "🎨 Animated Sticker"

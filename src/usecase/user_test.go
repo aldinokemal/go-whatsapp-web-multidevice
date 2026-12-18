@@ -14,6 +14,7 @@ import (
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
+	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -77,6 +78,7 @@ func TestAvatarScalesTheFullCenteredSquare(t *testing.T) {
 
 func TestAccountActionsReturnDeviceErrors(t *testing.T) {
 	const group = "123456789@g.us"
+	const channel = "120363123456789@newsletter"
 	actions := map[string]func(context.Context) error{
 		"about": func(ctx context.Context) error {
 			return NewUserService(nil).ChangeAbout(ctx, domainUser.ChangeAboutRequest{About: "Available"})
@@ -89,6 +91,19 @@ func TestAccountActionsReturnDeviceErrors(t *testing.T) {
 		},
 		"delete chat": func(ctx context.Context) error {
 			return NewChatService(nil).DeleteChat(ctx, domainChat.DeleteChatRequest{ChatJID: group})
+		},
+		"remove avatar": func(ctx context.Context) error {
+			return NewUserService(nil).RemoveAvatar(ctx)
+		},
+		"create channel": func(ctx context.Context) error {
+			_, err := NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: "News"})
+			return err
+		},
+		"mute channel": func(ctx context.Context) error {
+			return NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: channel}, true)
+		},
+		"unmute channel": func(ctx context.Context) error {
+			return NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: channel}, false)
 		},
 	}
 	for name, action := range actions {
@@ -106,6 +121,10 @@ func TestProfileChangesRejectMissingInputsBeforeLogin(t *testing.T) {
 	var invalid pkgError.ValidationError
 	require.ErrorAs(t, service.ChangeAvatar(ctx, domainUser.ChangeAvatarRequest{}), &invalid)
 	require.ErrorAs(t, service.ChangePushName(ctx, domainUser.ChangePushNameRequest{PushName: " \t "}), &invalid)
+	_, err := NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: " \t ", Description: "Daily"})
+	require.ErrorAs(t, err, &invalid)
+	require.ErrorAs(t, NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: "123456789@g.us"}, true), &invalid)
+	require.ErrorAs(t, NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{}, false), &invalid)
 }
 
 func TestContactDisplayName(t *testing.T) {

@@ -51,6 +51,8 @@ type serviceMessage struct {
 	markReadFn      markReadFunc
 	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error)
 	sendAppStateFn  func(ctx context.Context, client *whatsmeow.Client, patch appstate.PatchInfo) error
+	// newsletterMessagesFn lists a channel's latest messages; nil uses whatsmeow.
+	newsletterMessagesFn func(ctx context.Context, client *whatsmeow.Client, channel types.JID) ([]*types.NewsletterMessage, error)
 
 	// Media download seams; nil uses the real whatsmeow/CDN implementations.
 	extractMediaFn         extractMediaFunc
@@ -609,7 +611,8 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 // The edit is replayed in the ProtocolMessage shape CreateMessage already
 // recognises, so it runs through the existing, tested edit path (content update
 // plus a message_edits history row) rather than a second implementation that
-// could drift from it.
+// could drift from it. It replays the content that was sent, so a row created
+// for a message missing from storage gets that content's type and media.
 //
 // This is an adapter for local storage, not a claim of equivalence with a
 // dispatched event. whatsmeow's ParseWebMessage unwraps MESSAGE_EDIT before a
@@ -621,7 +624,7 @@ func (service serviceMessage) updateStoredMessage(
 	client *whatsmeow.Client,
 	messageID string,
 	recipient types.JID,
-	newContent string,
+	edited *waE2E.Message,
 	editEventID string,
 	editedAt time.Time,
 ) error {
@@ -652,7 +655,7 @@ func (service serviceMessage) updateStoredMessage(
 					RemoteJID: proto.String(recipient.String()),
 					FromMe:    proto.Bool(true),
 				},
-				EditedMessage: &waE2E.Message{Conversation: proto.String(newContent)},
+				EditedMessage: edited,
 			},
 		},
 	}
@@ -702,31 +705,44 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	}
 
 	text := request.Message
-	msg := &waE2E.Message{Conversation: proto.String(text)}
-	// WhatsApp applies a caption edit only when it carries the media message's own
-	// type; a Conversation edit of an image or document is accepted and then ignored.
-	switch request.MediaType {
-	case "image":
-		msg = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String(text)}}
-	case "document":
-		msg = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Caption: proto.String(text)}}
-	}
-	if link := strings.TrimSpace(request.Link); link != "" {
+	link := strings.TrimSpace(request.Link)
+	var msg *waE2E.Message
+	switch {
+	case link != "":
 		if !containsLinkToken(text, link) {
 			text = buildLinkMessageText(text, link)
 		}
 		msg, err = buildLinkPreviewMessage(ctx, client, dataWaRecipient, text, domainSend.LinkRequest{Link: link})
-		if err != nil {
-			return response, err
-		}
+	case dataWaRecipient.Server == types.NewsletterServer:
+		msg, err = service.newsletterEdit(ctx, client, dataWaRecipient, request.MessageID, text)
+	// WhatsApp applies a caption edit only when it carries the media message's own
+	// type; a Conversation edit of an image or document is accepted and then ignored.
+	case request.MediaType == "image":
+		msg = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String(text)}}
+	case request.MediaType == "document":
+		msg = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Caption: proto.String(text)}}
+	default:
+		msg = &waE2E.Message{Conversation: proto.String(text)}
 	}
-	ts, err := service.sendMessage(ctx, client, dataWaRecipient, client.BuildEdit(dataWaRecipient, request.MessageID, msg))
+	if err != nil {
+		return response, err
+	}
+	edit := client.BuildEdit(dataWaRecipient, request.MessageID, msg)
+	if dataWaRecipient.Server == types.NewsletterServer {
+		// shortcut: whatsmeow takes a channel edit's stanza type from the unwrapped
+		// edit, which holds only the ProtocolMessage and reads as "text", so a media
+		// edit fails with error 479. Copying the content beside it gives the stanza
+		// the content's type; sendNewsletter still sends only the inner content.
+		// Remove once the pinned whatsmeow includes tulir/whatsmeow#1300.
+		proto.Merge(edit.GetEditedMessage().GetMessage(), msg)
+	}
+	ts, err := service.sendMessage(ctx, client, dataWaRecipient, edit)
 	if err != nil {
 		return response, err
 	}
 
 	if !uncachedCaptionEdit {
-		if err := service.updateStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD(), text, ts.ID, ts.Timestamp); err != nil {
+		if err := service.updateStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD(), msg, ts.ID, ts.Timestamp); err != nil {
 			return response, err
 		}
 	}
@@ -734,6 +750,56 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	response.MessageID = ts.ID
 	response.Status = fmt.Sprintf("Update message success %s (server timestamp: %s)", request.Phone, ts.Timestamp)
 	return response, nil
+}
+
+// newsletterEditLookback is how many of a channel's latest messages an edit
+// searches for its target. It is the largest page GOWA requests elsewhere.
+const newsletterEditLookback = 100
+
+// newsletterEdit returns the content of a channel edit. whatsmeow sends it as a
+// plaintext stanza with edit="3", the target's ID and no edit key, and WhatsApp
+// replaces the whole post with it: a caption-only ImageMessage drops the image
+// and a Conversation turns an image or link preview into plain text. The edit
+// copies the original from the channel and replaces only its text or caption.
+func (service serviceMessage) newsletterEdit(ctx context.Context, client *whatsmeow.Client, channel types.JID, messageID, text string) (*waE2E.Message, error) {
+	var (
+		messages []*types.NewsletterMessage
+		err      error
+	)
+	if service.newsletterMessagesFn != nil {
+		messages, err = service.newsletterMessagesFn(ctx, client, channel)
+	} else {
+		messages, err = client.GetNewsletterMessages(ctx, channel, &whatsmeow.GetNewsletterMessagesParams{Count: newsletterEditLookback})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get channel messages: %w", err)
+	}
+	for _, original := range messages {
+		if original == nil || string(original.MessageID) != messageID || original.Message == nil {
+			continue
+		}
+		msg := proto.Clone(original.Message).(*waE2E.Message)
+		switch {
+		case msg.Conversation != nil:
+			msg.Conversation = proto.String(text)
+		case msg.ExtendedTextMessage != nil:
+			// A preview whose URL is no longer in the text would show a stale card.
+			if matched := msg.ExtendedTextMessage.GetMatchedText(); matched != "" && !containsLinkToken(text, matched) {
+				return &waE2E.Message{Conversation: proto.String(text)}, nil
+			}
+			msg.ExtendedTextMessage.Text = proto.String(text)
+		case msg.ImageMessage != nil:
+			msg.ImageMessage.Caption = proto.String(text)
+		case msg.VideoMessage != nil:
+			msg.VideoMessage.Caption = proto.String(text)
+		case msg.DocumentMessage != nil:
+			msg.DocumentMessage.Caption = proto.String(text)
+		default:
+			return nil, pkgError.ValidationError(fmt.Sprintf("message_id: channel message %s has no text or caption to edit.", messageID))
+		}
+		return msg, nil
+	}
+	return nil, pkgError.ValidationError(fmt.Sprintf("message_id: %s is not among the channel's latest %d messages.", messageID, newsletterEditLookback))
 }
 
 // containsLinkToken reports whether link already appears in text as a complete

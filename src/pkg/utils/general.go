@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -392,7 +394,12 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 
 	// Use the path alone. A signed query can contain slashes and secrets.
 	path := strings.ReplaceAll(req.URL.Path, "\\", "/")
-	name := url.PathEscape(filepath.Base(path))
+	name := filepath.Base(path)
+	// URL.Path is already decoded. WhatsApp displays document names verbatim.
+	// Keep the escaped form for other media and unsafe document names.
+	if kind != "file" || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		name = url.PathEscape(name)
+	}
 	if path == "" || strings.HasSuffix(path, "/") || name == "." || name == ".." {
 		name = fmt.Sprintf("%s_%d", kind, time.Now().Unix())
 		if kind == "video" {

@@ -47,11 +47,20 @@ func (r *SQLRepository) ApplyMessageEdit(ctx context.Context, message *domainCha
 		return false, nil
 	}
 	var update sqlTemplate = `UPDATE messages SET content = ?, context_metadata = COALESCE(NULLIF(?, ''), context_metadata, '')`
+	updateArgs := []any{message.Content, message.ContextMetadata}
+	// A channel edit replaces the whole post, so its media replaces the stored
+	// media. Other edits change only the text and keep the original media.
+	if strings.HasSuffix(message.ChatJID, "@newsletter") {
+		update += ", media_type = ?, filename = ?, url = ?, direct_path = ?, media_key = ?, file_sha256 = ?, file_enc_sha256 = ?, file_length = ?"
+		updateArgs = append(updateArgs, message.MediaType, message.Filename, message.URL, message.DirectPath,
+			message.MediaKey, message.FileSHA256, message.FileEncSHA256, message.FileLength)
+	}
 	if r.postgres {
 		update += ", has_edits = TRUE"
 	}
 	update += " WHERE id = ? AND chat_jid = ? AND device_id = ?"
-	if _, err := r.bind(update).exec(tx, message.Content, message.ContextMetadata, message.ID, message.ChatJID, message.DeviceID); err != nil {
+	updateArgs = append(updateArgs, message.ID, message.ChatJID, message.DeviceID)
+	if _, err := r.bind(update).exec(tx, updateArgs...); err != nil {
 		return false, fmt.Errorf("failed to update original message %s: %w", message.ID, err)
 	}
 	edit := &domainChatStorage.MessageEdit{

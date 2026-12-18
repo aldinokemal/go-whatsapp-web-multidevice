@@ -478,6 +478,32 @@ func (suite *UtilsTestSuite) TestDownloadImageFromURLEdgeCases() {
 	assert.Equal(suite.T(), "test.jpg", filename)
 }
 
+func (suite *UtilsTestSuite) TestDownloadFileKeepsOriginalDisplayName() {
+	suite.allowLoopbackFetch()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/storage/blob" {
+			http.Redirect(w, r, "/storage/blob?key=a/b", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("document"))
+	}))
+	defer server.Close()
+
+	ctx := utils.WithChatwootAttachmentFetch(suite.T().Context())
+	for _, tc := range []struct{ path, want string }{
+		{"or%C3%A7amento%20final.pdf?signature=a/b#fragment", "orçamento final.pdf"},
+		{"A+B%2520C.pdf", "A+B%20C.pdf"},
+		{"dir%2Fsub%5Creport%20copy.pdf", "report copy.pdf"},
+		{"line%0Abreak.pdf", "line%0Abreak.pdf"},
+		{"invalid%FF.pdf", "invalid%FF.pdf"},
+	} {
+		rawURL := server.URL + "/rails/active_storage/blobs/redirect/id/" + tc.path
+		_, name, err := utils.DownloadFileFromURL(ctx, rawURL)
+		suite.Require().NoError(err)
+		suite.Equal(tc.want, name, tc.path)
+	}
+}
+
 func (suite *UtilsTestSuite) TestDownloadAudioFromURL() {
 	suite.allowLoopbackFetch()
 	// Mock original config values

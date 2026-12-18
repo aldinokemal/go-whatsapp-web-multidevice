@@ -122,6 +122,8 @@ func AppInfo(c fiber.Ctx) error {
 			"chatwoot_device_auto_create": canProvisionDeviceInboxes(), // device configs can use auto_create in place of inbox_id
 			"scheduled_sends":             true,
 			"blast_sends":                 true,
+			"remove_avatar":               true,
+			"newsletter_management":       true,
 			"profile_about":               true,
 			"group_membership_settings":   true,
 			"poll_vote":                   true,
@@ -133,6 +135,7 @@ func AppInfo(c fiber.Ctx) error {
 			"login_code_body":             true,
 			"voip":                        voice,
 			"voice_calls":                 voice.Available,
+			"video_calls":                 voice.VideoAvailable(),
 			"call_media":                  voice.Available,
 		},
 	})

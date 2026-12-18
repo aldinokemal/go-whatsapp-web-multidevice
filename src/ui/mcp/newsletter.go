@@ -25,7 +25,7 @@ func InitMcpNewsletter(newsletterService domainNewsletter.INewsletterUsecase, re
 
 func (h *NewsletterHandler) AddNewsletterTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_newsletter",
-		mcpg.WithDescription("WhatsApp Channels (newsletters): follow, unfollow, info (by JID or invite link, invite works without following), directory (search/browse public channels), messages (history with view/forward/reaction counts, paginate with before), message_updates (counters only), live_updates_subscribe/live_updates_unsubscribe/live_updates_list (auto-renewed live counter updates delivered as newsletter.message webhooks)."),
+		mcpg.WithDescription("WhatsApp Channels (newsletters): follow, unfollow, create (a channel owned by this account), mute/unmute (notifications), info (by JID or invite link, invite works without following), directory (search/browse public channels), messages (history with view/forward/reaction counts, paginate with before), message_updates (counters only), live_updates_subscribe/live_updates_unsubscribe/live_updates_list (auto-renewed live counter updates delivered as newsletter.message webhooks)."),
 		mcpg.WithTitleAnnotation("Channels"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(false),
@@ -59,6 +59,25 @@ func (h *NewsletterHandler) handleNewsletter(ctx context.Context, request mcpg.C
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
 		return mcpg.NewToolResultText(fmt.Sprintf("Unfollowed newsletter %s", newsletterID)), nil
+	case "create":
+		resp, err := h.newsletterService.Create(ctx, domainNewsletter.CreateRequest{
+			Name:        request.GetString("name", ""),
+			Description: request.GetString("description", ""),
+		})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructured(resp, fmt.Sprintf("Created newsletter %s", resp.ID)), nil
+	case "mute", "unmute":
+		mute := action == "mute"
+		if err := h.newsletterService.SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: newsletterID}, mute); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		verb := "Muted"
+		if !mute {
+			verb = "Unmuted"
+		}
+		return mcpg.NewToolResultText(fmt.Sprintf("%s newsletter %s", verb, newsletterID)), nil
 	case "info":
 		resp, err := h.newsletterService.GetInfo(ctx, domainNewsletter.GetInfoRequest{
 			NewsletterID: newsletterID,

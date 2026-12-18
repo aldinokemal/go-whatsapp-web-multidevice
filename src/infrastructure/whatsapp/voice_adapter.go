@@ -28,7 +28,7 @@ import (
 var errVoiceScope = errors.New("invalid voice call scope")
 
 func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
-	v := &VoiceCalls{ready: voip.Available}
+	v := &VoiceCalls{ready: voip.Available, videoReady: voip.VideoAvailable}
 	if !observeCalls(wa, v.rawCall) {
 		logrus.Warn("Voice adapter incompatible with this client")
 		return nil
@@ -69,6 +69,7 @@ func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 			c.Abort()
 			return nil, errVoiceScope
 		}
+		c.video = s.status.Video
 		s.call, s.busy = c, true
 		v.mu.Unlock()
 		if err = c.start(ctx, "outgoing", key, nil); err != nil {
@@ -187,7 +188,11 @@ func (v *VoiceCalls) offer(wa *whatsmeow.Client, ev *events.CallOffer) {
 		return
 	}
 	_, group := ev.Data.GetOptionalChildByTag("group_info")
-	_, video := ev.Data.GetOptionalChildByTag("video")
+	tracks := ev.Data.GetChildrenByTag("video")
+	video := len(tracks) > 0
+	if video && (len(tracks) != 1 || !compatibleVideoOffer(tracks[0])) {
+		return
+	}
 	if stale || !v.allowOffer(voiceOffer{CallID: ev.CallID, Group: group || !ev.GroupJID.IsEmpty(), Video: video}) {
 		return
 	}
@@ -207,7 +212,8 @@ func (v *VoiceCalls) offer(wa *whatsmeow.Client, ev *events.CallOffer) {
 	c := newPluginCall(wa, ev.CallID, peer, ev.From, peer)
 	caller := NormalizeJIDFromLID(ctx, peer, wa).ToNonAD()
 	c.alias = caller
-	s := v.reserveIncoming(c, caller.String(), generation)
+	c.video = video
+	s := v.reserveIncoming(c, caller.String(), generation, video)
 	if s == nil {
 		return
 	}
@@ -226,6 +232,15 @@ func (v *VoiceCalls) offer(wa *whatsmeow.Client, ev *events.CallOffer) {
 // privacy and address-book metadata before crossing the process boundary.
 func callPart(n *b.Node) wire.Part {
 	p := wire.Part{Tag: n.Tag, Attrs: map[string]string{}}
+	if n.Tag == "video" {
+		// No identity, network or device metadata is needed for H.264 negotiation.
+		for _, k := range []string{"enc", "dec"} {
+			if v, ok := n.Attrs[k].(string); ok {
+				p.Attrs[k] = v
+			}
+		}
+		return p
+	}
 	for _, k := range []string{"type", "reason", "error", "call-id", "is_call_ended", "terminate_reason", "id", "jid", "pid", "peer_pid", "relay_id", "relay_name", "token_id", "xtoken_id", "auth_token_id", "is_fna", "c2r_rtt", "xlatency", "latency", "ver"} {
 		switch a := n.Attrs[k].(type) {
 		case string:
@@ -250,7 +265,7 @@ func callPart(n *b.Node) wire.Part {
 		}
 		child := callPart(&node)
 		switch node.Tag {
-		case "relay", "key", "token", "te2", "te", "user", "device", "participant", "voip_settings", "capability", "error", "relaylatency", "transport":
+		case "relay", "key", "token", "te2", "te", "user", "device", "participant", "video", "voip_settings", "capability", "error", "relaylatency", "transport":
 			p.Children = append(p.Children, child)
 		default:
 			p.Children = append(p.Children, child.Children...)
