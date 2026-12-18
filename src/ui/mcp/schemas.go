@@ -179,7 +179,7 @@ const groupSchema = `{
     "title": {"type": "string", "description": "create: group subject"},
     "is_community": {"type": "boolean", "description": "create: create a community instead of a group (no participants; WhatsApp adds its announcement group)"},
     "community_id": {"type": "string", "description": "create: create the group inside this community. sub_groups / link_group / unlink_group: the community JID"},
-    "participants": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "create / add_participants / remove_participants / promote / demote / manage_join_requests: phone numbers without suffix"},
+    "participants": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "create / add_participants / remove_participants / promote / demote / manage_join_requests: phone numbers without suffix; at least one, except an empty list when creating a community"},
     "send_invite": {"type": "boolean", "description": "add_participants: send a private invite to each participant whose privacy settings refuse the add (default false; needs the send permission)"},
     "invite_caption": {"type": "string", "description": "add_participants with send_invite: invite message text"},
     "invite_link": {"type": "string", "minLength": 1, "description": "join_with_link/info_from_link: WhatsApp invite link or code"},
@@ -196,6 +196,7 @@ const groupSchema = `{
   "allOf": [
     {"if": {"properties": {"action": {"const": "create"}}},         "then": {"required": ["title"]}},
     {"if": {"properties": {"action": {"const": "create"}, "is_community": {"not": {"const": true}}}}, "then": {"required": ["participants"]}},
+    {"if": {"not": {"required": ["action", "is_community"], "properties": {"action": {"const": "create"}, "is_community": {"const": true}}}}, "then": {"properties": {"participants": {"minItems": 1}}}},
     {"if": {"properties": {"action": {"const": "sub_groups"}}}, "then": {"required": ["community_id"]}},
     {"if": {"properties": {"action": {"enum": ["link_group","unlink_group"]}}}, "then": {"required": ["community_id", "group_id"]}},
     {"if": {"properties": {"action": {"enum": ["join_with_link","info_from_link"]}}}, "then": {"required": ["invite_link"]}},
