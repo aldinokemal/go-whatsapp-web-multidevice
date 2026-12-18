@@ -303,6 +303,7 @@ and WhatsApp, so their fields can change with a GOWA update.
 
 The raw message contains media keys, direct paths, URLs and base64 thumbnails. Anyone who receives it can download and
 decrypt the media, so enable it only for receivers you trust with that content. It also makes payloads larger.
+Sender-key distributions are left out: they hold a group's Signal key and no message content.
 
 ```json
 {

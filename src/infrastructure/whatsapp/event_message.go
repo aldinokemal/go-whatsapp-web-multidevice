@@ -16,6 +16,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -121,7 +122,13 @@ func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *even
 // their view-once wrapper, so unwrap like the parsed payload does.
 func rawMessagePayload(evt *events.Message) map[string]any {
 	raw := map[string]any{"info": evt.Info}
-	if message, err := protojson.Marshal(utils.UnwrapMessage(evt.Message)); err == nil {
+	msg := utils.UnwrapMessage(evt.Message)
+	// A sender-key distribution is the group's Signal key, never message content.
+	if msg.GetSenderKeyDistributionMessage() != nil || msg.GetFastRatchetKeySenderKeyDistributionMessage() != nil {
+		msg = proto.Clone(msg).(*waE2E.Message)
+		msg.SenderKeyDistributionMessage, msg.FastRatchetKeySenderKeyDistributionMessage = nil, nil
+	}
+	if message, err := protojson.Marshal(msg); err == nil {
 		raw["message"] = json.RawMessage(message)
 	} else {
 		logrus.Warnf("Omitting raw content of message %s: %v", sanitizeLogText(evt.Info.ID), err)

@@ -129,3 +129,20 @@ func TestRawMessageIsOptInAndUnwrapped(t *testing.T) {
 	assert.Equal(t, "AQID", inner["JPEGThumbnail"])
 	assert.Equal(t, map[string]any{"conversionSource": "FB_Ads"}, inner["contextInfo"])
 }
+
+func TestRawMessageLeavesOutSenderKeys(t *testing.T) {
+	keys := &waE2E.SenderKeyDistributionMessage{
+		GroupID:                             proto.String("120363000000000001@g.us"),
+		AxolotlSenderKeyDistributionMessage: []byte("sender key"),
+	}
+	msg := &waE2E.Message{
+		Conversation:                               proto.String("hi"),
+		SenderKeyDistributionMessage:               keys,
+		FastRatchetKeySenderKeyDistributionMessage: keys,
+	}
+
+	raw := rawMessagePayload(&events.Message{Message: msg})
+
+	assert.JSONEq(t, `{"conversation":"hi"}`, string(raw["message"].(json.RawMessage)))
+	assert.Same(t, keys, msg.SenderKeyDistributionMessage, "the event's own message stays intact")
+}
