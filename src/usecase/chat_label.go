@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/store"
@@ -80,12 +82,33 @@ func (service serviceChat) editLabel(ctx context.Context, id string, name *strin
 	if err := utils.CheckLogin(client); err != nil {
 		return domainChat.Label{}, err
 	}
-	unlock, err := whatsapp.LockLabels(ctx, client, service.chatStorageRepo, true)
-	if err != nil {
-		return domainChat.Label{}, fmt.Errorf("read labels from WhatsApp: %w", err)
+	lock := func() (func(), error) {
+		return whatsapp.LockLabels(ctx, client, service.chatStorageRepo, true)
 	}
-	defer unlock()
-	return service.writeLabel(ctx, client.SendAppState, id, name, color, deleted)
+	// Not client.SendAppState: on a conflict it resends the patch as built,
+	// over the label another device wrote meanwhile.
+	send := func(ctx context.Context, patch appstate.PatchInfo) error {
+		return client.DangerousInternals().SendAppState(ctx, patch, false)
+	}
+	return service.lockAndWriteLabel(ctx, lock, send, id, name, color, deleted)
+}
+
+// lockAndWriteLabel runs writeLabel under the account's label lock. When
+// WhatsApp rejects the patch, usually because another device changed the
+// collection first, locking again refreshes storage and the patch is rebuilt once.
+func (service serviceChat) lockAndWriteLabel(ctx context.Context, lock func() (func(), error), send appStateSender, id string, name *string, color *int, deleted bool) (label domainChat.Label, err error) {
+	for range 2 {
+		unlock, lockErr := lock()
+		if lockErr != nil {
+			return domainChat.Label{}, fmt.Errorf("read labels from WhatsApp: %w", lockErr)
+		}
+		label, err = service.writeLabel(ctx, send, id, name, color, deleted)
+		unlock()
+		if !errors.Is(err, whatsmeow.ErrAppStateUpdate) {
+			break
+		}
+	}
+	return label, err
 }
 
 // writeLabel sends a label edit built from the stored WhatsApp value and
@@ -191,23 +214,29 @@ func (service serviceChat) sendLabelChat(ctx context.Context, lids store.LIDStor
 		return pkgError.ValidationError("label " + labelID + " is the built-in WhatsApp list " + labels[i].Type + "; chats cannot be labeled with it")
 	}
 	target = target.ToNonAD()
+	keys := []string{target.String()}
 	patch := appstate.BuildLabelChat(target, labelID, labeled)
 	if !labeled {
 		// The phone may have labeled the chat under its other JID (usually the
-		// LID). Clear both, or the label stays on the phone.
+		// LID), and storage may hold that spelling too. Clear both, or the
+		// label stays on the phone or on the stored chat.
 		other, err := counterpartJID(ctx, lids, target)
 		if err != nil {
 			return err
 		}
 		if !other.IsEmpty() {
-			patch.Mutations = append(patch.Mutations, appstate.BuildLabelChat(other.ToNonAD(), labelID, false).Mutations...)
+			other = other.ToNonAD()
+			patch.Mutations = append(patch.Mutations, appstate.BuildLabelChat(other, labelID, false).Mutations...)
+			keys = append(keys, other.String())
 		}
 	}
 	if err := send(ctx, patch); err != nil {
 		return err
 	}
-	if err := service.chatStorageRepo.SetChatLabel(deviceID, target.String(), labelID, labeled); err != nil {
-		return fmt.Errorf("WhatsApp accepted the label change but local storage failed: %w", err)
+	for _, key := range keys {
+		if err := service.chatStorageRepo.SetChatLabel(deviceID, key, labelID, labeled); err != nil {
+			return fmt.Errorf("WhatsApp accepted the label change but local storage failed: %w", err)
+		}
 	}
 	return nil
 }
