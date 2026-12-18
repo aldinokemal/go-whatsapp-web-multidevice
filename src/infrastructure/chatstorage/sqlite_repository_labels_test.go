@@ -135,6 +135,11 @@ func TestGetChatsFiltersByLabel(t *testing.T) {
 		labels, err := r.ListChatLabels(account, []string{pn, lid})
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{pn: {"5"}, lid: {"5"}}, labels)
+		// A failed lookup writes no alias and must keep the saved one.
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: lid, LabelID: "5", UpdatedAt: 45}, true))
+		labels, err = r.ListChatLabels(account, []string{pn})
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{pn: {"5"}}, labels)
 		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: pn, AliasJID: lid, LabelID: "5", UpdatedAt: 50}, false))
 
 		filter := &domainChatStorage.ChatFilter{DeviceID: account, LabelID: "5", Limit: 10}

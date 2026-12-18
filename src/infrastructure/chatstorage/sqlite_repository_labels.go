@@ -11,14 +11,15 @@ import (
 const activeChatLabel = "l.labeled AND NOT EXISTS (SELECT 1 FROM labels d WHERE d.device_id = l.device_id AND d.id = l.label_id AND d.deleted)"
 
 // The upserts skip a write older than the stored row: whatsmeow dispatches
-// app state events asynchronously, so an earlier change can arrive last.
+// app state events asynchronously, so an earlier change can arrive last. An
+// empty alias keeps the stored one: a failed lookup must not unlink it.
 const (
 	upsertLabel sqlTemplate = `INSERT INTO labels (device_id, id, name, color, type, deleted, action, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id, id) DO UPDATE SET name = excluded.name, color = excluded.color, type = excluded.type,
 			deleted = excluded.deleted, action = excluded.action, updated_at = excluded.updated_at
 		WHERE excluded.updated_at >= labels.updated_at`
 	upsertChatLabel sqlTemplate = `INSERT INTO chat_labels (device_id, chat_jid, alias_jid, label_id, labeled, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(device_id, chat_jid, label_id) DO UPDATE SET alias_jid = excluded.alias_jid,
+		ON CONFLICT(device_id, chat_jid, label_id) DO UPDATE SET alias_jid = COALESCE(NULLIF(excluded.alias_jid, ''), chat_labels.alias_jid),
 			labeled = excluded.labeled, updated_at = excluded.updated_at
 		WHERE excluded.updated_at >= chat_labels.updated_at`
 )
