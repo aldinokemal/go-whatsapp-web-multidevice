@@ -40,9 +40,11 @@ func TestLabelStorage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{alice: {"2", "10"}}, chats)
 
-		// A replace drops associations WhatsApp no longer has but keeps labels a
-		// newer write may have added, so their IDs stay taken.
+		// A replace drops associations WhatsApp no longer has and turns missing
+		// labels into tombstones, so their IDs stay taken.
 		require.NoError(t, r.ReplaceLabels(account, []domainChatStorage.Label{lead}, []domainChatStorage.ChatLabel{{ChatJID: bob, LabelID: "2"}}))
+		removed := paid
+		removed.Deleted = true
 		chats, err = r.ListChatLabels(account, []string{alice, bob})
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{bob: {"2"}}, chats)
@@ -57,7 +59,7 @@ func TestLabelStorage(t *testing.T) {
 		require.NoError(t, r.SetChatLabel(account, bob, "2", true, 10), "an older add cannot undo a newer removal")
 		labels, err = r.ListLabels(account)
 		require.NoError(t, err)
-		require.Equal(t, []domainChatStorage.Label{hot, paid, gone}, labels)
+		require.Equal(t, []domainChatStorage.Label{hot, removed, gone}, labels)
 		chats, err = r.ListChatLabels(account, []string{alice, bob})
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{alice: {"2"}}, chats)
@@ -71,7 +73,7 @@ func TestLabelStorage(t *testing.T) {
 		require.NoError(t, r.UpsertLabel(account, tombstone))
 		labels, err = r.ListLabels(account)
 		require.NoError(t, err)
-		require.Equal(t, []domainChatStorage.Label{tombstone, paid, gone}, labels, "a deleted label keeps its row")
+		require.Equal(t, []domainChatStorage.Label{tombstone, removed, gone}, labels, "a deleted label keeps its row")
 		chats, err = r.ListChatLabels(account, []string{alice})
 		require.NoError(t, err)
 		require.Empty(t, chats, "deleting a label removes its chats")
