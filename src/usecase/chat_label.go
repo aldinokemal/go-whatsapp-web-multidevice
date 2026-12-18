@@ -166,6 +166,11 @@ func (service serviceChat) writeLabel(ctx context.Context, send appStateSender, 
 		return domainChat.Label{}, err
 	}
 	if err := send(ctx, patch); err != nil {
+		// An explicit rejection is retried incrementally. Other errors may
+		// come from the refresh after WhatsApp accepted the patch.
+		if !errors.Is(err, whatsmeow.ErrAppStateUpdate) {
+			whatsapp.MarkLabelsStale(deviceID)
+		}
 		return domainChat.Label{}, err
 	}
 	if err := service.chatStorageRepo.UpsertLabel(deviceID, record); err != nil {
@@ -234,24 +239,24 @@ func (service serviceChat) sendLabelChat(ctx context.Context, lids store.LIDStor
 		return pkgError.ValidationError("label " + labelID + " is the built-in WhatsApp list " + labels[i].Type + "; chats cannot be labeled with it")
 	}
 	target = target.ToNonAD()
+	other, err := counterpartJID(ctx, lids, target)
+	if err != nil {
+		return err
+	}
 	keys := []string{target.String()}
 	patch := appstate.BuildLabelChat(target, labelID, labeled)
-	if !labeled {
-		// The phone may have labeled the chat under its other JID (usually the
-		// LID), and storage may hold that spelling too. Clear both, or the
-		// label stays on the phone or on the stored chat.
-		other, err := counterpartJID(ctx, lids, target)
-		if err != nil {
-			return err
-		}
-		if !other.IsEmpty() {
-			other = other.ToNonAD()
+	if !other.IsEmpty() {
+		// Index both local spellings. Only removal needs two WhatsApp
+		// mutations, since the phone may have labeled either one.
+		other = other.ToNonAD()
+		keys = append(keys, other.String())
+		if !labeled {
 			patch.Mutations = append(patch.Mutations, appstate.BuildLabelChat(other, labelID, false).Mutations...)
-			keys = append(keys, other.String())
 		}
 	}
 	patch.Timestamp = time.Now()
 	if err := send(ctx, patch); err != nil {
+		whatsapp.MarkLabelsStale(deviceID)
 		return err
 	}
 	for _, key := range keys {

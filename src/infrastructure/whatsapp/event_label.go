@@ -102,23 +102,22 @@ func addLabelEditActionFields(payload map[string]any, action *waSyncAction.Label
 }
 
 func addLabelChatFields(ctx context.Context, client *whatsmeow.Client, payload map[string]any, rawJID string) {
-	if jid, err := types.ParseJID(rawJID); err == nil && jid.Server == types.HiddenUserServer {
-		payload["chat_lid"] = jid.ToNonAD().String()
-	}
-	payload["chat_id"] = labelChatJID(ctx, client, rawJID)
-}
-
-// labelChatJID maps a label association's chat to the JID chat storage uses.
-func labelChatJID(ctx context.Context, client *whatsmeow.Client, rawJID string) string {
 	jid, err := types.ParseJID(rawJID)
 	if err != nil {
-		return rawJID
+		payload["chat_id"] = rawJID
+
+		return
 	}
-	jid = jid.ToNonAD()
-	if jid.Server == types.HiddenUserServer && client != nil {
-		jid = NormalizeJIDFromLID(ctx, jid, client).ToNonAD()
+
+	chatJID := jid.ToNonAD()
+	if chatJID.Server == "lid" {
+		payload["chat_lid"] = chatJID.String()
+		if client != nil {
+			chatJID = NormalizeJIDFromLID(ctx, chatJID, client).ToNonAD()
+		}
 	}
-	return jid.String()
+
+	payload["chat_id"] = chatJID.String()
 }
 
 func labelAppStateTimestamp(evt *events.AppState) string {

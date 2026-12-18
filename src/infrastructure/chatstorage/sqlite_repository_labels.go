@@ -28,14 +28,15 @@ func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorag
 		return err
 	}
 	defer tx.Rollback()
-	// A label missing from the read was removed, so it becomes a tombstone that
-	// keeps its ID taken; one created while the read ran shows again at the
-	// next read. The guarded upserts keep a newer edit made meanwhile.
+	// Treat a timestamp-less REMOVE as absent so the timestamp guard cannot
+	// keep it active. The upsert below still reserves previously unseen IDs.
 	// Associations are replaced: one stored chat can merge a phone and a LID
 	// association, so only the read knows whether either is still set.
-	ids := make([]string, len(labels))
-	for i, label := range labels {
-		ids[i] = label.ID
+	ids := make([]string, 0, len(labels))
+	for _, label := range labels {
+		if !label.Deleted || label.UpdatedAt != 0 {
+			ids = append(ids, label.ID)
+		}
 	}
 	idList, _ := json.Marshal(ids) // []string always encodes
 	if _, err := r.bind("UPDATE labels SET deleted = ? WHERE device_id = ? AND id NOT IN ("+r.jsonArrayValues()+")").exec(tx, true, deviceID, string(idList)); err != nil {

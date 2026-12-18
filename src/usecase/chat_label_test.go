@@ -228,8 +228,15 @@ func TestSendLabelChat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{chat.String(): {"1"}}, chats)
 
-	// The label may be stored under the LID from before its phone number was known.
-	require.NoError(t, repo.SetChatLabel(labelAccount, lid.String(), "1", true, 1))
+	// The chat predates the mapping and only exists under its LID.
+	require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: labelAccount, JID: lid.String()}))
+	filtered, err := service.ListChats(ctx, domainChat.ListChatsRequest{LabelID: "1"})
+	require.NoError(t, err)
+	require.Len(t, filtered.Data, 1)
+	assert.Equal(t, 1, filtered.Pagination.Total)
+	assert.Equal(t, lid.String(), filtered.Data[0].JID)
+	assert.Equal(t, []string{"1"}, filtered.Data[0].Labels)
+
 	require.NoError(t, service.sendLabelChat(ctx, lids, send, chat, "1", false))
 	require.Len(t, sent, 2)
 	assert.Equal(t, []string{chat.String(), lid.String()}, targets(sent[1]), "removal clears the LID spelling too")
@@ -262,4 +269,8 @@ func TestListChatsShowsAndFiltersLabels(t *testing.T) {
 	require.Len(t, filtered.Data, 1)
 	assert.Equal(t, "628111@s.whatsapp.net", filtered.Data[0].JID)
 	assert.Equal(t, 1, filtered.Pagination.Total)
+
+	detail, err := service.GetChatMessages(ctx, domainChat.GetChatMessagesRequest{ChatJID: filtered.Data[0].JID})
+	require.NoError(t, err)
+	assert.Equal(t, filtered.Data[0].Labels, detail.ChatInfo.Labels)
 }

@@ -190,6 +190,38 @@ func TestApplyLabelMutationHandlesRemove(t *testing.T) {
 	require.Equal(t, map[[2]string]int64{{"1", "628111@s.whatsapp.net"}: 0}, chats)
 }
 
+func TestLabelChatAliases(t *testing.T) {
+	const account = "628999@s.whatsapp.net"
+	pn := types.NewJID("628111", types.DefaultUserServer)
+	lid := types.NewJID("123", types.HiddenUserServer)
+	client := &whatsmeow.Client{Store: &store.Device{LIDs: &chatDisplayNameLIDStore{pn: pn, lid: lid}}}
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance(account, nil, nil).snapshotForEvent(nil, nil))
+	repo := eventTestStore(t)
+	labels := map[string]*waSyncAction.SyncActionValue{"1": {LabelEditAction: &waSyncAction.LabelEditAction{}}}
+	records, rows, err := labelRows(ctx, client, labels, map[[2]string]int64{{"1", pn.String()}: 1})
+	require.NoError(t, err)
+	require.NoError(t, repo.ReplaceLabels(account, records, rows))
+	keys := []string{pn.String(), lid.String()}
+	got, err := repo.ListChatLabels(account, keys)
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{pn.String(): {"1"}, lid.String(): {"1"}}, got)
+
+	// A live removal under the other spelling must clear both keys.
+	storeLabelAppState(ctx, &events.AppState{
+		Index:           []string{appstate.IndexLabelAssociationChat, "1", lid.String()},
+		SyncActionValue: &waSyncAction.SyncActionValue{Timestamp: proto.Int64(2), LabelAssociationAction: &waSyncAction.LabelAssociationAction{Labeled: proto.Bool(false)}},
+	}, repo, client)
+	got, err = repo.ListChatLabels(account, keys)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	// A failed lookup is not an absent mapping. Never replace both keys
+	// with an incomplete snapshot.
+	client.Store.LIDs = &store.NoopStore{Error: context.DeadlineExceeded}
+	_, _, err = labelRows(ctx, client, labels, map[[2]string]int64{{"1", pn.String()}: 1})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 // TestStoreLabelAppStateIgnoresOlderEvents covers whatsmeow dispatching app
 // state events in goroutines: an earlier edit's event can arrive after a later one.
 func TestStoreLabelAppStateIgnoresOlderEvents(t *testing.T) {
@@ -311,6 +343,43 @@ func TestLockLabelsReadsFullyOnceThenFetchesChanges(t *testing.T) {
 	require.NoError(t, err)
 	unlock()
 	require.Equal(t, 5, *reads, "the read that missed a failed store is repeated")
+
+	// A later page failed after whatsmeow advanced its cursor without dispatching events.
+	fetchLabelChanges = func(context.Context, *whatsmeow.Client) error { return errors.New("page 2") }
+	_, err = LockLabels(ctx, client, repo, true)
+	require.ErrorContains(t, err, "page 2")
+	unlock, err = LockLabels(ctx, client, repo, true)
+	require.NoError(t, err)
+	unlock()
+	require.Equal(t, 6, *reads, "the retry must read all labels before allocating an ID")
+}
+
+func TestLabelSyncKeepsLiveChanges(t *testing.T) {
+	const account, chat = "628333@s.whatsapp.net", "628444@s.whatsapp.net"
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance(account, nil, nil).snapshotForEvent(nil, nil))
+	labelTestHooks(t, account, nil)
+	reads := 0
+	readLabelRows = func(context.Context, *whatsmeow.Client) ([]domainChatStorage.Label, []domainChatStorage.ChatLabel, error) {
+		reads++
+		// A live edit arrives after each snapshot, including the retry.
+		for _, patch := range []appstate.PatchInfo{
+			appstate.BuildLabelEdit("2", "Paid", 1, false),
+			appstate.BuildLabelChat(types.NewJID("628444", types.DefaultUserServer), "2", true),
+		} {
+			m := patch.Mutations[0]
+			storeLabelAppState(ctx, &events.AppState{Index: m.Index, SyncActionValue: m.Value}, repo, nil)
+		}
+		return nil, nil, nil
+	}
+	client := &whatsmeow.Client{Store: &store.Device{AppState: labelVersionStore{version: 7}}}
+	scheduleLabelSync(ctx, client, repo, true)
+	incomingMessageTasks.Wait()
+	got, err := repo.ListChatLabels(account, []string{chat})
+	require.NoError(t, err)
+	require.Equal(t, []string{"2"}, got[chat])
+	require.Equal(t, 2, reads)
+	require.False(t, labelAccountFor(account).synced.Load(), "next write must refresh before using an incomplete catalog")
 }
 
 // labelVersionStore reports the session's "regular" app state version.

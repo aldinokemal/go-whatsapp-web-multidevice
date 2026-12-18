@@ -95,6 +95,19 @@ func TestLabelStorage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{bob: {"3"}}, chats)
 
+		// REMOVE can omit its timestamp. It still deletes an existing label
+		// and reserves an ID the local store has never seen.
+		require.NoError(t, r.ReplaceLabels(account, []domainChatStorage.Label{
+			{ID: "3", Deleted: true, Action: []byte{}},
+			{ID: "12", Deleted: true, Action: []byte{}},
+		}, nil))
+		labels, err = r.ListLabels(account)
+		require.NoError(t, err)
+		require.Len(t, labels, 5)
+		require.True(t, labels[1].Deleted)
+		require.EqualValues(t, 50, labels[1].UpdatedAt)
+		require.True(t, labels[4].Deleted)
+
 		chats, err = r.ListChatLabels(other, []string{alice})
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{alice: {"1"}}, chats)
