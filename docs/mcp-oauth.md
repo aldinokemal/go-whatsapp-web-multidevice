@@ -115,6 +115,8 @@ Each OAuth grant carries explicit permission scopes. GOWA advertises them in `sc
 | `whatsapp:delete_chat` | Delete a conversation across the account’s linked devices and remove its local history |
 | `whatsapp:session` | Log in with a QR or pairing code, log out, reconnect |
 
+Label deletion joins `whatsapp:delete`, so grants that already hold it can delete labels; label creation, edits and chat labels need `whatsapp:manage`.
+
 GOWA v10.5.0 adds `whatsapp:delete_chat`. Existing grants keep their original permissions. To allow chat deletion, authorize the client again and select **Delete chats**.
 
 Authorization takes two steps. The first page asks only for an `APP_BASIC_AUTH` username and password. After they are verified, a consent page lists these permissions, pre-ticked from the client's request (read, send, and manage when the client asks for none it recognizes), and every registered device. `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` are never pre-ticked, even when requested; the user ticks them deliberately. The user unticks unneeded permissions and selects the devices the client may use, or ticks **All devices** to allow every current and future device. **All devices** is unticked by default, so a grant without a device is rejected.
