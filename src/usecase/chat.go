@@ -670,8 +670,7 @@ func (service serviceChat) MuteChat(ctx context.Context, request domainChat.Mute
 		return response, pkgError.ErrWaCLI
 	}
 
-	// Validate JID and ensure connection
-	targetJID, err := utils.ValidateJidWithLogin(client, request.ChatJID)
+	targetJID, err := utils.ValidateJidWithLoginContext(ctx, client, request.ChatJID)
 	if err != nil {
 		return response, err
 	}
@@ -683,7 +682,6 @@ func (service serviceChat) MuteChat(ctx context.Context, request domainChat.Mute
 
 	patchInfo, mutedUntil := buildMuteChatPatch(targetJID, muted, time.Duration(request.DurationSeconds)*time.Second, time.Now())
 
-	// Send app state update
 	if err = client.SendAppState(ctx, patchInfo); err != nil {
 		logrus.WithError(err).WithFields(logrus.Fields{
 			"chat_jid": request.ChatJID,
@@ -692,7 +690,6 @@ func (service serviceChat) MuteChat(ctx context.Context, request domainChat.Mute
 		return response, err
 	}
 
-	// Build response
 	response.Status = "success"
 	response.ChatJID = request.ChatJID
 	response.Muted = muted
@@ -707,19 +704,10 @@ func (service serviceChat) MuteChat(ctx context.Context, request domainChat.Mute
 		response.Message = "Chat unmuted successfully"
 	}
 
-	logrus.WithFields(logrus.Fields{
-		"chat_jid":         request.ChatJID,
-		"muted":            muted,
-		"duration_seconds": request.DurationSeconds,
-	}).Info("Chat mute operation completed successfully")
-
 	return response, nil
 }
 
-// buildMuteChatPatch builds the mute app state patch for the conversation of
-// target and returns the end of a timed mute. A zero duration mutes until the
-// chat is unmuted: BuildMuteAbs then sends -1 as the end timestamp, which
-// WhatsApp shows as "Always".
+// Use the same deadline for the WhatsApp patch and the API response.
 func buildMuteChatPatch(target types.JID, muted bool, duration time.Duration, now time.Time) (appstate.PatchInfo, *time.Time) {
 	// The mute is keyed by the conversation, never by one of its devices.
 	target = target.ToNonAD()

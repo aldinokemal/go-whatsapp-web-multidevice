@@ -95,13 +95,6 @@ func ValidateMarkChatAsRead(ctx context.Context, request *domainChat.MarkChatAsR
 	return nil
 }
 
-// ValidMuteDurations contains the mute durations WhatsApp offers, in seconds.
-var ValidMuteDurations = []int64{
-	0,      // Always
-	28800,  // 8 hours
-	604800, // 1 week
-}
-
 func ValidateMuteChat(ctx context.Context, request *domainChat.MuteChatRequest) error {
 	err := validation.ValidateStructWithContext(ctx, request,
 		validation.Field(&request.ChatJID, validation.Required),
@@ -111,10 +104,9 @@ func ValidateMuteChat(ctx context.Context, request *domainChat.MuteChatRequest) 
 		return pkgError.ValidationError(err.Error())
 	}
 
-	for _, valid := range ValidMuteDurations {
-		if request.DurationSeconds == valid {
-			return nil
-		}
+	switch request.DurationSeconds {
+	case 0, 28800, 604800:
+		return nil
 	}
 	return pkgError.ValidationError("duration_seconds must be one of: 28800 (8h), 604800 (1 week), 0 (always)")
 }

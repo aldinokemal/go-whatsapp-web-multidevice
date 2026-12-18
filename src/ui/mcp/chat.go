@@ -151,18 +151,15 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 		}
 		return mcpg.NewToolResultStructured(resp, resp.Message), nil
 	case "mute":
-		var muted *bool
-		if args := request.GetArguments(); args != nil {
-			if _, ok := args["muted"]; ok {
-				v := request.GetBool("muted", false)
-				muted = &v
-			}
+		var req domainChat.MuteChatRequest
+		if duration, present := request.GetArguments()["duration_seconds"]; present && duration == nil {
+			return mcpg.NewToolResultError("duration_seconds cannot be null"), nil
 		}
-		resp, err := h.chatService.MuteChat(ctx, domainChat.MuteChatRequest{
-			ChatJID:         chatJID,
-			Muted:           muted,
-			DurationSeconds: int64(request.GetInt("duration_seconds", 0)),
-		})
+		if err := request.BindArguments(&req); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		req.ChatJID = chatJID
+		resp, err := h.chatService.MuteChat(ctx, req)
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}

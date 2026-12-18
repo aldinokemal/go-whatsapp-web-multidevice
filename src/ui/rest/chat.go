@@ -1,8 +1,6 @@
 package rest
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/url"
 	"strings"
 
@@ -266,8 +264,6 @@ func chatBadRequest(c fiber.Ctx, message string) error {
 }
 
 func (controller *Chat) MuteChat(c fiber.Ctx) error {
-	var request domainChat.MuteChatRequest
-
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
 		return chatBadRequest(c, "invalid chat_jid path parameter: "+err.Error())
@@ -277,18 +273,23 @@ func (controller *Chat) MuteChat(c fiber.Ctx) error {
 	if !c.Is("json") {
 		return chatBadRequest(c, "Content-Type must be application/json")
 	}
-	if err := c.Bind().Body(&request); err != nil {
+	// Omission keeps the default zero. Explicit JSON null clears the pointer.
+	body := struct {
+		Muted           *bool  `json:"muted"`
+		DurationSeconds *int64 `json:"duration_seconds"`
+	}{DurationSeconds: new(int64)}
+	if err := c.Bind().JSON(&body); err != nil {
 		return chatBadRequest(c, "Invalid request body")
 	}
-	// A JSON null decodes to 0, which would mute the chat forever. Only an
-	// omitted duration takes that default.
-	if jsonFieldIsNull(c.Body(), "duration_seconds") {
+	if body.DurationSeconds == nil {
 		return chatBadRequest(c, "duration_seconds cannot be null; omit it or send 0 to mute always")
 	}
-	// Route JID is authoritative; a body chat_jid must never override it.
-	request.ChatJID = chatJID
 
-	response, err := controller.Service.MuteChat(c.Context(), request)
+	response, err := controller.Service.MuteChat(c.Context(), domainChat.MuteChatRequest{
+		ChatJID:         chatJID,
+		Muted:           body.Muted,
+		DurationSeconds: *body.DurationSeconds,
+	})
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -350,19 +351,4 @@ func chatJIDParam(c fiber.Ctx) (string, error) {
 		return "", err
 	}
 	return strings.Clone(decoded), nil
-}
-
-// jsonFieldIsNull reports whether a JSON object body sets field to null. Keys
-// match without regard to case, as they do when the body binds to a struct.
-func jsonFieldIsNull(body []byte, field string) bool {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return false
-	}
-	for key, value := range fields {
-		if strings.EqualFold(key, field) && string(bytes.TrimSpace(value)) == "null" {
-			return true
-		}
-	}
-	return false
 }

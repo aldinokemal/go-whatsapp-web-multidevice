@@ -219,6 +219,22 @@ func TestHandleChatDispatch(t *testing.T) {
 		assert.Equal(t, int64(604800), cs.muted.DurationSeconds)
 	})
 
+	t.Run("invalid mute inputs never reach the service", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		for _, args := range []map[string]any{
+			{"muted": "false"},
+			{"muted": true, "duration_seconds": nil},
+			{"muted": true, "duration_seconds": 0.5},
+		} {
+			args["action"], args["chat_jid"] = "mute", "628@s.whatsapp.net"
+			res, err := h.handleChat(deviceCtx(), callReq(args))
+			require.NoError(t, err)
+			assert.True(t, res.IsError, args)
+			assert.Nil(t, cs.muted)
+		}
+	})
+
 	t.Run("mute without the flag", func(t *testing.T) {
 		cs := &stubChatService{}
 		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})

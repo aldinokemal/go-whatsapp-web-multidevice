@@ -230,6 +230,9 @@ paths:
                       poll_vote:
                         type: boolean
                         description: Supports voting on stored polls.
+                      chat_mute:
+                        type: boolean
+                        description: Supports muting and unmuting chats.
                       delete_chat:
                         type: boolean
                         description: Supports deleting a chat and its local history.
