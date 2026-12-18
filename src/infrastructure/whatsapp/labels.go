@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -168,16 +169,18 @@ var fetchLabelChanges = func(ctx context.Context, client *whatsmeow.Client) erro
 }
 
 // syncLocked replaces the stored labels with a full read. The caller holds mu.
+// It marks the account synced before reading, so a change that fails to store
+// while the read runs leaves it stale.
 func (state *labelAccount) syncLocked(ctx context.Context, client *whatsmeow.Client, repo domainChatStorage.LabelStore, deviceID string) error {
-	labels, chats, err := readLabelRows(ctx, client)
-	if err != nil {
-		return err
-	}
-	if err := repo.ReplaceLabels(deviceID, labels, chats); err != nil {
-		return err
-	}
 	state.synced.Store(true)
-	return nil
+	labels, chats, err := readLabelRows(ctx, client)
+	if err == nil {
+		err = repo.ReplaceLabels(deviceID, labels, chats)
+	}
+	if err != nil {
+		state.synced.Store(false)
+	}
+	return err
 }
 
 // LockLabels holds the account's label lock and makes sure its stored labels
@@ -191,14 +194,17 @@ func LockLabels(ctx context.Context, client *whatsmeow.Client, repo domainChatSt
 	}
 	state := labelAccountFor(deviceID)
 	state.mu.Lock()
-	if !state.synced.Load() {
-		err = state.syncLocked(ctx, client, repo, deviceID)
-	} else if refresh {
+	if state.synced.Load() && refresh {
 		err = fetchLabelChanges(ctx, client)
-		if err == nil && !state.synced.Load() {
-			// One of the fetched changes failed to store, and whatsmeow will not fetch it again.
-			err = state.syncLocked(ctx, client, repo, deviceID)
+	}
+	// Read every label when none were read yet, or when a change failed to
+	// store (whatsmeow will not fetch it again), also while a read runs.
+	for attempt := 0; err == nil && !state.synced.Load(); attempt++ {
+		if attempt == 2 {
+			err = errors.New("labels kept failing to store while reading them")
+			break
 		}
+		err = state.syncLocked(ctx, client, repo, deviceID)
 	}
 	if err != nil {
 		state.mu.Unlock()

@@ -295,6 +295,22 @@ func TestLockLabelsReadsFullyOnceThenFetchesChanges(t *testing.T) {
 	require.NoError(t, err)
 	unlock()
 	require.Equal(t, 3, *reads, "a failed store makes the same write read every label")
+
+	// A store that fails while a full read runs makes the write read again.
+	read := readLabelRows
+	failOnce := true
+	readLabelRows = func(ctx context.Context, client *whatsmeow.Client) ([]domainChatStorage.Label, []domainChatStorage.ChatLabel, error) {
+		if failOnce {
+			failOnce = false
+			MarkLabelsStale(account)
+		}
+		return read(ctx, client)
+	}
+	MarkLabelsStale(account)
+	unlock, err = LockLabels(ctx, client, repo, true)
+	require.NoError(t, err)
+	unlock()
+	require.Equal(t, 5, *reads, "the read that missed a failed store is repeated")
 }
 
 // labelVersionStore reports the session's "regular" app state version.
