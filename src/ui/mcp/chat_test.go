@@ -224,6 +224,8 @@ func TestHandleChatDispatch(t *testing.T) {
 		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
 		for _, args := range []map[string]any{
 			{"muted": "false"},
+			{"muted": true, "MUTED": false},
+			{"muted": true, "DURATION_SECONDS": nil},
 			{"muted": true, "duration_seconds": nil},
 			{"muted": true, "duration_seconds": 0.5},
 		} {

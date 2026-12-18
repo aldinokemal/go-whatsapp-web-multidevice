@@ -151,10 +151,17 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 		}
 		return mcpg.NewToolResultStructured(resp, resp.Message), nil
 	case "mute":
-		var req domainChat.MuteChatRequest
-		if duration, present := request.GetArguments()["duration_seconds"]; present && duration == nil {
-			return mcpg.NewToolResultError("duration_seconds cannot be null"), nil
+		// JSON binding matches keys case-insensitively, unlike the tool schema.
+		for key, value := range request.GetArguments() {
+			switch {
+			case strings.EqualFold(key, "muted") && key != "muted",
+				strings.EqualFold(key, "duration_seconds") && key != "duration_seconds":
+				return mcpg.NewToolResultError("use lowercase muted and duration_seconds"), nil
+			case key == "duration_seconds" && value == nil:
+				return mcpg.NewToolResultError("duration_seconds cannot be null"), nil
+			}
 		}
+		var req domainChat.MuteChatRequest
 		if err := request.BindArguments(&req); err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}

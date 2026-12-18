@@ -253,14 +253,8 @@ func (controller *Chat) MarkChatAsRead(c fiber.Ctx) error {
 	})
 }
 
-// chatBadRequest answers 400 with the given message.
 func chatBadRequest(c fiber.Ctx, message string) error {
-	return c.Status(400).JSON(utils.ResponseData{
-		Status:  400,
-		Code:    "BAD_REQUEST",
-		Message: message,
-		Results: nil,
-	})
+	return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Code: "BAD_REQUEST", Message: message})
 }
 
 func (controller *Chat) MuteChat(c fiber.Ctx) error {
@@ -268,8 +262,6 @@ func (controller *Chat) MuteChat(c fiber.Ctx) error {
 	if err != nil {
 		return chatBadRequest(c, "invalid chat_jid path parameter: "+err.Error())
 	}
-	// Only JSON is documented. A form body would bind without
-	// duration_seconds and turn a timed mute into a permanent one.
 	if !c.Is("json") {
 		return chatBadRequest(c, "Content-Type must be application/json")
 	}

@@ -658,30 +658,20 @@ func (service serviceChat) lastMessageKey(ctx context.Context, deviceID string, 
 	return newest.Timestamp, messageKey, nil
 }
 
-// MuteChat mutes a chat for a fixed duration or until it is unmuted, or
-// unmutes it, through an app state patch.
 func (service serviceChat) MuteChat(ctx context.Context, request domainChat.MuteChatRequest) (response domainChat.MuteChatResponse, err error) {
 	if err = validations.ValidateMuteChat(ctx, &request); err != nil {
 		return response, err
 	}
 
 	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return response, pkgError.ErrWaCLI
-	}
-
 	targetJID, err := utils.ValidateJidWithLoginContext(ctx, client, request.ChatJID)
 	if err != nil {
 		return response, err
 	}
 
 	muted := *request.Muted
-	if !muted {
-		request.DurationSeconds = 0
-	}
-
-	patchInfo, mutedUntil := buildMuteChatPatch(targetJID, muted, time.Duration(request.DurationSeconds)*time.Second, time.Now())
-
+	duration := time.Duration(request.DurationSeconds) * time.Second
+	patchInfo, mutedUntil := buildMuteChatPatch(targetJID, muted, duration, time.Now())
 	if err = client.SendAppState(ctx, patchInfo); err != nil {
 		logrus.WithError(err).WithFields(logrus.Fields{
 			"chat_jid": request.ChatJID,
@@ -693,8 +683,8 @@ func (service serviceChat) MuteChat(ctx context.Context, request domainChat.Mute
 	response.Status = "success"
 	response.ChatJID = request.ChatJID
 	response.Muted = muted
-	response.DurationSeconds = request.DurationSeconds
 	if mutedUntil != nil {
+		response.DurationSeconds = request.DurationSeconds
 		response.MutedUntil = mutedUntil.UTC().Format(time.RFC3339)
 	}
 
@@ -715,8 +705,7 @@ func buildMuteChatPatch(target types.JID, muted bool, duration time.Duration, no
 		return appstate.BuildMuteAbs(target, muted, nil), nil
 	}
 	until := now.Add(duration)
-	endMillis := until.UnixMilli()
-	return appstate.BuildMuteAbs(target, true, &endMillis), &until
+	return appstate.BuildMuteAbs(target, true, new(until.UnixMilli())), &until
 }
 
 // RequestChatHistory asks the phone for older messages of a chat (what

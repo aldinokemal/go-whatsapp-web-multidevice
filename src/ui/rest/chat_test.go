@@ -235,103 +235,58 @@ func TestMarkChatAsReadKeepsMissingFlagNil(t *testing.T) {
 	}
 }
 
-func TestMuteChatUsesRouteJIDAndBody(t *testing.T) {
-	app := fiber.New()
+func postMuteChat(t *testing.T, contentType, body string) (*requestChatHistorySpy, int, string) {
+	t.Helper()
 	spy := &requestChatHistorySpy{}
-	controller := &Chat{Service: spy}
-	app.Post("/chat/:chat_jid/mute", controller.MuteChat)
-
-	body := `{"chat_jid":"other@s.whatsapp.net","muted":true,"duration_seconds":28800}`
-	req := httptest.NewRequest("POST", "/chat/120363025982934543%40g.us/mute", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-
+	app := fiber.New()
+	InitRestChat(app, spy)
+	req := httptest.NewRequest("POST", "/chat/123%40g.us/mute", strings.NewReader(body))
+	req.Header.Set("Content-Type", contentType)
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
-	require.Equal(t, fiber.StatusOK, resp.StatusCode)
-	require.Equal(t, 1, spy.calls)
-	require.Equal(t, "120363025982934543@g.us", spy.lastMute.ChatJID)
-	require.NotNil(t, spy.lastMute.Muted)
-	require.True(t, *spy.lastMute.Muted)
-	require.Equal(t, int64(28800), spy.lastMute.DurationSeconds)
+	var result utils.ResponseData
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	return spy, resp.StatusCode, result.Message
 }
 
-func TestMuteChatKeepsMissingFlagNil(t *testing.T) {
-	for _, body := range []string{`{"duration_seconds":28800}`, `{"muted":null}`} {
-		app := fiber.New()
-		spy := &requestChatHistorySpy{}
-		controller := &Chat{Service: spy}
-		app.Post("/chat/:chat_jid/mute", controller.MuteChat)
-
-		req := httptest.NewRequest("POST", "/chat/6289685028129%40s.whatsapp.net/mute", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := app.Test(req)
-		require.NoError(t, err)
-		resp.Body.Close()
-		require.Nil(t, spy.lastMute.Muted, "body %s must not turn into an unmute", body)
+func TestMuteChat(t *testing.T) {
+	const routeJID = "123@g.us"
+	for _, tc := range []struct {
+		name, body string
+		muted      *bool
+		seconds    int64
+	}{
+		{"route wins", `{"chat_jid":"456@g.us","muted":true,"duration_seconds":28800}`, new(true), 28800},
+		{"omitted duration", `{"muted":true}`, new(true), 0},
+		{"always", `{"muted":true,"duration_seconds":0}`, new(true), 0},
+		{"unmute", `{"muted":false}`, new(false), 0},
+		{"missing flag reaches validation", `{"duration_seconds":28800}`, nil, 28800},
+		{"null flag reaches validation", `{"muted":null}`, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy, status, _ := postMuteChat(t, "application/json", tc.body)
+			require.Equal(t, fiber.StatusOK, status)
+			require.Equal(t, 1, spy.calls)
+			require.Equal(t, domainChat.MuteChatRequest{
+				ChatJID: routeJID, Muted: tc.muted, DurationSeconds: tc.seconds,
+			}, spy.lastMute)
+		})
 	}
 }
 
-func TestMuteChatDurationNullOmittedAndZero(t *testing.T) {
-	send := func(body string) (*requestChatHistorySpy, int, string) {
-		app := fiber.New()
-		spy := &requestChatHistorySpy{}
-		controller := &Chat{Service: spy}
-		app.Post("/chat/:chat_jid/mute", controller.MuteChat)
-
-		req := httptest.NewRequest("POST", "/chat/6289685028129%40s.whatsapp.net/mute", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return spy, resp.StatusCode, string(raw)
-	}
-
-	t.Run("explicit null is rejected before the usecase", func(t *testing.T) {
-		for _, request := range []string{
-			`{"muted":true,"duration_seconds":null}`,
-			`{"muted":true,"DURATION_SECONDS":null}`, // binding matches keys without regard to case
-		} {
-			spy, status, body := send(request)
-			require.Equal(t, fiber.StatusBadRequest, status, request)
-			require.Contains(t, body, "duration_seconds cannot be null")
-			require.Equal(t, 0, spy.calls, "no mute patch may be sent for %s", request)
-		}
-	})
-
-	t.Run("omitted duration keeps the always default", func(t *testing.T) {
-		spy, status, _ := send(`{"muted":true}`)
-		require.Equal(t, fiber.StatusOK, status)
-		require.Equal(t, 1, spy.calls)
-		require.Equal(t, int64(0), spy.lastMute.DurationSeconds)
-	})
-
-	t.Run("explicit zero still means always", func(t *testing.T) {
-		spy, status, _ := send(`{"muted":true,"duration_seconds":0}`)
-		require.Equal(t, fiber.StatusOK, status)
-		require.Equal(t, 1, spy.calls)
-		require.Equal(t, int64(0), spy.lastMute.DurationSeconds)
-	})
-}
-
-func TestMuteChatRejectsNonJSONBody(t *testing.T) {
-	for _, contentType := range []string{"application/x-www-form-urlencoded", "text/plain", ""} {
-		app := fiber.New()
-		spy := &requestChatHistorySpy{}
-		controller := &Chat{Service: spy}
-		app.Post("/chat/:chat_jid/mute", controller.MuteChat)
-
-		req := httptest.NewRequest("POST", "/chat/6289685028129%40s.whatsapp.net/mute", strings.NewReader("muted=true&duration_seconds=28800"))
-		if contentType != "" {
-			req.Header.Set("Content-Type", contentType)
-		}
-		resp, err := app.Test(req)
-		require.NoError(t, err)
-		resp.Body.Close()
-		require.Equal(t, fiber.StatusBadRequest, resp.StatusCode, "content type %q", contentType)
-		require.Equal(t, 0, spy.calls, "no mute patch may be sent for content type %q", contentType)
+func TestMuteChatRejectsInvalidBody(t *testing.T) {
+	for _, tc := range []struct{ contentType, body, want string }{
+		{"application/json", `{"muted":true,"duration_seconds":null}`, "duration_seconds cannot be null"},
+		{"application/json", `{"muted":true,"DURATION_SECONDS":null}`, "duration_seconds cannot be null"},
+		{"application/json", `{"muted":true,"duration_seconds":0.5}`, "Invalid request body"},
+		{"application/x-www-form-urlencoded", "muted=true&duration_seconds=28800", "Content-Type"},
+		{"text/plain", `{"muted":true}`, "Content-Type"},
+		{"", `{"muted":true}`, "Content-Type"},
+	} {
+		spy, status, message := postMuteChat(t, tc.contentType, tc.body)
+		require.Equal(t, fiber.StatusBadRequest, status, tc)
+		require.Zero(t, spy.calls, tc)
+		require.Contains(t, message, tc.want)
 	}
 }
