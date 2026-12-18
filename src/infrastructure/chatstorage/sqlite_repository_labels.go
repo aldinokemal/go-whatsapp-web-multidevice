@@ -6,11 +6,16 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
+// The upserts skip a write older than the stored row: whatsmeow dispatches
+// app state events asynchronously, so an earlier change can arrive last.
 const (
-	upsertLabel sqlTemplate = `INSERT INTO labels (device_id, id, name, color, type, deleted, action) VALUES (?, ?, ?, ?, ?, ?, ?)
+	upsertLabel sqlTemplate = `INSERT INTO labels (device_id, id, name, color, type, deleted, action, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id, id) DO UPDATE SET name = excluded.name, color = excluded.color, type = excluded.type,
-			deleted = excluded.deleted, action = excluded.action`
-	insertChatLabel sqlTemplate = `INSERT INTO chat_labels (device_id, chat_jid, label_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`
+			deleted = excluded.deleted, action = excluded.action, updated_at = excluded.updated_at
+		WHERE excluded.updated_at >= labels.updated_at`
+	upsertChatLabel sqlTemplate = `INSERT INTO chat_labels (device_id, chat_jid, label_id, labeled, updated_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(device_id, chat_jid, label_id) DO UPDATE SET labeled = excluded.labeled, updated_at = excluded.updated_at
+		WHERE excluded.updated_at >= chat_labels.updated_at`
 )
 
 func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorage.Label, chats []domainChatStorage.ChatLabel) error {
@@ -25,12 +30,12 @@ func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorag
 		}
 	}
 	for _, label := range labels {
-		if _, err := r.bind(upsertLabel).exec(tx, deviceID, label.ID, label.Name, label.Color, label.Type, label.Deleted, label.Action); err != nil {
+		if _, err := r.bind(upsertLabel).exec(tx, deviceID, label.ID, label.Name, label.Color, label.Type, label.Deleted, label.Action, label.UpdatedAt); err != nil {
 			return err
 		}
 	}
 	for _, chat := range chats {
-		if _, err := r.bind(insertChatLabel).exec(tx, deviceID, chat.ChatJID, chat.LabelID); err != nil {
+		if _, err := r.bind(upsertChatLabel).exec(tx, deviceID, chat.ChatJID, chat.LabelID, true, chat.UpdatedAt); err != nil {
 			return err
 		}
 	}
@@ -43,10 +48,13 @@ func (r *SQLRepository) UpsertLabel(deviceID string, label domainChatStorage.Lab
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := r.bind(upsertLabel).exec(tx, deviceID, label.ID, label.Name, label.Color, label.Type, label.Deleted, label.Action); err != nil {
+	result, err := r.bind(upsertLabel).exec(tx, deviceID, label.ID, label.Name, label.Color, label.Type, label.Deleted, label.Action, label.UpdatedAt)
+	if err != nil {
 		return err
 	}
-	if label.Deleted {
+	if applied, err := result.RowsAffected(); err != nil {
+		return err
+	} else if label.Deleted && applied > 0 {
 		if _, err := r.bind("DELETE FROM chat_labels WHERE device_id = ? AND label_id = ?").exec(tx, deviceID, label.ID); err != nil {
 			return err
 		}
@@ -54,18 +62,14 @@ func (r *SQLRepository) UpsertLabel(deviceID string, label domainChatStorage.Lab
 	return tx.Commit()
 }
 
-func (r *SQLRepository) SetChatLabel(deviceID, chatJID, labelID string, labeled bool) error {
-	query := insertChatLabel
-	if !labeled {
-		query = "DELETE FROM chat_labels WHERE device_id = ? AND chat_jid = ? AND label_id = ?"
-	}
-	_, err := r.bind(query).exec(r.db, deviceID, chatJID, labelID)
+func (r *SQLRepository) SetChatLabel(deviceID, chatJID, labelID string, labeled bool, updatedAt int64) error {
+	_, err := r.bind(upsertChatLabel).exec(r.db, deviceID, chatJID, labelID, labeled, updatedAt)
 	return err
 }
 
 // ListLabels orders numeric IDs numerically.
 func (r *SQLRepository) ListLabels(deviceID string) ([]domainChatStorage.Label, error) {
-	rows, err := r.bind("SELECT id, name, color, type, deleted, action FROM labels WHERE device_id = ? ORDER BY length(id), id").query(r.db, deviceID)
+	rows, err := r.bind("SELECT id, name, color, type, deleted, action, updated_at FROM labels WHERE device_id = ? ORDER BY length(id), id").query(r.db, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +77,7 @@ func (r *SQLRepository) ListLabels(deviceID string) ([]domainChatStorage.Label, 
 	labels := []domainChatStorage.Label{}
 	for rows.Next() {
 		var label domainChatStorage.Label
-		if err := rows.Scan(&label.ID, &label.Name, &label.Color, &label.Type, &label.Deleted, &label.Action); err != nil {
+		if err := rows.Scan(&label.ID, &label.Name, &label.Color, &label.Type, &label.Deleted, &label.Action, &label.UpdatedAt); err != nil {
 			return nil, err
 		}
 		labels = append(labels, label)
@@ -87,7 +91,7 @@ func (r *SQLRepository) ListChatLabels(deviceID string, chatJIDs []string) (map[
 		return labels, nil
 	}
 	jids, _ := json.Marshal(chatJIDs) // []string always encodes
-	rows, err := r.bind(`SELECT chat_jid, label_id FROM chat_labels WHERE device_id = ? AND chat_jid IN (`+
+	rows, err := r.bind(`SELECT chat_jid, label_id FROM chat_labels WHERE device_id = ? AND labeled AND chat_jid IN (`+
 		r.jsonArrayValues()+`) ORDER BY chat_jid, length(label_id), label_id`).query(r.db, deviceID, string(jids))
 	if err != nil {
 		return nil, err

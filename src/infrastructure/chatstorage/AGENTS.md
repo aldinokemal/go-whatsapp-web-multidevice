@@ -27,6 +27,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - `labels` and `chat_labels` are keyed by the storage JID (`ToNonAD()` of the paired
   account), unlike the slot-keyed tables below. Deleted labels stay as tombstones that
   keep their ID taken. Both tables are purged with the account's chat data.
+  Rows carry WhatsApp's mutation time in `updated_at`, and upserts skip an older
+  write, because whatsmeow dispatches app state events asynchronously. A removed
+  chat label stays as `labeled = false` for the same reason; reads filter it out.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `blasts` also uses the slot alias. Its `account` binds the original sender and

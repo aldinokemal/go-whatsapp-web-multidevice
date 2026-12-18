@@ -56,11 +56,14 @@ const postgresLabelTables = `CREATE TABLE labels (
     type TEXT NOT NULL,
     deleted BOOLEAN NOT NULL,
     action BYTEA NOT NULL,
+    updated_at BIGINT NOT NULL,
     PRIMARY KEY (device_id, id)
 );
 CREATE TABLE chat_labels (
     device_id TEXT NOT NULL,
     chat_jid TEXT NOT NULL,
     label_id TEXT NOT NULL,
+    labeled BOOLEAN NOT NULL,
+    updated_at BIGINT NOT NULL,
     PRIMARY KEY (device_id, chat_jid, label_id)
 )`

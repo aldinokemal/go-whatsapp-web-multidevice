@@ -2,8 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"maps"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,11 +69,12 @@ func (s labelReadStore) GetAppStateMutationMAC(_ context.Context, _ string, inde
 type patchFetcher func(ctx context.Context, fromVersion uint64, snapshot bool) (*appstate.PatchList, error)
 
 // readLabels decodes the "regular" app state collection, which holds labels,
-// and returns every label by ID (deleted ones included) and the labeled chats
-// by raw association JID. whatsmeow emits no events for a full sync.
-func readLabels(ctx context.Context, proc *appstate.Processor, fetch patchFetcher) (map[string]*waSyncAction.LabelEditAction, map[[2]string]bool, error) {
-	labels := make(map[string]*waSyncAction.LabelEditAction)
-	chats := make(map[[2]string]bool) // {label ID, chat JID}
+// and returns every label value by ID (deleted ones included) and the
+// mutation time of each labeled chat by raw association JID. whatsmeow emits
+// no events for a full sync.
+func readLabels(ctx context.Context, proc *appstate.Processor, fetch patchFetcher) (map[string]*waSyncAction.SyncActionValue, map[[2]string]int64, error) {
+	labels := make(map[string]*waSyncAction.SyncActionValue)
+	chats := make(map[[2]string]int64) // {label ID, chat JID}
 	var state appstate.HashState
 	for snapshot := true; ; snapshot = false {
 		patches, err := fetch(ctx, state.Version, snapshot)
@@ -96,20 +95,23 @@ func readLabels(ctx context.Context, proc *appstate.Processor, fetch patchFetche
 	}
 }
 
-func applyLabelMutation(labels map[string]*waSyncAction.LabelEditAction, chats map[[2]string]bool, mutation appstate.Mutation) {
+func applyLabelMutation(labels map[string]*waSyncAction.SyncActionValue, chats map[[2]string]int64, mutation appstate.Mutation) {
 	set := mutation.Operation == waServerSync.SyncdMutation_SET
 	switch index := mutation.Index; {
 	case len(index) >= 2 && index[0] == appstate.IndexLabelEdit:
-		// A removed label keeps its ID taken, like a deleted one.
-		action := &waSyncAction.LabelEditAction{Deleted: proto.Bool(true)}
-		if set && mutation.Action.GetLabelEditAction() != nil {
-			action = mutation.Action.GetLabelEditAction()
+		value := mutation.Action
+		if !set || value.GetLabelEditAction() == nil {
+			// A removed label keeps its ID taken, like a deleted one.
+			value = &waSyncAction.SyncActionValue{
+				Timestamp:       proto.Int64(mutation.Action.GetTimestamp()),
+				LabelEditAction: &waSyncAction.LabelEditAction{Deleted: proto.Bool(true)},
+			}
 		}
-		labels[index[1]] = action
+		labels[index[1]] = value
 	case len(index) >= 3 && index[0] == appstate.IndexLabelAssociationChat:
 		key := [2]string{index[1], index[2]}
 		if set && mutation.Action.GetLabelAssociationAction().GetLabeled() {
-			chats[key] = true
+			chats[key] = mutation.Action.GetTimestamp()
 		} else {
 			delete(chats, key)
 		}
@@ -117,33 +119,33 @@ func applyLabelMutation(labels map[string]*waSyncAction.LabelEditAction, chats m
 }
 
 // LabelRecord maps a WhatsApp label value to its stored row.
-func LabelRecord(id string, action *waSyncAction.LabelEditAction) (domainChatStorage.Label, error) {
+func LabelRecord(id string, action *waSyncAction.LabelEditAction, updatedAt int64) (domainChatStorage.Label, error) {
 	raw, err := proto.Marshal(action)
 	return domainChatStorage.Label{
 		ID: id, Name: action.GetName(), Color: int(action.GetColor()), Type: action.GetType().String(),
-		Deleted: action.GetDeleted(), Action: raw,
+		Deleted: action.GetDeleted(), Action: raw, UpdatedAt: updatedAt,
 	}, err
 }
 
 // labelRows maps a label read to storage rows. Deleted labels stay as
 // tombstones without chats. A phone and a LID association can name the same
 // stored chat.
-func labelRows(ctx context.Context, client *whatsmeow.Client, labels map[string]*waSyncAction.LabelEditAction, chats map[[2]string]bool) ([]domainChatStorage.Label, []domainChatStorage.ChatLabel, error) {
+func labelRows(ctx context.Context, client *whatsmeow.Client, labels map[string]*waSyncAction.SyncActionValue, chats map[[2]string]int64) ([]domainChatStorage.Label, []domainChatStorage.ChatLabel, error) {
 	records := make([]domainChatStorage.Label, 0, len(labels))
-	for id, action := range labels {
-		record, err := LabelRecord(id, action)
+	for id, value := range labels {
+		record, err := LabelRecord(id, value.GetLabelEditAction(), value.GetTimestamp())
 		if err != nil {
 			return nil, nil, err
 		}
 		records = append(records, record)
 	}
-	labeled := make(map[domainChatStorage.ChatLabel]bool, len(chats))
-	for key := range chats {
-		if action := labels[key[0]]; action != nil && !action.GetDeleted() {
-			labeled[domainChatStorage.ChatLabel{ChatJID: labelChatJID(ctx, client, key[1]), LabelID: key[0]}] = true
+	rows := make([]domainChatStorage.ChatLabel, 0, len(chats))
+	for key, updatedAt := range chats {
+		if value := labels[key[0]]; value != nil && !value.GetLabelEditAction().GetDeleted() {
+			rows = append(rows, domainChatStorage.ChatLabel{ChatJID: labelChatJID(ctx, client, key[1]), LabelID: key[0], UpdatedAt: updatedAt})
 		}
 	}
-	return records, slices.Collect(maps.Keys(labeled)), nil
+	return records, rows, nil
 }
 
 // readLabelRows reads every label and chat association from WhatsApp.
@@ -225,7 +227,15 @@ func scheduleLabelSync(ctx context.Context, client *whatsmeow.Client, repo domai
 			return
 		}
 	}
+	// Admit the read as a writer of the slot, so a purge waits for it instead
+	// of finishing before ReplaceLabels writes the account's labels back.
+	device, _ := DeviceFromContext(ctx)
+	release, ok := device.BeginSend()
+	if !ok {
+		return
+	}
 	incomingMessageTasks.Go(func() {
+		defer release()
 		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		state.mu.Lock()
@@ -254,11 +264,11 @@ func storeLabelAppState(ctx context.Context, evt *events.AppState, repo domainCh
 	switch index := evt.Index; {
 	case index[0] == appstate.IndexLabelEdit && len(index) >= 2 && evt.LabelEditAction != nil:
 		var record domainChatStorage.Label
-		if record, err = LabelRecord(index[1], evt.LabelEditAction); err == nil {
+		if record, err = LabelRecord(index[1], evt.LabelEditAction, evt.SyncActionValue.GetTimestamp()); err == nil {
 			err = repo.UpsertLabel(deviceID, record)
 		}
 	case index[0] == appstate.IndexLabelAssociationChat && len(index) >= 3 && evt.LabelAssociationAction != nil:
-		err = repo.SetChatLabel(deviceID, labelChatJID(ctx, client, index[2]), index[1], evt.LabelAssociationAction.GetLabeled())
+		err = repo.SetChatLabel(deviceID, labelChatJID(ctx, client, index[2]), index[1], evt.LabelAssociationAction.GetLabeled(), evt.SyncActionValue.GetTimestamp())
 	}
 	if err != nil {
 		logrus.WithError(err).WithField("device_id", deviceID).Warn("[LABELS] Failed to store a label change")

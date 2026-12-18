@@ -182,7 +182,7 @@ func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter,
 	}
 
 	if filter.LabelID != "" {
-		conditions = append(conditions, "EXISTS (SELECT 1 FROM chat_labels l WHERE l.device_id = c.device_id AND l.chat_jid = c.jid AND l.label_id = ?)")
+		conditions = append(conditions, "EXISTS (SELECT 1 FROM chat_labels l WHERE l.device_id = c.device_id AND l.chat_jid = c.jid AND l.label_id = ? AND l.labeled)")
 		args = append(args, filter.LabelID)
 	}
 

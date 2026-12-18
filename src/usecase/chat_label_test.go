@@ -52,7 +52,7 @@ func TestWriteLabel(t *testing.T) {
 		t.Helper()
 		var rows []domainChatStorage.Label
 		for id, action := range current {
-			row, err := whatsapp.LabelRecord(id, action)
+			row, err := whatsapp.LabelRecord(id, action, 0)
 			require.NoError(t, err)
 			rows = append(rows, row)
 		}
@@ -76,7 +76,9 @@ func TestWriteLabel(t *testing.T) {
 		require.NoError(t, err)
 		for _, label := range labels {
 			if label.ID == id {
-				label.Action = nil
+				// The row carries the sent patch's time, so its own delayed event cannot replace a later edit.
+				assert.Equal(t, sent[len(sent)-1].Timestamp.UnixMilli(), label.UpdatedAt)
+				label.Action, label.UpdatedAt = nil, 0
 				return &label
 			}
 		}
@@ -227,7 +229,7 @@ func TestSendLabelChat(t *testing.T) {
 	assert.Equal(t, map[string][]string{chat.String(): {"1"}}, chats)
 
 	// The label may be stored under the LID from before its phone number was known.
-	require.NoError(t, repo.SetChatLabel(labelAccount, lid.String(), "1", true))
+	require.NoError(t, repo.SetChatLabel(labelAccount, lid.String(), "1", true, 1))
 	require.NoError(t, service.sendLabelChat(ctx, lids, send, chat, "1", false))
 	require.Len(t, sent, 2)
 	assert.Equal(t, []string{chat.String(), lid.String()}, targets(sent[1]), "removal clears the LID spelling too")
@@ -244,8 +246,8 @@ func TestListChatsShowsAndFiltersLabels(t *testing.T) {
 	for _, jid := range []string{"628111@s.whatsapp.net", "628222@s.whatsapp.net"} {
 		require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: labelAccount, JID: jid, Name: jid}))
 	}
-	require.NoError(t, repo.SetChatLabel(labelAccount, "628111@s.whatsapp.net", "2", true))
-	require.NoError(t, repo.SetChatLabel(labelAccount, "628111@s.whatsapp.net", "10", true))
+	require.NoError(t, repo.SetChatLabel(labelAccount, "628111@s.whatsapp.net", "2", true, 1))
+	require.NoError(t, repo.SetChatLabel(labelAccount, "628111@s.whatsapp.net", "10", true, 1))
 
 	all, err := service.ListChats(ctx, domainChat.ListChatsRequest{})
 	require.NoError(t, err)

@@ -87,9 +87,10 @@ func TestReadLabelsDecodesPatchesWithItsOwnHashState(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][2]any{{uint64(0), true}, {uint64(1), false}}, calls)
 	require.Len(t, labels, 2)
-	require.True(t, proto.Equal(lead, labels["1"]), "the whole action survives for later edits")
-	require.True(t, labels["3"].GetDeleted(), "deleted labels still reserve their ID")
-	require.Equal(t, map[[2]string]bool{{"1", lid.String()}: true}, chats)
+	require.True(t, proto.Equal(lead, labels["1"].GetLabelEditAction()), "the whole action survives for later edits")
+	require.True(t, labels["3"].GetLabelEditAction().GetDeleted(), "deleted labels still reserve their ID")
+	require.Len(t, chats, 1)
+	require.Positive(t, chats[[2]string{"1", lid.String()}], "the association keeps its mutation time")
 }
 
 func TestStoreLabelAppState(t *testing.T) {
@@ -138,15 +139,15 @@ func TestStoreLabelAppState(t *testing.T) {
 }
 
 func TestLabelRowsKeepTombstonesAndMergeChatSpellings(t *testing.T) {
-	labels := map[string]*waSyncAction.LabelEditAction{
-		"1": {Name: proto.String("Lead"), Color: proto.Int32(2)},
-		"3": {Name: proto.String("Old"), Deleted: proto.Bool(true)},
+	labels := map[string]*waSyncAction.SyncActionValue{
+		"1": {Timestamp: proto.Int64(10), LabelEditAction: &waSyncAction.LabelEditAction{Name: proto.String("Lead"), Color: proto.Int32(2)}},
+		"3": {Timestamp: proto.Int64(11), LabelEditAction: &waSyncAction.LabelEditAction{Name: proto.String("Old"), Deleted: proto.Bool(true)}},
 	}
-	chats := map[[2]string]bool{
-		{"1", "628111:4@s.whatsapp.net"}: true,
-		{"1", "628111@s.whatsapp.net"}:   true,
-		{"3", "628222@s.whatsapp.net"}:   true,
-		{"9", "628333@s.whatsapp.net"}:   true,
+	chats := map[[2]string]int64{
+		{"1", "628111:4@s.whatsapp.net"}: 20,
+		{"1", "628111@s.whatsapp.net"}:   20,
+		{"3", "628222@s.whatsapp.net"}:   21,
+		{"9", "628333@s.whatsapp.net"}:   22,
 	}
 	records, associations, err := labelRows(context.Background(), nil, labels, chats)
 	require.NoError(t, err)
@@ -154,15 +155,16 @@ func TestLabelRowsKeepTombstonesAndMergeChatSpellings(t *testing.T) {
 		records[i].Action = nil
 	}
 	require.ElementsMatch(t, []domainChatStorage.Label{
-		{ID: "1", Name: "Lead", Color: 2, Type: "NONE"},
-		{ID: "3", Name: "Old", Type: "NONE", Deleted: true},
+		{ID: "1", Name: "Lead", Color: 2, Type: "NONE", UpdatedAt: 10},
+		{ID: "3", Name: "Old", Type: "NONE", Deleted: true, UpdatedAt: 11},
 	}, records)
-	require.Equal(t, []domainChatStorage.ChatLabel{{ChatJID: "628111@s.whatsapp.net", LabelID: "1"}}, associations)
+	want := domainChatStorage.ChatLabel{ChatJID: "628111@s.whatsapp.net", LabelID: "1", UpdatedAt: 20}
+	require.Equal(t, []domainChatStorage.ChatLabel{want, want}, associations, "both spellings name the stored chat")
 }
 
 func TestApplyLabelMutationHandlesRemove(t *testing.T) {
-	labels := map[string]*waSyncAction.LabelEditAction{}
-	chats := map[[2]string]bool{}
+	labels := map[string]*waSyncAction.SyncActionValue{}
+	chats := map[[2]string]int64{}
 	set := func(index ...string) appstate.Mutation {
 		return appstate.Mutation{Operation: waServerSync.SyncdMutation_SET, Index: index, Action: &waSyncAction.SyncActionValue{
 			LabelEditAction:        &waSyncAction.LabelEditAction{Name: proto.String("Lead")},
@@ -179,9 +181,40 @@ func TestApplyLabelMutationHandlesRemove(t *testing.T) {
 	} {
 		applyLabelMutation(labels, chats, mutation)
 	}
-	require.Equal(t, "Lead", labels["1"].GetName())
-	require.True(t, labels["2"].GetDeleted(), "a removed label keeps its ID taken")
-	require.Equal(t, map[[2]string]bool{{"1", "628111@s.whatsapp.net"}: true}, chats)
+	require.Equal(t, "Lead", labels["1"].GetLabelEditAction().GetName())
+	require.True(t, labels["2"].GetLabelEditAction().GetDeleted(), "a removed label keeps its ID taken")
+	require.Equal(t, map[[2]string]int64{{"1", "628111@s.whatsapp.net"}: 0}, chats)
+}
+
+// TestStoreLabelAppStateIgnoresOlderEvents covers whatsmeow dispatching app
+// state events in goroutines: an earlier edit's event can arrive after a later one.
+func TestStoreLabelAppStateIgnoresOlderEvents(t *testing.T) {
+	repo := eventTestStore(t)
+	const account, chat = "628999@s.whatsapp.net", "628111@s.whatsapp.net"
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(account, nil, nil))
+	apply := func(at int64, index []string, value *waSyncAction.SyncActionValue) {
+		value.Timestamp = proto.Int64(at)
+		storeLabelAppState(ctx, &events.AppState{Index: index, SyncActionValue: value}, repo, nil)
+	}
+	named := func(name string) *waSyncAction.SyncActionValue {
+		return &waSyncAction.SyncActionValue{LabelEditAction: &waSyncAction.LabelEditAction{Name: proto.String(name)}}
+	}
+	labeled := func(v bool) *waSyncAction.SyncActionValue {
+		return &waSyncAction.SyncActionValue{LabelAssociationAction: &waSyncAction.LabelAssociationAction{Labeled: proto.Bool(v)}}
+	}
+
+	apply(20, []string{appstate.IndexLabelEdit, "1"}, named("Hot"))
+	apply(10, []string{appstate.IndexLabelEdit, "1"}, named("Lead"))
+	apply(30, []string{appstate.IndexLabelAssociationChat, "1", chat}, labeled(false))
+	apply(25, []string{appstate.IndexLabelAssociationChat, "1", chat}, labeled(true))
+
+	labels, err := repo.ListLabels(account)
+	require.NoError(t, err)
+	require.Len(t, labels, 1)
+	require.Equal(t, "Hot", labels[0].Name, "the older rename arrived last and is ignored")
+	chats, err := repo.ListChatLabels(account, []string{chat})
+	require.NoError(t, err)
+	require.Empty(t, chats, "an older add cannot undo a newer removal")
 }
 
 // labelTestHooks replaces the WhatsApp reads for one test and fails it when a
@@ -262,7 +295,7 @@ func (s labelVersionStore) GetAppStateVersion(context.Context, string) (uint64, 
 func TestScheduleLabelSync(t *testing.T) {
 	const account = "628888@s.whatsapp.net"
 	repo := eventTestStore(t)
-	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(account, nil, nil))
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(account, nil, nil).snapshotForEvent(nil, nil))
 	reads, _ := labelTestHooks(t, account, errors.New("offline"))
 	schedule := func(version uint64, afterFullSync bool) {
 		client := &whatsmeow.Client{Store: &store.Device{AppState: labelVersionStore{version: version}}}
@@ -278,4 +311,33 @@ func TestScheduleLabelSync(t *testing.T) {
 	require.Equal(t, 1, *reads, "a failed connect-time read is not repeated on reconnect")
 	schedule(7, true)
 	require.Equal(t, 2, *reads, "a full sync always reads")
+}
+
+// A purge drains the slot's admitted writers before it deletes the account, so
+// the background read must stay admitted until ReplaceLabels has written.
+func TestScheduleLabelSyncHoldsTheSlotUntilItWrites(t *testing.T) {
+	const account = "628777@s.whatsapp.net"
+	slot := NewDeviceInstance(account, nil, nil)
+	ctx := ContextWithDevice(context.Background(), slot.snapshotForEvent(nil, nil))
+	reading, finish := make(chan struct{}), make(chan struct{})
+	original := readLabelRows
+	readLabelRows = func(context.Context, *whatsmeow.Client) ([]domainChatStorage.Label, []domainChatStorage.ChatLabel, error) {
+		close(reading)
+		<-finish
+		return nil, nil, nil
+	}
+	t.Cleanup(func() { readLabelRows = original })
+	pending := func() int {
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+		return len(slot.pendingSends)
+	}
+
+	client := &whatsmeow.Client{Store: &store.Device{AppState: labelVersionStore{version: 7}}}
+	scheduleLabelSync(ctx, client, eventTestStore(t), true)
+	<-reading
+	require.Equal(t, 1, pending(), "the read is an admitted writer")
+	close(finish)
+	incomingMessageTasks.Wait()
+	require.Zero(t, pending(), "the read releases the slot after writing")
 }

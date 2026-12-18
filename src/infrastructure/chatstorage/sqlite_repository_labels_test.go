@@ -46,11 +46,14 @@ func TestLabelStorage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{bob: {"2"}}, chats)
 
-		hot := domainChatStorage.Label{ID: "2", Name: "Hot lead", Color: 3, Type: "CUSTOM", Action: []byte{5}}
+		hot := domainChatStorage.Label{ID: "2", Name: "Hot lead", Color: 3, Type: "CUSTOM", Action: []byte{5}, UpdatedAt: 20}
 		require.NoError(t, r.UpsertLabel(account, hot))
-		require.NoError(t, r.SetChatLabel(account, alice, "2", true))
-		require.NoError(t, r.SetChatLabel(account, alice, "2", true), "adding twice is a no-op")
-		require.NoError(t, r.SetChatLabel(account, bob, "2", false))
+		require.NoError(t, r.UpsertLabel(account, domainChatStorage.Label{ID: "2", Name: "Stale", Type: "CUSTOM", Action: []byte{9}, UpdatedAt: 10}),
+			"an older value is skipped")
+		require.NoError(t, r.SetChatLabel(account, alice, "2", true, 20))
+		require.NoError(t, r.SetChatLabel(account, alice, "2", true, 20), "adding twice is a no-op")
+		require.NoError(t, r.SetChatLabel(account, bob, "2", false, 20))
+		require.NoError(t, r.SetChatLabel(account, bob, "2", true, 10), "an older add cannot undo a newer removal")
 		labels, err = r.ListLabels(account)
 		require.NoError(t, err)
 		require.Equal(t, []domainChatStorage.Label{hot}, labels)
@@ -58,7 +61,12 @@ func TestLabelStorage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{alice: {"2"}}, chats)
 
-		tombstone := domainChatStorage.Label{ID: "2", Name: "Hot lead", Type: "CUSTOM", Deleted: true, Action: []byte{6}}
+		require.NoError(t, r.UpsertLabel(account, domainChatStorage.Label{ID: "2", Type: "CUSTOM", Deleted: true, Action: []byte{7}, UpdatedAt: 15}))
+		chats, err = r.ListChatLabels(account, []string{alice})
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{alice: {"2"}}, chats, "an older deletion keeps the label and its chats")
+
+		tombstone := domainChatStorage.Label{ID: "2", Name: "Hot lead", Type: "CUSTOM", Deleted: true, Action: []byte{6}, UpdatedAt: 30}
 		require.NoError(t, r.UpsertLabel(account, tombstone))
 		labels, err = r.ListLabels(account)
 		require.NoError(t, err)
@@ -81,10 +89,11 @@ func TestGetChatsFiltersByLabel(t *testing.T) {
 			require.NoError(t, r.StoreChat(&domainChatStorage.Chat{DeviceID: account, JID: jid, Name: jid, LastMessageTime: now.Add(time.Duration(i) * time.Minute)}))
 		}
 		require.NoError(t, r.StoreChat(&domainChatStorage.Chat{DeviceID: "222@s.whatsapp.net", JID: "628111@s.whatsapp.net", Name: "other", LastMessageTime: now}))
-		require.NoError(t, r.SetChatLabel(account, "628111@s.whatsapp.net", "5", true))
-		require.NoError(t, r.SetChatLabel(account, "120363@g.us", "5", true))
-		require.NoError(t, r.SetChatLabel(account, "628222@s.whatsapp.net", "6", true))
-		require.NoError(t, r.SetChatLabel("222@s.whatsapp.net", "628111@s.whatsapp.net", "5", true))
+		require.NoError(t, r.SetChatLabel(account, "628111@s.whatsapp.net", "5", true, 1))
+		require.NoError(t, r.SetChatLabel(account, "120363@g.us", "5", true, 1))
+		require.NoError(t, r.SetChatLabel(account, "628222@s.whatsapp.net", "6", true, 1))
+		require.NoError(t, r.SetChatLabel(account, "628222@s.whatsapp.net", "5", false, 1))
+		require.NoError(t, r.SetChatLabel("222@s.whatsapp.net", "628111@s.whatsapp.net", "5", true, 1))
 
 		filter := &domainChatStorage.ChatFilter{DeviceID: account, LabelID: "5", Limit: 10}
 		chats, err := r.GetChats(filter)

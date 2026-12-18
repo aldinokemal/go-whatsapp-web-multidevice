@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -82,6 +83,14 @@ func (service serviceChat) editLabel(ctx context.Context, id string, name *strin
 	if err := utils.CheckLogin(client); err != nil {
 		return domainChat.Label{}, err
 	}
+	// Admitted like other sends, so a purge waits for the local write after it.
+	device := sentMessageDevice(ctx, client)
+	release, ok := device.BeginSend()
+	if !ok {
+		return domainChat.Label{}, pkgError.ErrNotLoggedIn
+	}
+	defer release()
+	ctx = whatsapp.ContextWithDevice(ctx, device)
 	lock := func() (func(), error) {
 		return whatsapp.LockLabels(ctx, client, service.chatStorageRepo, true)
 	}
@@ -145,14 +154,17 @@ func (service serviceChat) writeLabel(ctx context.Context, send appStateSender, 
 		action.Color = proto.Int32(int32(*color))
 	}
 	action.Deleted = proto.Bool(deleted)
-	record, err := whatsapp.LabelRecord(id, action)
-	if err != nil {
-		return domainChat.Label{}, err
-	}
 	patch := appstate.BuildLabelEdit(id, action.GetName(), action.GetColor(), deleted)
 	// BuildLabelEdit sets only name, color and deleted, but a SET replaces the
 	// whole value: keep the label's type, order and list settings.
 	patch.Mutations[0].Value.LabelEditAction = action
+	// The stored row carries the mutation time, so this patch's own delayed
+	// event cannot replace a later edit.
+	patch.Timestamp = time.Now()
+	record, err := whatsapp.LabelRecord(id, action, patch.Timestamp.UnixMilli())
+	if err != nil {
+		return domainChat.Label{}, err
+	}
 	if err := send(ctx, patch); err != nil {
 		return domainChat.Label{}, err
 	}
@@ -185,6 +197,13 @@ func (service serviceChat) LabelChat(ctx context.Context, request domainChat.Lab
 	if err != nil {
 		return domainChat.LabelChatResponse{}, err
 	}
+	device := sentMessageDevice(ctx, client)
+	release, ok := device.BeginSend()
+	if !ok {
+		return domainChat.LabelChatResponse{}, pkgError.ErrNotLoggedIn
+	}
+	defer release()
+	ctx = whatsapp.ContextWithDevice(ctx, device)
 	unlock, err := whatsapp.LockLabels(ctx, client, service.chatStorageRepo, false)
 	if err != nil {
 		return domainChat.LabelChatResponse{}, fmt.Errorf("read labels from WhatsApp: %w", err)
@@ -230,11 +249,12 @@ func (service serviceChat) sendLabelChat(ctx context.Context, lids store.LIDStor
 			keys = append(keys, other.String())
 		}
 	}
+	patch.Timestamp = time.Now()
 	if err := send(ctx, patch); err != nil {
 		return err
 	}
 	for _, key := range keys {
-		if err := service.chatStorageRepo.SetChatLabel(deviceID, key, labelID, labeled); err != nil {
+		if err := service.chatStorageRepo.SetChatLabel(deviceID, key, labelID, labeled, patch.Timestamp.UnixMilli()); err != nil {
 			return fmt.Errorf("WhatsApp accepted the label change but local storage failed: %w", err)
 		}
 	}

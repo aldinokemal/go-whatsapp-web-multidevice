@@ -280,10 +280,14 @@ type Label struct {
 	// Action is WhatsApp's whole encoded label value; edits start from it so
 	// fields GOWA does not model survive.
 	Action []byte
+	// UpdatedAt is the WhatsApp mutation time in milliseconds. whatsmeow
+	// delivers app state events asynchronously, so storage keeps the newest.
+	UpdatedAt int64
 }
 
 // ChatLabel puts a chat under a label.
 type ChatLabel struct {
-	ChatJID string
-	LabelID string
+	ChatJID   string
+	LabelID   string
+	UpdatedAt int64
 }
