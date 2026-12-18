@@ -14,10 +14,12 @@ import (
 type fakeLIDs struct {
 	store.LIDStore
 	lid types.JID
+	pn  types.JID
 	err error
 }
 
 func (f fakeLIDs) GetLIDForPN(context.Context, types.JID) (types.JID, error) { return f.lid, f.err }
+func (f fakeLIDs) GetPNForLID(context.Context, types.JID) (types.JID, error) { return f.pn, f.err }
 
 type fakeRecipientLookup struct {
 	numbers  []types.IsOnWhatsAppResponse
@@ -91,6 +93,33 @@ func TestRegisteredRecipient(t *testing.T) {
 				require.ErrorIs(t, err, tc.wantErr)
 				return
 			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestChatPresenceRecipient(t *testing.T) {
+	pn := types.NewJID("12025550123", types.DefaultUserServer)
+	lid := types.NewJID("123456789012345", types.HiddenUserServer)
+	group := types.NewJID("120363000000000000", types.GroupServer)
+	mapping := fakeLIDs{lid: lid, pn: pn}
+
+	for _, tc := range []struct {
+		name string
+		to   string
+		lids fakeLIDs
+		want types.JID
+	}{
+		{name: "keep explicit LID even when phone is known", to: lid.String(), lids: mapping, want: lid},
+		{name: "use known LID for phone JID", to: pn.String(), lids: mapping, want: lid},
+		{name: "use known LID for plain number", to: pn.User, lids: mapping, want: lid},
+		{name: "retain phone JID without mapping", to: pn.String(), want: pn},
+		{name: "retain group JID", to: group.String(), lids: mapping, want: group},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &whatsmeow.Client{Store: &store.Device{LIDs: tc.lids}}
+			got, err := chatPresenceRecipient(t.Context(), client, tc.to)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
