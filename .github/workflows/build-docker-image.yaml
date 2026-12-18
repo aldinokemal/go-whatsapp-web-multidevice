@@ -15,6 +15,9 @@ env:
   # A manual run on a branch must never overwrite a release or a major tag.
   IMAGE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('sha-{0}', github.sha) }}
 
+permissions:
+  contents: read
+
 jobs:
   checks:
     if: ${{ !inputs.check_only }}
@@ -61,6 +64,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Load Docker Hub credentials from 1Password
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5
         with:
@@ -113,6 +118,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Load Docker Hub credentials from 1Password
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5
         with:

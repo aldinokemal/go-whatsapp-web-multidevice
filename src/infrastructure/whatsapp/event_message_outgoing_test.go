@@ -90,17 +90,19 @@ func TestRawMessageIsOptInAndSharedWithWebsocket(t *testing.T) {
 
 	client := mentionClient()
 	ctx := ContextWithDevice(context.Background(), NewDeviceInstance("sales", client, nil))
+	text := &waE2E.ExtendedTextMessage{
+		Text:          proto.String("from an ad"),
+		JPEGThumbnail: []byte{1, 2, 3},
+		ContextInfo:   &waE2E.ContextInfo{ConversionSource: proto.String("FB_Ads")},
+	}
 	evt := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{Chat: mentionPhone, Sender: mentionPhone},
 			ID:            "MSG-RAW",
 			Timestamp:     time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC),
 		},
-		Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text:          proto.String("from an ad"),
-			JPEGThumbnail: []byte{1, 2, 3},
-			ContextInfo:   &waE2E.ContextInfo{ConversionSource: proto.String("FB_Ads")},
-		}},
+		// API sends reach the webhook still wrapped.
+		Message: &waE2E.Message{ViewOnceMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{ExtendedTextMessage: text}}},
 	}
 
 	require.NoError(t, forwardMessageToWebhook(ctx, client, evt))
@@ -108,9 +110,11 @@ func TestRawMessageIsOptInAndSharedWithWebsocket(t *testing.T) {
 
 	config.WhatsappWebhookIncludeRaw = true
 	wsSubscribedFn = func(slot, event string) bool { return slot == "sales" && event == EventTypeMessage }
-	go func() { _ = forwardMessageToWebhook(ctx, client, evt) }()
+	done := make(chan error, 1)
+	go func() { done <- forwardMessageToWebhook(ctx, client, evt) }()
 	msg := recvBroadcast(t)
 	delivered := recvWebhook(t, got)
+	require.NoError(t, <-done)
 	webhookBody, err := json.Marshal(delivered.body)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(webhookBody), string(msg.Result.(json.RawMessage)), "/ws carries the webhook body")
@@ -118,18 +122,45 @@ func TestRawMessageIsOptInAndSharedWithWebsocket(t *testing.T) {
 	var body struct {
 		Payload struct {
 			Raw struct {
-				Info    map[string]any `json:"info"`
-				Message struct {
-					ExtendedTextMessage map[string]any `json:"extendedTextMessage"`
-				} `json:"message"`
+				Info    map[string]any            `json:"info"`
+				Message map[string]map[string]any `json:"message"`
 			} `json:"raw"`
 		} `json:"payload"`
 	}
 	require.NoError(t, json.Unmarshal(webhookBody, &body))
 	assert.Equal(t, "MSG-RAW", body.Payload.Raw.Info["ID"])
 	assert.Equal(t, mentionPhone.String(), body.Payload.Raw.Info["Chat"])
-	text := body.Payload.Raw.Message.ExtendedTextMessage
-	assert.Equal(t, "from an ad", text["text"])
-	assert.Equal(t, "AQID", text["JPEGThumbnail"])
-	assert.Equal(t, map[string]any{"conversionSource": "FB_Ads"}, text["contextInfo"])
+	assert.NotContains(t, body.Payload.Raw.Message, "viewOnceMessage")
+	inner := body.Payload.Raw.Message["extendedTextMessage"]
+	assert.Equal(t, "from an ad", inner["text"])
+	assert.Equal(t, "AQID", inner["JPEGThumbnail"])
+	assert.Equal(t, map[string]any{"conversionSource": "FB_Ads"}, inner["contextInfo"])
+}
+
+func TestRawMessageLeavesOutSenderKeys(t *testing.T) {
+	keys := &waE2E.SenderKeyDistributionMessage{
+		GroupID:                             proto.String("120363000000000001@g.us"),
+		AxolotlSenderKeyDistributionMessage: []byte("sender key"),
+	}
+	for _, tc := range []struct {
+		name string
+		msg  *waE2E.Message
+		want string
+	}{
+		{"sender key only", &waE2E.Message{SenderKeyDistributionMessage: keys}, `{}`},
+		{"fast ratchet only", &waE2E.Message{FastRatchetKeySenderKeyDistributionMessage: keys}, `{}`},
+		{"both with text", &waE2E.Message{
+			Conversation:                               proto.String("hi"),
+			SenderKeyDistributionMessage:               keys,
+			FastRatchetKeySenderKeyDistributionMessage: keys,
+		}, `{"conversation":"hi"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := proto.Clone(tc.msg)
+			raw := rawMessagePayload(&events.Message{Message: tc.msg})
+
+			assert.JSONEq(t, tc.want, string(raw["message"].(json.RawMessage)))
+			assert.True(t, proto.Equal(original, tc.msg), "the event's own message stays intact")
+		})
+	}
 }

@@ -300,12 +300,18 @@ Set `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (`--webhook-include-raw=true`) to add wh
 which leaves payloads unchanged.
 
 `payload.raw.info` is whatsmeow's `types.MessageInfo` with its Go field names (`Chat`, `Sender`, `IsFromMe`, `ID`,
-`PushName`, `Timestamp`, ...). `payload.raw.message` is the `waE2E.Message` as protojson with lowerCamelCase names, after
-whatsmeow has unwrapped device-sent, ephemeral and view-once wrappers. Bytes fields are base64. Both follow whatsmeow
+`PushName`, `Timestamp`, ...). `payload.raw.message` is the `waE2E.Message` as protojson with lowerCamelCase names,
+without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
 and WhatsApp, so their fields can change with a GOWA update.
 
-The raw message contains media keys, direct paths, URLs and base64 thumbnails. Anyone who receives it can download and
-decrypt the media, so enable it only for receivers you trust with that content. It also makes payloads larger.
+This setting applies to all devices. Every global or per-device webhook that receives a matching event also receives
+`raw`. WebSocket clients subscribed to matching events receive the same field, even when no webhook URL is set.
+Existing routing rules and event filters still apply.
+
+Enable this option only if you trust all receiving webhooks and WebSocket subscribers. Raw messages can include media keys, direct paths and
+URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
+which WhatsApp uses to decrypt poll votes and encrypted edits. GOWA omits group sender-key distributions.
+Base64 thumbnails and other raw fields increase payload size.
 
 ```json
 {

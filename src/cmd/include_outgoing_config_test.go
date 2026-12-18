@@ -2,14 +2,16 @@ package cmd
 
 import (
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/stretchr/testify/require"
 )
 
-func TestIncludeOutgoingConfigPrecedence(t *testing.T) {
+func TestWebhookIncludeConfigPrecedence(t *testing.T) {
 	settings := []struct {
 		flag, env string
 		target    *bool
@@ -19,10 +21,9 @@ func TestIncludeOutgoingConfigPrecedence(t *testing.T) {
 	}
 	// Each process isolates Viper and the other globals changed by initEnvConfig.
 	if os.Getenv("GOWA_OUTGOING_CONFIG_HELPER") == "1" {
-		setting := settings[0]
-		if os.Getenv("GOWA_OUTGOING_TEST_SETTING") == "1" {
-			setting = settings[1]
-		}
+		i, err := strconv.Atoi(os.Getenv("GOWA_OUTGOING_TEST_SETTING"))
+		require.NoError(t, err)
+		setting := settings[i]
 		if value := os.Getenv("GOWA_OUTGOING_TEST_FLAG"); value != "" {
 			require.NoError(t, rootCmd.ParseFlags([]string{"--" + setting.flag + "=" + value}))
 		}
@@ -33,6 +34,10 @@ func TestIncludeOutgoingConfigPrecedence(t *testing.T) {
 		return
 	}
 
+	// The child keeps the first of duplicate entries, so drop inherited values.
+	inherited := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, settings[0].env+"=") || strings.HasPrefix(entry, settings[1].env+"=")
+	})
 	for i, setting := range settings {
 		for _, tc := range []struct {
 			name, env, flag string
@@ -44,7 +49,7 @@ func TestIncludeOutgoingConfigPrecedence(t *testing.T) {
 			{"explicit true overrides environment false", "false", "true", true},
 		} {
 			t.Run(setting.flag+" "+tc.name, func(t *testing.T) {
-				env := append(os.Environ(),
+				env := append(slices.Clone(inherited),
 					"GOWA_OUTGOING_CONFIG_HELPER=1",
 					"GOWA_OUTGOING_TEST_SETTING="+strconv.Itoa(i),
 					setting.env+"="+tc.env,
