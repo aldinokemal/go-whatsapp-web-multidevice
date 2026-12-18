@@ -135,14 +135,25 @@ func TestRawMessageLeavesOutSenderKeys(t *testing.T) {
 		GroupID:                             proto.String("120363000000000001@g.us"),
 		AxolotlSenderKeyDistributionMessage: []byte("sender key"),
 	}
-	msg := &waE2E.Message{
-		Conversation:                               proto.String("hi"),
-		SenderKeyDistributionMessage:               keys,
-		FastRatchetKeySenderKeyDistributionMessage: keys,
+	for _, tc := range []struct {
+		name string
+		msg  *waE2E.Message
+		want string
+	}{
+		{"sender key only", &waE2E.Message{SenderKeyDistributionMessage: keys}, `{}`},
+		{"fast ratchet only", &waE2E.Message{FastRatchetKeySenderKeyDistributionMessage: keys}, `{}`},
+		{"both with text", &waE2E.Message{
+			Conversation:                               proto.String("hi"),
+			SenderKeyDistributionMessage:               keys,
+			FastRatchetKeySenderKeyDistributionMessage: keys,
+		}, `{"conversation":"hi"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := proto.Clone(tc.msg)
+			raw := rawMessagePayload(&events.Message{Message: tc.msg})
+
+			assert.JSONEq(t, tc.want, string(raw["message"].(json.RawMessage)))
+			assert.True(t, proto.Equal(original, tc.msg), "the event's own message stays intact")
+		})
 	}
-
-	raw := rawMessagePayload(&events.Message{Message: msg})
-
-	assert.JSONEq(t, `{"conversation":"hi"}`, string(raw["message"].(json.RawMessage)))
-	assert.Same(t, keys, msg.SenderKeyDistributionMessage, "the event's own message stays intact")
 }

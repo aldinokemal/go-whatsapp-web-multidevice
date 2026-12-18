@@ -575,7 +575,7 @@ func initFlags() {
 		&config.WhatsappWebhookIncludeRaw,
 		"webhook-include-raw", "",
 		config.WhatsappWebhookIncludeRaw,
-		`add whatsmeow's message info and protojson message as "raw" to message events (carries media keys and URLs) --webhook-include-raw <true/false> | example: --webhook-include-raw=true`,
+		`add whatsmeow's message info and protojson message as "raw" to message events across all devices (may include media keys, URLs and message secrets) --webhook-include-raw <true/false> | example: --webhook-include-raw=true`,
 	)
 	rootCmd.PersistentFlags().IntVarP(
 		&config.WhatsappWebhookMaxAttempts,

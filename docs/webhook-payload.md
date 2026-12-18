@@ -301,11 +301,13 @@ which leaves payloads unchanged.
 without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
 and WhatsApp, so their fields can change with a GOWA update.
 
-The raw message contains media keys, direct paths, URLs and base64 thumbnails, so anyone who receives it can download
-and decrypt the media. It also contains each message's `messageContextInfo.messageSecret`, which WhatsApp uses to
-decrypt poll votes and encrypted edits of that message. The option is global: every webhook URL receives `raw`,
-including per-device webhooks, so enable it only when you trust all of them with that content. It also makes payloads
-larger. Sender-key distributions are left out: they hold a group's Signal key and no message content.
+This setting applies to all devices. Every global or per-device webhook that receives a matching event also receives
+`raw`. Existing routing rules and event filters still apply.
+
+Enable this option only if you trust all receiving webhooks. Raw messages can include media keys, direct paths and
+URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
+which WhatsApp uses to decrypt poll votes and encrypted edits. GOWA omits group sender-key distributions.
+Base64 thumbnails and other raw fields increase payload size.
 
 ```json
 {
