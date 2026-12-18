@@ -46,6 +46,7 @@ func TestWriteLabel(t *testing.T) {
 		"12":  {Name: proto.String("Gone"), Deleted: proto.Bool(true)},
 		"abc": {Name: proto.String("Odd ID")},
 		"5":   {Name: proto.String("Unread"), IsImmutable: proto.Bool(true), Type: waSyncAction.LabelEditAction_UNREAD.Enum()},
+		"6":   {Name: proto.String("Groups"), Type: waSyncAction.LabelEditAction_GROUPS.Enum()},
 	}
 	// storedLabels saves WhatsApp's current labels as a sync would.
 	storedLabels := func(t *testing.T, repo domainChatStorage.LabelStore) {
@@ -140,6 +141,9 @@ func TestWriteLabel(t *testing.T) {
 		var validation pkgError.ValidationError
 		assert.ErrorAs(t, err, &validation)
 		_, err = service.writeLabel(ctx, send, "5", nil, nil, true)
+		assert.ErrorAs(t, err, &validation)
+		// The type alone marks a built-in list, even without the immutable flag.
+		_, err = service.writeLabel(ctx, send, "6", nil, nil, true)
 		assert.ErrorAs(t, err, &validation)
 		assert.Empty(t, sent)
 	})

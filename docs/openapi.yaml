@@ -4682,7 +4682,7 @@ paths:
       tags:
         - chat
       summary: Rename or recolor a label
-      description: Changes the fields that are sent and keeps the label's other WhatsApp settings. Built-in lists that WhatsApp marks as immutable return 400.
+      description: Changes the fields that are sent and keeps the label's other WhatsApp settings. Built-in lists such as UNREAD, and lists that WhatsApp marks as immutable, return 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/LabelIdPath'
@@ -4732,7 +4732,7 @@ paths:
       tags:
         - chat
       summary: Delete a label
-      description: Deletes the label in WhatsApp and removes it and its chat associations from the lists. Built-in lists that WhatsApp marks as immutable return 400.
+      description: Deletes the label in WhatsApp and removes it and its chat associations from the lists. Built-in lists such as UNREAD, and lists that WhatsApp marks as immutable, return 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/LabelIdPath'

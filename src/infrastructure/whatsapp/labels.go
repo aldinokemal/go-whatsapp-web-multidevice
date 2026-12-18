@@ -325,6 +325,9 @@ func storeLabelAppState(ctx context.Context, evt *events.AppState, repo domainCh
 		}
 	case index[0] == appstate.IndexLabelAssociationChat && len(index) >= 3 && evt.LabelAssociationAction != nil:
 		// Keep the original key on lookup failure, but require a fresh read.
+		// shortcut: removing one spelling also clears the other, though WhatsApp
+		// may still hold it, until the next full read. Removal patches clear
+		// both; reconcile through a full read if one-spelling removals appear.
 		var keys []string
 		keys, err = labelChatKeys(ctx, client, index[2])
 		for _, jid := range keys {

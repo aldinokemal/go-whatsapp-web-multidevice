@@ -23,8 +23,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// chatLabelTypes are the list types chats can be added to; the others are
-// WhatsApp's built-in lists.
+// chatLabelTypes are the label types; the others are WhatsApp's built-in
+// lists, which take no chats and cannot be edited or deleted.
 var chatLabelTypes = []string{
 	waSyncAction.LabelEditAction_NONE.String(),
 	waSyncAction.LabelEditAction_CUSTOM.String(),
@@ -143,7 +143,7 @@ func (service serviceChat) writeLabel(ctx context.Context, send appStateSender, 
 		if err := proto.Unmarshal(stored[i].Action, action); err != nil {
 			return domainChat.Label{}, fmt.Errorf("decode stored label %s: %w", id, err)
 		}
-		if action.GetIsImmutable() {
+		if action.GetIsImmutable() || !slices.Contains(chatLabelTypes, stored[i].Type) {
 			return domainChat.Label{}, pkgError.ValidationError("label " + id + " is a built-in WhatsApp list and cannot be changed")
 		}
 	}
