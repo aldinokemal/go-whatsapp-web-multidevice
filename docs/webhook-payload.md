@@ -289,6 +289,50 @@ webhook delivery. If the configuration changed or cannot be verified, GOWA skips
 that callback and logs a warning. This keeps earlier messages from reaching a
 replacement destination. The WhatsApp send result remains unchanged.
 
+### Raw Message
+
+Set `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (`--webhook-include-raw=true`) to add whatsmeow's original message to
+`message`, `message.reaction`, `message.revoked` and `message.edited` events, including API sends when
+`WHATSAPP_WEBHOOK_INCLUDE_OUTGOING` is on. Use it to read fields GOWA does not extract yet. The default is `false`,
+which leaves payloads unchanged.
+
+`payload.raw.info` is whatsmeow's `types.MessageInfo` with its Go field names (`Chat`, `Sender`, `IsFromMe`, `ID`,
+`PushName`, `Timestamp`, ...). `payload.raw.message` is the `waE2E.Message` as protojson with lowerCamelCase names,
+without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
+and WhatsApp, so their fields can change with a GOWA update.
+
+The raw message contains media keys, direct paths, URLs and base64 thumbnails. Anyone who receives it can download and
+decrypt the media, so enable it only for receivers you trust with that content. It also makes payloads larger.
+
+```json
+{
+  "event": "message",
+  "device_id": "my-device",
+  "payload": {
+    "id": "3EB0C127D7BACC83D6A1",
+    "body": "Hi, I saw your ad",
+    "raw": {
+      "info": {
+        "Chat": "628123456789@s.whatsapp.net",
+        "Sender": "628123456789@s.whatsapp.net",
+        "IsFromMe": false,
+        "ID": "3EB0C127D7BACC83D6A1",
+        "PushName": "John Doe",
+        "Timestamp": "2026-12-18T09:00:00Z"
+      },
+      "message": {
+        "extendedTextMessage": {
+          "text": "Hi, I saw your ad",
+          "contextInfo": {"conversionSource": "FB_Ads"}
+        }
+      }
+    }
+  }
+}
+```
+
+The `info` object above is shortened; it carries every `MessageInfo` field.
+
 ### Text Message
 
 ```json
