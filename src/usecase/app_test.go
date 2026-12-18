@@ -51,7 +51,10 @@ func TestAppRequiresConfirmedSession(t *testing.T) {
 	require.Empty(t, status.JID)
 	require.Empty(t, convertInstance(slot).SenderRef)
 	require.ErrorIs(t, svc.Reconnect(ctx, slot.ID()), pkgError.ErrNotLoggedIn)
+	previous, cancel := context.WithCancel(ctx)
+	require.True(t, slot.TrackLoginQR(client, cancel))
 	_, err = svc.Login(ctx, slot.ID())
+	require.ErrorIs(t, previous.Err(), context.Canceled)
 	require.Error(t, err) // No store container for a replacement QR client.
 	require.Nil(t, slot.GetClient(), "login must replace the unconfirmed client")
 

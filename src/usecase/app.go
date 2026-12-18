@@ -85,16 +85,19 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		return response, pkgError.ErrSessionSaved
 	}
 
-	// Use a detached context for the QR channel so the pairing session
-	// survives after the HTTP response is sent. The HTTP request context
-	// has a short timeout (e.g. 45s) which would cancel the QR emitter
-	// and disconnect the client before the user can scan the code.
-	// Total QR window: ~160s (first code 60s + five codes at 20s each).
-	qrCtx, qrCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	// Keep pairing alive after the HTTP response. Only the reader has the
+	// three-minute timeout; replacing the client also stops pending reports.
+	loginCtx, cancelLogin := context.WithCancel(context.Background())
+	if !instance.TrackLoginQR(client, cancelLogin) {
+		cancelLogin()
+		return response, pkgError.ErrQrChannel
+	}
+	qrCtx, qrCancel := context.WithTimeout(loginCtx, 3*time.Minute)
 
 	ch, err := client.GetQRChannel(qrCtx)
 	if err != nil {
 		qrCancel()
+		cancelLogin()
 		logrus.Errorf("[LOGIN][%s] GetQRChannel failed: %v", deviceID, err)
 		return response, pkgError.ErrQrChannel
 	}
@@ -103,12 +106,12 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	go func() {
 		defer qrCancel()
 		drainLoginQR(qrCtx, ch, first, func(item whatsmeow.QRChannelItem, sequence int) {
-			whatsapp.ForwardLoginQR(qrCtx, instance, item, sequence)
+			whatsapp.ForwardLoginQR(loginCtx, instance, item, sequence)
 		})
 	}()
 
 	if err = client.Connect(); err != nil {
-		qrCancel()
+		cancelLogin()
 		logger.Error("Error when connect to whatsapp", err)
 		return response, pkgError.ErrReconnect
 	}
@@ -122,7 +125,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		}
 		path := fmt.Sprintf("%s/scan-qr-%s.png", config.PathQrCode, fiberUtils.UUIDv4())
 		if err := qrcode.WriteFile(qr.Code, qrcode.Medium, 512, path); err != nil {
-			qrCancel()
+			cancelLogin()
 			logrus.Errorf("[LOGIN][%s] QR image write failed: %v", deviceID, err)
 			return response, pkgError.ErrQrChannel
 		}
@@ -134,10 +137,10 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		})
 		return domainApp.LoginResponse{ImagePath: path, Code: qr.Code, Duration: duration}, nil
 	case <-ctx.Done():
-		qrCancel()
+		cancelLogin()
 		return response, ctx.Err()
 	case <-time.After(120 * time.Second):
-		qrCancel()
+		cancelLogin()
 		return response, fmt.Errorf("timeout waiting for QR code")
 	}
 }
@@ -154,7 +157,7 @@ func drainLoginQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, fi
 		case <-ctx.Done():
 			return
 		case item, ok := <-events:
-			if !ok {
+			if !ok || ctx.Err() != nil {
 				return
 			}
 			switch item.Event {

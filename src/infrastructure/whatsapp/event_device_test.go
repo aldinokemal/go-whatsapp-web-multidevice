@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
@@ -439,4 +441,76 @@ func TestLoginQRReachesSubscribedWebsocketWithoutWebhook(t *testing.T) {
 	<-returned
 	assert.Equal(t, EventTypeDeviceQR, delivered.body["event"])
 	assert.Equal(t, map[string]any{"status": "timeout", "sequence": 6}, delivered.body["payload"])
+}
+
+type delayedQRConfig struct {
+	domainChatStorage.IChatStorageRepository
+	resume chan struct{}
+}
+
+func (r delayedQRConfig) GetDeviceWebhookConfig(context.Context, string) (*domainChatStorage.DeviceWebhookConfig, error) {
+	<-r.resume
+	return nil, nil
+}
+
+func TestLoginQRReplacementDuringWebhookLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := captureDeviceWebhooks(t)
+		config.WhatsappWebhookEvents = []string{EventTypeDeviceQR}
+		subscribed, broadcast := wsSubscribedFn, websocket.Broadcast
+		t.Cleanup(func() { wsSubscribedFn, websocket.Broadcast = subscribed, broadcast })
+		wsSubscribedFn = func(_, event string) bool { return event == EventTypeDeviceQR }
+		websocket.Broadcast = make(chan websocket.BroadcastMessage, 4)
+
+		repo := delayedQRConfig{resume: make(chan struct{})}
+		old := &whatsmeow.Client{}
+		slot := NewDeviceInstance("sales", old, repo)
+		oldCtx, cancel := context.WithCancel(t.Context())
+		require.True(t, slot.TrackLoginQR(old, cancel))
+		code := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "old"}
+		go ForwardLoginQR(oldCtx, slot, code, 1)
+		synctest.Wait() // The old code is waiting for the webhook policy.
+
+		next := &whatsmeow.Client{}
+		slot.SetClient(next)
+		require.ErrorIs(t, oldCtx.Err(), context.Canceled)
+		slot.SetChatStorage(nil)
+		current, cancelNext := context.WithCancel(t.Context())
+		require.True(t, slot.TrackLoginQR(next, cancelNext))
+		require.False(t, slot.TrackLoginQR(old, cancel))
+		ForwardLoginQR(current, slot, whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "new"}, 1)
+		synctest.Wait()
+		close(repo.resume)
+		ForwardLoginQR(oldCtx, slot, whatsmeow.QRChannelTimeout, 1)
+		synctest.Wait()
+
+		assert.Len(t, got, 1)
+		assert.Len(t, websocket.Broadcast, 1)
+		require.Equal(t, "new", recvWebhook(t, got).body["payload"].(map[string]any)["code"])
+		require.Contains(t, string(recvBroadcast(t).Result.(json.RawMessage)), `"code":"new"`)
+	})
+}
+
+func TestLoginQRResetCancelsWebhookDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		captureDeviceWebhooks(t)
+		config.WhatsappWebhookEvents = []string{EventTypeDeviceQR}
+		client := &whatsmeow.Client{}
+		slot := NewDeviceInstance("sales", client, nil)
+		login, cancel := context.WithCancel(t.Context())
+		require.True(t, slot.TrackLoginQR(client, cancel))
+		started := make(chan context.Context, 1)
+		submitWebhookFn = func(ctx context.Context, _ map[string]any, _ string, _ *domainChatStorage.DeviceWebhookConfig) error {
+			started <- ctx
+			<-ctx.Done()
+			return nil
+		}
+		ForwardLoginQR(login, slot, whatsmeow.QRChannelTimeout, 1)
+		synctest.Wait()
+		require.Len(t, started, 1)
+		delivery := <-started
+		require.NoError(t, delivery.Err())
+		slot.ResetClient()
+		require.ErrorIs(t, delivery.Err(), context.Canceled)
+	})
 }

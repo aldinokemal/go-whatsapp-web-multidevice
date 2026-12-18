@@ -27,6 +27,7 @@ type DeviceInstance struct {
 	mu              sync.RWMutex
 	id              string
 	client          *whatsmeow.Client
+	cancelQR        context.CancelFunc
 	contacts        chatContactInfoGetter
 	msgSecrets      store.MsgSecretStore
 	lid             types.JID
@@ -113,6 +114,26 @@ func (d *DeviceInstance) GetClient() *whatsmeow.Client {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.client
+}
+
+// TrackLoginQR cancels the reader and pending deliveries when this client
+// is replaced. A late registration must not cancel a newer login.
+func (d *DeviceInstance) TrackLoginQR(client *whatsmeow.Client, cancel context.CancelFunc) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if client == nil || d.client != client {
+		return false
+	}
+	d.stopLoginQRLocked()
+	d.cancelQR = cancel
+	return true
+}
+
+func (d *DeviceInstance) stopLoginQRLocked() {
+	if d.cancelQR != nil {
+		d.cancelQR()
+		d.cancelQR = nil
+	}
 }
 
 // PairedSender captures one confirmed account, client and storage partition.
@@ -252,6 +273,7 @@ func (d *DeviceInstance) setClient(client *whatsmeow.Client, calls *VoiceCalls) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.client != client {
+		d.stopLoginQRLocked()
 		d.calls.close()
 		d.calls = calls
 	}
@@ -275,6 +297,7 @@ func (d *DeviceInstance) setClient(client *whatsmeow.Client, calls *VoiceCalls) 
 func (d *DeviceInstance) ResetClient() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.stopLoginQRLocked()
 	d.calls.close()
 	d.calls = nil
 	d.client = nil

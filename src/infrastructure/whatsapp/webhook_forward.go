@@ -125,7 +125,7 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		payload["device_id"] = device.slotID
 	}
 	addWebhookDeviceID(payload)
-	publishWebhookEvent(device.slotID, eventName, payload)
+	publishWebhookEvent(context.Background(), device.slotID, eventName, payload)
 	// Chatwoot has its own policy. An exact emitting slot is enough to route it
 	// even if the webhook registry lost the companion record.
 	if outgoing == nil && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
@@ -161,7 +161,7 @@ var wsSubscribedFn = websocket.Subscribed
 
 // publishWebhookEvent sends a finished webhook body to the /ws subscribers of
 // the slot that requested the event, whether or not any webhook URL is set.
-func publishWebhookEvent(slotID, eventName string, body map[string]any) {
+func publishWebhookEvent(ctx context.Context, slotID, eventName string, body map[string]any) {
 	if !wsSubscribedFn(slotID, eventName) {
 		return
 	}
@@ -170,10 +170,10 @@ func publishWebhookEvent(slotID, eventName string, body map[string]any) {
 		logrus.Warnf("Dropped websocket %s for device %s: %v", eventName, slotID, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	message := websocket.BroadcastMessage{DeviceID: slotID, Event: eventName, Code: "WEBHOOK_EVENT", Message: eventName, Result: json.RawMessage(data)}
-	if !websocket.Publish(ctx, message) {
+	if ctx.Err() == nil && !websocket.Publish(ctx, message) {
 		logrus.Warnf("Dropped websocket %s for device %s: hub unavailable", eventName, slotID)
 	}
 }
@@ -480,6 +480,15 @@ func deviceIDForJID(jid string) string {
 	return ""
 }
 
+// Ordinary events outlive their handler. QR delivery, including retries,
+// must stop when its login is replaced.
+func webhookParent(ctx context.Context, eventName string) context.Context {
+	if eventName == EventTypeDeviceQR {
+		return ctx
+	}
+	return context.WithoutCancel(ctx)
+}
+
 // forwardToWebhooks delivers the payload to each URL in the webhookURLs slice.
 // URLs are delivered in parallel so a slow or failing receiver does not hold up
 // the others, each on webhookDeliveryBudget detached from the event handler's
@@ -493,7 +502,7 @@ func forwardToWebhooks(ctx context.Context, payload map[string]any, eventName st
 		return nil
 	}
 
-	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryBudget())
+	deliveryCtx, cancel := context.WithTimeout(webhookParent(ctx, eventName), webhookDeliveryBudget())
 	defer cancel()
 
 	errs := make([]error, total)

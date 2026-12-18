@@ -184,26 +184,33 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 		body["device_jid"] = jid
 	}
 	repo, slotID := instance.GetChatStorage(), instance.ID()
+	ctx = webhookParent(ctx, eventName)
+	webhookConfig, lookupErr := slotWebhookConfig(ctx, repo, slotID, false)
+	if ctx.Err() != nil {
+		return // A replacement login retired this QR during the lookup.
+	}
 	// Deferred so webhook delivery starts first; it also runs when no webhook is configured.
-	defer publishWebhookEvent(slotID, eventName, body)
-	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
+	defer publishWebhookEvent(ctx, slotID, eventName, body)
 	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
 		return // no device or global webhook: connection events are frequent, skip the goroutine
 	}
 
 	go func() {
-		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
 		if lookupErr != nil {
-			webhookConfig, lookupErr = retryWebhookConfig(webhookCtx, lookupErr, func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
+			retryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			webhookConfig, lookupErr = retryWebhookConfig(retryCtx, lookupErr, func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
 				return slotWebhookConfig(ctx, repo, slotID, true)
 			})
-			if lookupErr != nil {
-				logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
-				return
-			}
 		}
-		if err := forwardPayloadWithWebhookConfig(webhookCtx, body, eventName, webhookConfig); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if lookupErr != nil {
+			logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
+			return
+		}
+		if err := forwardPayloadWithWebhookConfig(ctx, body, eventName, webhookConfig); err != nil {
 			logrus.Errorf("Failed to forward %s event to webhook: %v", eventName, err)
 		}
 	}()
