@@ -91,7 +91,7 @@ type LabelStore interface {
 	UpsertLabel(deviceID string, label Label) error
 	// SetChatLabel keeps a removed association as labeled=false so an older
 	// event cannot add it back. Older writes than the stored one are ignored.
-	SetChatLabel(deviceID, chatJID, labelID string, labeled bool, updatedAt int64) error
+	SetChatLabel(deviceID string, chat ChatLabel, labeled bool) error
 	// ListLabels returns every label of the account, tombstones included.
 	ListLabels(deviceID string) ([]Label, error)
 	// ListChatLabels returns the label IDs of the given chats that carry any.

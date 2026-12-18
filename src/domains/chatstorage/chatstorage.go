@@ -285,9 +285,11 @@ type Label struct {
 	UpdatedAt int64
 }
 
-// ChatLabel puts a chat under a label.
+// ChatLabel keeps the WhatsApp association under its original key.
+// AliasJID is for matching stored chats only, never a second assignment.
 type ChatLabel struct {
 	ChatJID   string
+	AliasJID  string
 	LabelID   string
 	UpdatedAt int64
 }

@@ -96,7 +96,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   patches through `FetchAppState`. Label edits send without whatsmeow's conflict
   resend and are rebuilt once from refreshed storage when WhatsApp rejects them.
   Label writes and the background read are admitted with `BeginSend`, so a purge
-  waits for their storage writes.
+  waits for their storage writes. Keep PN and LID association timestamps
+  independent. A local removal sends both mutations and emits one webhook.
 - History: `history_sync.go` reads group subjects from `Conversation.Name` before
   `DisplayName`. Only a rename event may replace a saved subject. Joins and
   `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.

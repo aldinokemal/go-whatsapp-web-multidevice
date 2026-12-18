@@ -243,27 +243,27 @@ func (service serviceChat) sendLabelChat(ctx context.Context, lids store.LIDStor
 	if err != nil {
 		return err
 	}
-	keys := []string{target.String()}
 	patch := appstate.BuildLabelChat(target, labelID, labeled)
+	patch.Timestamp = time.Now()
+	row := domainChatStorage.ChatLabel{ChatJID: target.String(), LabelID: labelID, UpdatedAt: patch.Timestamp.UnixMilli()}
 	if !other.IsEmpty() {
-		// Index both local spellings. Only removal needs two WhatsApp
-		// mutations, since the phone may have labeled either one.
 		other = other.ToNonAD()
-		keys = append(keys, other.String())
+		row.AliasJID = other.String()
+		// Remove both independent associations, even if only one is currently visible.
 		if !labeled {
 			patch.Mutations = append(patch.Mutations, appstate.BuildLabelChat(other, labelID, false).Mutations...)
 		}
 	}
-	patch.Timestamp = time.Now()
 	if err := send(ctx, patch); err != nil {
 		whatsapp.MarkLabelsStale(deviceID)
 		return err
 	}
-	for _, key := range keys {
-		if err := service.chatStorageRepo.SetChatLabel(deviceID, key, labelID, labeled, patch.Timestamp.UnixMilli()); err != nil {
+	for range patch.Mutations {
+		if err := service.chatStorageRepo.SetChatLabel(deviceID, row, labeled); err != nil {
 			whatsapp.MarkLabelsStale(deviceID)
 			return fmt.Errorf("WhatsApp accepted the label change but local storage failed: %w", err)
 		}
+		row.ChatJID, row.AliasJID = row.AliasJID, row.ChatJID
 	}
 	return nil
 }

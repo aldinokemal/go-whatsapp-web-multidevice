@@ -489,6 +489,9 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 65: WhatsApp labels and the chats under them, per account.
 		labelTables,
+
+		// Migration 66: keep the original WhatsApp key for each association.
+		chatLabelAlias,
 	}
 }
 
@@ -512,3 +515,7 @@ CREATE TABLE chat_labels (
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (device_id, chat_jid, label_id)
 )`
+
+// Shared with PostgreSQL. The next full label read replaces pre-upgrade rows.
+const chatLabelAlias = `ALTER TABLE chat_labels ADD COLUMN alias_jid TEXT NOT NULL DEFAULT '';
+CREATE INDEX chat_labels_alias ON chat_labels (device_id, alias_jid, label_id)`

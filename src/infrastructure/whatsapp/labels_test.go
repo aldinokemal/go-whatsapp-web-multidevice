@@ -206,11 +206,21 @@ func TestLabelChatAliases(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string][]string{pn.String(): {"1"}, lid.String(): {"1"}}, got)
 
-	// A live removal under the other spelling must clear both keys.
-	storeLabelAppState(ctx, &events.AppState{
-		Index:           []string{appstate.IndexLabelAssociationChat, "1", lid.String()},
-		SyncActionValue: &waSyncAction.SyncActionValue{Timestamp: proto.Int64(2), LabelAssociationAction: &waSyncAction.LabelAssociationAction{Labeled: proto.Bool(false)}},
-	}, repo, client)
+	// A second association is independent. Removing one keeps the surviving
+	// spelling visible even if its timestamp is older than the removal.
+	apply := func(jid types.JID, at int64, labeled bool) {
+		storeLabelAppState(ctx, &events.AppState{
+			Index:           []string{appstate.IndexLabelAssociationChat, "1", jid.String()},
+			SyncActionValue: &waSyncAction.SyncActionValue{Timestamp: proto.Int64(at), LabelAssociationAction: &waSyncAction.LabelAssociationAction{Labeled: proto.Bool(labeled)}},
+		}, repo, client)
+	}
+	apply(lid, 40, true)
+	apply(pn, 50, false)
+	surviving, err := repo.ListChatLabels(account, keys)
+	require.NoError(t, err)
+	require.Equal(t, got, surviving)
+	apply(lid, 60, false)
+	apply(pn, 30, true) // delayed before the PN removal
 	got, err = repo.ListChatLabels(account, keys)
 	require.NoError(t, err)
 	require.Empty(t, got)

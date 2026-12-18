@@ -17,8 +17,9 @@ const (
 		ON CONFLICT(device_id, id) DO UPDATE SET name = excluded.name, color = excluded.color, type = excluded.type,
 			deleted = excluded.deleted, action = excluded.action, updated_at = excluded.updated_at
 		WHERE excluded.updated_at >= labels.updated_at`
-	upsertChatLabel sqlTemplate = `INSERT INTO chat_labels (device_id, chat_jid, label_id, labeled, updated_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(device_id, chat_jid, label_id) DO UPDATE SET labeled = excluded.labeled, updated_at = excluded.updated_at
+	upsertChatLabel sqlTemplate = `INSERT INTO chat_labels (device_id, chat_jid, alias_jid, label_id, labeled, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(device_id, chat_jid, label_id) DO UPDATE SET alias_jid = excluded.alias_jid,
+			labeled = excluded.labeled, updated_at = excluded.updated_at
 		WHERE excluded.updated_at >= chat_labels.updated_at`
 )
 
@@ -51,7 +52,7 @@ func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorag
 		}
 	}
 	for _, chat := range chats {
-		if _, err := r.bind(upsertChatLabel).exec(tx, deviceID, chat.ChatJID, chat.LabelID, true, chat.UpdatedAt); err != nil {
+		if _, err := r.bind(upsertChatLabel).exec(tx, deviceID, chat.ChatJID, chat.AliasJID, chat.LabelID, true, chat.UpdatedAt); err != nil {
 			return err
 		}
 	}
@@ -78,8 +79,8 @@ func (r *SQLRepository) UpsertLabel(deviceID string, label domainChatStorage.Lab
 	return tx.Commit()
 }
 
-func (r *SQLRepository) SetChatLabel(deviceID, chatJID, labelID string, labeled bool, updatedAt int64) error {
-	_, err := r.bind(upsertChatLabel).exec(r.db, deviceID, chatJID, labelID, labeled, updatedAt)
+func (r *SQLRepository) SetChatLabel(deviceID string, chat domainChatStorage.ChatLabel, labeled bool) error {
+	_, err := r.bind(upsertChatLabel).exec(r.db, deviceID, chat.ChatJID, chat.AliasJID, chat.LabelID, labeled, chat.UpdatedAt)
 	return err
 }
 
@@ -107,8 +108,14 @@ func (r *SQLRepository) ListChatLabels(deviceID string, chatJIDs []string) (map[
 		return labels, nil
 	}
 	jids, _ := json.Marshal(chatJIDs) // []string always encodes
-	rows, err := r.bind(`SELECT chat_jid, label_id FROM chat_labels l WHERE device_id = ? AND `+activeChatLabel+` AND chat_jid IN (`+
-		r.jsonArrayValues()+`) ORDER BY chat_jid, length(label_id), label_id`).query(r.db, deviceID, string(jids))
+	// Both the PN and the LID may be labeled. Return each label just once.
+	rows, err := r.bind(`WITH wanted AS (`+r.jsonArrayValues()+`), matches AS (
+        SELECT chat_jid, label_id FROM chat_labels l
+        WHERE device_id = ? AND chat_jid IN (SELECT value FROM wanted) AND `+activeChatLabel+`
+        UNION
+        SELECT alias_jid, label_id FROM chat_labels l
+        WHERE device_id = ? AND alias_jid <> '' AND alias_jid IN (SELECT value FROM wanted) AND `+activeChatLabel+`
+    ) SELECT chat_jid, label_id FROM matches ORDER BY chat_jid, length(label_id), label_id`).query(r.db, string(jids), deviceID, deviceID)
 	if err != nil {
 		return nil, err
 	}

@@ -131,21 +131,22 @@ func LabelRecord(id string, action *waSyncAction.LabelEditAction, updatedAt int6
 }
 
 // A chat saved before its phone mapping was known keeps its original LID.
-func labelChatKeys(ctx context.Context, client *whatsmeow.Client, raw string) ([]string, error) {
+func chatLabelRow(ctx context.Context, client *whatsmeow.Client, raw, labelID string, updatedAt int64) (domainChatStorage.ChatLabel, error) {
+	row := domainChatStorage.ChatLabel{ChatJID: raw, LabelID: labelID, UpdatedAt: updatedAt}
 	jid, err := types.ParseJID(raw)
 	if err != nil {
-		return []string{raw}, nil
+		return row, nil
 	}
 	jid = jid.ToNonAD()
-	keys := []string{jid.String()}
+	row.ChatJID = jid.String()
 	if client == nil || client.Store == nil || client.Store.LIDs == nil {
-		return keys, nil
+		return row, nil
 	}
 	other, err := client.Store.GetAltJID(ctx, jid)
-	if err != nil || other.IsEmpty() {
-		return keys, err
+	if err == nil && !other.IsEmpty() {
+		row.AliasJID = other.ToNonAD().String()
 	}
-	return append(keys, other.ToNonAD().String()), nil
+	return row, err
 }
 
 // labelRows maps a label read to storage rows. Deleted labels stay as
@@ -165,13 +166,11 @@ func labelRows(ctx context.Context, client *whatsmeow.Client, labels map[string]
 		if value := labels[key[0]]; value == nil || value.GetLabelEditAction().GetDeleted() {
 			continue
 		}
-		keys, err := labelChatKeys(ctx, client, key[1])
+		row, err := chatLabelRow(ctx, client, key[1], key[0], updatedAt)
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, jid := range keys {
-			rows = append(rows, domainChatStorage.ChatLabel{ChatJID: jid, LabelID: key[0], UpdatedAt: updatedAt})
-		}
+		rows = append(rows, row)
 	}
 	return records, rows, nil
 }
@@ -325,16 +324,10 @@ func storeLabelAppState(ctx context.Context, evt *events.AppState, repo domainCh
 		}
 	case index[0] == appstate.IndexLabelAssociationChat && len(index) >= 3 && evt.LabelAssociationAction != nil:
 		// Keep the original key on lookup failure, but require a fresh read.
-		// shortcut: removing one spelling also clears the other, though WhatsApp
-		// may still hold it, until the next full read. Removal patches clear
-		// both; reconcile through a full read if one-spelling removals appear.
-		var keys []string
-		keys, err = labelChatKeys(ctx, client, index[2])
-		for _, jid := range keys {
-			if writeErr := repo.SetChatLabel(deviceID, jid, index[1], evt.LabelAssociationAction.GetLabeled(), evt.SyncActionValue.GetTimestamp()); writeErr != nil {
-				err = writeErr
-				break
-			}
+		var row domainChatStorage.ChatLabel
+		row, err = chatLabelRow(ctx, client, index[2], index[1], evt.GetTimestamp())
+		if writeErr := repo.SetChatLabel(deviceID, row, evt.LabelAssociationAction.GetLabeled()); writeErr != nil {
+			err = writeErr
 		}
 	}
 	if err != nil {

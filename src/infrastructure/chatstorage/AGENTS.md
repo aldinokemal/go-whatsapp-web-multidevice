@@ -31,8 +31,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   write, because whatsmeow dispatches app state events asynchronously. A removed
   chat label stays as `labeled = false` for the same reason; reads filter it out,
   along with associations of deleted labels. A full read upserts labels with the
-  same guard but replaces every association, because one stored chat can merge
-  a phone and a LID association.
+  same guard but replaces every association. Store each PN or LID mutation
+  under its own chat_jid. Use alias_jid only for matching and deduplicate
+  label IDs on read. Removing one key must preserve the other.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `blasts` also uses the slot alias. Its `account` binds the original sender and
