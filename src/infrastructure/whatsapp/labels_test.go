@@ -96,7 +96,7 @@ func TestReadLabelsDecodesPatchesWithItsOwnHashState(t *testing.T) {
 func TestStoreLabelAppState(t *testing.T) {
 	repo := eventTestStore(t)
 	const account = "628999@s.whatsapp.net"
-	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(account, nil, nil))
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(account, nil, nil).snapshotForEvent(nil, nil))
 	apply := func(index []string, value *waSyncAction.SyncActionValue) {
 		storeLabelAppState(ctx, &events.AppState{Index: index, SyncActionValue: value}, repo, nil)
 	}
@@ -129,6 +129,10 @@ func TestStoreLabelAppState(t *testing.T) {
 
 	apply([]string{appstate.IndexLabelAssociationChat, "4", "628222@s.whatsapp.net"}, labeled(false))
 	require.Equal(t, map[string][]string{"628111@s.whatsapp.net": {"4"}}, chatLabels())
+
+	refused := ContextWithDevice(context.Background(), NewDeviceInstance(account, nil, nil))
+	storeLabelAppState(refused, &events.AppState{Index: []string{appstate.IndexLabelAssociationChat, "4", "628222@s.whatsapp.net"}, SyncActionValue: labeled(true)}, repo, nil)
+	require.Equal(t, map[string][]string{"628111@s.whatsapp.net": {"4"}}, chatLabels(), "a slot that admits no writer drops the event")
 
 	apply([]string{appstate.IndexLabelEdit, "4"}, &waSyncAction.SyncActionValue{LabelEditAction: &waSyncAction.LabelEditAction{Deleted: proto.Bool(true)}})
 	labels, err = repo.ListLabels(account)
@@ -191,7 +195,7 @@ func TestApplyLabelMutationHandlesRemove(t *testing.T) {
 func TestStoreLabelAppStateIgnoresOlderEvents(t *testing.T) {
 	repo := eventTestStore(t)
 	const account, chat = "628999@s.whatsapp.net", "628111@s.whatsapp.net"
-	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(account, nil, nil))
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(account, nil, nil).snapshotForEvent(nil, nil))
 	apply := func(at int64, index []string, value *waSyncAction.SyncActionValue) {
 		value.Timestamp = proto.Int64(at)
 		storeLabelAppState(ctx, &events.AppState{Index: index, SyncActionValue: value}, repo, nil)
@@ -275,11 +279,22 @@ func TestLockLabelsReadsFullyOnceThenFetchesChanges(t *testing.T) {
 	unlock()
 	require.Equal(t, 1, *fetches, "labeling a chat needs no fetch")
 
-	resetLabelSync(types.NewADJID("628777", 0, 3))
+	MarkLabelsStale("628777@s.whatsapp.net")
 	unlock, err = LockLabels(ctx, client, repo, true)
 	require.NoError(t, err)
 	unlock()
 	require.Equal(t, 2, *reads, "a new pairing reads every label again")
+
+	// A fetched change that fails to store is gone from whatsmeow's queue.
+	fetchLabelChanges = func(context.Context, *whatsmeow.Client) error {
+		*fetches++
+		MarkLabelsStale(account)
+		return nil
+	}
+	unlock, err = LockLabels(ctx, client, repo, true)
+	require.NoError(t, err)
+	unlock()
+	require.Equal(t, 3, *reads, "a failed store makes the same write read every label")
 }
 
 // labelVersionStore reports the session's "regular" app state version.
@@ -326,7 +341,10 @@ func TestScheduleLabelSyncHoldsTheSlotUntilItWrites(t *testing.T) {
 		<-finish
 		return nil, nil, nil
 	}
-	t.Cleanup(func() { readLabelRows = original })
+	t.Cleanup(func() {
+		readLabelRows = original
+		labelAccounts.Delete(account)
+	})
 	pending := func() int {
 		slot.mu.Lock()
 		defer slot.mu.Unlock()

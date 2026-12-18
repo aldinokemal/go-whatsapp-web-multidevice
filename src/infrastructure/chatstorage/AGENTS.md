@@ -29,7 +29,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   keep their ID taken. Both tables are purged with the account's chat data.
   Rows carry WhatsApp's mutation time in `updated_at`, and upserts skip an older
   write, because whatsmeow dispatches app state events asynchronously. A removed
-  chat label stays as `labeled = false` for the same reason; reads filter it out.
+  chat label stays as `labeled = false` for the same reason; reads filter it out,
+  along with associations of deleted labels. A full read replaces labels with
+  the same guarded upserts and keeps those removals.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `blasts` also uses the slot alias. Its `account` binds the original sender and

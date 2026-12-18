@@ -74,6 +74,23 @@ func TestLabelStorage(t *testing.T) {
 		chats, err = r.ListChatLabels(account, []string{alice})
 		require.NoError(t, err)
 		require.Empty(t, chats, "deleting a label removes its chats")
+		require.NoError(t, r.SetChatLabel(account, alice, "2", true, 25))
+		chats, err = r.ListChatLabels(account, []string{alice})
+		require.NoError(t, err)
+		require.Empty(t, chats, "a delayed add never shows a deleted label")
+
+		// A full read keeps newer live values and removals.
+		require.NoError(t, r.UpsertLabel(account, domainChatStorage.Label{ID: "3", Name: "Hot", Type: "CUSTOM", Action: []byte{}, UpdatedAt: 50}))
+		require.NoError(t, r.SetChatLabel(account, bob, "3", false, 50))
+		require.NoError(t, r.ReplaceLabels(account, []domainChatStorage.Label{tombstone, {ID: "3", Name: "Lead", Type: "CUSTOM", Action: []byte{}, UpdatedAt: 40}},
+			[]domainChatStorage.ChatLabel{{ChatJID: bob, LabelID: "3", UpdatedAt: 40}}))
+		require.NoError(t, r.SetChatLabel(account, bob, "3", true, 45))
+		labels, err = r.ListLabels(account)
+		require.NoError(t, err)
+		require.Equal(t, "Hot", labels[1].Name)
+		chats, err = r.ListChatLabels(account, []string{bob})
+		require.NoError(t, err)
+		require.Empty(t, chats, "the removal at 50 outlives the read and the older add")
 
 		chats, err = r.ListChatLabels(other, []string{alice})
 		require.NoError(t, err)

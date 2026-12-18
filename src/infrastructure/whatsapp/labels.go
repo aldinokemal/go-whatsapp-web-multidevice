@@ -13,7 +13,6 @@ import (
 	"go.mau.fi/whatsmeow/proto/waServerSync"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/store"
-	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
@@ -196,6 +195,10 @@ func LockLabels(ctx context.Context, client *whatsmeow.Client, repo domainChatSt
 		err = state.syncLocked(ctx, client, repo, deviceID)
 	} else if refresh {
 		err = fetchLabelChanges(ctx, client)
+		if err == nil && !state.synced.Load() {
+			// One of the fetched changes failed to store, and whatsmeow will not fetch it again.
+			err = state.syncLocked(ctx, client, repo, deviceID)
+		}
 	}
 	if err != nil {
 		state.mu.Unlock()
@@ -204,10 +207,11 @@ func LockLabels(ctx context.Context, client *whatsmeow.Client, repo domainChatSt
 	return state.mu.Unlock, nil
 }
 
-// resetLabelSync makes the next label write of a newly paired account read
-// every label first, since its stored labels may have been purged.
-func resetLabelSync(account types.JID) {
-	labelAccountFor(account.ToNonAD().String()).synced.Store(false)
+// MarkLabelsStale makes the account's next label write read every label first:
+// after a new pairing (its labels may have been purged) or when storing a
+// change failed after whatsmeow consumed it.
+func MarkLabelsStale(deviceID string) {
+	labelAccountFor(deviceID).synced.Store(false)
 }
 
 // scheduleLabelSync reads the labels in the background. After a full sync of
@@ -240,9 +244,8 @@ func scheduleLabelSync(ctx context.Context, client *whatsmeow.Client, repo domai
 		defer cancel()
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		// shortcut: a label change from another device stored while this read
-		// is in flight can be overwritten by the older snapshot until the next
-		// read; add versioning if that shows up.
+		// shortcut: a chat label added live while this read runs is dropped
+		// until the next read; newer label edits and removals are kept.
 		if err := state.syncLocked(syncCtx, client, repo, account); err != nil {
 			logrus.WithError(err).WithField("device_id", account).Warn("[LABELS] Failed to read labels from WhatsApp")
 		}
@@ -260,6 +263,13 @@ func storeLabelAppState(ctx context.Context, evt *events.AppState, repo domainCh
 	if deviceID == "" {
 		return
 	}
+	// Admitted like the background read, so a purge waits for this write.
+	device, _ := DeviceFromContext(ctx)
+	release, ok := device.BeginSend()
+	if !ok {
+		return
+	}
+	defer release()
 	var err error
 	switch index := evt.Index; {
 	case index[0] == appstate.IndexLabelEdit && len(index) >= 2 && evt.LabelEditAction != nil:
@@ -271,6 +281,7 @@ func storeLabelAppState(ctx context.Context, evt *events.AppState, repo domainCh
 		err = repo.SetChatLabel(deviceID, labelChatJID(ctx, client, index[2]), index[1], evt.LabelAssociationAction.GetLabeled(), evt.SyncActionValue.GetTimestamp())
 	}
 	if err != nil {
+		MarkLabelsStale(deviceID)
 		logrus.WithError(err).WithField("device_id", deviceID).Warn("[LABELS] Failed to store a label change")
 	}
 }

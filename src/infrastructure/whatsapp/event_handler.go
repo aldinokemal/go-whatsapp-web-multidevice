@@ -40,7 +40,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		// whatsmeow has saved the session, but Connected may follow a restart.
 		// Bind the companion to its named slot before announcing login.
 		persistDeviceSession(instance, client)
-		resetLabelSync(evt.ID)
+		MarkLabelsStale(evt.ID.ToNonAD().String())
 		instance.ClearPasskeyState()
 		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, pairedPayload(evt))
 		broadcastDeviceEvent("LOGIN_SUCCESS", "Device paired successfully", instance.ID(), nil)

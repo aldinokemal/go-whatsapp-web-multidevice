@@ -169,6 +169,7 @@ func (service serviceChat) writeLabel(ctx context.Context, send appStateSender, 
 		return domainChat.Label{}, err
 	}
 	if err := service.chatStorageRepo.UpsertLabel(deviceID, record); err != nil {
+		whatsapp.MarkLabelsStale(deviceID)
 		return domainChat.Label{}, fmt.Errorf("WhatsApp accepted the label change but local storage failed: %w", err)
 	}
 	return labelInfo(record), nil
@@ -255,6 +256,7 @@ func (service serviceChat) sendLabelChat(ctx context.Context, lids store.LIDStor
 	}
 	for _, key := range keys {
 		if err := service.chatStorageRepo.SetChatLabel(deviceID, key, labelID, labeled, patch.Timestamp.UnixMilli()); err != nil {
+			whatsapp.MarkLabelsStale(deviceID)
 			return fmt.Errorf("WhatsApp accepted the label change but local storage failed: %w", err)
 		}
 	}

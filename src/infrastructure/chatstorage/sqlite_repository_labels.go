@@ -6,6 +6,10 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
+// activeChatLabel matches a chat_labels row l that is set and whose label is
+// not deleted: a delayed event can still add an association to a deleted label.
+const activeChatLabel = "l.labeled AND NOT EXISTS (SELECT 1 FROM labels d WHERE d.device_id = l.device_id AND d.id = l.label_id AND d.deleted)"
+
 // The upserts skip a write older than the stored row: whatsmeow dispatches
 // app state events asynchronously, so an earlier change can arrive last.
 const (
@@ -24,10 +28,18 @@ func (r *SQLRepository) ReplaceLabels(deviceID string, labels []domainChatStorag
 		return err
 	}
 	defer tx.Rollback()
-	for _, query := range []sqlTemplate{"DELETE FROM chat_labels WHERE device_id = ?", "DELETE FROM labels WHERE device_id = ?"} {
-		if _, err := r.bind(query).exec(tx, deviceID); err != nil {
-			return err
-		}
+	// The guarded upserts keep a newer live change made while the read ran.
+	// Removed associations stay, so an older add cannot bring them back.
+	ids := make([]string, len(labels))
+	for i, label := range labels {
+		ids[i] = label.ID
+	}
+	idList, _ := json.Marshal(ids) // []string always encodes
+	if _, err := r.bind("DELETE FROM labels WHERE device_id = ? AND id NOT IN ("+r.jsonArrayValues()+")").exec(tx, deviceID, string(idList)); err != nil {
+		return err
+	}
+	if _, err := r.bind("DELETE FROM chat_labels WHERE device_id = ? AND labeled").exec(tx, deviceID); err != nil {
+		return err
 	}
 	for _, label := range labels {
 		if _, err := r.bind(upsertLabel).exec(tx, deviceID, label.ID, label.Name, label.Color, label.Type, label.Deleted, label.Action, label.UpdatedAt); err != nil {
@@ -91,7 +103,7 @@ func (r *SQLRepository) ListChatLabels(deviceID string, chatJIDs []string) (map[
 		return labels, nil
 	}
 	jids, _ := json.Marshal(chatJIDs) // []string always encodes
-	rows, err := r.bind(`SELECT chat_jid, label_id FROM chat_labels WHERE device_id = ? AND labeled AND chat_jid IN (`+
+	rows, err := r.bind(`SELECT chat_jid, label_id FROM chat_labels l WHERE device_id = ? AND `+activeChatLabel+` AND chat_jid IN (`+
 		r.jsonArrayValues()+`) ORDER BY chat_jid, length(label_id), label_id`).query(r.db, deviceID, string(jids))
 	if err != nil {
 		return nil, err
