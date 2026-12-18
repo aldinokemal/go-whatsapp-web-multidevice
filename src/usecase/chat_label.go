@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -22,8 +23,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// chatLabelTypes are the list types chats can be added to; the others are
-// WhatsApp's built-in lists.
+// chatLabelTypes are the label types; the others are WhatsApp's built-in
+// lists, which take no chats and cannot be edited or deleted.
 var chatLabelTypes = []string{
 	waSyncAction.LabelEditAction_NONE.String(),
 	waSyncAction.LabelEditAction_CUSTOM.String(),
@@ -82,6 +83,14 @@ func (service serviceChat) editLabel(ctx context.Context, id string, name *strin
 	if err := utils.CheckLogin(client); err != nil {
 		return domainChat.Label{}, err
 	}
+	// Admitted like other sends, so a purge waits for the local write after it.
+	device := sentMessageDevice(ctx, client)
+	release, ok := device.BeginSend()
+	if !ok {
+		return domainChat.Label{}, pkgError.ErrNotLoggedIn
+	}
+	defer release()
+	ctx = whatsapp.ContextWithDevice(ctx, device)
 	lock := func() (func(), error) {
 		return whatsapp.LockLabels(ctx, client, service.chatStorageRepo, true)
 	}
@@ -134,7 +143,7 @@ func (service serviceChat) writeLabel(ctx context.Context, send appStateSender, 
 		if err := proto.Unmarshal(stored[i].Action, action); err != nil {
 			return domainChat.Label{}, fmt.Errorf("decode stored label %s: %w", id, err)
 		}
-		if action.GetIsImmutable() {
+		if action.GetIsImmutable() || !slices.Contains(chatLabelTypes, stored[i].Type) {
 			return domainChat.Label{}, pkgError.ValidationError("label " + id + " is a built-in WhatsApp list and cannot be changed")
 		}
 	}
@@ -145,18 +154,27 @@ func (service serviceChat) writeLabel(ctx context.Context, send appStateSender, 
 		action.Color = proto.Int32(int32(*color))
 	}
 	action.Deleted = proto.Bool(deleted)
-	record, err := whatsapp.LabelRecord(id, action)
-	if err != nil {
-		return domainChat.Label{}, err
-	}
 	patch := appstate.BuildLabelEdit(id, action.GetName(), action.GetColor(), deleted)
 	// BuildLabelEdit sets only name, color and deleted, but a SET replaces the
 	// whole value: keep the label's type, order and list settings.
 	patch.Mutations[0].Value.LabelEditAction = action
+	// The stored row carries the mutation time, so this patch's own delayed
+	// event cannot replace a later edit.
+	patch.Timestamp = time.Now()
+	record, err := whatsapp.LabelRecord(id, action, patch.Timestamp.UnixMilli())
+	if err != nil {
+		return domainChat.Label{}, err
+	}
 	if err := send(ctx, patch); err != nil {
+		// An explicit rejection is retried incrementally. Other errors may
+		// come from the refresh after WhatsApp accepted the patch.
+		if !errors.Is(err, whatsmeow.ErrAppStateUpdate) {
+			whatsapp.MarkLabelsStale(deviceID)
+		}
 		return domainChat.Label{}, err
 	}
 	if err := service.chatStorageRepo.UpsertLabel(deviceID, record); err != nil {
+		whatsapp.MarkLabelsStale(deviceID)
 		return domainChat.Label{}, fmt.Errorf("WhatsApp accepted the label change but local storage failed: %w", err)
 	}
 	return labelInfo(record), nil
@@ -185,6 +203,13 @@ func (service serviceChat) LabelChat(ctx context.Context, request domainChat.Lab
 	if err != nil {
 		return domainChat.LabelChatResponse{}, err
 	}
+	device := sentMessageDevice(ctx, client)
+	release, ok := device.BeginSend()
+	if !ok {
+		return domainChat.LabelChatResponse{}, pkgError.ErrNotLoggedIn
+	}
+	defer release()
+	ctx = whatsapp.ContextWithDevice(ctx, device)
 	unlock, err := whatsapp.LockLabels(ctx, client, service.chatStorageRepo, false)
 	if err != nil {
 		return domainChat.LabelChatResponse{}, fmt.Errorf("read labels from WhatsApp: %w", err)
@@ -214,29 +239,31 @@ func (service serviceChat) sendLabelChat(ctx context.Context, lids store.LIDStor
 		return pkgError.ValidationError("label " + labelID + " is the built-in WhatsApp list " + labels[i].Type + "; chats cannot be labeled with it")
 	}
 	target = target.ToNonAD()
-	keys := []string{target.String()}
+	other, err := counterpartJID(ctx, lids, target)
+	if err != nil {
+		return err
+	}
 	patch := appstate.BuildLabelChat(target, labelID, labeled)
-	if !labeled {
-		// The phone may have labeled the chat under its other JID (usually the
-		// LID), and storage may hold that spelling too. Clear both, or the
-		// label stays on the phone or on the stored chat.
-		other, err := counterpartJID(ctx, lids, target)
-		if err != nil {
-			return err
-		}
-		if !other.IsEmpty() {
-			other = other.ToNonAD()
+	patch.Timestamp = time.Now()
+	row := domainChatStorage.ChatLabel{ChatJID: target.String(), LabelID: labelID, UpdatedAt: patch.Timestamp.UnixMilli()}
+	if !other.IsEmpty() {
+		other = other.ToNonAD()
+		row.AliasJID = other.String()
+		// Remove both independent associations, even if only one is currently visible.
+		if !labeled {
 			patch.Mutations = append(patch.Mutations, appstate.BuildLabelChat(other, labelID, false).Mutations...)
-			keys = append(keys, other.String())
 		}
 	}
 	if err := send(ctx, patch); err != nil {
+		whatsapp.MarkLabelsStale(deviceID)
 		return err
 	}
-	for _, key := range keys {
-		if err := service.chatStorageRepo.SetChatLabel(deviceID, key, labelID, labeled); err != nil {
+	for range patch.Mutations {
+		if err := service.chatStorageRepo.SetChatLabel(deviceID, row, labeled); err != nil {
+			whatsapp.MarkLabelsStale(deviceID)
 			return fmt.Errorf("WhatsApp accepted the label change but local storage failed: %w", err)
 		}
+		row.ChatJID, row.AliasJID = row.AliasJID, row.ChatJID
 	}
 	return nil
 }

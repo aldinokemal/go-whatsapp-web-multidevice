@@ -157,6 +157,10 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get chat info")
 		return response, err
 	}
+	labels, err := service.chatStorageRepo.ListChatLabels(deviceID, []string{request.ChatJID})
+	if err != nil {
+		return response, err
+	}
 	if chat == nil {
 		// The chat row has not been persisted for this device yet — e.g. a
 		// conversation that has only just started, or messages received
@@ -172,8 +176,9 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 			Total:  0,
 		}
 		response.ChatInfo = domainChat.ChatInfo{
-			JID:  request.ChatJID,
-			Name: chatDisplayNameResolver.Resolve(ctx, request.ChatJID, ""),
+			JID:    request.ChatJID,
+			Name:   chatDisplayNameResolver.Resolve(ctx, request.ChatJID, ""),
+			Labels: labels[request.ChatJID],
 		}
 		return response, nil
 	}
@@ -271,6 +276,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		CreatedAt:           formatTimestamp(chat.CreatedAt),
 		UpdatedAt:           formatTimestamp(chat.UpdatedAt),
 		Archived:            chat.Archived,
+		Labels:              labels[request.ChatJID],
 	}
 
 	response.Pagination = pagination.Metadata{
@@ -473,48 +479,6 @@ func (service serviceChat) ArchiveChat(ctx context.Context, request domainChat.A
 	return response, nil
 }
 
-func (service serviceChat) MuteChat(ctx context.Context, request domainChat.MuteChatRequest) (response domainChat.MuteChatResponse, err error) {
-	if err = validations.ValidateMuteChat(ctx, &request); err != nil {
-		return response, err
-	}
-
-	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return response, pkgError.ErrWaCLI
-	}
-
-	// Validate JID and ensure connection
-	targetJID, err := utils.ValidateJidWithLogin(client, request.ChatJID)
-	if err != nil {
-		return response, err
-	}
-
-	muted := *request.Muted
-	// A zero duration mutes until unmuted: BuildMute then sends end timestamp -1.
-	patchInfo := appstate.BuildMute(targetJID, muted, time.Duration(request.DurationSeconds)*time.Second)
-
-	if err = client.SendAppState(ctx, patchInfo); err != nil {
-		logrus.WithError(err).WithFields(logrus.Fields{
-			"chat_jid": request.ChatJID,
-			"muted":    muted,
-		}).Error("Failed to send mute chat app state")
-		return response, err
-	}
-
-	response.Status = "success"
-	response.ChatJID = request.ChatJID
-	response.Muted = muted
-	response.DurationSeconds = request.DurationSeconds
-
-	if muted {
-		response.Message = "Chat muted successfully"
-	} else {
-		response.Message = "Chat unmuted successfully"
-	}
-
-	return response, nil
-}
-
 // DeleteChat uses the requested chat identity, without a fresh registration
 // lookup that could redirect a destructive action to a different number.
 func (service serviceChat) DeleteChat(ctx context.Context, request domainChat.DeleteChatRequest) error {
@@ -710,6 +674,56 @@ func (service serviceChat) lastMessageKey(ctx context.Context, deviceID string, 
 		messageKey.Participant = proto.String(participant.String())
 	}
 	return newest.Timestamp, messageKey, nil
+}
+
+func (service serviceChat) MuteChat(ctx context.Context, request domainChat.MuteChatRequest) (response domainChat.MuteChatResponse, err error) {
+	if err = validations.ValidateMuteChat(ctx, &request); err != nil {
+		return response, err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	targetJID, err := utils.ValidateJidWithLoginContext(ctx, client, request.ChatJID)
+	if err != nil {
+		return response, err
+	}
+
+	muted := *request.Muted
+	duration := time.Duration(request.DurationSeconds) * time.Second
+	patchInfo, mutedUntil := buildMuteChatPatch(targetJID, muted, duration, time.Now())
+	if err = client.SendAppState(ctx, patchInfo); err != nil {
+		logrus.WithError(err).WithFields(logrus.Fields{
+			"chat_jid": request.ChatJID,
+			"muted":    muted,
+		}).Error("Failed to send mute chat app state")
+		return response, err
+	}
+
+	response.Status = "success"
+	response.ChatJID = request.ChatJID
+	response.Muted = muted
+	if mutedUntil != nil {
+		response.DurationSeconds = request.DurationSeconds
+		response.MutedUntil = mutedUntil.UTC().Format(time.RFC3339)
+	}
+
+	if muted {
+		response.Message = "Chat muted successfully"
+	} else {
+		response.Message = "Chat unmuted successfully"
+	}
+
+	return response, nil
+}
+
+// Use the same deadline for the WhatsApp patch and the API response.
+func buildMuteChatPatch(target types.JID, muted bool, duration time.Duration, now time.Time) (appstate.PatchInfo, *time.Time) {
+	// The mute is keyed by the conversation, never by one of its devices.
+	target = target.ToNonAD()
+	if !muted || duration <= 0 {
+		return appstate.BuildMuteAbs(target, muted, nil), nil
+	}
+	until := now.Add(duration)
+	return appstate.BuildMuteAbs(target, true, new(until.UnixMilli())), &until
 }
 
 // RequestChatHistory asks the phone for older messages of a chat (what

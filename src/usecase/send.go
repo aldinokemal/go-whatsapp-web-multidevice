@@ -1693,7 +1693,10 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 		return response, pkgError.ErrWaCLI
 	}
 
-	userJid, err := utils.ValidateJidWithLogin(client, request.Phone)
+	if err := utils.CheckLogin(client); err != nil {
+		return response, err
+	}
+	userJid, err := chatPresenceRecipient(ctx, client, request.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -1728,6 +1731,19 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 	response.MessageID = messageID
 	response.Status = statusMessage
 	return response, nil
+}
+
+func chatPresenceRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {
+	jid, err := utils.ParseJID(phone)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	// Unlike SendMessage, SendChatPresence sends to the given JID as-is.
+	// Preserve explicit LIDs and prefer the known LID for phone recipients.
+	if lid := utils.ResolvePhoneToLID(ctx, jid, client); !lid.IsEmpty() {
+		return lid, nil
+	}
+	return jid, nil
 }
 
 func (service *serviceSend) resolveRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {

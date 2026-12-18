@@ -89,6 +89,7 @@ type requestChatHistorySpy struct {
 	lastRequest domainChat.RequestChatHistoryRequest
 	lastRead    domainChat.MarkChatAsReadRequest
 	lastJID     string
+	lastMute    domainChat.MuteChatRequest
 	calls       int
 }
 
@@ -118,11 +119,6 @@ func (s *requestChatHistorySpy) DeleteChat(_ context.Context, req domainChat.Del
 func (s *requestChatHistorySpy) ArchiveChat(_ context.Context, req domainChat.ArchiveChatRequest) (domainChat.ArchiveChatResponse, error) {
 	s.lastJID = req.ChatJID
 	return domainChat.ArchiveChatResponse{}, nil
-}
-
-func (s *requestChatHistorySpy) MuteChat(_ context.Context, req domainChat.MuteChatRequest) (domainChat.MuteChatResponse, error) {
-	s.lastJID = req.ChatJID
-	return domainChat.MuteChatResponse{}, nil
 }
 
 func (s *requestChatHistorySpy) ListLabels(context.Context, pagination.Request) (pagination.Page[domainChat.Label], error) {
@@ -166,7 +162,7 @@ func TestLabelRoutesUsePathLabelID(t *testing.T) {
 }
 
 func TestChatActionsUseRouteJID(t *testing.T) {
-	for _, action := range []string{"pin", "archive", "mute", "disappearing", "delete", "label"} {
+	for _, action := range []string{"pin", "archive", "disappearing", "delete", "label"} {
 		t.Run(action, func(t *testing.T) {
 			app := fiber.New()
 			spy := &requestChatHistorySpy{}
@@ -186,6 +182,12 @@ func (s *requestChatHistorySpy) MarkChatAsRead(_ context.Context, request domain
 	s.calls++
 	s.lastRead = request
 	return domainChat.MarkChatAsReadResponse{Status: "success", ChatJID: request.ChatJID}, nil
+}
+
+func (s *requestChatHistorySpy) MuteChat(_ context.Context, request domainChat.MuteChatRequest) (domainChat.MuteChatResponse, error) {
+	s.calls++
+	s.lastMute = request
+	return domainChat.MuteChatResponse{Status: "success", ChatJID: request.ChatJID}, nil
 }
 
 func (s *requestChatHistorySpy) RequestChatHistory(_ context.Context, request domainChat.RequestChatHistoryRequest) (domainChat.RequestChatHistoryResponse, error) {
@@ -271,5 +273,61 @@ func TestMarkChatAsReadKeepsMissingFlagNil(t *testing.T) {
 		require.NoError(t, err)
 		resp.Body.Close()
 		require.Nil(t, spy.lastRead.Read, "body %s must not turn into mark as unread", body)
+	}
+}
+
+func postMuteChat(t *testing.T, contentType, body string) (*requestChatHistorySpy, int, string) {
+	t.Helper()
+	spy := &requestChatHistorySpy{}
+	app := fiber.New()
+	InitRestChat(app, spy)
+	req := httptest.NewRequest("POST", "/chat/123%40g.us/mute", strings.NewReader(body))
+	req.Header.Set("Content-Type", contentType)
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	var result utils.ResponseData
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	return spy, resp.StatusCode, result.Message
+}
+
+func TestMuteChat(t *testing.T) {
+	const routeJID = "123@g.us"
+	for _, tc := range []struct {
+		name, body string
+		muted      *bool
+		seconds    int64
+	}{
+		{"route wins", `{"chat_jid":"456@g.us","muted":true,"duration_seconds":28800}`, new(true), 28800},
+		{"omitted duration", `{"muted":true}`, new(true), 0},
+		{"always", `{"muted":true,"duration_seconds":0}`, new(true), 0},
+		{"unmute", `{"muted":false}`, new(false), 0},
+		{"missing flag reaches validation", `{"duration_seconds":28800}`, nil, 28800},
+		{"null flag reaches validation", `{"muted":null}`, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy, status, _ := postMuteChat(t, "application/json", tc.body)
+			require.Equal(t, fiber.StatusOK, status)
+			require.Equal(t, 1, spy.calls)
+			require.Equal(t, domainChat.MuteChatRequest{
+				ChatJID: routeJID, Muted: tc.muted, DurationSeconds: tc.seconds,
+			}, spy.lastMute)
+		})
+	}
+}
+
+func TestMuteChatRejectsInvalidBody(t *testing.T) {
+	for _, tc := range []struct{ contentType, body, want string }{
+		{"application/json", `{"muted":true,"duration_seconds":null}`, "duration_seconds cannot be null"},
+		{"application/json", `{"muted":true,"DURATION_SECONDS":null}`, "duration_seconds cannot be null"},
+		{"application/json", `{"muted":true,"duration_seconds":0.5}`, "Invalid request body"},
+		{"application/x-www-form-urlencoded", "muted=true&duration_seconds=28800", "Content-Type"},
+		{"text/plain", `{"muted":true}`, "Content-Type"},
+		{"", `{"muted":true}`, "Content-Type"},
+	} {
+		spy, status, message := postMuteChat(t, tc.contentType, tc.body)
+		require.Equal(t, fiber.StatusBadRequest, status, tc)
+		require.Zero(t, spy.calls, tc)
+		require.Contains(t, message, tc.want)
 	}
 }

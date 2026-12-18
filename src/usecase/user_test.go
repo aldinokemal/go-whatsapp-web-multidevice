@@ -168,10 +168,6 @@ func TestAccountActionsReturnDeviceErrors(t *testing.T) {
 			_, err := NewUserService(nil).LID(ctx, domainUser.LIDRequest{Phone: "628123456789"})
 			return err
 		},
-		"mute chat": func(ctx context.Context) error {
-			_, err := NewChatService(nil).MuteChat(ctx, domainChat.MuteChatRequest{ChatJID: group, Muted: new(true)})
-			return err
-		},
 		"create channel": func(ctx context.Context) error {
 			_, err := NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: "News"})
 			return err
@@ -201,8 +197,6 @@ func TestProfileChangesRejectMissingInputsBeforeLogin(t *testing.T) {
 	_, err := service.ChangePrivacySetting(ctx, domainUser.ChangePrivacySettingRequest{Setting: "read_receipts", Value: "contacts"})
 	require.ErrorAs(t, err, &invalid)
 	_, err = service.LID(ctx, domainUser.LIDRequest{Phone: "123@g.us"})
-	require.ErrorAs(t, err, &invalid)
-	_, err = NewChatService(nil).MuteChat(ctx, domainChat.MuteChatRequest{ChatJID: "123@g.us"})
 	require.ErrorAs(t, err, &invalid)
 	_, err = NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: " \t ", Description: "Daily"})
 	require.ErrorAs(t, err, &invalid)

@@ -95,6 +95,22 @@ func ValidateMarkChatAsRead(ctx context.Context, request *domainChat.MarkChatAsR
 	return nil
 }
 
+func ValidateMuteChat(ctx context.Context, request *domainChat.MuteChatRequest) error {
+	err := validation.ValidateStructWithContext(ctx, request,
+		validation.Field(&request.ChatJID, validation.Required),
+		validation.Field(&request.Muted, validation.NotNil),
+	)
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	switch request.DurationSeconds {
+	case 0, 28800, 604800:
+		return nil
+	}
+	return pkgError.ValidationError("duration_seconds must be one of: 28800 (8h), 604800 (1 week), 0 (always)")
+}
+
 // MaxRequestChatHistoryCount caps how many older messages can be requested
 // from the phone in a single on-demand history sync request.
 const MaxRequestChatHistoryCount = 500
@@ -120,20 +136,6 @@ func ValidateRequestChatHistory(ctx context.Context, request *domainChat.Request
 func ValidateArchiveChat(ctx context.Context, request *domainChat.ArchiveChatRequest) error {
 	err := validation.ValidateStructWithContext(ctx, request,
 		validation.Field(&request.ChatJID, validation.Required),
-	)
-
-	if err != nil {
-		return pkgError.ValidationError(err.Error())
-	}
-
-	return nil
-}
-
-func ValidateMuteChat(ctx context.Context, request *domainChat.MuteChatRequest) error {
-	err := validation.ValidateStructWithContext(ctx, request,
-		validation.Field(&request.ChatJID, validation.Required),
-		validation.Field(&request.Muted, validation.NotNil),
-		validation.Field(&request.DurationSeconds, validation.When(request.Muted != nil && !*request.Muted, validation.Empty.Error("must be omitted when muted is false"))),
 	)
 
 	if err != nil {

@@ -82,11 +82,16 @@ type MediaUpdater interface {
 
 // LabelStore keeps an account's WhatsApp labels and the chats under them.
 type LabelStore interface {
-	// ReplaceLabels swaps the account's labels and associations for a full read from WhatsApp.
+	// ReplaceLabels stores a full read from WhatsApp: it upserts the labels
+	// with the UpsertLabel guard, turns labels missing from the read into
+	// tombstones and replaces the associations.
 	ReplaceLabels(deviceID string, labels []Label, chats []ChatLabel) error
-	// UpsertLabel stores the label. A deleted label stays as a tombstone and loses its chats.
+	// UpsertLabel stores the label unless a newer value is stored. A deleted
+	// label stays as a tombstone and loses its chats.
 	UpsertLabel(deviceID string, label Label) error
-	SetChatLabel(deviceID, chatJID, labelID string, labeled bool) error
+	// SetChatLabel keeps a removed association as labeled=false so an older
+	// event cannot add it back. Older writes than the stored one are ignored.
+	SetChatLabel(deviceID string, chat ChatLabel, labeled bool) error
 	// ListLabels returns every label of the account, tombstones included.
 	ListLabels(deviceID string) ([]Label, error)
 	// ListChatLabels returns the label IDs of the given chats that carry any.

@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -21,6 +22,37 @@ func isLabelAppState(evt *events.AppState) bool {
 	return evt.Index[0] == appstate.IndexLabelEdit || evt.Index[0] == appstate.IndexLabelAssociationChat
 }
 
+// A removal patch can clear both the PN and LID. whatsmeow emits a SET
+// event for each with the same millisecond timestamp. Pair only opposite
+// spellings on the same client. Storage still processes each mutation.
+type labelRemovalKey struct {
+	client      *whatsmeow.Client
+	chat, label string
+	timestamp   int64
+}
+
+var labelRemovals sync.Map
+
+func pairedLabelRemoval(client *whatsmeow.Client, evt *events.AppState, payload map[string]any) bool {
+	if client == nil || evt.GetTimestamp() <= 0 || evt.LabelAssociationAction.GetLabeled() {
+		return false
+	}
+	chat, _ := payload["chat_id"].(string)
+	if chat == "" {
+		return false
+	}
+	key := labelRemovalKey{client, chat, evt.Index[1], evt.GetTimestamp()}
+	_, fromLID := payload["chat_lid"]
+	// Webhook goroutines may run in either order. Keep the first spelling
+	// only for the webhook processing window.
+	first, loaded := labelRemovals.LoadOrStore(key, fromLID)
+	if !loaded {
+		time.AfterFunc(30*time.Second, func() { labelRemovals.Delete(key) })
+		return false
+	}
+	return first != fromLID
+}
+
 func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, deviceID string, client *whatsmeow.Client) error {
 	eventName, payload := buildLabelAppStatePayload(ctx, evt, client)
 	if eventName == "" {
@@ -34,6 +66,11 @@ func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, de
 	}
 	if deviceID != "" {
 		body["device_jid"] = deviceID
+	}
+	// Only the LID spelling carries chat_lid. An ignored spelling must not
+	// reserve the pair, or an "@lid" exclusion would drop the PN one too.
+	if eventName == EventTypeLabelAssociation && !shouldIgnoreWebhookJID(body) && pairedLabelRemoval(client, evt, payload) {
+		return nil
 	}
 
 	return forwardPayloadToConfiguredWebhooks(ctx, body, eventName)
@@ -102,23 +139,22 @@ func addLabelEditActionFields(payload map[string]any, action *waSyncAction.Label
 }
 
 func addLabelChatFields(ctx context.Context, client *whatsmeow.Client, payload map[string]any, rawJID string) {
-	if jid, err := types.ParseJID(rawJID); err == nil && jid.Server == types.HiddenUserServer {
-		payload["chat_lid"] = jid.ToNonAD().String()
-	}
-	payload["chat_id"] = labelChatJID(ctx, client, rawJID)
-}
-
-// labelChatJID maps a label association's chat to the JID chat storage uses.
-func labelChatJID(ctx context.Context, client *whatsmeow.Client, rawJID string) string {
 	jid, err := types.ParseJID(rawJID)
 	if err != nil {
-		return rawJID
+		payload["chat_id"] = rawJID
+
+		return
 	}
-	jid = jid.ToNonAD()
-	if jid.Server == types.HiddenUserServer && client != nil {
-		jid = NormalizeJIDFromLID(ctx, jid, client).ToNonAD()
+
+	chatJID := jid.ToNonAD()
+	if chatJID.Server == "lid" {
+		payload["chat_lid"] = chatJID.String()
+		if client != nil {
+			chatJID = NormalizeJIDFromLID(ctx, chatJID, client).ToNonAD()
+		}
 	}
-	return jid.String()
+
+	payload["chat_id"] = chatJID.String()
 }
 
 func labelAppStateTimestamp(evt *events.AppState) string {

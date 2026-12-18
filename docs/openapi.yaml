@@ -234,12 +234,12 @@ paths:
                       poll_vote:
                         type: boolean
                         description: Supports voting on stored polls.
+                      chat_mute:
+                        type: boolean
+                        description: Supports muting and unmuting chats.
                       delete_chat:
                         type: boolean
                         description: Supports deleting a chat and its local history.
-                      chat_mute:
-                        type: boolean
-                        description: Supports muting and unmuting chat notifications.
                       privacy_update:
                         type: boolean
                         description: Supports changing privacy settings with POST /user/my/privacy.
@@ -268,6 +268,9 @@ paths:
                       ws_events:
                         type: boolean
                         description: Whether /ws accepts an events query parameter and sends the selected webhook events. Older servers omit this field.
+                      chatwoot_device_auto_create:
+                        type: boolean
+                        description: Whether PUT /devices/{device_id}/chatwoot/config can use auto_create and inbox_name in place of inbox_id. True only when Chatwoot is enabled and CHATWOOT_WEBHOOK_URL gives an absolute HTTP(S) webhook URL. Unrelated to the CHATWOOT_AUTO_CREATE setting.
                       labels:
                         type: boolean
                         description: Whether the /labels routes, POST /chat/{chat_jid}/label, the label_id chat filter and chat labels are available. Older servers omit this field.
@@ -2606,8 +2609,12 @@ paths:
               properties:
                 phone:
                   type: string
-                  example: '6289685024051@s.whatsapp.net'
-                  description: Phone number with country code
+                  example: '123456789012345@lid'
+                  description: >-
+                    Use an international phone number, a phone JID (@s.whatsapp.net),
+                    a WhatsApp LID (@lid), or a group JID (@g.us). GOWA keeps explicit
+                    LIDs and group JIDs unchanged. For a number or phone JID, GOWA uses
+                    the known LID if available and otherwise sends to the phone JID.
                 action:
                   type: string
                   enum: [start, stop, recording]
@@ -4578,61 +4585,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
-  /chat/{chat_jid}/mute:
-    post:
-      operationId: muteChat
-      tags:
-        - chat
-      summary: Mute or unmute a chat
-      description: Mute or unmute notifications for a chat across this account's linked devices.
-      parameters:
-        - $ref: '#/components/parameters/DeviceIdHeader'
-        - in: path
-          name: chat_jid
-          schema:
-            type: string
-          required: true
-          description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
-          example: '6289685028129@s.whatsapp.net'
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                muted:
-                  type: boolean
-                  example: true
-                  description: Whether to mute (true) or unmute (false) the chat
-                duration_seconds:
-                  type: integer
-                  format: int64
-                  minimum: 0
-                  maximum: 4294967295
-                  example: 28800
-                  description: Seconds until the mute ends, such as 28800 (8 hours) or 604800 (1 week). Omit or send 0 to mute until unmuted. Must be omitted when muted is false.
-              required:
-                - muted
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MuteChatResponse'
-        '400':
-          description: Bad Request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorBadRequest'
-        '500':
-          description: Internal Server Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorInternalServer'
-
   /chat/{chat_jid}/delete:
     post:
       operationId: deleteChat
@@ -4874,7 +4826,7 @@ paths:
       tags:
         - chat
       summary: Rename or recolor a label
-      description: Changes the fields that are sent and keeps the label's other WhatsApp settings. Built-in lists that WhatsApp marks as immutable return 400.
+      description: Changes the fields that are sent and keeps the label's other WhatsApp settings. Built-in lists such as UNREAD, and lists that WhatsApp marks as immutable, return 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/LabelIdPath'
@@ -4924,7 +4876,7 @@ paths:
       tags:
         - chat
       summary: Delete a label
-      description: Deletes the label in WhatsApp and removes it and its chat associations from the lists. Built-in lists that WhatsApp marks as immutable return 400.
+      description: Deletes the label in WhatsApp and removes it and its chat associations from the lists. Built-in lists such as UNREAD, and lists that WhatsApp marks as immutable, return 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/LabelIdPath'
@@ -4944,6 +4896,68 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /chat/{chat_jid}/mute:
+    post:
+      operationId: muteChat
+      tags:
+        - chat
+      summary: Mute or unmute a chat
+      description: Mute a chat for 8 hours, 1 week or always, or unmute it. The change is sent as an app state update, so it reaches the phone and the other linked devices.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: chat_jid
+          schema:
+            type: string
+          required: true
+          description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
+          example: '6289685028129@s.whatsapp.net'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                muted:
+                  type: boolean
+                  example: true
+                  description: Whether to mute (true) or unmute (false) the chat
+                duration_seconds:
+                  type: integer
+                  format: int64
+                  enum: [0, 28800, 604800]
+                  default: 0
+                  example: 28800
+                  description: How long the chat stays muted. 28800 (8 hours), 604800 (1 week) or 0 (always). Not used when muted is false.
+              required:
+                - muted
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MuteChatResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorUnauthorized'
         '500':
           description: Internal Server Error
           content:
@@ -9745,34 +9759,6 @@ components:
             archived:
               type: boolean
               example: true
-    MuteChatResponse:
-      type: object
-      properties:
-        code:
-          type: string
-          example: SUCCESS
-        message:
-          type: string
-          example: Chat muted successfully
-        results:
-          type: object
-          properties:
-            status:
-              type: string
-              example: success
-            message:
-              type: string
-              example: Chat muted successfully
-            chat_jid:
-              type: string
-              example: '6289685028129@s.whatsapp.net'
-            muted:
-              type: boolean
-              example: true
-            duration_seconds:
-              type: integer
-              format: int64
-              example: 28800
     MarkChatAsReadResponse:
       type: object
       properties:
@@ -9872,6 +9858,39 @@ components:
             labeled:
               type: boolean
               example: true
+    MuteChatResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Chat muted successfully
+        results:
+          type: object
+          properties:
+            status:
+              type: string
+              example: success
+            message:
+              type: string
+              example: Chat muted successfully
+            chat_jid:
+              type: string
+              example: '6289685028129@s.whatsapp.net'
+            muted:
+              type: boolean
+              example: true
+            duration_seconds:
+              type: integer
+              format: int64
+              example: 28800
+            muted_until:
+              type: string
+              format: date-time
+              example: '2026-01-02T11:04:05Z'
+              description: End of a timed mute. Omitted when the chat is muted always or unmuted.
     GroupInfoResponse:
       type: object
       properties:

@@ -46,13 +46,15 @@ func TestWriteLabel(t *testing.T) {
 		"12":  {Name: proto.String("Gone"), Deleted: proto.Bool(true)},
 		"abc": {Name: proto.String("Odd ID")},
 		"5":   {Name: proto.String("Unread"), IsImmutable: proto.Bool(true), Type: waSyncAction.LabelEditAction_UNREAD.Enum()},
+		"6":   {Name: proto.String("Groups"), Type: waSyncAction.LabelEditAction_GROUPS.Enum()},
+		"7":   {Name: proto.String("Fixed"), IsImmutable: proto.Bool(true), Type: waSyncAction.LabelEditAction_CUSTOM.Enum()},
 	}
 	// storedLabels saves WhatsApp's current labels as a sync would.
 	storedLabels := func(t *testing.T, repo domainChatStorage.LabelStore) {
 		t.Helper()
 		var rows []domainChatStorage.Label
 		for id, action := range current {
-			row, err := whatsapp.LabelRecord(id, action)
+			row, err := whatsapp.LabelRecord(id, action, 0)
 			require.NoError(t, err)
 			rows = append(rows, row)
 		}
@@ -76,7 +78,9 @@ func TestWriteLabel(t *testing.T) {
 		require.NoError(t, err)
 		for _, label := range labels {
 			if label.ID == id {
-				label.Action = nil
+				// The row carries the sent patch's time, so its own delayed event cannot replace a later edit.
+				assert.Equal(t, sent[len(sent)-1].Timestamp.UnixMilli(), label.UpdatedAt)
+				label.Action, label.UpdatedAt = nil, 0
 				return &label
 			}
 		}
@@ -129,18 +133,20 @@ func TestWriteLabel(t *testing.T) {
 		}
 	})
 
-	t.Run("built-in list cannot change", func(t *testing.T) {
-		ctx, service, repo := labelTestService(t)
-		storedLabels(t, repo)
-		sent = nil
-		name := "Mine"
-		_, err := service.writeLabel(ctx, send, "5", &name, nil, false)
-		var validation pkgError.ValidationError
-		assert.ErrorAs(t, err, &validation)
-		_, err = service.writeLabel(ctx, send, "5", nil, nil, true)
-		assert.ErrorAs(t, err, &validation)
-		assert.Empty(t, sent)
-	})
+	for _, id := range []string{"5", "6", "7"} {
+		t.Run("built-in or immutable label "+id+" cannot change", func(t *testing.T) {
+			ctx, service, repo := labelTestService(t)
+			storedLabels(t, repo)
+			sent = nil
+			name := "Mine"
+			_, err := service.writeLabel(ctx, send, id, &name, nil, false)
+			var validation pkgError.ValidationError
+			assert.ErrorAs(t, err, &validation)
+			_, err = service.writeLabel(ctx, send, id, nil, nil, true)
+			assert.ErrorAs(t, err, &validation)
+			assert.Empty(t, sent)
+		})
+	}
 
 	for _, id := range []string{"12", "404"} {
 		t.Run("unknown or deleted label "+id, func(t *testing.T) {
@@ -226,8 +232,15 @@ func TestSendLabelChat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{chat.String(): {"1"}}, chats)
 
-	// The label may be stored under the LID from before its phone number was known.
-	require.NoError(t, repo.SetChatLabel(labelAccount, lid.String(), "1", true))
+	// The chat predates the mapping and only exists under its LID.
+	require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: labelAccount, JID: lid.String()}))
+	filtered, err := service.ListChats(ctx, domainChat.ListChatsRequest{LabelID: "1"})
+	require.NoError(t, err)
+	require.Len(t, filtered.Data, 1)
+	assert.Equal(t, 1, filtered.Pagination.Total)
+	assert.Equal(t, lid.String(), filtered.Data[0].JID)
+	assert.Equal(t, []string{"1"}, filtered.Data[0].Labels)
+
 	require.NoError(t, service.sendLabelChat(ctx, lids, send, chat, "1", false))
 	require.Len(t, sent, 2)
 	assert.Equal(t, []string{chat.String(), lid.String()}, targets(sent[1]), "removal clears the LID spelling too")
@@ -237,6 +250,18 @@ func TestSendLabelChat(t *testing.T) {
 	chats, err = repo.ListChatLabels(labelAccount, []string{chat.String(), lid.String()})
 	require.NoError(t, err)
 	assert.Empty(t, chats, "removal clears the stored LID spelling too")
+
+	// An immutable label definition can still be associated with a chat.
+	template, err := whatsapp.LabelRecord("4", &waSyncAction.LabelEditAction{
+		Name: proto.String("Paid"), Type: waSyncAction.LabelEditAction_PREDEFINED.Enum(), IsImmutable: proto.Bool(true),
+	}, 0)
+	require.NoError(t, err)
+	require.NoError(t, repo.UpsertLabel(labelAccount, template))
+	require.NoError(t, service.sendLabelChat(ctx, lids, send, chat, "4", true))
+	require.Len(t, sent, 3)
+	require.Len(t, sent[2].Mutations, 1)
+	assert.Equal(t, []string{appstate.IndexLabelAssociationChat, "4", chat.String()}, sent[2].Mutations[0].Index)
+	assert.True(t, sent[2].Mutations[0].Value.GetLabelAssociationAction().GetLabeled())
 }
 
 func TestListChatsShowsAndFiltersLabels(t *testing.T) {
@@ -244,8 +269,8 @@ func TestListChatsShowsAndFiltersLabels(t *testing.T) {
 	for _, jid := range []string{"628111@s.whatsapp.net", "628222@s.whatsapp.net"} {
 		require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: labelAccount, JID: jid, Name: jid}))
 	}
-	require.NoError(t, repo.SetChatLabel(labelAccount, "628111@s.whatsapp.net", "2", true))
-	require.NoError(t, repo.SetChatLabel(labelAccount, "628111@s.whatsapp.net", "10", true))
+	require.NoError(t, repo.SetChatLabel(labelAccount, domainChatStorage.ChatLabel{ChatJID: "628111@s.whatsapp.net", LabelID: "2", UpdatedAt: 1}, true))
+	require.NoError(t, repo.SetChatLabel(labelAccount, domainChatStorage.ChatLabel{ChatJID: "628111@s.whatsapp.net", LabelID: "10", UpdatedAt: 1}, true))
 
 	all, err := service.ListChats(ctx, domainChat.ListChatsRequest{})
 	require.NoError(t, err)
@@ -260,4 +285,8 @@ func TestListChatsShowsAndFiltersLabels(t *testing.T) {
 	require.Len(t, filtered.Data, 1)
 	assert.Equal(t, "628111@s.whatsapp.net", filtered.Data[0].JID)
 	assert.Equal(t, 1, filtered.Pagination.Total)
+
+	detail, err := service.GetChatMessages(ctx, domainChat.GetChatMessagesRequest{ChatJID: filtered.Data[0].JID})
+	require.NoError(t, err)
+	assert.Equal(t, filtered.Data[0].Labels, detail.ChatInfo.Labels)
 }

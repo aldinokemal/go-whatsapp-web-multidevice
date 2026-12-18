@@ -40,32 +40,73 @@ func TestLabelStorage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{alice: {"2", "10"}}, chats)
 
-		// A replace drops what WhatsApp no longer has.
+		// A replace drops associations WhatsApp no longer has and turns missing
+		// labels into tombstones, so their IDs stay taken.
 		require.NoError(t, r.ReplaceLabels(account, []domainChatStorage.Label{lead}, []domainChatStorage.ChatLabel{{ChatJID: bob, LabelID: "2"}}))
+		removed := paid
+		removed.Deleted = true
 		chats, err = r.ListChatLabels(account, []string{alice, bob})
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{bob: {"2"}}, chats)
 
-		hot := domainChatStorage.Label{ID: "2", Name: "Hot lead", Color: 3, Type: "CUSTOM", Action: []byte{5}}
+		hot := domainChatStorage.Label{ID: "2", Name: "Hot lead", Color: 3, Type: "CUSTOM", Action: []byte{5}, UpdatedAt: 20}
 		require.NoError(t, r.UpsertLabel(account, hot))
-		require.NoError(t, r.SetChatLabel(account, alice, "2", true))
-		require.NoError(t, r.SetChatLabel(account, alice, "2", true), "adding twice is a no-op")
-		require.NoError(t, r.SetChatLabel(account, bob, "2", false))
+		require.NoError(t, r.UpsertLabel(account, domainChatStorage.Label{ID: "2", Name: "Stale", Type: "CUSTOM", Action: []byte{9}, UpdatedAt: 10}),
+			"an older value is skipped")
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: alice, LabelID: "2", UpdatedAt: 20}, true))
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: alice, LabelID: "2", UpdatedAt: 20}, true), "adding twice is a no-op")
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: bob, LabelID: "2", UpdatedAt: 20}, false))
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: bob, LabelID: "2", UpdatedAt: 10}, true), "an older add cannot undo a newer removal")
 		labels, err = r.ListLabels(account)
 		require.NoError(t, err)
-		require.Equal(t, []domainChatStorage.Label{hot}, labels)
+		require.Equal(t, []domainChatStorage.Label{hot, removed, gone}, labels)
 		chats, err = r.ListChatLabels(account, []string{alice, bob})
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{alice: {"2"}}, chats)
 
-		tombstone := domainChatStorage.Label{ID: "2", Name: "Hot lead", Type: "CUSTOM", Deleted: true, Action: []byte{6}}
+		require.NoError(t, r.UpsertLabel(account, domainChatStorage.Label{ID: "2", Type: "CUSTOM", Deleted: true, Action: []byte{7}, UpdatedAt: 15}))
+		chats, err = r.ListChatLabels(account, []string{alice})
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{alice: {"2"}}, chats, "an older deletion keeps the label and its chats")
+
+		tombstone := domainChatStorage.Label{ID: "2", Name: "Hot lead", Type: "CUSTOM", Deleted: true, Action: []byte{6}, UpdatedAt: 30}
 		require.NoError(t, r.UpsertLabel(account, tombstone))
 		labels, err = r.ListLabels(account)
 		require.NoError(t, err)
-		require.Equal(t, []domainChatStorage.Label{tombstone}, labels, "a deleted label keeps its row")
+		require.Equal(t, []domainChatStorage.Label{tombstone, removed, gone}, labels, "a deleted label keeps its row")
 		chats, err = r.ListChatLabels(account, []string{alice})
 		require.NoError(t, err)
 		require.Empty(t, chats, "deleting a label removes its chats")
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: alice, LabelID: "2", UpdatedAt: 25}, true))
+		chats, err = r.ListChatLabels(account, []string{alice})
+		require.NoError(t, err)
+		require.Empty(t, chats, "a delayed add never shows a deleted label")
+
+		// A full read keeps a newer label edit but decides the associations: the
+		// phone JID's removal at 50 must not hide the chat's LID association at 40.
+		require.NoError(t, r.UpsertLabel(account, domainChatStorage.Label{ID: "3", Name: "Hot", Type: "CUSTOM", Action: []byte{}, UpdatedAt: 50}))
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: bob, LabelID: "3", UpdatedAt: 50}, false))
+		require.NoError(t, r.ReplaceLabels(account, []domainChatStorage.Label{tombstone, {ID: "3", Name: "Lead", Type: "CUSTOM", Action: []byte{}, UpdatedAt: 40}},
+			[]domainChatStorage.ChatLabel{{ChatJID: bob, LabelID: "3", UpdatedAt: 40}}))
+		labels, err = r.ListLabels(account)
+		require.NoError(t, err)
+		require.Equal(t, "Hot", labels[1].Name)
+		chats, err = r.ListChatLabels(account, []string{bob})
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{bob: {"3"}}, chats)
+
+		// REMOVE can omit its timestamp. It still deletes an existing label
+		// and reserves an ID the local store has never seen.
+		require.NoError(t, r.ReplaceLabels(account, []domainChatStorage.Label{
+			{ID: "3", Deleted: true, Action: []byte{}},
+			{ID: "12", Deleted: true, Action: []byte{}},
+		}, nil))
+		labels, err = r.ListLabels(account)
+		require.NoError(t, err)
+		require.Len(t, labels, 5)
+		require.True(t, labels[1].Deleted)
+		require.EqualValues(t, 50, labels[1].UpdatedAt)
+		require.True(t, labels[4].Deleted)
 
 		chats, err = r.ListChatLabels(other, []string{alice})
 		require.NoError(t, err)
@@ -81,10 +122,25 @@ func TestGetChatsFiltersByLabel(t *testing.T) {
 			require.NoError(t, r.StoreChat(&domainChatStorage.Chat{DeviceID: account, JID: jid, Name: jid, LastMessageTime: now.Add(time.Duration(i) * time.Minute)}))
 		}
 		require.NoError(t, r.StoreChat(&domainChatStorage.Chat{DeviceID: "222@s.whatsapp.net", JID: "628111@s.whatsapp.net", Name: "other", LastMessageTime: now}))
-		require.NoError(t, r.SetChatLabel(account, "628111@s.whatsapp.net", "5", true))
-		require.NoError(t, r.SetChatLabel(account, "120363@g.us", "5", true))
-		require.NoError(t, r.SetChatLabel(account, "628222@s.whatsapp.net", "6", true))
-		require.NoError(t, r.SetChatLabel("222@s.whatsapp.net", "628111@s.whatsapp.net", "5", true))
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: "628111@s.whatsapp.net", LabelID: "5", UpdatedAt: 1}, true))
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: "120363@g.us", LabelID: "5", UpdatedAt: 1}, true))
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: "628222@s.whatsapp.net", LabelID: "6", UpdatedAt: 1}, true))
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: "628222@s.whatsapp.net", LabelID: "5", UpdatedAt: 1}, false))
+		require.NoError(t, r.SetChatLabel("222@s.whatsapp.net", domainChatStorage.ChatLabel{ChatJID: "628111@s.whatsapp.net", LabelID: "5", UpdatedAt: 1}, true))
+
+		// Both associations resolve to one label. A PN-only removal leaves the
+		// stored PN chat visible via the LID, including in the paginated count.
+		pn, lid := "628111@s.whatsapp.net", "123@lid"
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: lid, AliasJID: pn, LabelID: "5", UpdatedAt: 40}, true))
+		labels, err := r.ListChatLabels(account, []string{pn, lid})
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{pn: {"5"}, lid: {"5"}}, labels)
+		// A failed lookup writes no alias and must keep the saved one.
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: lid, LabelID: "5", UpdatedAt: 45}, true))
+		labels, err = r.ListChatLabels(account, []string{pn})
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{pn: {"5"}}, labels)
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: pn, AliasJID: lid, LabelID: "5", UpdatedAt: 50}, false))
 
 		filter := &domainChatStorage.ChatFilter{DeviceID: account, LabelID: "5", Limit: 10}
 		chats, err := r.GetChats(filter)
@@ -97,6 +153,10 @@ func TestGetChatsFiltersByLabel(t *testing.T) {
 		total, err := r.GetFilteredChatCount(filter)
 		require.NoError(t, err)
 		require.EqualValues(t, 2, total)
+		require.NoError(t, r.SetChatLabel(account, domainChatStorage.ChatLabel{ChatJID: lid, AliasJID: pn, LabelID: "5", UpdatedAt: 60}, false))
+		total, err = r.GetFilteredChatCount(filter)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, total)
 	})
 }
 

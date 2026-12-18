@@ -23,8 +23,8 @@ func InitRestChat(app fiber.Router, service domainChat.IChatUsecase) Chat {
 	app.Post("/chat/:chat_jid/pin", rest.PinChat)
 	app.Post("/chat/:chat_jid/disappearing", rest.SetDisappearingTimer)
 	app.Post("/chat/:chat_jid/archive", rest.ArchiveChat)
-	app.Post("/chat/:chat_jid/mute", rest.MuteChat)
 	app.Post("/chat/:chat_jid/read", rest.MarkChatAsRead)
+	app.Post("/chat/:chat_jid/mute", rest.MuteChat)
 	app.Post("/chat/:chat_jid/history", rest.RequestChatHistory)
 	app.Post("/chat/:chat_jid/label", rest.LabelChat)
 	app.Get("/labels", rest.ListLabels)
@@ -222,42 +222,6 @@ func (controller *Chat) ArchiveChat(c fiber.Ctx) error {
 	})
 }
 
-func (controller *Chat) MuteChat(c fiber.Ctx) error {
-	var request domainChat.MuteChatRequest
-
-	// Parse path parameter
-	chatJID, err := chatJIDParam(c)
-	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "invalid chat_jid path parameter: " + err.Error(),
-			Results: nil,
-		})
-	}
-
-	// Parse JSON body
-	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "Invalid request body",
-			Results: nil,
-		})
-	}
-	request.ChatJID = chatJID
-
-	response, err := controller.Service.MuteChat(c.Context(), request)
-	utils.PanicIfNeeded(err)
-
-	return c.JSON(utils.ResponseData{
-		Status:  200,
-		Code:    "SUCCESS",
-		Message: response.Message,
-		Results: response,
-	})
-}
-
 func (controller *Chat) MarkChatAsRead(c fiber.Ctx) error {
 	var request domainChat.MarkChatAsReadRequest
 
@@ -285,6 +249,45 @@ func (controller *Chat) MarkChatAsRead(c fiber.Ctx) error {
 	request.ChatJID = chatJID
 
 	response, err := controller.Service.MarkChatAsRead(c.Context(), request)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: response.Message,
+		Results: response,
+	})
+}
+
+func chatBadRequest(c fiber.Ctx, message string) error {
+	return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Code: "BAD_REQUEST", Message: message})
+}
+
+func (controller *Chat) MuteChat(c fiber.Ctx) error {
+	chatJID, err := chatJIDParam(c)
+	if err != nil {
+		return chatBadRequest(c, "invalid chat_jid path parameter: "+err.Error())
+	}
+	if !c.Is("json") {
+		return chatBadRequest(c, "Content-Type must be application/json")
+	}
+	// Omission keeps the default zero. Explicit JSON null clears the pointer.
+	body := struct {
+		Muted           *bool  `json:"muted"`
+		DurationSeconds *int64 `json:"duration_seconds"`
+	}{DurationSeconds: new(int64)}
+	if err := c.Bind().JSON(&body); err != nil {
+		return chatBadRequest(c, "Invalid request body")
+	}
+	if body.DurationSeconds == nil {
+		return chatBadRequest(c, "duration_seconds cannot be null; omit it or send 0 to mute always")
+	}
+
+	response, err := controller.Service.MuteChat(c.Context(), domainChat.MuteChatRequest{
+		ChatJID:         chatJID,
+		Muted:           body.Muted,
+		DurationSeconds: *body.DurationSeconds,
+	})
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
