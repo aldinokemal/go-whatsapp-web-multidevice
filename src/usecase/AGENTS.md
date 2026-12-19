@@ -39,6 +39,15 @@ to drain pending writes before shutdown.
   A storage lookup error must stop the send. Keyed polls reuse the secret from
   whatsmeow's message secret store. When outgoing webhooks are enabled, reserve
   capacity before sending and release it after delivery or on send failure.
+- `send_pacing.go` is the opt-in gate (`config.SendPacingEnabled`) inside
+  `sendAndStore`, after the idempotency replay and right before dispatch. While
+  disabled it must add no query, lock or map access. Stored outgoing rows are
+  the daily count. A hold covers a send until its row is stored, and is freed
+  early only when dispatch provably did not happen. Read the conversations
+  started today once a day, before the first send, then count them in memory.
+  Only `whatsmeow.ErrServerReturnedError` moves the breaker. A scheduled send
+  requeues a `SendPacingError` at its retry time without using an attempt.
+  Blast defers the account before it releases the claim.
 - `schedule.go` owns the worker and the `scheduledSendService` decorator. Keep
   `scheduleStore` limited to `ScheduledSendRepository` and scoped forward lookups.
   Branch on `IsScheduled()` in the decorator and register each schedulable type

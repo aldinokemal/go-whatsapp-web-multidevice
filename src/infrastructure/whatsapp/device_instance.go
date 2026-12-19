@@ -423,7 +423,7 @@ func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
 	return &DeviceInstance{
 		id: d.id, jid: d.jid, adJID: d.adJID, registryOnly: d.registryOnly, displayName: d.displayName, isBusiness: d.isBusiness,
 		client: d.client, contacts: d.contacts, msgSecrets: d.msgSecrets, lid: d.lid,
-		chatStorageRepo: d.chatStorageRepo, sendOwner: cmp.Or(d.sendOwner, d),
+		chatStorageRepo: d.chatStorageRepo, sendOwner: cmp.Or(d.sendOwner, d), createdAt: d.createdAt,
 	}
 }
 

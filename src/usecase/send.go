@@ -253,12 +253,14 @@ type sendStore interface {
 	messageLookup
 	domainChatStorage.SentMessageStore
 	domainChatStorage.MediaUpdater
+	domainChatStorage.SendPacingStore
 }
 
 type serviceSend struct {
 	chatStorageRepo sendStore
 	pending         sync.WaitGroup
 	webhookSlots    chan struct{}
+	pacing          sendPacing
 
 	validateRecipient func(*whatsmeow.Client, string) (types.JID, error)
 	sendMessage       func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
@@ -274,6 +276,7 @@ func NewSendService(chatStorageRepo sendStore) *serviceSend {
 	service := &serviceSend{
 		sendMessage:     (*whatsmeow.Client).SendMessage,
 		chatStorageRepo: chatStorageRepo,
+		pacing:          sendPacing{now: time.Now},
 	}
 	if config.WhatsappWebhookIncludeOutgoing {
 		// Match the incoming pool's capacity without taking slots from device events.
@@ -407,6 +410,11 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	if err := ctx.Err(); err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
+	// Last step before dispatch, so a replay or a local failure costs no allowance.
+	hold, err := service.pacing.reserve(ctx, service.chatStorageRepo, client, sender, recipient)
+	if err != nil {
+		return whatsmeow.SendResponse{}, err
+	}
 	if attempt != nil {
 		attempt.dispatched = true
 	}
@@ -420,6 +428,9 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			ts.Chat.IsEmpty() && ts.Sender.IsEmpty() && errors.Unwrap(err) != nil && offlineBeforeSend(err) {
 			attempt.dispatched = false
 		}
+		// The same proof frees the pacing allowance, as does whatsmeow's own
+		// login check, which runs before a frame is prepared or written.
+		hold.failed(err, err == whatsmeow.ErrNotLoggedIn || (attempt != nil && !attempt.dispatched))
 		err = normalizeSendError(err)
 		// A 463 can arrive without a restriction event. Pause the account
 		// captured before SendMessage, even if the slot has since re-paired.
@@ -433,6 +444,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 		return whatsmeow.SendResponse{}, err
 	}
+	hold.sent()
 	acknowledged = &sentRecord{resp: ts, recipient: recipient.String(), animatedSticker: msg.GetStickerMessage().GetIsAnimated()}
 	metrics.Inc(metrics.MessagesSent, "device_id", sender.ID())
 
@@ -442,7 +454,9 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	// Only failed polls need their original options for a storage-only replay.
 	var pollErr error
 	if poll {
-		if err := store(ts, content, msg); err != nil {
+		if err := store(ts, content, msg); err == nil {
+			hold.stored()
+		} else {
 			logrus.WithError(err).Warn("Failed to store sent poll")
 			if errors.Is(err, whatsapp.ErrStoreSentMessage) {
 				p := msg.GetPollCreationMessage()
@@ -463,7 +477,10 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			if err != nil && mirror != nil {
 				err = store(ts, content, msg)
 			}
-			if err != nil {
+			// The stored row now counts. Without one the hold keeps counting.
+			if err == nil {
+				hold.stored()
+			} else {
 				logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
 			}
 		}

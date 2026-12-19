@@ -178,6 +178,50 @@ func loadWebhookDeliveryConfig(cmd *cobra.Command) error {
 // webhookHeaderEntries holds the raw "Name: value" entries before parsing.
 var webhookHeaderEntries []string
 
+// sendPacingDaily and sendPacingNewChats hold the raw limit lists before parsing.
+var sendPacingDaily, sendPacingNewChats string
+
+// loadSendPacingConfig applies the send pacing settings from the environment
+// unless the matching flag was passed. A malformed list stops startup instead
+// of silently running without the limits the operator asked for.
+func loadSendPacingConfig(cmd *cobra.Command) error {
+	flags := cmd.PersistentFlags()
+	if raw := viper.GetString("whatsapp_send_pacing_enabled"); raw != "" && !flags.Changed("send-pacing-enabled") {
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_SEND_PACING_ENABLED must be true or false")
+		}
+		config.SendPacingEnabled = enabled
+	}
+	for _, list := range []struct {
+		env, flag string
+		raw       string
+		target    *[]int
+		optional  bool // a single 0 turns the cap off
+	}{
+		{"whatsapp_send_pacing_daily_limits", "send-pacing-daily-limits", sendPacingDaily, &config.SendPacingDailyLimits, false},
+		{"whatsapp_send_pacing_new_chat_limits", "send-pacing-new-chat-limits", sendPacingNewChats, &config.SendPacingNewChatLimits, true},
+	} {
+		raw := list.raw
+		if env := viper.GetString(list.env); env != "" && !flags.Changed(list.flag) {
+			raw = env
+		}
+		*list.target = nil
+		if raw = strings.TrimSpace(raw); raw == "" || (list.optional && raw == "0") {
+			continue
+		}
+		limits, err := config.ParseSendPacingLimits(raw)
+		if err != nil {
+			return fmt.Errorf("%s or --%s: %w", strings.ToUpper(list.env), list.flag, err)
+		}
+		*list.target = limits
+	}
+	if config.SendPacingEnabled && len(config.SendPacingDailyLimits) == 0 {
+		return fmt.Errorf("send pacing needs WHATSAPP_SEND_PACING_DAILY_LIMITS or --send-pacing-daily-limits")
+	}
+	return nil
+}
+
 // positiveUint32Setting parses a whole-number setting of at least 1.
 func positiveUint32Setting(name, raw string) (uint32, error) {
 	n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 32)
@@ -268,6 +312,9 @@ func initEnvConfig() {
 		logrus.Fatal(err)
 	}
 	if err := loadWebhookDeliveryConfig(rootCmd); err != nil {
+		logrus.Fatal(err)
+	}
+	if err := loadSendPacingConfig(rootCmd); err != nil {
 		logrus.Fatal(err)
 	}
 
@@ -626,6 +673,24 @@ func initFlags() {
 		"whatsapp-proxy", "",
 		config.WhatsappProxy,
 		`outbound proxy for the WhatsApp WebSocket dialer --whatsapp-proxy <string> | example: --whatsapp-proxy="socks5://user:pass@host:1080"`,
+	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.SendPacingEnabled,
+		"send-pacing-enabled", "",
+		config.SendPacingEnabled,
+		`limit daily sends and new conversations per account --send-pacing-enabled <true/false> | example: --send-pacing-enabled=true`,
+	)
+	rootCmd.PersistentFlags().StringVarP(
+		&sendPacingDaily,
+		"send-pacing-daily-limits", "",
+		"",
+		`sends allowed per UTC day, one entry per day of the device's age, the last one repeating --send-pacing-daily-limits <list> | example: --send-pacing-daily-limits="20,40,80,160"`,
+	)
+	rootCmd.PersistentFlags().StringVarP(
+		&sendPacingNewChats,
+		"send-pacing-new-chat-limits", "",
+		"",
+		`new conversations allowed per UTC day, in the same format (0 = no cap) --send-pacing-new-chat-limits <list> | example: --send-pacing-new-chat-limits="5,10,20"`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
 		&config.WhatsappPresencePulseEnabled,

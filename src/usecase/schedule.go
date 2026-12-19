@@ -563,6 +563,15 @@ func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.Sc
 	}
 	response, err := s.dispatch(ctx, job)
 	if err != nil {
+		// Send pacing refused the occurrence before dispatch: wait for the
+		// allowance, at no cost to the attempt budget.
+		var paced pkgError.SendPacingError
+		if errors.As(err, &paced) {
+			if retryErr := s.repo.RetryScheduledSend(job.ID, job.LeaseToken, err.Error(), job.Attempts, s.now().Add(paced.RetryAfter)); retryErr != nil {
+				return retryErr
+			}
+			return err
+		}
 		var validationErr pkgError.ValidationError
 		if errors.As(err, &validationErr) || errors.Is(err, errScheduledPayload) {
 			if failErr := s.repo.FailScheduledSend(job.ID, job.LeaseToken, err.Error()); failErr != nil {

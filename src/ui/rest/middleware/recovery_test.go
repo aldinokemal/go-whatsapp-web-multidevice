@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/gofiber/fiber/v3"
@@ -55,4 +56,21 @@ func TestRecoveryMapsUnregisteredRecipientToInvalidJID(t *testing.T) {
 	resp.Body.Close()
 	require.NoError(t, err)
 	require.Contains(t, string(body), "INVALID_JID")
+}
+
+func TestRecoveryTellsWhenAPacedSendCanBeRetried(t *testing.T) {
+	app := fiber.New()
+	app.Use(Recovery())
+	app.Post("/send/message", func(fiber.Ctx) error {
+		panic(pkgError.SendPacingError{Reason: "the daily allowance of 20 sends is used up", RetryAfter: 90*time.Second + time.Millisecond})
+	})
+
+	resp, err := app.Test(httptest.NewRequest("POST", "/send/message", nil))
+	require.NoError(t, err)
+	require.Equal(t, fiber.StatusTooManyRequests, resp.StatusCode)
+	require.Equal(t, "91", resp.Header.Get(fiber.HeaderRetryAfter))
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"code":"SEND_PACING_LIMITED","message":"Send pacing: the daily allowance of 20 sends is used up. Retry in 91 seconds.","results":{"retry_after":91}}`, string(body))
 }

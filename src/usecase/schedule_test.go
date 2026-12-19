@@ -335,6 +335,18 @@ func TestScheduleDeliverClassifiesFailures(t *testing.T) {
 			wantAssets:   true,
 		},
 		{
+			name:       "send pacing waits for the allowance without using an attempt",
+			recurrence: "once",
+			attempts:   scheduleMaxAttempts - 1,
+			send: func() (domainSend.GenericResponse, error) {
+				return domainSend.GenericResponse{}, pkgError.SendPacingError{Reason: "the daily allowance of 20 sends is used up", RetryAfter: 2 * time.Hour}
+			},
+			wantStatus:   scheduleStatusActive,
+			wantAttempts: scheduleMaxAttempts - 1,
+			wantNext:     scheduleTestNow.Add(2 * time.Hour),
+			wantAssets:   true,
+		},
+		{
 			name:       "validation error fails permanently",
 			recurrence: "once",
 			send: func() (domainSend.GenericResponse, error) {

@@ -80,6 +80,18 @@ type MediaUpdater interface {
 	UpdateMessageMedia(deviceID, chatJID, messageID string, media MessageMedia) error
 }
 
+// SendPacingStore reads an account's own activity for the opt-in send pacing gate.
+type SendPacingStore interface {
+	// CountSentSince counts the account's stored outgoing messages from since on.
+	// It includes messages sent from the linked phone and excludes call records.
+	CountSentSince(ctx context.Context, deviceID string, since time.Time) (int, error)
+	// HasChatHistory reports whether a message is stored under any of the chat's keys.
+	HasChatHistory(ctx context.Context, deviceID string, chatJIDs ...string) (bool, error)
+	// CountChatsStartedSince counts direct chats whose first stored message is
+	// the account's own and was sent from since on.
+	CountChatsStartedSince(ctx context.Context, deviceID string, since time.Time) (int, error)
+}
+
 // LabelStore keeps an account's WhatsApp labels and the chats under them.
 type LabelStore interface {
 	// ReplaceLabels stores a full read from WhatsApp: it upserts the labels
@@ -105,6 +117,7 @@ type IChatStorageRepository interface {
 	MessageEventStore
 	SentMessageStore
 	MediaUpdater
+	SendPacingStore
 
 	GetPrivateChatNames(deviceID string) (map[string]string, error)
 

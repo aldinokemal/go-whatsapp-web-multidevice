@@ -63,6 +63,11 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - Poll occurrences persist `pending_poll_secret` atomically with the id; clear both
   when moving to a new occurrence. `legacy_attempt_unknown` marks pre-protocol
   running/retried rows for conservative skip/fail recovery, including paused retries.
+- Send pacing counts one UTC day of an account's own messages
+  (`sqlite_repository_send_pacing.go`). Keep `INDEXED BY idx_messages_timestamp`
+  on SQLite, whose planner otherwise walks the account's whole history through
+  the device index on every send. A dedicated index would need a migration,
+  which stops a PostgreSQL rollback to the previous release.
 - Build `sqlTemplate` values from fixed SQL fragments only. Pass the template
   with `?` or `?N` placeholders to `r.bind` once, then pass the database or
   transaction and values separately, as in `r.bind(query).row(tx, id)`.

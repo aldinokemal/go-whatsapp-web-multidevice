@@ -123,6 +123,13 @@ func (r *SQLRepository) ReleaseBlastRecipient(deviceID, id, messageID string, no
 	return tx.Commit()
 }
 
+func (r *SQLRepository) DeferBlastAccount(account string, until time.Time) error {
+	_, err := r.bind(`INSERT INTO blast_cooldowns(account,next_at) VALUES(?,?)
+		ON CONFLICT(account) DO UPDATE SET next_at=excluded.next_at
+		WHERE excluded.next_at>blast_cooldowns.next_at`).exec(r.db, account, formatMessageTime(until))
+	return err
+}
+
 func (r *SQLRepository) FinishBlastRecipient(deviceID, id, messageID, status, reason string, now time.Time) error {
 	restricted := status == "restricted"
 	if restricted {
