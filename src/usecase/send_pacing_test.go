@@ -180,10 +180,14 @@ func TestSendPacingHoldEndsOnceTheRowIsStored(t *testing.T) {
 	f := newPacingFixture(t, []int{5}, nil)
 	hold, err := f.service.pacing.reserve(f.ctx, f.repo, f.client, sentMessageDevice(f.ctx, f.client), pacingContact(1))
 	require.NoError(t, err)
-	hold.stored(fmt.Errorf("%w: disk full", whatsapp.ErrStoreSentMessage))
+	save := func(err error) error { return hold.store(func() error { return err }) }
+	require.Error(t, save(fmt.Errorf("%w: disk full", whatsapp.ErrStoreSentMessage)))
 	require.Equal(t, 1, hold.account.sends, "a send without a row keeps its hold")
 	// The row is saved before the chat is refreshed, so it already counts.
-	hold.stored(errors.New("chat refresh failed"))
+	require.Error(t, save(errors.New("chat refresh failed")))
+	require.Zero(t, hold.account.sends)
+	// A second attempt must not hand the same send over twice.
+	require.NoError(t, save(nil))
 	require.Zero(t, hold.account.sends)
 }
 

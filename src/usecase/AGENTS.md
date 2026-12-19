@@ -43,7 +43,9 @@ to drain pending writes before shutdown.
   `sendAndStore`, after the idempotency replay and right before dispatch. While
   disabled it must add no query, lock or map access. Stored outgoing rows are
   the daily count. A hold covers a send until its row is stored (any store result but
-  `ErrStoreSentMessage`, including a later poll repair), and is freed
+  `ErrStoreSentMessage`, including a later poll repair). Save the row through
+  `pacingHold.store`, which keeps the account lock so a count never sees the
+  row next to its open hold. A hold is freed
   early only when dispatch provably did not happen. Once stored rows alone
   reach the allowance, refuse from memory until the UTC day ends. Check the
   conversation cap before the daily count, so only a send that is about to

@@ -59,6 +59,7 @@ type pacingHold struct {
 	account *pacedAccount
 	day     time.Time
 	chat    string // set when the send is to a conversation begun today
+	closed  bool   // guarded by the account lock
 }
 
 func (p *sendPacing) account(jid string) *pacedAccount {
@@ -187,12 +188,17 @@ func pacedChat(ctx context.Context, client *whatsmeow.Client, recipient types.JI
 // drop closes the hold on a send. The conversation it began stays counted
 // unless the message provably never left.
 func (h *pacingHold) drop(unsent bool) {
+	h.account.mu.Lock()
+	defer h.account.mu.Unlock()
+	h.dropLocked(unsent)
+}
+
+func (h *pacingHold) dropLocked(unsent bool) {
 	account := h.account
-	account.mu.Lock()
-	defer account.mu.Unlock()
-	if !account.day.Equal(h.day) {
+	if h.closed || !account.day.Equal(h.day) {
 		return
 	}
+	h.closed = true
 	account.sends--
 	if !unsent || h.chat == "" {
 		return
@@ -202,14 +208,23 @@ func (h *pacingHold) drop(unsent bool) {
 	}
 }
 
-// stored hands the send over to storage after a store attempt, whose row
-// counts from now on. Only ErrStoreSentMessage means the row is missing: a
+// store runs one attempt to save the sent message and hands the send over to
+// its row, which counts from then on. The account lock spans both: a count
+// that saw the new row next to its open hold would refuse a send the
+// allowance still covers. Only ErrStoreSentMessage means the row is missing: a
 // later failure, such as the chat refresh, leaves it behind. A send that is
 // never stored keeps its hold until the UTC day ends.
-func (h *pacingHold) stored(err error) {
-	if h != nil && !errors.Is(err, whatsapp.ErrStoreSentMessage) {
-		h.drop(false)
+func (h *pacingHold) store(save func() error) error {
+	if h == nil {
+		return save()
 	}
+	h.account.mu.Lock()
+	defer h.account.mu.Unlock()
+	err := save()
+	if !errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		h.dropLocked(false)
+	}
+	return err
 }
 
 // failed settles a send without an acknowledgement. Only a refusal by WhatsApp

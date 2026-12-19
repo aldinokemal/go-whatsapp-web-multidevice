@@ -378,13 +378,13 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		// Repair only the original acknowledged poll. A changed retry payload
 		// must never replace its options or cause another send or webhook.
 		if p := prior.pendingPoll; poll && p != nil {
-			err := store(prior.resp, "📊 "+p.GetName(), &waE2E.Message{PollCreationMessage: p})
+			err := prior.hold.store(func() error {
+				return store(prior.resp, "📊 "+p.GetName(), &waE2E.Message{PollCreationMessage: p})
+			})
 			if errors.Is(err, whatsapp.ErrStoreSentMessage) {
 				return prior.resp, err
 			}
-			prior.pendingPoll = nil
-			prior.hold.stored(nil)
-			prior.hold = nil
+			prior.pendingPoll, prior.hold = nil, nil
 			acknowledged = prior
 		}
 		return prior.resp, nil
@@ -454,11 +454,10 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 
 	// Preserve the acknowledgement even if local storage is unavailable.
 	// Only failed polls need their original options for a storage-only replay.
+	save := func() error { return store(ts, content, msg) }
 	var pollErr error
 	if poll {
-		err := store(ts, content, msg)
-		hold.stored(err)
-		if err != nil {
+		if err := hold.store(save); err != nil {
 			logrus.WithError(err).Warn("Failed to store sent poll")
 			if errors.Is(err, whatsapp.ErrStoreSentMessage) {
 				p := msg.GetPollCreationMessage()
@@ -476,12 +475,11 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	service.pending.Go(func() {
 		defer release()
 		if !poll {
-			err := store(ts, content, msg)
+			// The stored row counts from now on. Without one the hold keeps counting.
+			err := hold.store(save)
 			if err != nil && mirror != nil {
-				err = store(ts, content, msg)
+				err = hold.store(save)
 			}
-			// The stored row now counts. Without one the hold keeps counting.
-			hold.stored(err)
 			if err != nil {
 				logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
 			}
