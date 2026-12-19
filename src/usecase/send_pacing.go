@@ -48,7 +48,7 @@ type pacedAccount struct {
 type pacedDay struct {
 	day      time.Time
 	sends    int            // open holds
-	spent    bool           // stored sends alone reached the day's allowance
+	stored   int            // stored sends at the last count
 	seeded   bool           // started was read for this day
 	started  int            // conversations begun today before that read
 	newChats map[string]int // conversations begun since, with their holds
@@ -105,8 +105,10 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 	spent := func() (*pacingHold, error) {
 		return refuse(day.Add(utcDay), "the daily allowance of %d sends is used up", limit)
 	}
-	// A spent day stays spent, so repeated refusals cost no storage read.
-	if account.spent {
+	// A spent day stays spent, so repeated refusals cost no storage read. The
+	// count is kept, not the verdict: two slots paired to one account can have
+	// different allowances.
+	if account.stored >= limit {
 		return spent()
 	}
 	// The conversation cap goes first. Its lookup stays inside one chat, while
@@ -147,7 +149,7 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 	if err != nil {
 		return nil, err
 	}
-	account.spent = sent >= limit
+	account.stored = sent
 	if sent+account.sends >= limit {
 		return spent()
 	}
