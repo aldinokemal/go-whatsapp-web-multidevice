@@ -394,6 +394,15 @@ stays in Chatwoot. Retry with the same webhook URL to reuse it.
   accepted methods (see [Which secret protects a delivery](#which-secret-protects-a-delivery)).
   Reads only report `webhook_secret_set`. For an existing binding, omit the field to keep
   the stored value or send an empty string to remove it.
+- **sign_msg** and **sign_delimiter** (optional) replace `CHATWOOT_SIGN_MSG` and
+  `CHATWOOT_SIGN_DELIMITER` for replies sent from this device. `false` switches the signature off
+  even when the global setting is on. Omit a field on update to keep the stored value; send `null`
+  to go back to the global setting. Reads report `null` while the global setting applies.
+- **ignore_jids** (optional) is a list of JIDs or wildcards this device never mirrors to Chatwoot,
+  in addition to `CHATWOOT_IGNORE_JIDS` and with the same rules (see
+  [Ignoring chats](#ignoring-chats)). It cannot un-ignore a global entry. For a group that holds
+  several of your own numbers, ignore it on every device except the one whose inbox should receive
+  it. Omit the field on update to keep the stored list; send `[]` to clear it.
 - **`chatwoot_url`** is validated: only `http`/`https`, no embedded credentials, and hosts that
   resolve to private/loopback/link-local/metadata addresses are rejected (SSRF hardening). Set
   `CHATWOOT_ALLOWED_HOSTS` to a comma-separated allowlist to restrict it further.
@@ -617,7 +626,7 @@ History sync only touches a conversation when it has a message to add, so a rest
 
 ### Agent signature
 
-With `CHATWOOT_SIGN_MSG=true`, replies sent from Chatwoot are prefixed with the sending agent's name before delivery to WhatsApp, e.g. `*Jane*` followed by the body. The separator is `CHATWOOT_SIGN_DELIMITER` (default two newlines; a literal `\n` is expanded to a real newline).
+With `CHATWOOT_SIGN_MSG=true`, replies sent from Chatwoot are prefixed with the sending agent's name before delivery to WhatsApp, e.g. `*Jane*` followed by the body. The separator is `CHATWOOT_SIGN_DELIMITER` (default two newlines; a literal `\n` is expanded to a real newline). With per-device configs, `sign_msg` and `sign_delimiter` replace these settings for one device; see [Behavior & safety notes](#behavior--safety-notes).
 
 ### Formatting translation
 
@@ -698,7 +707,7 @@ Agent replies are quoted the other way: when an agent uses **Reply** in Chatwoot
 CHATWOOT_IGNORE_JIDS=@g.us,628123456789@s.whatsapp.net
 ```
 
-An exact entry matches a chat under either of its addresses, so `111222333@lid` still excludes that contact after its LID resolves to a phone number, for live forwarding and history import alike. Wildcards match only the address a message is delivered under. Live forwarding checks the chat and the sender, so `@lid` excludes a chat whose LID has not resolved to a phone number and also a group message whose sender's LID has not resolved, although the chat is `@g.us`. History import checks only the stored chat address.
+An exact entry matches a chat under either of its addresses, so `111222333@lid` still excludes that contact after its LID resolves to a phone number, for live forwarding and history import alike. Wildcards match only the address a message is delivered under. Live forwarding checks the chat and the sender, so `@lid` excludes a chat whose LID has not resolved to a phone number and also a group message whose sender's LID has not resolved, although the chat is `@g.us`. History import applies the same rules to the stored addresses, before its per-chat message limit, so ignored senders do not use it up. With per-device configs, `ignore_jids` adds entries for one device.
 
 ## Supported Features
 

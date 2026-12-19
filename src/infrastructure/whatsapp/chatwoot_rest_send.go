@@ -137,7 +137,7 @@ func PrepareRESTSendMirror(ctx context.Context, recipient types.JID, msg *waE2E.
 	event := &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: recipient, Sender: sender}}}
 	buildFromFields(ctx, device.GetClient(), event, data)
 	addChatwootIdentityAliases(data, sent.Chat, sent.Sender, types.EmptyJID, types.EmptyJID)
-	if chatwootPayloadExcluded(data) {
+	if chatwootPayloadExcluded(data, config.ChatwootIgnoreJids) {
 		return nil
 	}
 	// A transient lookup failure gets one more try after the history write.

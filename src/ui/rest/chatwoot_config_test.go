@@ -424,3 +424,31 @@ func TestChatwootConfigMultiDeviceNoDeviceMiddlewareLeak(t *testing.T) {
 		}
 	})
 }
+
+func TestChatwootConfigIgnoreJids(t *testing.T) {
+	store := newFakeConfigStore()
+	app := newConfigTestApp(t, store)
+	put := func(fields string) (int, string) {
+		resp, body := doJSON(t, app, http.MethodPut, "/devices/dev/chatwoot/config",
+			`{"chatwoot_url":"https://203.0.113.10","account_id":1,"inbox_id":5,"api_token":"token"`+fields+`}`)
+		return resp.StatusCode, body
+	}
+
+	status, body := put("")
+	require.Equal(t, fiber.StatusOK, status)
+	require.Contains(t, body, `"ignore_jids":[]`)
+
+	status, _ = put(`,"ignore_jids":[" 120@g.us ","@lid","120@g.us",""]`)
+	require.Equal(t, fiber.StatusOK, status)
+	require.Equal(t, []string{"120@g.us", "@lid"}, store.configs["dev"].IgnoreJids)
+
+	for _, bad := range []string{"628123", "@example.com", "a@b@c", "1@g.us,2@g.us"} {
+		status, _ = put(`,"ignore_jids":["` + bad + `"]`)
+		require.Equal(t, fiber.StatusBadRequest, status, bad)
+	}
+
+	put("") // omitted keeps the stored list
+	require.Len(t, store.configs["dev"].IgnoreJids, 2)
+	put(`,"ignore_jids":[]`)
+	require.Empty(t, store.configs["dev"].IgnoreJids)
+}

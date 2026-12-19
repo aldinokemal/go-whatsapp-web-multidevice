@@ -1,7 +1,9 @@
 package rest
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -28,8 +30,56 @@ type chatwootConfigRequest struct {
 	// WebhookSecret is the secret Chatwoot signs this inbox's webhooks with.
 	// Provisioning supplies the default. An explicit empty string clears it.
 	WebhookSecret *string `json:"webhook_secret"`
-	AutoCreate    bool    `json:"auto_create"`
-	InboxName     string  `json:"inbox_name"`
+	// SignMsg and SignDelimiter replace CHATWOOT_SIGN_MSG and
+	// CHATWOOT_SIGN_DELIMITER for this device. Omitted keeps the stored value;
+	// null clears it (the global setting then applies).
+	SignMsg       optionalField[bool]   `json:"sign_msg"`
+	SignDelimiter optionalField[string] `json:"sign_delimiter"`
+	// IgnoreJids adds to CHATWOOT_IGNORE_JIDS for this device. Omitted keeps
+	// the stored list; an empty list clears it.
+	IgnoreJids *[]string `json:"ignore_jids"`
+	AutoCreate bool      `json:"auto_create"`
+	InboxName  string    `json:"inbox_name"`
+}
+
+// optionalField tells an omitted JSON key (Set false) from an explicit null
+// (Set true, Value nil).
+type optionalField[T any] struct {
+	Set   bool
+	Value *T
+}
+
+func (o *optionalField[T]) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	return json.Unmarshal(data, &o.Value)
+}
+
+// normalizeChatwootIgnoreJids trims, de-duplicates and validates a per-device
+// ignore list. Entries follow CHATWOOT_IGNORE_JIDS: an exact JID
+// ("user@server") or an address-space wildcard ("@g.us", "@s.whatsapp.net",
+// "@lid"). Blank entries are dropped.
+func normalizeChatwootIgnoreJids(jids []string) ([]string, error) {
+	out := make([]string, 0, len(jids))
+	seen := make(map[string]struct{}, len(jids))
+	for _, jid := range jids {
+		jid = strings.TrimSpace(jid)
+		if jid == "" {
+			continue
+		}
+		at := strings.Index(jid, "@")
+		if at < 0 || at == len(jid)-1 || strings.Count(jid, "@") != 1 || strings.ContainsAny(jid, " \t\r\n,") {
+			return nil, fmt.Errorf("invalid ignore_jids entry %q: expected a JID such as 628123456789@s.whatsapp.net or 120363000000000000@g.us, or a wildcard such as @g.us", jid)
+		}
+		if at == 0 && jid != "@g.us" && jid != "@s.whatsapp.net" && jid != "@lid" {
+			return nil, fmt.Errorf("invalid ignore_jids wildcard %q: expected @g.us, @s.whatsapp.net or @lid", jid)
+		}
+		if _, dup := seen[jid]; dup {
+			continue
+		}
+		seen[jid] = struct{}{}
+		out = append(out, jid)
+	}
+	return out, nil
 }
 
 // maskAPIToken redacts a stored token for read responses, revealing only the
@@ -73,8 +123,12 @@ func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]
 		"webhook_url":  perDeviceWebhookURL(cfg.DeviceID),
 		// The secret itself is never returned, only whether one is set.
 		"webhook_secret_set": strings.TrimSpace(cfg.WebhookSecret) != "",
-		"created_at":         cfg.CreatedAt,
-		"updated_at":         cfg.UpdatedAt,
+		// null while the global setting applies.
+		"sign_msg":       cfg.SignMsg,
+		"sign_delimiter": cfg.SignDelimiter,
+		"ignore_jids":    append([]string{}, cfg.IgnoreJids...),
+		"created_at":     cfg.CreatedAt,
+		"updated_at":     cfg.UpdatedAt,
 	}
 }
 
@@ -146,6 +200,13 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 	if req.AccountID <= 0 || req.InboxID < 0 || (req.InboxID == 0 && !req.AutoCreate) {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)"})
 	}
+	if req.IgnoreJids != nil {
+		normalized, err := normalizeChatwootIgnoreJids(*req.IgnoreJids)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: err.Error()})
+		}
+		req.IgnoreJids = &normalized
+	}
 
 	// Serialize manual and automatic saves from the first read through cache
 	// invalidation. The slot lock also keeps a purge from racing provisioning.
@@ -213,6 +274,7 @@ func (req chatwootConfigRequest) deviceConfig(deviceID string, existing *domainC
 	}
 	if existing != nil {
 		cfg.ID, cfg.CreatedAt, cfg.Enabled = existing.ID, existing.CreatedAt, existing.Enabled
+		cfg.SignMsg, cfg.SignDelimiter, cfg.IgnoreJids = existing.SignMsg, existing.SignDelimiter, existing.IgnoreJids
 		sameServer := existing.ChatwootURL == cfg.ChatwootURL
 		if cfg.InboxID == 0 && sameServer && existing.AccountID == cfg.AccountID {
 			cfg.InboxID = existing.InboxID
@@ -234,6 +296,15 @@ func (req chatwootConfigRequest) deviceConfig(deviceID string, existing *domainC
 	}
 	if req.WebhookSecret != nil {
 		cfg.WebhookSecret = strings.TrimSpace(*req.WebhookSecret)
+	}
+	if req.IgnoreJids != nil {
+		cfg.IgnoreJids = *req.IgnoreJids
+	}
+	if req.SignMsg.Set {
+		cfg.SignMsg = req.SignMsg.Value
+	}
+	if req.SignDelimiter.Set {
+		cfg.SignDelimiter = req.SignDelimiter.Value
 	}
 	return cfg
 }

@@ -317,7 +317,7 @@ func TestChatwootExclusionRunsBeforeReceiptAndDelete(t *testing.T) {
 		ChatwootAccountID:            1,
 	}}
 
-	syncReadReceiptsToChatwoot(cw, "dev", repo, 3, map[string]any{
+	syncReadReceiptsToChatwoot(cw, "dev", repo, 3, config.ChatwootIgnoreJids, map[string]any{
 		"receipt_type": "read",
 		"ids":          []string{"m1"},
 		"chat_id":      "628123@s.whatsapp.net",
@@ -329,7 +329,7 @@ func TestChatwootExclusionRunsBeforeReceiptAndDelete(t *testing.T) {
 
 	hit = false
 	repo.link.WhatsAppChatJID = "628555@s.whatsapp.net"
-	if deleteLinkedChatwootMessage(cw, "dev", repo, 3, "message.revoked", map[string]any{
+	if deleteLinkedChatwootMessage(cw, "dev", repo, 3, config.ChatwootIgnoreJids, "message.revoked", map[string]any{
 		"revoked_message_id": "m1",
 		"chat_id":            "628555@s.whatsapp.net",
 		"from":               "628555@s.whatsapp.net",
@@ -382,7 +382,7 @@ func TestChatwootRevokeRequiresAuthor(t *testing.T) {
 		"from":               "628999@s.whatsapp.net",
 		"is_from_me":         false,
 	}
-	if deleteLinkedChatwootMessage(cw, "dev", repo, 3, "message.revoked", data) {
+	if deleteLinkedChatwootMessage(cw, "dev", repo, 3, config.ChatwootIgnoreJids, "message.revoked", data) {
 		t.Fatal("unauthorized revoke deleted the Chatwoot message")
 	}
 	if hit {
@@ -392,7 +392,7 @@ func TestChatwootRevokeRequiresAuthor(t *testing.T) {
 	NoteMessageRevokeAuthorization("dev", chatJID, "m1", true)
 	t.Cleanup(func() { revokeAuthNotes.Delete(revokeAuthKey("dev", chatJID, "m1")) })
 	data["from"] = "628123@s.whatsapp.net"
-	if !deleteLinkedChatwootMessage(cw, "dev", repo, 3, "message.revoked", data) {
+	if !deleteLinkedChatwootMessage(cw, "dev", repo, 3, config.ChatwootIgnoreJids, "message.revoked", data) {
 		t.Fatal("authorized revoke was not forwarded")
 	}
 	if !hit {
@@ -829,7 +829,7 @@ func TestChatwootSkipsChatExcludedOnlyByItsStoredLink(t *testing.T) {
 		{"message.deleted", map[string]any{"deleted_message_id": "m1", "chat_id": phone, "from": phone}},
 		{"message.ack", map[string]any{"receipt_type": "read", "ids": []string{"m1"}, "chat_id": phone, "from": phone}},
 	} {
-		if chatwootPayloadExcluded(tc.data) {
+		if chatwootPayloadExcluded(tc.data, config.ChatwootIgnoreJids) {
 			t.Fatalf("%s payload must not be excluded by itself", tc.event)
 		}
 		if err := syncPayloadToChatwoot(context.Background(), map[string]any{"payload": tc.data}, tc.event, "dev", repo); err != nil {
@@ -847,14 +847,14 @@ func TestPayloadExclusionWildcardsApplyToDeliveredAddress(t *testing.T) {
 
 	resolved := map[string]any{"chat_id": "628123@s.whatsapp.net", "from": "628123@s.whatsapp.net", "chat_lid": "111@lid", "from_lid": "111@lid"}
 	config.ChatwootIgnoreJids = []string{"@lid"}
-	if chatwootPayloadExcluded(resolved) {
+	if chatwootPayloadExcluded(resolved, config.ChatwootIgnoreJids) {
 		t.Error("@lid excluded a chat that resolved to a phone number")
 	}
-	if !chatwootPayloadExcluded(map[string]any{"chat_id": "111@lid", "from": "111@lid"}) {
+	if !chatwootPayloadExcluded(map[string]any{"chat_id": "111@lid", "from": "111@lid"}, config.ChatwootIgnoreJids) {
 		t.Error("@lid did not exclude a chat still addressed by its LID")
 	}
 	config.ChatwootIgnoreJids = []string{"111@lid"}
-	if !chatwootPayloadExcluded(resolved) {
+	if !chatwootPayloadExcluded(resolved, config.ChatwootIgnoreJids) {
 		t.Error("an exact LID entry did not exclude the resolved chat")
 	}
 

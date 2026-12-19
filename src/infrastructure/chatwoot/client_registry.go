@@ -24,6 +24,8 @@ type ResolvedConfig struct {
 	ConfigID int64
 	DeviceID string
 	Client   *Client
+	// IgnoreJids is the device's own ignore list. Read it through IgnoredJIDs.
+	IgnoreJids []string
 }
 
 // LinkMatchesRoute checks both directions of a Chatwoot message link. An
@@ -162,9 +164,10 @@ func resolveStoredConfig(cfg *domainChatStorage.ChatwootDeviceConfig) *ResolvedC
 		return nil
 	}
 	return &ResolvedConfig{
-		ConfigID: cfg.ID,
-		DeviceID: cfg.DeviceID,
-		Client:   client,
+		ConfigID:   cfg.ID,
+		DeviceID:   cfg.DeviceID,
+		Client:     client,
+		IgnoreJids: cfg.IgnoreJids,
 	}
 }
 

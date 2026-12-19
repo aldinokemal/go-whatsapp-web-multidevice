@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -207,6 +208,12 @@ func (s *SyncService) SyncHistory(ctx context.Context, deviceID string, waClient
 	logrus.Infof("Chatwoot Sync: Starting history sync for device %s (backend=%s days=%d media=%v groups=%v)",
 		deviceID, backend, opts.DaysLimit, opts.IncludeMedia, opts.IncludeGroups)
 
+	opts.IgnoreJids, err = withIgnoredAliases(ctx, slices.Concat(config.ChatwootIgnoreJids, opts.IgnoreJids), waClient)
+	if err != nil {
+		progress.SetFailed(err)
+		return progress, err
+	}
+
 	// 1. Get all chats for this device
 	chats, err := s.chatStorageRepo.GetChats(&domainChatStorage.ChatFilter{
 		DeviceID: deviceID,
@@ -231,30 +238,14 @@ func (s *SyncService) SyncHistory(ctx context.Context, deviceID string, waClient
 
 		// status@broadcast, 0@s.whatsapp.net and @newsletter channels carry no
 		// actionable conversation for an agent, and operators can ignore
-		// additional JIDs (or whole address spaces) via CHATWOOT_IGNORE_JIDS.
+		// additional JIDs (or whole address spaces), under either address.
 		// Skipping at the chat level (rather than per-message) keeps the
 		// totals honest in the progress tracker — the chat is excluded
 		// entirely instead of counted as "synced 0".
-		if utils.IsSystemBroadcastJID(chat.JID) || utils.IsNewsletterJID(chat.JID) || utils.MatchesIgnoredJID(chat.JID, config.ChatwootIgnoreJids) {
+		if utils.IsSystemBroadcastJID(chat.JID) || utils.IsNewsletterJID(chat.JID) || utils.MatchesIgnoredJID(chat.JID, opts.IgnoreJids) {
 			logrus.Debugf("Chatwoot Sync: Skipping ignored chat %s", chat.JID)
 			continue
 		}
-		// The stored JID is phone-normalized, but an ignore entry may name the
-		// chat's LID (or the reverse), so the chat's other address counts too,
-		// matched against exact entries as on the live path.
-		if jid, err := types.ParseJID(chat.JID); err == nil && len(config.ChatwootIgnoreJids) > 0 {
-			var other types.JID
-			if jid.Server == types.HiddenUserServer {
-				other = utils.ResolveLIDToPhone(ctx, jid, waClient)
-			} else {
-				other = utils.ResolvePhoneToLID(ctx, jid, waClient)
-			}
-			if utils.MatchesIgnoredAliasJID(other.String(), config.ChatwootIgnoreJids) {
-				logrus.Debugf("Chatwoot Sync: Skipping ignored chat %s (%s)", chat.JID, other)
-				continue
-			}
-		}
-
 		progress.UpdateChat(chat.JID)
 
 		// Resolve the real group subject before dispatching so both paths
@@ -315,6 +306,8 @@ func (s *SyncService) syncChat(
 		ChatJID:   chat.JID,
 		StartTime: &sinceTime,
 		Limit:     opts.MaxMessagesPerChat,
+		// In the query, so the limit counts only messages that are imported.
+		IgnoreSenders: opts.IgnoreJids,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to get messages: %w", err)
@@ -412,6 +405,8 @@ func (s *SyncService) syncChatPG(
 		ChatJID:   chat.JID,
 		StartTime: &sinceTime,
 		Limit:     opts.MaxMessagesPerChat,
+		// In the query, so the limit counts only messages that are imported.
+		IgnoreSenders: opts.IgnoreJids,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to get messages: %w", err)
@@ -1012,6 +1007,7 @@ func TriggerAutoSync(chatStorageRepo historyStore, waClient *whatsmeow.Client, r
 		opts := DefaultSyncOptions()
 		opts.DaysLimit = config.ChatwootDaysLimitImportMessages
 		opts.RecoverExpiredMedia = recoverMedia
+		opts.IgnoreJids = rc.IgnoreJids
 
 		logrus.Infof("Chatwoot Sync: Auto-sync triggered for device %s", storageDeviceID)
 

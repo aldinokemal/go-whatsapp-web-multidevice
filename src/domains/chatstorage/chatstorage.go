@@ -166,6 +166,12 @@ type ChatwootDeviceConfig struct {
 	// WebhookSecret authenticates Chatwoot's webhooks on this device's own
 	// endpoint. Empty means the global CHATWOOT_WEBHOOK_SECRET applies.
 	WebhookSecret string `db:"webhook_secret"`
+	// SignMsg and SignDelimiter replace CHATWOOT_SIGN_MSG and
+	// CHATWOOT_SIGN_DELIMITER for this device; nil inherits the global value.
+	SignMsg       *bool   `db:"sign_msg"`
+	SignDelimiter *string `db:"sign_delimiter"`
+	// IgnoreJids adds to CHATWOOT_IGNORE_JIDS for this device.
+	IgnoreJids []string `db:"ignore_jids"`
 }
 
 // ChatwootForwardEvent is a durable retry record for a live WhatsApp event
@@ -233,6 +239,9 @@ type MessageFilter struct {
 	EndTime   *time.Time
 	MediaOnly bool
 	IsFromMe  *bool
+	// IgnoreSenders leaves out messages by these senders before Limit applies:
+	// exact JIDs, or "@server" for a whole address space.
+	IgnoreSenders []string
 }
 
 // CallRecordFilter represents query filters for stored call records
