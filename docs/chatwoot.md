@@ -728,6 +728,8 @@ Use one GOWA slot per WhatsApp account for REST mirroring. If several slots shar
 
 A successful REST response confirms the WhatsApp send. If GOWA stops before the mirror reaches Chatwoot or enters the retry queue, the inbox copy can be missing. If Chatwoot creates the message but GOWA loses the response, a retry can create a second inbox entry. Both entries carry the same `WAID:` source ID, which prevents their callbacks from sending the message to WhatsApp again.
 
+Live WhatsApp messages of one chat on one device are forwarded one at a time, in the order WhatsApp delivered them, so a text does not appear above the photo sent before it. Other chats are not held up. A message stops waiting after 30 seconds or skips the wait if all 256 waiting slots are in use. Messages that go to the retry queue, mirrored REST sends and messages of other devices that share the inbox are not part of this order.
+
 Live WhatsApp messages that hit a transient Chatwoot failure (network error, HTTP 429, or HTTP 5xx) are stored in the retry queue in GOWA's chat database and replayed in the background with capped exponential backoff. Permanent Chatwoot errors (most HTTP 4xx responses) are logged and not retried.
 
 ### Outgoing Messages (Chatwoot → WhatsApp)
