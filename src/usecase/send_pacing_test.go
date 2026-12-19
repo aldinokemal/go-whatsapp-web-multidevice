@@ -673,3 +673,16 @@ func TestSendPacingRecoversChargedIDWhenFull(t *testing.T) {
 	requirePaced(t, send("fresh"), 12*time.Hour, "daily allowance")
 	require.NoError(t, send("occurrence"))
 }
+
+func TestSendPacingRetryUsesEarlierACKTime(t *testing.T) {
+	f := newPacingFixture(t, []int{10}, []int{1})
+	to := pacingContact(1)
+	// WhatsApp timestamps ACKs in seconds. The local clock has finer precision.
+	f.service.pacing = whatsapp.NewSendPacing(func() time.Time { return f.now.Add(100 * time.Millisecond) })
+	f.fail = func() error { return whatsmeow.ErrMessageTimedOut }
+	require.ErrorIs(t, f.send(to), whatsmeow.ErrMessageTimedOut)
+	f.fail = nil
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour-100*time.Millisecond, "new conversations")
+}

@@ -247,11 +247,8 @@ func (a *pacedAccount) checkChat(ctx context.Context, repo domainChatStorage.Sen
 	}
 	a.mu.Lock()
 	for _, id := range []string{key, alias} {
-		if _, started := a.starts[id]; started {
-			a.mu.Unlock()
-			return "", 0, 0, nil
-		}
-		if a.open[id] > 0 {
+		// Keep the key so a retry's ACK can correct an uncertain local time.
+		if _, started := a.starts[id]; started || a.open[id] > 0 {
 			a.mu.Unlock()
 			return id, 0, 0, nil
 		}
