@@ -5,12 +5,13 @@ import "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 // Request and Response structures for chat operations
 
 type ListChatsRequest struct {
-	Limit    int    `json:"limit" query:"limit"`
-	Offset   int    `json:"offset" query:"offset"`
-	Search   string `json:"search" query:"search"`
-	HasMedia bool   `json:"has_media" query:"has_media"`
-	Archived *bool  `json:"archived" query:"archived"`
-	LabelID  string `json:"label_id" query:"label_id"`
+	Limit         int    `json:"limit" query:"limit"`
+	Offset        int    `json:"offset" query:"offset"`
+	Search        string `json:"search" query:"search"`
+	HasMedia      bool   `json:"has_media" query:"has_media"`
+	Archived      *bool  `json:"archived" query:"archived"`
+	LabelID       string `json:"label_id" query:"label_id"`
+	IncludeLabels bool   `json:"include_labels" query:"include_labels"`
 }
 
 type ListChatsResponse struct {
@@ -19,14 +20,15 @@ type ListChatsResponse struct {
 }
 
 type GetChatMessagesRequest struct {
-	ChatJID   string  `json:"chat_jid" uri:"chat_jid"`
-	Limit     int     `json:"limit" query:"limit"`
-	Offset    int     `json:"offset" query:"offset"`
-	StartTime *string `json:"start_time" query:"start_time"`
-	EndTime   *string `json:"end_time" query:"end_time"`
-	MediaOnly bool    `json:"media_only" query:"media_only"`
-	IsFromMe  *bool   `json:"is_from_me" query:"is_from_me"`
-	Search    string  `json:"search" query:"search"`
+	ChatJID       string  `json:"chat_jid" uri:"chat_jid"`
+	Limit         int     `json:"limit" query:"limit"`
+	Offset        int     `json:"offset" query:"offset"`
+	StartTime     *string `json:"start_time" query:"start_time"`
+	EndTime       *string `json:"end_time" query:"end_time"`
+	MediaOnly     bool    `json:"media_only" query:"media_only"`
+	IsFromMe      *bool   `json:"is_from_me" query:"is_from_me"`
+	Search        string  `json:"search" query:"search"`
+	IncludeLabels bool    `json:"include_labels" query:"include_labels"`
 }
 
 type GetChatMessagesResponse struct {

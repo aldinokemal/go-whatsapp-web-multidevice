@@ -1,18 +1,47 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. For GOWA v10.6.0, use the packages for OpenAPI 10.6.0.
+compatible SDK. GOWA v10.7.0 uses OpenAPI 10.7.0. The packages ship separately.
+Until a package is available, generate it from the [server contract](../openapi.yaml).
 
-| SDK | Install for OpenAPI 10.6.0 |
+| SDK | Install once published for OpenAPI 10.7.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.6.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.6.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.6.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.7.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.7.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.7.0` |
+
+## Chat labels and notifications
+
+Existing clients can keep reading chats. REST omits label IDs by default so that Go SDK v10.6.0 can decode the response.
+Check the [server flags and permissions](../migrasi-v10.md#chat-labels-and-notifications-in-v1070) before using the new methods.
+
+| Operation | Go service and method | TypeScript and PHP class and method |
+| --- | --- | --- |
+| List labels | `ChatAPI.ListLabels` | `ChatApi.listLabels` |
+| Create a label | `ChatAPI.CreateLabel` | `ChatApi.createLabel` |
+| Rename or recolor a label | `ChatAPI.UpdateLabel` | `ChatApi.updateLabel` |
+| Delete a label | `ChatAPI.DeleteLabel` | `ChatApi.deleteLabel` |
+| Add or remove a label on one chat | `ChatAPI.LabelChat` | `ChatApi.labelChat` |
+| Mute or unmute a chat | `ChatAPI.MuteChat` | `ChatApi.muteChat` |
+
+In Go, use `.IncludeLabels(true)` on `ListChats` or `GetChatMessages` to read label IDs.
+Filter chats independently with `.LabelId("5")` on `ListChats`.
+The new Go `Chat` model contains a slice. Use the device ID and chat JID as a map key
+instead of comparing whole chat structs.
+
+| Node.js and PHP method | Label ID filter | Include label IDs | Axios options or PHP content type |
+| --- | --- | --- | --- |
+| `listChats` | 7th | 8th | 9th |
+| `getChatMessages` | — | 10th | 11th |
+
+To skip the filter, pass `undefined` in Node.js or `null` in PHP. PHP also supports named arguments.
+Existing calls that omit the new arguments can keep passing Axios options or the PHP
+`application/json` content type in their original position.
+When renaming a label, omit `color` to keep its current color. Sending `0` selects the first palette color.
 
 ## Video calls and Chatwoot inboxes
 
-The SDKs ship separately. If a package is still pending, generate from the
-[server contract](../openapi.yaml). Upgrade Go clients that poll `GET /call/status`
+Upgrade Go clients that poll `GET /call/status`
 before enabling video. The v10.5.0 Go client rejects video status fields.
 
 Check `results.video_calls` in `GET /app/info`. For a video call set both

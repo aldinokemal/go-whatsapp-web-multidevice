@@ -97,13 +97,18 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		return response, err
 	}
 
-	jids := make([]string, 0, len(chats))
-	for _, chat := range chats {
-		jids = append(jids, chat.JID)
-	}
-	labels, err := service.chatStorageRepo.ListChatLabels(deviceID, jids)
-	if err != nil {
-		return response, err
+	// Filtering by label and returning IDs are independent. Older Go SDKs
+	// reject the labels field even on a single row in a paginated response.
+	var labels map[string][]string
+	if request.IncludeLabels && len(chats) > 0 {
+		jids := make([]string, 0, len(chats))
+		for _, chat := range chats {
+			jids = append(jids, chat.JID)
+		}
+		labels, err = service.chatStorageRepo.ListChatLabels(deviceID, jids)
+		if err != nil {
+			return response, err
+		}
 	}
 
 	// Convert entities to domain objects
@@ -157,9 +162,13 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get chat info")
 		return response, err
 	}
-	labels, err := service.chatStorageRepo.ListChatLabels(deviceID, []string{request.ChatJID})
-	if err != nil {
-		return response, err
+	var labels []string
+	if request.IncludeLabels {
+		byChat, err := service.chatStorageRepo.ListChatLabels(deviceID, []string{request.ChatJID})
+		if err != nil {
+			return response, err
+		}
+		labels = byChat[request.ChatJID]
 	}
 	if chat == nil {
 		// The chat row has not been persisted for this device yet — e.g. a
@@ -175,10 +184,15 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 			Offset: request.Offset,
 			Total:  0,
 		}
+		// Keep the timestamp fields valid for SDK date-time decoders.
+		zero := formatTimestamp(time.Time{})
 		response.ChatInfo = domainChat.ChatInfo{
-			JID:    request.ChatJID,
-			Name:   chatDisplayNameResolver.Resolve(ctx, request.ChatJID, ""),
-			Labels: labels[request.ChatJID],
+			JID:             request.ChatJID,
+			Name:            chatDisplayNameResolver.Resolve(ctx, request.ChatJID, ""),
+			LastMessageTime: zero,
+			CreatedAt:       zero,
+			UpdatedAt:       zero,
+			Labels:          labels,
 		}
 		return response, nil
 	}
@@ -276,7 +290,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		CreatedAt:           formatTimestamp(chat.CreatedAt),
 		UpdatedAt:           formatTimestamp(chat.UpdatedAt),
 		Archived:            chat.Archived,
-		Labels:              labels[request.ChatJID],
+		Labels:              labels,
 	}
 
 	response.Pagination = pagination.Metadata{

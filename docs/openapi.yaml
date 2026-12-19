@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.6.0"
+  version: "10.7.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -97,7 +97,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.6.0 }
+                      version: { type: string, example: v10.7.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -186,7 +186,7 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.6.0'
+                        example: 'v10.7.0'
                       os:
                         type: string
                         example: 'GOWA'
@@ -3462,9 +3462,8 @@ paths:
                 duration:
                   type: integer
                   enum: [86400, 604800, 2592000]
-                  default: 604800
                   example: 86400
-                  description: Requested pin duration in seconds (24 hours, 7 days or 30 days)
+                  description: Requested pin duration in seconds (24 hours, 7 days or 30 days). If omitted, the server uses 604800 (7 days).
               required:
                 - phone
       responses:
@@ -4113,6 +4112,7 @@ paths:
           schema:
             type: string
           description: Only chats carrying this label (see GET /labels). Only chats already in chat storage are listed.
+        - $ref: '#/components/parameters/IncludeLabels'
       responses:
         '200':
           description: OK
@@ -4184,6 +4184,7 @@ paths:
           schema:
             type: string
           description: Search messages by content text
+        - $ref: '#/components/parameters/IncludeLabels'
       responses:
         '200':
           description: OK
@@ -4793,9 +4794,8 @@ paths:
                   type: integer
                   format: int64
                   enum: [0, 28800, 604800]
-                  default: 0
                   example: 28800
-                  description: How long the chat stays muted. 28800 (8 hours), 604800 (1 week) or 0 (always). Not used when muted is false.
+                  description: How long the chat stays muted. Use 28800 for 8 hours, 604800 for 1 week or 0 for always. Omitting this field mutes the chat indefinitely. Ignored when muted is false.
               required:
                 - muted
       responses:
@@ -6853,6 +6853,12 @@ components:
         minimum: 1
         maximum: 100
         default: 25
+    IncludeLabels:
+      name: include_labels
+      in: query
+      description: Include label IDs in each chat or in chat_info. Off by default. Filtering by label_id does not enable this option.
+      schema:
+        type: boolean
     LabelIdPath:
       name: label_id
       in: path
@@ -9139,7 +9145,7 @@ components:
           items:
             type: string
           example: ['5']
-          description: IDs of the chat's labels (see GET /labels). Omitted when the chat has none.
+          description: IDs from GET /labels. Omitted unless include_labels=true and the chat has labels.
 
     ChatMessagesResponse:
       type: object
@@ -9408,8 +9414,7 @@ components:
       type: integer
       minimum: 0
       maximum: 19
-      default: 0
-      description: Index into WhatsApp's 20-color label palette.
+      description: Index into WhatsApp's 20-color label palette. If omitted, creation uses 0 and an update keeps the existing color.
     Label:
       type: object
       required: [id, name, color, type]

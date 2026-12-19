@@ -57,6 +57,9 @@ func (controller *Chat) ListChats(c fiber.Ctx) error {
 	}
 	request.Archived = optionalQueryBool(c, "archived")
 	request.LabelID = c.Query("label_id", "")
+	if include := optionalQueryBool(c, "include_labels"); include != nil {
+		request.IncludeLabels = *include
+	}
 
 	response, err := controller.Service.ListChats(c.Context(), request)
 	utils.PanicIfNeeded(err)
@@ -102,6 +105,9 @@ func (controller *Chat) GetChatMessages(c fiber.Ctx) error {
 
 	// Parse is_from_me filter
 	request.IsFromMe = optionalQueryBool(c, "is_from_me")
+	if include := optionalQueryBool(c, "include_labels"); include != nil {
+		request.IncludeLabels = *include
+	}
 
 	response, err := controller.Service.GetChatMessages(c.Context(), request)
 	utils.PanicIfNeeded(err)
