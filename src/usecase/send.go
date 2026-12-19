@@ -383,6 +383,8 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 				return prior.resp, err
 			}
 			prior.pendingPoll = nil
+			prior.hold.stored(nil)
+			prior.hold = nil
 			acknowledged = prior
 		}
 		return prior.resp, nil
@@ -454,15 +456,16 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	// Only failed polls need their original options for a storage-only replay.
 	var pollErr error
 	if poll {
-		if err := store(ts, content, msg); err == nil {
-			hold.stored()
-		} else {
+		err := store(ts, content, msg)
+		hold.stored(err)
+		if err != nil {
 			logrus.WithError(err).Warn("Failed to store sent poll")
 			if errors.Is(err, whatsapp.ErrStoreSentMessage) {
 				p := msg.GetPollCreationMessage()
 				acknowledged.pendingPoll = &waE2E.PollCreationMessage{
 					Name: p.Name, Options: p.Options, SelectableOptionsCount: p.SelectableOptionsCount,
 				}
+				acknowledged.hold = hold
 				pollErr = err
 			}
 		}
@@ -478,9 +481,8 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 				err = store(ts, content, msg)
 			}
 			// The stored row now counts. Without one the hold keeps counting.
-			if err == nil {
-				hold.stored()
-			} else {
+			hold.stored(err)
+			if err != nil {
 				logrus.Warnf("Failed to store sent message %s to %s: %v", ts.ID, recipient.String(), err)
 			}
 		}

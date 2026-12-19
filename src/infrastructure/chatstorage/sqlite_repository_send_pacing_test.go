@@ -27,6 +27,9 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 		// The contact wrote first, so the answer starts nothing.
 		{ID: "incoming", ChatJID: "628222@s.whatsapp.net", DeviceID: "a", Timestamp: day.Add(9 * time.Hour)},
 		{ID: "answer", ChatJID: "628222@s.whatsapp.net", DeviceID: "a", IsFromMe: true, Timestamp: day.Add(9*time.Hour + time.Minute)},
+		// A received message in the answer's own second still came first.
+		{ID: "tie-answer", ChatJID: "628444@s.whatsapp.net", DeviceID: "a", IsFromMe: true, Timestamp: day.Add(14 * time.Hour)},
+		{ID: "tie-incoming", ChatJID: "628444@s.whatsapp.net", DeviceID: "a", Timestamp: day.Add(14 * time.Hour)},
 		// Sent, but neither a direct chat nor a message.
 		{ID: "group", ChatJID: "120363000000000042@g.us", DeviceID: "a", IsFromMe: true, Timestamp: day.Add(11 * time.Hour)},
 		{ID: "call:1", ChatJID: "628333@s.whatsapp.net", DeviceID: "a", IsFromMe: true, MediaType: "call", Timestamp: day.Add(13 * time.Hour)},
@@ -40,7 +43,7 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 		require.NoError(t, r.StoreMessage(&m), m.ID)
 	}
 
-	for since, want := range map[time.Time][2]int{day: {6, 2}, day.Add(10 * time.Hour): {4, 2}, day.Add(24 * time.Hour): {0, 0}} {
+	for since, want := range map[time.Time][2]int{day: {7, 2}, day.Add(10 * time.Hour): {5, 2}, day.Add(24 * time.Hour): {0, 0}} {
 		sent, err := r.CountSentSince(t.Context(), "a", since)
 		require.NoError(t, err)
 		started, err := r.CountChatsStartedSince(t.Context(), "a", since)

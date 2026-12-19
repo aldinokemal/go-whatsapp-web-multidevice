@@ -35,7 +35,8 @@ func (r *SQLRepository) HasChatHistory(ctx context.Context, deviceID string, cha
 	return found, err
 }
 
-// A chat counts once even when several of its messages share the first second.
+// A chat counts once even when several of its messages share the first second,
+// and not at all when a received message shares it: the contact wrote first.
 // A phone and a LID key of one contact are separate chats here, which can only
 // overcount.
 func (r *SQLRepository) CountChatsStartedSince(ctx context.Context, deviceID string, since time.Time) (int, error) {
@@ -43,7 +44,8 @@ func (r *SQLRepository) CountChatsStartedSince(ctx context.Context, deviceID str
 	err := r.bind("SELECT COUNT(DISTINCT m.chat_jid) "+r.sentSince()+`
 		AND (m.chat_jid LIKE '%@s.whatsapp.net' OR m.chat_jid LIKE '%@lid')
 		AND NOT EXISTS (SELECT 1 FROM messages p
-			WHERE p.chat_jid = m.chat_jid AND p.device_id = m.device_id AND p.timestamp < m.timestamp)`).
+			WHERE p.chat_jid = m.chat_jid AND p.device_id = m.device_id AND p.timestamp <= m.timestamp
+				AND (p.timestamp < m.timestamp OR NOT p.is_from_me))`).
 		rowContext(ctx, r.db, deviceID, formatMessageTime(since)).Scan(&count)
 	return count, err
 }

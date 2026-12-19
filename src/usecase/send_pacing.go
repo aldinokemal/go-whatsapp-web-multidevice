@@ -82,14 +82,16 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 	if !config.SendPacingEnabled {
 		return nil, nil
 	}
+	account := p.account(sender.JID())
+	account.mu.Lock()
+	defer account.mu.Unlock()
+	// Read the clock under the lock. A send that waited across midnight with
+	// yesterday's date would reopen that day and drop today's holds.
 	now := p.now().UTC()
 	day := now.Truncate(utcDay)
 	refuse := func(until time.Time, reason string, args ...any) (*pacingHold, error) {
 		return nil, pkgError.SendPacingError{Reason: fmt.Sprintf(reason, args...), RetryAfter: until.Sub(now)}
 	}
-	account := p.account(sender.JID())
-	account.mu.Lock()
-	defer account.mu.Unlock()
 	if now.Before(account.pausedUntil) {
 		return refuse(account.pausedUntil, "WhatsApp refused %d sends in a row, so this account is paused", pacingBreakerThreshold)
 	}
@@ -195,10 +197,12 @@ func (h *pacingHold) drop(unsent bool) {
 	}
 }
 
-// stored hands the send over to storage, whose row counts from now on. A send
-// that is never stored keeps its hold until the UTC day ends.
-func (h *pacingHold) stored() {
-	if h != nil {
+// stored hands the send over to storage after a store attempt, whose row
+// counts from now on. Only ErrStoreSentMessage means the row is missing: a
+// later failure, such as the chat refresh, leaves it behind. A send that is
+// never stored keeps its hold until the UTC day ends.
+func (h *pacingHold) stored(err error) {
+	if h != nil && !errors.Is(err, whatsapp.ErrStoreSentMessage) {
 		h.drop(false)
 	}
 }
