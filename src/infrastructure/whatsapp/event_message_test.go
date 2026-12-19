@@ -2,11 +2,13 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -716,4 +718,36 @@ func TestAlbumHeaderIsNotForwardedToChatwootAsUnsupported(t *testing.T) {
 	assert.True(t, isAlbumHeaderPayload(eventType, payload))
 	assert.False(t, isAlbumHeaderPayload(EventTypeMessage, map[string]any{"album_id": "ALBUM2", "image": "x.jpg"}))
 	assert.False(t, isAlbumHeaderPayload(EventTypeMessageReaction, payload))
+}
+
+func TestDualUploadCopyIsNotForwardedToChatwoot(t *testing.T) {
+	previous := config.WhatsappAutoDownloadMedia
+	config.WhatsappAutoDownloadMedia = false
+	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = previous })
+
+	associated := func(id string, kind waE2E.MessageAssociation_AssociationType) *events.Message {
+		return albumEventForTest(id, &waE2E.Message{
+			MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+				AssociationType:  kind.Enum(),
+				ParentMessageKey: &waCommon.MessageKey{ID: protoString("PARENT")},
+			}},
+			AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}},
+		})
+	}
+
+	eventType, hdCopy := buildEventPayload(context.Background(), nil, associated("HD1", waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD))
+	assert.True(t, isDualUploadCopyPayload(eventType, hdCopy))
+	assert.False(t, isDualUploadCopyPayload(EventTypeMessageReaction, hdCopy))
+
+	// A motion photo's clip is content of its own, so it is still posted.
+	eventType, clip := buildEventPayload(context.Background(), nil, associated("CLIP1", waE2E.MessageAssociation_MOTION_PHOTO))
+	assert.False(t, isDualUploadCopyPayload(eventType, clip))
+	assert.False(t, isDualUploadCopyPayload(EventTypeMessage, map[string]any{"image": "x.jpg"}))
+
+	// The retry queue stores payloads as JSON; the check must survive a round trip.
+	encoded, err := json.Marshal(hdCopy)
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	assert.True(t, isDualUploadCopyPayload(EventTypeMessage, decoded))
 }

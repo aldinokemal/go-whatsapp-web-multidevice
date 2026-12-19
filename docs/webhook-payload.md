@@ -2115,6 +2115,9 @@ follows the photo as a separate message with its own `id`. Such a message carrie
 Use `parent_id` to attach the message to its parent, or `type` to skip kinds you don't need. Album items carry both
 `association` (with `type` `media_album`) and `album_id`. `association` is omitted when WhatsApp sends no parent ID.
 
+Types ending in `_dual_upload` (such as `hd_image_dual_upload`) are a second, higher-quality copy of the parent's media,
+and repeat its caption. They are not forwarded to Chatwoot, since the parent was already posted there.
+
 ### Forwarded Message
 
 ```json
