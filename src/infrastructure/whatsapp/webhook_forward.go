@@ -1960,7 +1960,7 @@ func isDualUploadCopyPayload(eventName string, data map[string]any) bool {
 	}
 	association, _ := data["association"].(map[string]any)
 	kind, _ := association["type"].(string)
-	return strings.HasSuffix(kind, "_dual_upload")
+	return utils.IsDualUploadAssociation(kind)
 }
 
 // forwardToChatwoot reports whether the existing retry queue now owns the delivery.

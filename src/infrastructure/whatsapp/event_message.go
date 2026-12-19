@@ -448,20 +448,16 @@ func addMessageAssociation(evt *events.Message, msg *waE2E.Message, payload map[
 	if msg.GetAlbumMessage() != nil {
 		return
 	}
-	association := evt.Message.GetMessageContextInfo().GetMessageAssociation()
+	association := utils.ExtractMessageAssociation(evt.Message)
 	if association == nil {
-		association = msg.GetMessageContextInfo().GetMessageAssociation()
+		association = utils.ExtractMessageAssociation(msg)
 	}
-	parentID := association.GetParentMessageKey().GetID()
-	if parentID == "" {
+	if association == nil {
 		return
 	}
-	payload["association"] = map[string]any{
-		"type":      strings.ToLower(association.GetAssociationType().String()),
-		"parent_id": parentID,
-	}
-	if association.GetAssociationType() == waE2E.MessageAssociation_MEDIA_ALBUM {
-		payload["album_id"] = parentID
+	payload["association"] = map[string]any{"type": association.Type, "parent_id": association.ParentID}
+	if association.Type == strings.ToLower(waE2E.MessageAssociation_MEDIA_ALBUM.String()) {
+		payload["album_id"] = association.ParentID
 	}
 }
 

@@ -2116,7 +2116,8 @@ Use `parent_id` to attach the message to its parent, or `type` to skip kinds you
 `association` (with `type` `media_album`) and `album_id`. `association` is omitted when WhatsApp sends no parent ID.
 
 Types ending in `_dual_upload` (such as `hd_image_dual_upload`) are a second, higher-quality copy of the parent's media,
-and repeat its caption. They are not forwarded to Chatwoot, since the parent was already posted there.
+and repeat its caption. They are not forwarded to Chatwoot, live or by history sync, since the parent was already
+posted there. The stored message's `context_metadata` carries the same `association` object.
 
 ### Forwarded Message
 

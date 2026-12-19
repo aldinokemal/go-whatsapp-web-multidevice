@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -114,4 +115,39 @@ func TestExtractMentionedJIDs(t *testing.T) {
 	for _, msg := range []*waE2E.Message{nil, {}, {Conversation: proto.String("plain")}} {
 		require.Nil(t, ExtractMentionedJIDs(msg))
 	}
+}
+
+func associatedChildForTest(kind waE2E.MessageAssociation_AssociationType) *waE2E.Message {
+	return &waE2E.Message{
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  kind.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: proto.String("PARENT")},
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			ImageMessage: &waE2E.ImageMessage{Caption: proto.String("same caption")},
+		}},
+	}
+}
+
+func TestExtractContextMetadataStoresTheAssociation(t *testing.T) {
+	metadata := ExtractContextMetadata(associatedChildForTest(waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD))
+	require.JSONEq(t, `{"association":{"type":"hd_image_dual_upload","parent_id":"PARENT"}}`, metadata)
+	require.True(t, IsDualUploadCopyMetadata(metadata))
+
+	clip := ExtractContextMetadata(associatedChildForTest(waE2E.MessageAssociation_MOTION_PHOTO))
+	require.JSONEq(t, `{"association":{"type":"motion_photo","parent_id":"PARENT"}}`, clip)
+	require.False(t, IsDualUploadCopyMetadata(clip), "a motion photo clip is content of its own")
+}
+
+func TestExtractContextMetadataWithoutParentHasNoAssociation(t *testing.T) {
+	msg := associatedChildForTest(waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD)
+	msg.MessageContextInfo.MessageAssociation.ParentMessageKey = nil
+	require.Equal(t, "", ExtractContextMetadata(msg))
+}
+
+func TestIsDualUploadCopyMetadataIgnoresOtherMetadata(t *testing.T) {
+	require.False(t, IsDualUploadCopyMetadata(""))
+	require.False(t, IsDualUploadCopyMetadata(`{"replied_to_id":"X"}`))
+	require.False(t, IsDualUploadCopyMetadata(`not json`))
+	require.True(t, IsDualUploadCopyMetadata(`{"replied_to_id":"X","association":{"type":"hd_video_dual_upload","parent_id":"P"}}`))
 }
