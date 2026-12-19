@@ -266,8 +266,9 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   - A send over a limit is not sent. REST answers `429` with code `SEND_PACING_LIMITED`, a `Retry-After` header and
     `results.retry_after` in seconds. MCP returns the same code and `retry_after`. This is separate from
     `WA_REACHOUT_TIMELOCK`, which is WhatsApp's own refusal (error 463).
-  - Scheduled sends and Blast wait for the retry time instead of failing. After 5 sends in a row that WhatsApp
-    refuses, the account pauses for 15 minutes.
+  - Scheduled sends and Blast wait for the retry time instead of failing. That time is stored with the schedule
+    and the Blast account, so it survives a restart: raising the limits or turning pacing off does not release a
+    send that is already waiting. After 5 sends in a row that WhatsApp refuses, the account pauses for 15 minutes.
   - The daily count is the account's stored outgoing messages, so messages sent from the linked phone count too.
     Logging out and pairing another number in the same device keeps its age: add a new device to start over.
     The auto-reply uses the same allowance and is skipped once it is used up.
