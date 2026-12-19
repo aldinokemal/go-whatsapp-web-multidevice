@@ -202,13 +202,7 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 	for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
 		var writeErr error
 		if status == "pending" {
-			// Defer first: the claim still blocks the account until it is released.
-			if paced.RetryAfter > 0 {
-				writeErr = s.repo.DeferBlastAccount(b.Account, finished.Add(paced.RetryAfter))
-			}
-			if writeErr == nil {
-				writeErr = s.repo.ReleaseBlastRecipient(b.DeviceID, b.ID, row.MessageID, finished)
-			}
+			writeErr = s.repo.ReleaseBlastRecipient(b.DeviceID, b.ID, row.MessageID, finished, paced.RetryAfter)
 		} else {
 			writeErr = s.repo.FinishBlastRecipient(b.DeviceID, b.ID, row.MessageID, status, reason, finished)
 		}

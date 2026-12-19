@@ -65,16 +65,3 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 		require.Equal(t, tc.want, known, tc)
 	}
 }
-
-func TestDeferBlastAccountNeverShortensACooldown(t *testing.T) {
-	r := newTestSQLiteRepository(t)
-	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	createTestBlast(t, r, "a", "acct", "one", now, 1)
-	require.NoError(t, r.DeferBlastAccount("acct", now.Add(time.Hour)))
-	require.NoError(t, r.DeferBlastAccount("acct", now.Add(time.Minute)))
-	claimTestBlast(t, r, "a", "one", "early", now.Add(time.Hour-time.Nanosecond), 0)
-	due, err := r.DueBlasts(now.Add(time.Hour))
-	require.NoError(t, err)
-	require.Len(t, due, 1)
-	claimTestBlast(t, r, "a", "one", "msg", now.Add(time.Hour), 2)
-}

@@ -48,6 +48,8 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   reservation on unknown outcomes. Only a proven pre-dispatch release may
   clear the reservation and restore pending, or honour concurrent cancellation.
   If the first claim did not dispatch, return a running job to queued.
+  Apply a pacing delay in the release transaction without shortening an
+  existing deadline for that account.
   The internal `restricted` outcome fails the row and pauses the sending
   account in one transaction. For restrictions from other sends or events,
   block claims on that account until the pending pause write succeeds.

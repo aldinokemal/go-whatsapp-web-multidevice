@@ -53,10 +53,10 @@ func TestReleaseUnsentBlastClaim(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, ok)
 			}
-			require.Error(t, r.ReleaseBlastRecipient("other", "job", "m1", now))
-			require.Error(t, r.ReleaseBlastRecipient("a", "job", "stale", now))
-			require.NoError(t, r.ReleaseBlastRecipient("a", "job", "m1", now))
-			require.Error(t, r.ReleaseBlastRecipient("a", "job", "m1", now))
+			require.Error(t, r.ReleaseBlastRecipient("other", "job", "m1", now, 0))
+			require.Error(t, r.ReleaseBlastRecipient("a", "job", "stale", now, time.Hour))
+			require.NoError(t, r.ReleaseBlastRecipient("a", "job", "m1", now, 0))
+			require.Error(t, r.ReleaseBlastRecipient("a", "job", "m1", now, 0))
 			job, err := r.GetBlast("a", "job")
 			require.NoError(t, err)
 			require.Equal(t, 2, job.Total)
@@ -96,7 +96,7 @@ func TestBlastReleaseYieldsSlotOnlyBeforeFirstOutcome(t *testing.T) {
 	claimTestBlast(t, r, "a", "first", "m1", now, 2)
 	// A job scheduled earlier commits after the first claim.
 	createTestBlast(t, r, "a", "acct", "late", now.Add(-time.Second), 2)
-	require.NoError(t, r.ReleaseBlastRecipient("a", "first", "m1", now))
+	require.NoError(t, r.ReleaseBlastRecipient("a", "first", "m1", now, 0))
 	claimTestBlast(t, r, "a", "late", "m2", now, 2)
 	jobs, total, err := r.ListBlasts("a", "running", 10, 0)
 	require.NoError(t, err)
@@ -106,7 +106,7 @@ func TestBlastReleaseYieldsSlotOnlyBeforeFirstOutcome(t *testing.T) {
 	require.NoError(t, r.FinishBlastRecipient("a", "late", "m2", "unknown", "timeout", now))
 	now = now.Add(2 * time.Second)
 	claimTestBlast(t, r, "a", "late", "m3", now, 3)
-	require.NoError(t, r.ReleaseBlastRecipient("a", "late", "m3", now))
+	require.NoError(t, r.ReleaseBlastRecipient("a", "late", "m3", now, 0))
 	job, err := r.GetBlast("a", "late")
 	require.NoError(t, err)
 	require.Equal(t, "running", job.Status)
@@ -382,4 +382,30 @@ func TestBlastPurgeBeforeSiblingEnqueue(t *testing.T) {
 			claimTestBlast(t, r, "b", "two", "ready", now.Add(2*time.Second), 2)
 		})
 	}
+}
+
+func TestPacedBlastRelease(t *testing.T) {
+	r := newTestSQLiteRepository(t)
+	now := time.Now().UTC()
+	createTestBlast(t, r, "a", "acct", "one", now, 1)
+	claimTestBlast(t, r, "a", "one", "msg", now, 2)
+
+	// A failed cooldown write must leave the original claim intact for retry.
+	_, err := r.db.Exec(`CREATE TRIGGER fail_cooldown BEFORE INSERT ON blast_cooldowns
+		BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END`)
+	require.NoError(t, err)
+	require.ErrorContains(t, r.ReleaseBlastRecipient("a", "one", "msg", now, time.Hour), "simulated write failure")
+	_, err = r.db.Exec("DROP TRIGGER fail_cooldown")
+	require.NoError(t, err)
+	require.NoError(t, r.ReleaseBlastRecipient("a", "one", "msg", now, time.Hour))
+	require.NoError(t, r.RecoverBlasts(now))
+	claimTestBlast(t, r, "a", "one", "early", now.Add(time.Hour-time.Nanosecond), 0)
+	claimTestBlast(t, r, "a", "one", "retry", now.Add(time.Hour), 2)
+
+	// A retry cannot shorten a later account deadline.
+	_, err = r.db.Exec("UPDATE blast_cooldowns SET next_at=? WHERE account='acct'", formatMessageTime(now.Add(2*time.Hour)))
+	require.NoError(t, err)
+	require.NoError(t, r.ReleaseBlastRecipient("a", "one", "retry", now.Add(time.Hour), time.Minute))
+	claimTestBlast(t, r, "a", "one", "too-early", now.Add(2*time.Hour-time.Nanosecond), 0)
+	claimTestBlast(t, r, "a", "one", "later", now.Add(2*time.Hour), 2)
 }

@@ -50,11 +50,8 @@ type BlastRepository interface {
 	// DueBlasts returns candidate IDs, slots and accounts. Claim rechecks eligibility under a write lock.
 	DueBlasts(now time.Time) ([]Blast, error)
 	ClaimBlastRecipient(deviceID, id, messageID string, now time.Time) (*BlastRecipient, error)
-	// Release only a claim known to have stopped before dispatch.
-	ReleaseBlastRecipient(deviceID, id, messageID string, now time.Time) error
-	// DeferBlastAccount keeps every Blast of the account from claiming before until.
-	// It never shortens a later deadline.
-	DeferBlastAccount(account string, until time.Time) error
+	// Release a proven unsent claim and apply any account cooldown atomically.
+	ReleaseBlastRecipient(deviceID, id, messageID string, now time.Time, retryAfter time.Duration) error
 	// ReserveBlastRecipient returns false if another row in this Blast already targets the resolved recipient.
 	ReserveBlastRecipient(deviceID, id, messageID, resolvedJID string) (bool, error)
 	// The internal "restricted" outcome fails the row and pauses all jobs for its account atomically.
