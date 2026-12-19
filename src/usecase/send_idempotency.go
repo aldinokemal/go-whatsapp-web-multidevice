@@ -42,7 +42,6 @@ type sentRecord struct {
 	expires         time.Time
 	animatedSticker bool
 	pendingPoll     *waE2E.PollCreationMessage // Only retained when the acknowledged write failed.
-	hold            *whatsapp.PacingHold       // The pacing hold of that poll, closed when its row is stored.
 }
 
 // idempotencyGuard serialises sends that share a message id and remembers

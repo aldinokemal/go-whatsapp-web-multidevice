@@ -452,13 +452,17 @@ func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
 // BeginSend reserves a paired sender through its last write and webhook.
 // A claim already admitted before a drain may still hand off to its writer.
 func (d *DeviceInstance) BeginSend() (func(), bool) {
+	return d.beginSend(true)
+}
+
+func (d *DeviceInstance) beginSend(allowHandoff bool) (func(), bool) {
 	if d == nil || d.sendOwner == nil {
 		return nil, false
 	}
 	slot := d.sendOwner
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
-	if slot.client != d.client || slot.jid != d.jid || (slot.sendDrain != nil && slot.pendingSends[d] == 0) {
+	if slot.client != d.client || slot.jid != d.jid || (slot.sendDrain != nil && (!allowHandoff || slot.pendingSends[d] == 0)) {
 		return nil, false
 	}
 	if slot.pendingSends == nil {

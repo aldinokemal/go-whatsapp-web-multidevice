@@ -106,9 +106,9 @@ type noPacingQueries struct {
 	t *testing.T
 }
 
-func (r noPacingQueries) CountSentSince(context.Context, string, time.Time) (int, error) {
+func (r noPacingQueries) SentIDsSince(context.Context, string, time.Time) ([]string, error) {
 	r.t.Error("disabled pacing counted sends")
-	return 0, nil
+	return nil, nil
 }
 
 func (r noPacingQueries) HasChatHistory(context.Context, string, string, string, time.Time) (bool, error) {
@@ -157,9 +157,9 @@ type countedPacingQueries struct {
 	counts *atomic.Int32
 }
 
-func (r countedPacingQueries) CountSentSince(ctx context.Context, deviceID string, since time.Time) (int, error) {
+func (r countedPacingQueries) SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error) {
 	r.counts.Add(1)
-	return r.IChatStorageRepository.CountSentSince(ctx, deviceID, since)
+	return r.IChatStorageRepository.SentIDsSince(ctx, deviceID, since)
 }
 
 func TestSendPacingStopsCountingOnceTheDayIsSpent(t *testing.T) {
@@ -172,8 +172,7 @@ func TestSendPacingStopsCountingOnceTheDayIsSpent(t *testing.T) {
 	for range 3 {
 		requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
 	}
-	// The send reads storage. Its stored row is counted in memory, so every
-	// refusal answers from there.
+	// The ACK already counts in memory, so refusals skip storage.
 	require.EqualValues(t, 1, counts.Load())
 	f.now = f.now.Add(utcDay)
 	require.NoError(t, f.send(contact))
@@ -200,8 +199,8 @@ type failingPacingCount struct {
 	domainChatStorage.IChatStorageRepository
 }
 
-func (failingPacingCount) CountSentSince(context.Context, string, time.Time) (int, error) {
-	return 0, errors.New("database is locked")
+func (failingPacingCount) SentIDsSince(context.Context, string, time.Time) ([]string, error) {
+	return nil, errors.New("database is locked")
 }
 
 type reservedBlast struct {
@@ -313,6 +312,8 @@ func TestSendPacingConcurrentSendsStayWithinBothCaps(t *testing.T) {
 		return nil
 	}
 	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer close(release)
 	run := func(to func(int) types.JID) (refused int) {
 		var paced atomic.Int32
 		before := f.sends.Load()
@@ -337,8 +338,6 @@ func TestSendPacingConcurrentSendsStayWithinBothCaps(t *testing.T) {
 	// Replies may use what is left of the daily allowance, and no more.
 	require.Equal(t, senders-(allowance-newChats), run(func(int) types.JID { return known }))
 	require.EqualValues(t, allowance, f.sends.Load())
-	close(release)
-	wg.Wait()
 }
 
 func TestSendPacingReleasesOnlyASendThatNeverLeft(t *testing.T) {
@@ -418,15 +417,112 @@ func TestSendPacingSuccessClosesAnOpenBreaker(t *testing.T) {
 		<-answer
 		return nil
 	}
-	go func() { done <- f.send(contact) }()
-	<-waiting
+	unblock := sync.OnceFunc(func() { close(answer) })
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer unblock()
+	wg.Go(func() { done <- f.send(contact) })
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first send did not reach dispatch")
+	}
 	f.fail = func() error { return fmt.Errorf("%w 463", whatsmeow.ErrServerReturnedError) }
 	for range whatsapp.PacingBreakerThreshold {
 		require.Error(t, f.send(contact))
 	}
 	f.fail = nil
 	requirePaced(t, f.send(contact), whatsapp.PacingBreakerCooldown, "paused")
-	close(answer)
-	require.NoError(t, <-done)
+	unblock()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first send did not finish")
+	}
 	require.NoError(t, f.send(contact))
+}
+
+func TestSendPacingCountsPhoneChatStartedAfterFirstReply(t *testing.T) {
+	f := newPacingFixture(t, []int{10}, []int{1})
+	f.stored("incoming", pacingContact(1), false, f.now.Add(-utcDay))
+	require.NoError(t, f.send(pacingContact(1)))
+	f.service.Wait()
+	f.stored("phone", pacingContact(2), true, f.now)
+	requirePaced(t, f.send(pacingContact(3)), 12*time.Hour, "new conversations")
+	require.NoError(t, f.send(pacingContact(2)))
+}
+
+func TestSendPacingCountsPhoneSendReplacingDeletedRow(t *testing.T) {
+	f := newPacingFixture(t, []int{3}, nil)
+	chat := pacingContact(1)
+	f.stored("old", chat, true, f.now)
+	require.NoError(t, f.send(chat))
+	f.service.Wait()
+	require.NoError(t, f.repo.DeleteMessageByDevice(scopeDeviceA, "old", chat.String()))
+	f.stored("new", chat, true, f.now)
+	requirePaced(t, f.send(chat), 12*time.Hour, "daily allowance")
+}
+
+func TestSendPacingSharesHoldsWhenMappingAppears(t *testing.T) {
+	f := newPacingFixture(t, []int{10}, []int{2})
+	sender := sentMessageDevice(f.ctx, f.client)
+	reserve := func(to types.JID) *whatsapp.PacingHold {
+		t.Helper()
+		hold, err := f.service.pacing.Reserve(f.ctx, f.repo, sender, to)
+		require.NoError(t, err)
+		return hold
+	}
+	f.client.Store.LIDs = nil
+	first := reserve(types.NewJID("111", types.HiddenUserServer))
+	f.client.Store.LIDs = callLogsLIDs{}
+	second := reserve(types.NewJID("628123", types.DefaultUserServer))
+	require.NoError(t, f.send(pacingContact(1)), "both holds use one conversation")
+	first.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
+	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "new conversations")
+	second.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
+	require.NoError(t, f.send(pacingContact(2)), "the last unsent hold frees the conversation")
+}
+
+func TestSendPacingCountsRepeatedMessageIDOnce(t *testing.T) {
+	f := newPacingFixture(t, []int{2}, nil)
+	chat := pacingContact(1)
+	// The first fake ACK reuses the ID of an already stored message.
+	f.stored("paced-1", chat, true, f.now)
+	require.NoError(t, f.send(chat))
+	f.service.Wait()
+	require.NoError(t, f.send(chat))
+	requirePaced(t, f.send(chat), 12*time.Hour, "daily allowance")
+}
+
+type delayedPacingRead struct {
+	domainChatStorage.IChatStorageRepository
+	after func()
+}
+
+func (r delayedPacingRead) SentIDsSince(ctx context.Context, id string, since time.Time) ([]string, error) {
+	n, err := r.IChatStorageRepository.SentIDsSince(ctx, id, since)
+	r.after()
+	return n, err
+}
+
+func TestSendPacingChecksTimeAfterStorage(t *testing.T) {
+	f := newPacingFixture(t, []int{1}, nil)
+	midnight := f.now.Truncate(utcDay).Add(utcDay)
+	f.now = midnight.Add(-10 * time.Second)
+	f.stored("phone", pacingContact(1), true, f.now)
+	f.service.chatStorageRepo = delayedPacingRead{f.repo, func() { f.now = midnight.Add(-time.Second) }}
+	requirePaced(t, f.send(pacingContact(1)), time.Second, "daily allowance")
+	f.restart()
+	f.service.chatStorageRepo = delayedPacingRead{f.repo, func() { f.now = midnight }}
+	require.NoError(t, f.send(pacingContact(1)), "a query crossing midnight must use the new day")
+}
+
+func TestSendPacingRechecksConcurrentPhoneWrite(t *testing.T) {
+	f := newPacingFixture(t, []int{1}, nil)
+	f.service.chatStorageRepo = delayedPacingRead{f.repo, sync.OnceFunc(func() {
+		f.stored("phone", pacingContact(1), true, f.now)
+	})}
+	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "daily allowance")
+	require.Zero(t, f.sends.Load())
 }

@@ -14,6 +14,7 @@ func TestPostgresSendPacingStore(t *testing.T) { testSendPacingStore(t, newPostg
 
 func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	const direct, lid = "628111@s.whatsapp.net", "111@lid"
+	initial := r.OutgoingRevision("a")
 	day := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
 	wib := time.FixedZone("WIB", 7*3600)
 	for _, m := range []domain.Message{
@@ -44,12 +45,21 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 		require.NoError(t, r.StoreMessage(&m), m.ID)
 	}
 
+	require.Greater(t, r.OutgoingRevision("a"), initial)
+	rev := r.OutgoingRevision("a")
+	b := r.OutgoingRevision("b")
+	require.NoError(t, r.StoreMessagesBatch([]*domain.Message{
+		{DeviceID: "a", ChatJID: direct, ID: "incoming", Content: "hello", Timestamp: day.Add(20 * time.Hour)},
+		{DeviceID: "b", ChatJID: direct, ID: "phone", Content: "sent", IsFromMe: true, Timestamp: day},
+	}))
+	require.Equal(t, rev, r.OutgoingRevision("a"), "other accounts and received messages do not invalidate the count")
+	require.Greater(t, r.OutgoingRevision("b"), b)
 	for since, want := range map[time.Time][2]int{day: {7, 2}, day.Add(10 * time.Hour): {5, 2}, day.Add(24 * time.Hour): {0, 0}} {
-		sent, err := r.CountSentSince(t.Context(), "a", since)
+		sent, err := r.SentIDsSince(t.Context(), "a", since)
 		require.NoError(t, err)
 		started, err := r.ChatStartsSince(t.Context(), "a", since)
 		require.NoError(t, err)
-		require.Equal(t, want, [2]int{sent, len(started)}, since)
+		require.Equal(t, want, [2]int{len(sent), len(started)}, since)
 	}
 	for _, tc := range []struct {
 		device, chat, alias string

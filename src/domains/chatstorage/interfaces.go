@@ -82,9 +82,9 @@ type MediaUpdater interface {
 
 // SendPacingStore reads an account's own activity for the opt-in send pacing gate.
 type SendPacingStore interface {
-	// CountSentSince counts the account's stored outgoing messages from since on.
-	// It includes messages sent from the linked phone and excludes call records.
-	CountSentSince(ctx context.Context, deviceID string, since time.Time) (int, error)
+	// OutgoingRevision changes when a live event or history sync can add phone sends.
+	OutgoingRevision(deviceID string) uint64
+	SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error)
 	// HasChatHistory checks both keys before a send. A zero timestamp checks all history.
 	HasChatHistory(ctx context.Context, deviceID, chat, alias string, before time.Time) (bool, error)
 	// ChatStartsSince returns the first outbound message time for each new direct

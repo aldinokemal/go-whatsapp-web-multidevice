@@ -41,8 +41,8 @@ to drain pending writes before shutdown.
   capacity before sending and release it after delivery or on send failure.
 - Send pacing (`whatsapp.Pacing`, see the WhatsApp infrastructure notes) is
   reserved in `sendAndStore` after the idempotency replay and right before
-  dispatch, so a replay or a local failure costs no allowance. Save the sent
-  row through `PacingHold.Store`, also when a poll row is repaired on a retry.
+  dispatch, so a replay or a local failure costs no allowance. Pass the raw
+  WhatsApp response to `PacingHold.Finish` once before storage or error mapping.
   A scheduled send requeues a `SendPacingError` at its retry time without
   using an attempt. Blast defers the account in the transaction that releases the claim
   and keeps the row pending when a pacing read fails.

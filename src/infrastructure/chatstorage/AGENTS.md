@@ -66,6 +66,8 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   when moving to a new occurrence. `legacy_attempt_unknown` marks pre-protocol
   running/retried rows for conservative skip/fail recovery, including paused retries.
 - Send pacing counts the account's outgoing messages since UTC midnight.
+  Advance `OutgoingRevision` after a successful outgoing event or history
+  batch. GOWA dispatch already records the ID before `StoreSentMessage`.
   Exclude synthetic calls from sends and conversation history. Incoming
   messages win timestamp ties. Keep `INDEXED BY idx_messages_timestamp` on
   SQLite to avoid scanning the account's whole history on every send.

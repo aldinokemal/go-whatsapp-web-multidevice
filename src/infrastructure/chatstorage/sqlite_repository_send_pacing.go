@@ -2,6 +2,7 @@ package chatstorage
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,10 +18,13 @@ func (r *SQLRepository) sentSince() sqlTemplate {
 		AND (m.media_type IS NULL OR m.media_type != 'call')`
 }
 
-func (r *SQLRepository) CountSentSince(ctx context.Context, deviceID string, since time.Time) (int, error) {
-	var count int
-	err := r.bind("SELECT COUNT(*) "+r.sentSince()).rowContext(ctx, r.db, deviceID, formatMessageTime(since)).Scan(&count)
-	return count, err
+func (r *SQLRepository) OutgoingRevision(deviceID string) uint64 {
+	rev, _ := r.outgoingRevisions.LoadOrStore(deviceID, &atomic.Uint64{})
+	return rev.(*atomic.Uint64).Load()
+}
+
+func (r *SQLRepository) SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error) {
+	return scanSendIDs(r.bind("SELECT m.id "+r.sentSince()).queryContext(ctx, r.db, deviceID, formatMessageTime(since)))
 }
 
 func (r *SQLRepository) HasChatHistory(ctx context.Context, deviceID, chat, alias string, before time.Time) (bool, error) {

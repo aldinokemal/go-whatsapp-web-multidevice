@@ -2,7 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -45,7 +44,30 @@ func TestSendPacingDisabledTouchesNothing(t *testing.T) {
 	require.Empty(t, pacing.accounts)
 	// A send that was never paced settles like any other.
 	hold.Finish(whatsmeow.SendResponse{}, nil)
-	require.NoError(t, hold.Store(func() error { return nil }))
+}
+
+func TestSendPacingAdmissionHonorsDeadline(t *testing.T) {
+	setSendPacing(t, true, []int{1})
+	client, jid := pacingTestClient()
+	slot, repo := NewDeviceInstance("sales", client, nil), eventTestStore(t)
+	gate := NewSendPacing(time.Now)
+	account := gate.account(jid.String())
+	account.gate <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := gate.Reserve(ctx, repo, slot, types.JID{})
+		done <- err
+	}()
+	defer func() { <-account.gate }()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Zero(t, account.pending)
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled send is still waiting for the account")
+	}
 }
 
 func TestSendPacingAgeFollowsPairedNumber(t *testing.T) {
@@ -110,25 +132,18 @@ func TestSendPacingAgeFollowsPairedNumber(t *testing.T) {
 	require.Contains(t, limited.Reason, "2 sends")
 }
 
-func TestSendPacingHoldEndsOnceTheRowIsStored(t *testing.T) {
-	setSendPacing(t, true, []int{5})
+func TestSendPacingCountsACKBeforeStorage(t *testing.T) {
+	setSendPacing(t, true, []int{1})
 	client, _ := pacingTestClient()
-	hold, err := NewSendPacing(time.Now).Reserve(t.Context(), eventTestStore(t),
-		NewDeviceInstance("", client, nil), types.NewJID("628222000222", types.DefaultUserServer))
+	pacing, repo := NewSendPacing(time.Now), eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	hold, err := pacing.Reserve(t.Context(), repo, slot, types.JID{})
 	require.NoError(t, err)
-	save := func(err error) error { return hold.Store(func() error { return err }) }
-	require.Error(t, save(fmt.Errorf("%w: disk full", ErrStoreSentMessage)))
-	require.Equal(t, 1, hold.account.sends, "a send without a row keeps its hold")
-	// The row is saved before the chat is refreshed, so it already counts.
-	require.Error(t, save(errors.New("chat refresh failed")))
-	require.Zero(t, hold.account.sends)
-	// A second attempt must not hand the same send over twice.
-	require.NoError(t, save(nil))
-	require.Zero(t, hold.account.sends)
+	hold.Finish(whatsmeow.SendResponse{ID: "acked"}, nil)
+	_, err = pacing.Reserve(t.Context(), repo, slot, types.JID{})
+	require.ErrorContains(t, err, "daily allowance")
 }
 
-// A hold ends on any store result but ErrStoreSentMessage, so a store that
-// never wrote the row has to say so.
 func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
 	_, account := pacingTestClient()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -156,10 +171,10 @@ func TestAutoReplyUsesTheSendAllowance(t *testing.T) {
 		return whatsmeow.SendResponse{ID: fmt.Sprintf("auto-reply-%d", sent), Timestamp: now}, nil
 	}
 	for range 2 {
-		sendAutoReply(ctx, repo, account.String(), contact, "Back on Monday", send)
+		sendAutoReply(ctx, repo, contact, "Back on Monday", send)
 	}
 	require.Equal(t, 1, sent, "the second reply is over the allowance of one")
-	stored, err := repo.CountSentSince(ctx, account.String(), now.Truncate(utcDay))
+	stored, err := repo.SentIDsSince(ctx, account.String(), now.Truncate(utcDay))
 	require.NoError(t, err)
-	require.Equal(t, 1, stored)
+	require.Len(t, stored, 1)
 }
