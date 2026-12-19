@@ -45,7 +45,9 @@ to drain pending writes before shutdown.
   the daily count. A hold covers a send until its row is stored (any store result but
   `ErrStoreSentMessage`, including a later poll repair), and is freed
   early only when dispatch provably did not happen. Once stored rows alone
-  reach the allowance, refuse from memory until the UTC day ends. Read the conversations
+  reach the allowance, refuse from memory until the UTC day ends. Check the
+  conversation cap before the daily count, so only a send that is about to
+  leave reads the day's rows. Read the conversations
   started today once a day, before the first send, then count them in memory.
   Only `whatsmeow.ErrServerReturnedError` moves the breaker. A scheduled send
   requeues a `SendPacingError` at its retry time without using an attempt.

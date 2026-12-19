@@ -101,20 +101,17 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 	// The slot's creation time survives logout and pairing another account.
 	age := int(day.Sub(sender.CreatedAt().UTC().Truncate(utcDay)) / utcDay)
 	limit := config.SendPacingLimit(config.SendPacingDailyLimits, age)
-	// A spent day stays spent, so repeated refusals cost no storage read.
-	var left int
-	if !account.spent {
-		sent, err := repo.CountSentSince(ctx, sender.JID(), day)
-		if err != nil {
-			return nil, err
-		}
-		left = limit - sent
-		account.spent = left <= 0
-	}
-	if account.sends >= left {
+	spent := func() (*pacingHold, error) {
 		return refuse(day.Add(utcDay), "the daily allowance of %d sends is used up", limit)
 	}
-	hold := &pacingHold{pacing: p, account: account, day: day}
+	// A spent day stays spent, so repeated refusals cost no storage read.
+	if account.spent {
+		return spent()
+	}
+	// The conversation cap goes first. Its lookup stays inside one chat, while
+	// the daily count reads the day's rows, on SQLite those of every account.
+	// This way only a send that is about to leave pays for that read.
+	var chat string
 	if len(config.SendPacingNewChatLimits) > 0 {
 		// Read before the day's first send. A later read could count a reply
 		// stored under the contact's other key as a new conversation.
@@ -126,33 +123,41 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 			account.started, account.seeded = started, true
 		}
 		if recipient.Server == types.DefaultUserServer || recipient.Server == types.HiddenUserServer {
-			chat, keys, err := pacedChat(ctx, client, recipient)
+			key, keys, err := pacedChat(ctx, client, recipient)
 			if err != nil {
 				return nil, err
 			}
-			if account.newChats[chat] == 0 {
+			if account.newChats[key] == 0 {
 				known, err := repo.HasChatHistory(ctx, sender.JID(), keys...)
 				if err != nil {
 					return nil, err
 				}
 				newChats := config.SendPacingLimit(config.SendPacingNewChatLimits, age)
 				if known {
-					chat = ""
+					key = ""
 				} else if account.started+len(account.newChats) >= newChats {
 					return refuse(day.Add(utcDay), "the daily allowance of %d new conversations is used up", newChats)
 				}
 			}
-			if chat != "" {
-				if account.newChats == nil {
-					account.newChats = make(map[string]int)
-				}
-				account.newChats[chat]++
-				hold.chat = chat
-			}
+			chat = key
 		}
 	}
+	sent, err := repo.CountSentSince(ctx, sender.JID(), day)
+	if err != nil {
+		return nil, err
+	}
+	account.spent = sent >= limit
+	if sent+account.sends >= limit {
+		return spent()
+	}
+	if chat != "" {
+		if account.newChats == nil {
+			account.newChats = make(map[string]int)
+		}
+		account.newChats[chat]++
+	}
 	account.sends++
-	return hold, nil
+	return &pacingHold{pacing: p, account: account, day: day, chat: chat}, nil
 }
 
 // pacedChat returns the keys a direct chat can be stored under, and the one
