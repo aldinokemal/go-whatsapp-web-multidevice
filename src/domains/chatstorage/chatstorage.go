@@ -269,4 +269,31 @@ type ChatFilter struct {
 	UnnamedGroups bool              // only group chats eligible for FillGroupSubject
 	HasMedia      bool
 	IsArchived    *bool
+	LabelID       string // only chats carrying this label
+}
+
+// Label is one of an account's WhatsApp labels. WhatsApp keeps its chat lists
+// (Unread, Favorites, ...) in the same place; Type tells them apart.
+type Label struct {
+	ID    string
+	Name  string
+	Color int
+	Type  string
+	// Deleted keeps a tombstone that is hidden from lists but keeps its ID taken.
+	Deleted bool
+	// Action is WhatsApp's whole encoded label value; edits start from it so
+	// fields GOWA does not model survive.
+	Action []byte
+	// UpdatedAt is the WhatsApp mutation time in milliseconds. whatsmeow
+	// delivers app state events asynchronously, so storage keeps the newest.
+	UpdatedAt int64
+}
+
+// ChatLabel keeps the WhatsApp association under its original key.
+// AliasJID is for matching stored chats only, never a second assignment.
+type ChatLabel struct {
+	ChatJID   string
+	AliasJID  string
+	LabelID   string
+	UpdatedAt int64
 }

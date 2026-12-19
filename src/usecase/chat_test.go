@@ -450,15 +450,16 @@ func TestGetChatMessagesExposesReferralMetadata(t *testing.T) {
 }
 
 type chatUsecaseRepoStub struct {
-	chat                  *domainChatStorage.Chat
-	chats                 []*domainChatStorage.Chat
-	messages              []*domainChatStorage.Message
-	deviceMessageCounts   map[string]int64
-	oldestMessage         *domainChatStorage.Message
-	oldestMessageErr      error
-	oldestMessageCalled   bool
-	oldestMessageDeviceID string
-	oldestMessageChatJID  string
+	domainChatStorage.LabelStore // label tests use a real repository
+	chat                         *domainChatStorage.Chat
+	chats                        []*domainChatStorage.Chat
+	messages                     []*domainChatStorage.Message
+	deviceMessageCounts          map[string]int64
+	oldestMessage                *domainChatStorage.Message
+	oldestMessageErr             error
+	oldestMessageCalled          bool
+	oldestMessageDeviceID        string
+	oldestMessageChatJID         string
 }
 
 func (r *chatUsecaseRepoStub) GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error) {
@@ -502,6 +503,10 @@ func (r *chatUsecaseRepoStub) GetPrivateChatNames(string) (map[string]string, er
 		names[chat.JID] = chat.Name
 	}
 	return names, nil
+}
+
+func (r *chatUsecaseRepoStub) ListChatLabels(string, []string) (map[string][]string, error) {
+	return nil, nil
 }
 
 func (r *chatUsecaseRepoStub) DeleteChatByDevice(string, time.Time, time.Time, ...string) error {
@@ -969,4 +974,45 @@ func TestDeleteChatWaitsForWhatsAppAndUsesBothAliases(t *testing.T) {
 	latest, err = repo.GetNewestMessageAnchor(ctx, scopeDeviceA, chat.String(), lid.String())
 	require.NoError(t, err)
 	require.Nil(t, latest)
+}
+
+func TestMuteChatValidatesBeforeClient(t *testing.T) {
+	service := NewChatService(nil)
+	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("628999999999@s.whatsapp.net", nil, nil))
+	req := domainChat.MuteChatRequest{ChatJID: "628123456789@s.whatsapp.net", Muted: new(true)}
+	_, err := service.MuteChat(ctx, req)
+	require.ErrorIs(t, err, pkgError.ErrWaCLI)
+
+	req.DurationSeconds = 60
+	_, err = service.MuteChat(ctx, req)
+	require.ErrorAs(t, err, new(pkgError.ValidationError))
+}
+
+func TestBuildMuteChatPatch(t *testing.T) {
+	device := types.JID{User: "12345", Device: 7, Server: types.DefaultUserServer}
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	deadline := now.Add(8 * time.Hour)
+	for _, tc := range []struct {
+		name      string
+		muted     bool
+		duration  time.Duration
+		endMillis *int64
+		until     *time.Time
+	}{
+		{"timed mute", true, 8 * time.Hour, new(deadline.UnixMilli()), &deadline},
+		{"always", true, 0, new(int64(-1)), nil},
+		{"unmute ignores duration", false, 8 * time.Hour, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patch, until := buildMuteChatPatch(device, tc.muted, tc.duration, now)
+			require.Equal(t, appstate.WAPatchRegularHigh, patch.Type)
+			require.Len(t, patch.Mutations, 1)
+			mutation := patch.Mutations[0]
+			require.Equal(t, []string{appstate.IndexMute, "12345@s.whatsapp.net"}, mutation.Index)
+			action := mutation.Value.GetMuteAction()
+			require.Equal(t, new(tc.muted), action.Muted)
+			require.Equal(t, tc.endMillis, action.MuteEndTimestamp)
+			require.Equal(t, tc.until, until)
+		})
+	}
 }

@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -108,7 +111,29 @@ func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *even
 	account, _ := webhookAccount(ctx, client)
 	event := &WebhookEvent{DeviceJID: NormalizeJIDFromLID(ctx, account, client).ToNonAD().String()}
 	event.Event, event.Payload = buildEventPayload(ctx, client, evt, preparedPoll...)
+	if config.WhatsappWebhookIncludeRaw {
+		event.Payload["raw"] = rawMessagePayload(evt)
+	}
 	return event
+}
+
+// rawMessagePayload is opt-in because whatsmeow's message carries media keys,
+// direct paths and thumbnails that the parsed fields leave out. API sends keep
+// their view-once wrapper, so unwrap like the parsed payload does.
+func rawMessagePayload(evt *events.Message) map[string]any {
+	raw := map[string]any{"info": evt.Info}
+	msg := utils.UnwrapMessage(evt.Message)
+	// A sender-key distribution is the group's Signal key, never message content.
+	if msg.GetSenderKeyDistributionMessage() != nil || msg.GetFastRatchetKeySenderKeyDistributionMessage() != nil {
+		msg = proto.Clone(msg).(*waE2E.Message)
+		msg.SenderKeyDistributionMessage, msg.FastRatchetKeySenderKeyDistributionMessage = nil, nil
+	}
+	if message, err := protojson.Marshal(msg); err == nil {
+		raw["message"] = json.RawMessage(message)
+	} else {
+		logrus.Warnf("Omitting raw content of message %s: %v", sanitizeLogText(evt.Info.ID), err)
+	}
+	return raw
 }
 
 func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) (string, map[string]any) {

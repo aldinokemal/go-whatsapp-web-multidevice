@@ -28,6 +28,7 @@ type chatLookup interface {
 
 type chatStore interface {
 	chatLookup
+	domainChatStorage.LabelStore
 	StoreChat(*domainChatStorage.Chat) error
 	GetPrivateChatNames(deviceID string) (map[string]string, error)
 	GetChats(*domainChatStorage.ChatFilter) ([]*domainChatStorage.Chat, error)
@@ -71,6 +72,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		SearchName: request.Search,
 		HasMedia:   request.HasMedia,
 		IsArchived: request.Archived,
+		LabelID:    request.LabelID,
 	}
 
 	if request.Search != "" && client != nil && client.Store != nil && client.Store.Contacts != nil {
@@ -95,6 +97,20 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 		return response, err
 	}
 
+	// Filtering by label and returning IDs are independent. Older Go SDKs
+	// reject the labels field even on a single row in a paginated response.
+	var labels map[string][]string
+	if request.IncludeLabels && len(chats) > 0 {
+		jids := make([]string, 0, len(chats))
+		for _, chat := range chats {
+			jids = append(jids, chat.JID)
+		}
+		labels, err = service.chatStorageRepo.ListChatLabels(deviceID, jids)
+		if err != nil {
+			return response, err
+		}
+	}
+
 	// Convert entities to domain objects
 	chatInfos := make([]domainChat.ChatInfo, 0, len(chats))
 	for _, chat := range chats {
@@ -106,6 +122,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 			CreatedAt:           formatTimestamp(chat.CreatedAt),
 			UpdatedAt:           formatTimestamp(chat.UpdatedAt),
 			Archived:            chat.Archived,
+			Labels:              labels[chat.JID],
 		}
 		chatInfos = append(chatInfos, chatInfo)
 	}
@@ -145,6 +162,14 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get chat info")
 		return response, err
 	}
+	var labels []string
+	if request.IncludeLabels {
+		byChat, err := service.chatStorageRepo.ListChatLabels(deviceID, []string{request.ChatJID})
+		if err != nil {
+			return response, err
+		}
+		labels = byChat[request.ChatJID]
+	}
 	if chat == nil {
 		// The chat row has not been persisted for this device yet — e.g. a
 		// conversation that has only just started, or messages received
@@ -159,9 +184,15 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 			Offset: request.Offset,
 			Total:  0,
 		}
+		// Keep the timestamp fields valid for SDK date-time decoders.
+		zero := formatTimestamp(time.Time{})
 		response.ChatInfo = domainChat.ChatInfo{
-			JID:  request.ChatJID,
-			Name: chatDisplayNameResolver.Resolve(ctx, request.ChatJID, ""),
+			JID:             request.ChatJID,
+			Name:            chatDisplayNameResolver.Resolve(ctx, request.ChatJID, ""),
+			LastMessageTime: zero,
+			CreatedAt:       zero,
+			UpdatedAt:       zero,
+			Labels:          labels,
 		}
 		return response, nil
 	}
@@ -259,6 +290,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		CreatedAt:           formatTimestamp(chat.CreatedAt),
 		UpdatedAt:           formatTimestamp(chat.UpdatedAt),
 		Archived:            chat.Archived,
+		Labels:              labels,
 	}
 
 	response.Pagination = pagination.Metadata{
@@ -558,8 +590,8 @@ func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainCha
 	return response, nil
 }
 
-// appStateSender sends an app state patch; it is client.SendAppState outside
-// tests.
+// appStateSender sends an app state patch; outside tests it is
+// client.SendAppState, or its form without the conflict resend for label edits.
 type appStateSender func(context.Context, appstate.PatchInfo) error
 
 // sendMarkChatAsRead builds the read or unread patch for a chat and sends it.
@@ -656,6 +688,56 @@ func (service serviceChat) lastMessageKey(ctx context.Context, deviceID string, 
 		messageKey.Participant = proto.String(participant.String())
 	}
 	return newest.Timestamp, messageKey, nil
+}
+
+func (service serviceChat) MuteChat(ctx context.Context, request domainChat.MuteChatRequest) (response domainChat.MuteChatResponse, err error) {
+	if err = validations.ValidateMuteChat(ctx, &request); err != nil {
+		return response, err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	targetJID, err := utils.ValidateJidWithLoginContext(ctx, client, request.ChatJID)
+	if err != nil {
+		return response, err
+	}
+
+	muted := *request.Muted
+	duration := time.Duration(request.DurationSeconds) * time.Second
+	patchInfo, mutedUntil := buildMuteChatPatch(targetJID, muted, duration, time.Now())
+	if err = client.SendAppState(ctx, patchInfo); err != nil {
+		logrus.WithError(err).WithFields(logrus.Fields{
+			"chat_jid": request.ChatJID,
+			"muted":    muted,
+		}).Error("Failed to send mute chat app state")
+		return response, err
+	}
+
+	response.Status = "success"
+	response.ChatJID = request.ChatJID
+	response.Muted = muted
+	if mutedUntil != nil {
+		response.DurationSeconds = request.DurationSeconds
+		response.MutedUntil = mutedUntil.UTC().Format(time.RFC3339)
+	}
+
+	if muted {
+		response.Message = "Chat muted successfully"
+	} else {
+		response.Message = "Chat unmuted successfully"
+	}
+
+	return response, nil
+}
+
+// Use the same deadline for the WhatsApp patch and the API response.
+func buildMuteChatPatch(target types.JID, muted bool, duration time.Duration, now time.Time) (appstate.PatchInfo, *time.Time) {
+	// The mute is keyed by the conversation, never by one of its devices.
+	target = target.ToNonAD()
+	if !muted || duration <= 0 {
+		return appstate.BuildMuteAbs(target, muted, nil), nil
+	}
+	until := now.Add(duration)
+	return appstate.BuildMuteAbs(target, true, new(until.UnixMilli())), &until
 }
 
 // RequestChatHistory asks the phone for older messages of a chat (what

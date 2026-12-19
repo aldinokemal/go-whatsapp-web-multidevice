@@ -9,7 +9,7 @@ const sendSchema = `{
   "required": ["type"],
   "properties": {
     "type": {"type": "string", "enum": ["text","image","video","audio","document","sticker","location","contact","poll","link","forward","interactive","chat_presence","presence"], "description": "Kind of message to send"},
-    "phone": {"type": "string", "description": "Destination phone number or group JID (required for every type except presence)"},
+    "phone": {"type": "string", "description": "Destination phone number or group JID (required for every type except presence). For chat_presence, you can also pass a WhatsApp LID (123456789012345@lid) directly. GOWA keeps LIDs and group JIDs unchanged. For numbers and phone JIDs (@s.whatsapp.net), GOWA uses the known LID when available and otherwise sends to the phone JID."},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default (X-Device-Id header)"},
     "is_forwarded": {"type": "boolean", "description": "Mark the message as forwarded (default false); ignored for interactive"},
     "message": {"type": "string", "description": "type=text: the text body"},
@@ -125,11 +125,11 @@ const chatSchema = `{
   "type": "object",
   "required": ["action"],
   "properties": {
-    "action": {"type": "string", "enum": ["list_chats","list_contacts","get_messages","delete","archive","pin","read","set_disappearing","request_history"], "description": "Chat/contact query or chat setting. request_history asks the phone for older messages, anchored at the oldest stored message; they arrive asynchronously via history sync"},
+    "action": {"type": "string", "enum": ["list_chats","list_contacts","get_messages","delete","archive","pin","read","mute","set_disappearing","request_history","list_labels","create_label","update_label","delete_label","label_chat"], "description": "Chat/contact query or chat setting. request_history asks the phone for older messages, anchored at the oldest stored message; they arrive asynchronously via history sync. Labels also include WhatsApp's chat lists (Unread, Favorites, ...); their type tells them apart"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
-    "chat_jid": {"type": "string", "description": "get_messages/delete/archive/pin/read/set_disappearing/request_history: chat JID (e.g. 628@s.whatsapp.net or group@g.us)"},
-    "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "list_chats/get_messages: rows per page, 1-100 (default 25). list_contacts: rows per page; omit or 0 returns all contacts"},
-    "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "list_chats/list_contacts/get_messages: rows to skip"},
+    "chat_jid": {"type": "string", "description": "get_messages/delete/archive/pin/read/mute/set_disappearing/request_history/label_chat: chat JID (e.g. 628@s.whatsapp.net or group@g.us)"},
+    "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "list_chats/get_messages: rows per page, 1-100 (default 25). list_contacts/list_labels: rows per page; omit or 0 returns all"},
+    "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "list_chats/list_contacts/list_labels/get_messages: rows to skip"},
     "search": {"type": "string", "description": "list_chats: filter by chat name; get_messages: full-text search"},
     "has_media": {"type": "boolean", "description": "list_chats: only chats containing media"},
     "start_time": {"type": "string", "description": "get_messages: only messages after this RFC3339 timestamp"},
@@ -139,8 +139,14 @@ const chatSchema = `{
     "archived": {"type": "boolean", "description": "list_chats: filter by archive status (omit for all chats). archive: true to archive, false to unarchive"},
     "pinned": {"type": "boolean", "description": "pin: true to pin, false to unpin"},
     "read": {"type": "boolean", "description": "read: true to mark the chat as read, false to mark it as unread. Chat-level flag only; no read receipts are sent"},
+    "muted": {"type": "boolean", "description": "mute: true to mute, false to unmute"},
+    "duration_seconds": {"type": "integer", "enum": [0, 28800, 604800], "description": "mute: 28800 (8h), 604800 (1 week) or 0 (always, the default); not used when muted=false"},
     "timer_seconds": {"type": "integer", "enum": [0, 86400, 604800, 7776000], "description": "set_disappearing: 0 (off), 86400 (24h), 604800 (7d), 7776000 (90d)"},
-    "count": {"type": "integer", "minimum": 1, "maximum": 500, "description": "request_history: how many older messages to request (default 50)"}
+    "count": {"type": "integer", "minimum": 1, "maximum": 500, "description": "request_history: how many older messages to request (default 50)"},
+    "label_id": {"type": "string", "description": "list_chats: only chats carrying this label. update_label/delete_label/label_chat: label ID from list_labels"},
+    "name": {"type": "string", "description": "create_label/update_label: label name"},
+    "color": {"type": "integer", "minimum": 0, "maximum": 19, "description": "create_label/update_label: index into WhatsApp's 20-color label palette (create default 0)"},
+    "labeled": {"type": "boolean", "description": "label_chat: true to add the label to the chat, false to remove it"}
   },
   "allOf": [
     {"if": {"properties": {"action": {"enum": ["get_messages", "delete"]}}}, "then": {"required": ["chat_jid"]}},
@@ -148,8 +154,12 @@ const chatSchema = `{
     {"if": {"properties": {"action": {"const": "archive"}}},      "then": {"required": ["chat_jid", "archived"]}},
     {"if": {"properties": {"action": {"const": "pin"}}},          "then": {"required": ["chat_jid", "pinned"]}},
     {"if": {"properties": {"action": {"const": "read"}}},         "then": {"required": ["chat_jid", "read"]}},
+    {"if": {"properties": {"action": {"const": "mute"}}},         "then": {"required": ["chat_jid", "muted"]}},
     {"if": {"properties": {"action": {"const": "set_disappearing"}}}, "then": {"required": ["chat_jid", "timer_seconds"]}},
-    {"if": {"properties": {"action": {"const": "request_history"}}},  "then": {"required": ["chat_jid"]}}
+    {"if": {"properties": {"action": {"const": "request_history"}}},  "then": {"required": ["chat_jid"]}},
+    {"if": {"properties": {"action": {"const": "create_label"}}},     "then": {"required": ["name"]}},
+    {"if": {"properties": {"action": {"enum": ["update_label", "delete_label"]}}}, "then": {"required": ["label_id"]}},
+    {"if": {"properties": {"action": {"const": "label_chat"}}},       "then": {"required": ["chat_jid", "label_id", "labeled"]}}
   ]
 }`
 

@@ -181,6 +181,17 @@ func (r *SQLRepository) filteredChatsQuery(filter *domainChatStorage.ChatFilter,
 		args = append(args, *filter.IsArchived)
 	}
 
+	if filter.LabelID != "" {
+		// Separate probes let SQLite use both JID indexes instead of scanning
+		// all of an account's associations for each chat.
+		conditions = append(conditions, `EXISTS (
+            SELECT 1 FROM chat_labels l WHERE l.device_id = c.device_id AND l.chat_jid = c.jid AND l.label_id = ? AND `+activeChatLabel+`
+            UNION ALL
+            SELECT 1 FROM chat_labels l WHERE l.device_id = c.device_id AND l.alias_jid = c.jid AND l.label_id = ? AND `+activeChatLabel+`
+        )`)
+		args = append(args, filter.LabelID, filter.LabelID)
+	}
+
 	var projection sqlTemplate = "SELECT COUNT(*) FROM chats c"
 	if !count {
 		projection = r.chatProjection()

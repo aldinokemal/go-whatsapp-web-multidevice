@@ -25,6 +25,9 @@ usecases. REST and MCP share the `rest` process and device manager.
   a raw plus still represents a space. Use `%20` and `%2B` across both.
   Preserve the default list response for strict v10.2 clients. Include sender
   references only on `GET /devices?include_sender_ref=true` and device detail.
+- Keep `labels` out of REST chat lists and message `chat_info` unless
+  `include_labels=true`. Go SDK v10.6.0 rejects the extra field. The
+  `label_id` filter works independently. MCP requests labels on both reads.
 - Use the runtime `voip` status in `/app/info` for voice availability. Older
   clients still use the `voice_calls` and `call_media` booleans. Native reject
   and logs remain independent of the worker.

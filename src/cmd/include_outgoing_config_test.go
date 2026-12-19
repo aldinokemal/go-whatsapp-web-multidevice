@@ -2,42 +2,61 @@ package cmd
 
 import (
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/stretchr/testify/require"
 )
 
-func TestIncludeOutgoingConfigPrecedence(t *testing.T) {
+func TestWebhookIncludeConfigPrecedence(t *testing.T) {
+	settings := []struct {
+		flag, env string
+		target    *bool
+	}{
+		{"webhook-include-outgoing", "WHATSAPP_WEBHOOK_INCLUDE_OUTGOING", &config.WhatsappWebhookIncludeOutgoing},
+		{"webhook-include-raw", "WHATSAPP_WEBHOOK_INCLUDE_RAW", &config.WhatsappWebhookIncludeRaw},
+	}
 	// Each process isolates Viper and the other globals changed by initEnvConfig.
 	if os.Getenv("GOWA_OUTGOING_CONFIG_HELPER") == "1" {
+		i, err := strconv.Atoi(os.Getenv("GOWA_OUTGOING_TEST_SETTING"))
+		require.NoError(t, err)
+		setting := settings[i]
 		if value := os.Getenv("GOWA_OUTGOING_TEST_FLAG"); value != "" {
-			require.NoError(t, rootCmd.ParseFlags([]string{"--webhook-include-outgoing=" + value}))
+			require.NoError(t, rootCmd.ParseFlags([]string{"--" + setting.flag + "=" + value}))
 		}
 		initEnvConfig()
 		want, err := strconv.ParseBool(os.Getenv("GOWA_OUTGOING_TEST_WANT"))
 		require.NoError(t, err)
-		require.Equal(t, want, config.WhatsappWebhookIncludeOutgoing)
+		require.Equal(t, want, *setting.target)
 		return
 	}
 
-	for _, tc := range []struct {
-		name, env, flag string
-		want            bool
-	}{
-		{"default disabled", "", "", false},
-		{"environment enabled", "true", "", true},
-		{"explicit false overrides environment true", "true", "false", false},
-		{"explicit true overrides environment false", "false", "true", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env := append(os.Environ(),
-				"GOWA_OUTGOING_CONFIG_HELPER=1",
-				"WHATSAPP_WEBHOOK_INCLUDE_OUTGOING="+tc.env,
-				"GOWA_OUTGOING_TEST_FLAG="+tc.flag,
-				"GOWA_OUTGOING_TEST_WANT="+strconv.FormatBool(tc.want))
-			runConfigTest(t, t.TempDir(), env)
-		})
+	// The child keeps the first of duplicate entries, so drop inherited values.
+	inherited := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, settings[0].env+"=") || strings.HasPrefix(entry, settings[1].env+"=")
+	})
+	for i, setting := range settings {
+		for _, tc := range []struct {
+			name, env, flag string
+			want            bool
+		}{
+			{"default disabled", "", "", false},
+			{"environment enabled", "true", "", true},
+			{"explicit false overrides environment true", "true", "false", false},
+			{"explicit true overrides environment false", "false", "true", true},
+		} {
+			t.Run(setting.flag+" "+tc.name, func(t *testing.T) {
+				env := append(slices.Clone(inherited),
+					"GOWA_OUTGOING_CONFIG_HELPER=1",
+					"GOWA_OUTGOING_TEST_SETTING="+strconv.Itoa(i),
+					setting.env+"="+tc.env,
+					"GOWA_OUTGOING_TEST_FLAG="+tc.flag,
+					"GOWA_OUTGOING_TEST_WANT="+strconv.FormatBool(tc.want))
+				runConfigTest(t, t.TempDir(), env)
+			})
+		}
 	}
 }

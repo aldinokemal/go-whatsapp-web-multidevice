@@ -2,10 +2,41 @@
 
 GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
+## Chat labels and notifications in v10.7.0
+
+Back up chat storage before the first start. GOWA v10.6.1 rejects the upgraded PostgreSQL schema.
+If you need to roll back, preserve any newer writes before restoring a compatible backup.
+
+Read `results` in `GET /app/info` before showing these controls. Treat missing flags as unavailable.
+Select the device with `X-Device-Id` in REST or `device_id` in the `whatsapp_chat` MCP tool.
+
+| Server flag | REST request | MCP action | OAuth scope |
+| --- | --- | --- | --- |
+| `labels` | `GET /labels` or `GET /chats?label_id=5` | `list_labels` or `list_chats` | `whatsapp:read` |
+| `labels` | `POST /labels` or `PATCH /labels/{label_id}` | `create_label` or `update_label` | `whatsapp:manage` |
+| `labels` | `POST /chat/{chat_jid}/label` with `label_id` and `labeled` | `label_chat` | `whatsapp:manage` |
+| `labels` | `DELETE /labels/{label_id}` | `delete_label` | `whatsapp:delete` |
+| `chat_mute` | `POST /chat/{chat_jid}/mute` with `muted` | `mute` | `whatsapp:manage` |
+
+**Review existing [OAuth grants](mcp-oauth.md#permissions-and-devices).** Clients with `whatsapp:delete` can now delete labels. To remove a label from just one chat, send `labeled: false` with the label ID.
+
+WhatsApp may reject labels on non-Business accounts. The server adds label tables to chat storage on startup.
+Label lists use local data and can lag behind WhatsApp while the account syncs.
+To keep Go SDK v10.6.0 working, REST omits label IDs by default. Use `GET /chats?include_labels=true`
+or `GET /chat/{chat_jid}/messages?include_labels=true` for IDs on each chat or in `chat_info`.
+Filtering by `label_id` works independently. MCP includes IDs automatically. Unlabeled chats omit `labels`.
+See the [SDK examples](sdk/readme.md#chat-labels-and-notifications).
+
+For a timed mute, send `muted: true` with `duration_seconds` set to `28800` (8 hours) or `604800` (1 week).
+Omit the duration or use `0` for an indefinite mute. Send `muted: false` to unmute.
+
+For [automatic Chatwoot inbox setup](chatwoot.md#creating-the-inbox-automatically), check `results.chatwoot_device_auto_create`.
+[Raw webhook data](webhook-payload.md#raw-message) stays off by default. Before enabling `WHATSAPP_WEBHOOK_INCLUDE_RAW`, review every global and device webhook destination. Matching events can carry media keys and message secrets.
+
 ## Video calls in v10.6.0
 
 Direct calls remain off by default. If you already use voice, update any Go SDK
-status pollers to v10.6.0 before enabling video. Check `results.video_calls` in
+status pollers to v10.6.0 or later before enabling video. Check `results.video_calls` in
 `GET /app/info`. A cached v0.1.0 worker still supports voice. For video use
 the signed v0.2.0 worker and gowa-ui v1.19.0 or later. Forward WebSocket
 upgrades for `/call/video` alongside `/call/audio` and `/ws`. See the

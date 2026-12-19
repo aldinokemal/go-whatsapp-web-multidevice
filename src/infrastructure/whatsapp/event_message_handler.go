@@ -167,13 +167,17 @@ func downloadBroadcastImage(ctx context.Context, evt *events.Message, client *wh
 	})
 }
 
-func handleAutoMarkRead(ctx context.Context, evt *events.Message, client *whatsmeow.Client) {
-	// Only mark read if auto-mark read is enabled and message is incoming
-	if !config.WhatsappAutoMarkRead || evt.Info.IsFromMe {
-		return
-	}
+// A read receipt on status@broadcast tells the poster that this account
+// viewed their status, so auto mark read leaves statuses unread. Compare the
+// user and server so AD JIDs are skipped too.
+func shouldAutoMarkRead(enabled bool, evt *events.Message) bool {
+	chat := evt.Info.Chat
+	isStatus := chat.Server == types.BroadcastServer && chat.User == types.StatusBroadcastJID.User
+	return enabled && !evt.Info.IsFromMe && !isStatus
+}
 
-	if client == nil {
+func handleAutoMarkRead(ctx context.Context, evt *events.Message, client *whatsmeow.Client) {
+	if client == nil || !shouldAutoMarkRead(config.WhatsappAutoMarkRead, evt) {
 		return
 	}
 

@@ -24,7 +24,13 @@ func InitRestChat(app fiber.Router, service domainChat.IChatUsecase) Chat {
 	app.Post("/chat/:chat_jid/disappearing", rest.SetDisappearingTimer)
 	app.Post("/chat/:chat_jid/archive", rest.ArchiveChat)
 	app.Post("/chat/:chat_jid/read", rest.MarkChatAsRead)
+	app.Post("/chat/:chat_jid/mute", rest.MuteChat)
 	app.Post("/chat/:chat_jid/history", rest.RequestChatHistory)
+	app.Post("/chat/:chat_jid/label", rest.LabelChat)
+	app.Get("/labels", rest.ListLabels)
+	app.Post("/labels", rest.CreateLabel)
+	app.Patch("/labels/:label_id", rest.UpdateLabel)
+	app.Delete("/labels/:label_id", rest.DeleteLabel)
 
 	return rest
 }
@@ -50,6 +56,10 @@ func (controller *Chat) ListChats(c fiber.Ctx) error {
 		request.HasMedia = *filter
 	}
 	request.Archived = optionalQueryBool(c, "archived")
+	request.LabelID = c.Query("label_id", "")
+	if include := optionalQueryBool(c, "include_labels"); include != nil {
+		request.IncludeLabels = *include
+	}
 
 	response, err := controller.Service.ListChats(c.Context(), request)
 	utils.PanicIfNeeded(err)
@@ -95,6 +105,9 @@ func (controller *Chat) GetChatMessages(c fiber.Ctx) error {
 
 	// Parse is_from_me filter
 	request.IsFromMe = optionalQueryBool(c, "is_from_me")
+	if include := optionalQueryBool(c, "include_labels"); include != nil {
+		request.IncludeLabels = *include
+	}
 
 	response, err := controller.Service.GetChatMessages(c.Context(), request)
 	utils.PanicIfNeeded(err)
@@ -242,6 +255,45 @@ func (controller *Chat) MarkChatAsRead(c fiber.Ctx) error {
 	request.ChatJID = chatJID
 
 	response, err := controller.Service.MarkChatAsRead(c.Context(), request)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: response.Message,
+		Results: response,
+	})
+}
+
+func chatBadRequest(c fiber.Ctx, message string) error {
+	return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Code: "BAD_REQUEST", Message: message})
+}
+
+func (controller *Chat) MuteChat(c fiber.Ctx) error {
+	chatJID, err := chatJIDParam(c)
+	if err != nil {
+		return chatBadRequest(c, "invalid chat_jid path parameter: "+err.Error())
+	}
+	if !c.Is("json") {
+		return chatBadRequest(c, "Content-Type must be application/json")
+	}
+	// Omission keeps the default zero. Explicit JSON null clears the pointer.
+	body := struct {
+		Muted           *bool  `json:"muted"`
+		DurationSeconds *int64 `json:"duration_seconds"`
+	}{DurationSeconds: new(int64)}
+	if err := c.Bind().JSON(&body); err != nil {
+		return chatBadRequest(c, "Invalid request body")
+	}
+	if body.DurationSeconds == nil {
+		return chatBadRequest(c, "duration_seconds cannot be null; omit it or send 0 to mute always")
+	}
+
+	response, err := controller.Service.MuteChat(c.Context(), domainChat.MuteChatRequest{
+		ChatJID:         chatJID,
+		Muted:           body.Muted,
+		DurationSeconds: *body.DurationSeconds,
+	})
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

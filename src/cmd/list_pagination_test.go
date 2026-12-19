@@ -29,7 +29,7 @@ func pageTestJID(i int) string {
 	return fmt.Sprintf("120255500%02d@s.whatsapp.net", i)
 }
 
-func newPaginationTestApp(t *testing.T) *fiber.App {
+func newPaginationTestApp(t *testing.T) (*fiber.App, storage.IChatStorageRepository) {
 	t.Helper()
 	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "pages.db"))
 	require.NoError(t, err)
@@ -76,6 +76,7 @@ func newPaginationTestApp(t *testing.T) *fiber.App {
 		}
 	}
 	app := fiber.New()
+	app.Use(middleware.Recovery())
 	chat := usecase.NewChatService(repo)
 	schedule := usecase.NewScheduleService(repo, nil, dm, t.TempDir())
 	mcp.Register(app, dm, mcp.Deps{Chat: chat, Schedule: schedule})
@@ -83,7 +84,7 @@ func newPaginationTestApp(t *testing.T) *fiber.App {
 	rest.InitRestChat(api, chat)
 	rest.InitRestSchedule(api, schedule)
 	rest.InitRestCall(api, usecase.NewCallService(repo))
-	return app
+	return app, repo
 }
 
 type listRoute struct {
@@ -142,8 +143,42 @@ func checkListPage(t *testing.T, page map[string]any, key string, wantIDs []stri
 	}
 }
 
+func TestRESTChatLabelsAreOptIn(t *testing.T) {
+	app, repo := newPaginationTestApp(t)
+	jid := pageTestJID(0)
+	require.NoError(t, repo.SetChatLabel("441000@s.whatsapp.net", storage.ChatLabel{ChatJID: jid, LabelID: "5"}, true))
+	chats := listRoute{path: "/chats"}
+	history := listRoute{path: "/chat/" + jid + "/messages"}
+	for _, query := range []map[string]any{nil, {"include_labels": false}, {"include_labels": true}, {"include_labels": 1}} {
+		list := chats.read(t, app, "office", query)
+		detail := history.read(t, app, "office", query)
+		first := list["data"].([]any)[0].(map[string]any)
+		require.Equal(t, jid, first["jid"])
+		for _, chat := range []map[string]any{first, detail["chat_info"].(map[string]any)} {
+			if query["include_labels"] == true || query["include_labels"] == 1 {
+				require.Equal(t, []any{"5"}, chat["labels"])
+			} else {
+				require.NotContains(t, chat, "labels")
+			}
+		}
+	}
+	filtered := chats.read(t, app, "office", map[string]any{"label_id": "5"})
+	checkListPage(t, filtered, "jid", []string{jid}, 25, 0, 1)
+	require.NotContains(t, filtered["data"].([]any)[0], "labels")
+	other := history.read(t, app, "sales", map[string]any{"include_labels": true})
+	require.NotContains(t, other["chat_info"], "labels")
+	for _, route := range []listRoute{chats, history} {
+		req := httptest.NewRequest("GET", route.path+"?include_labels=invalid", nil)
+		req.Header.Set("X-Device-Id", "office")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, 400, resp.StatusCode)
+	}
+}
+
 func TestListPaginationAcrossTransports(t *testing.T) {
-	app := newPaginationTestApp(t)
+	app, _ := newPaginationTestApp(t)
 	chats := listRoute{"/chats", "whatsapp_chat", "list_chats", "jid"}
 	history := listRoute{"/chat/" + pageTestJID(0) + "/messages", "whatsapp_chat", "get_messages", "id"}
 	schedules := listRoute{"/send/schedules", "whatsapp_schedule", "list", "id"}

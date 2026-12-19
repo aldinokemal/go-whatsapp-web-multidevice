@@ -47,9 +47,42 @@ Not ready to sponsor? Reproducible bug reports, documentation improvements, and 
 
 ### Supported by
 
-<a href="https://www.navicat.com">
-  <img src="gallery/navicat.png" alt="Navicat" width="240">
-</a>
+Thanks to **Navicat** and **Unipile** for sponsoring this project!
+
+<table>
+  <thead>
+    <tr>
+      <th width="24%">Sponsor Name</th>
+      <th align="left">Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center">
+        <a href="https://www.navicat.com">
+          <img src="gallery/navicat.png" alt="Navicat" width="150">
+        </a>
+      </td>
+      <td><strong>Navicat Premium</strong> lets developers manage MySQL, PostgreSQL, MongoDB and other databases in one application.</td>
+    </tr>
+    <tr>
+      <td align="center">
+        <a href="https://www.unipile.com/communication-api/messaging-api/whatsapp-api/?utm_source=partner&utm_medium=referral&utm_campaign=gowa">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="gallery/unipile-logo-dark.png">
+            <img src="gallery/unipile-logo-light.png" alt="Unipile" width="140">
+          </picture>
+        </a>
+      </td>
+      <td>
+        <strong>Hosted WhatsApp API and MCP, no server to set up.</strong>
+        Connect your users' WhatsApp accounts by QR code, then send and receive messages through one API.
+        Unipile runs the sessions and infrastructure for you. LinkedIn, email and calendar also available. GDPR, SOC 2 Type II.
+        <a href="https://www.unipile.com/communication-api/messaging-api/whatsapp-api/?utm_source=partner&utm_medium=referral&utm_campaign=gowa"><strong>Try it free for 7 days →</strong></a>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
@@ -82,12 +115,18 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 
 For GOWA v10.6.0, use n8n package v4.4.0 and workflow node version 2 to distinguish video offers from voice calls. Start and answer video calls in the dashboard. **Vote in Poll** requires package v4.3.0 or later. The [n8n guide](https://github.com/aldinokemal/n8n-node-gowa#operations) covers the available operations. The server, dashboard and n8n package have separate releases.
 
+For [chat labels and muting in v10.7.0](docs/migrasi-v10.md#chat-labels-and-notifications-in-v1070), use workflow node version 2 with package v4.5.0 once published. On v4.4.0, use an HTTP Request node.
+
 For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check that the server reports `blast_sends: true`. Run **Send → Preview Blast**, verify the sender and confirm consent before **Send → Create Blast**.
 
 - [n8n package](https://www.npmjs.com/package/@aldinokemal2104/n8n-nodes-gowa)
 - Go to **Settings → Community Nodes**, enter `@aldinokemal2104/n8n-nodes-gowa`, and select **Install**.
 
 ## Breaking Changes
+
+### v10.7.0
+
+- **PostgreSQL rollback** — Back up chat storage before upgrading. GOWA v10.6.1 rejects the new schema. See the [migration guide](docs/migrasi-v10.md#chat-labels-and-notifications-in-v1070) for rollback and client compatibility.
 
 ### v10.6.0
 
@@ -252,6 +291,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   `is_from_me: true`. To also receive messages sent through GOWA's send endpoints, set
   `--webhook-include-outgoing=true` or `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` (default `false`). They carry
   `"source": "api"`. Skip `is_from_me: true` in bots that reply to every message.
+- **Raw message in webhooks** — Set `--webhook-include-raw=true` or `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (default `false`)
+  to add whatsmeow's message info and protojson message as `payload.raw` to message events. This setting applies to all
+  devices. Only enable it if you trust every receiving webhook with media keys, URLs and message secrets.
+  See [Raw Message](./docs/webhook-payload.md#raw-message).
 - **Webhook signatures** — Webhook requests include an HMAC-SHA-256 signature in the `X-Hub-Signature-256`
   header. Set a private key with `--webhook-secret` or `WHATSAPP_WEBHOOK_SECRET`. The old published
   default `secret` is not used. If no secret is configured, the process generates a random key and
@@ -397,7 +440,7 @@ To use environment variables:
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Credentials with read and write access to the media prefix | Required in S3 mode | Supply as secrets |
 | `S3_SESSION_TOKEN` | Session token for temporary credentials | Empty | Supply as a secret |
 | `WHATSAPP_AUTO_REPLY`                   | Auto-reply message                                            | -                                            | `WHATSAPP_AUTO_REPLY="Auto reply message"`    |
-| `WHATSAPP_AUTO_MARK_READ`               | Auto-mark incoming messages as read                           | `false`                                      | `WHATSAPP_AUTO_MARK_READ=true`                |
+| `WHATSAPP_AUTO_MARK_READ`               | Auto-mark incoming messages as read (statuses are skipped)    | `false`                                      | `WHATSAPP_AUTO_MARK_READ=true`                |
 | `WHATSAPP_AUTO_DOWNLOAD_MEDIA`          | Auto-download media from incoming messages                    | `true`                                       | `WHATSAPP_AUTO_DOWNLOAD_MEDIA=false`          |
 | `WHATSAPP_IGNORE_STATUS_MEDIA`          | Ignore downloading status media (status@broadcast)            | `false`                                      | `WHATSAPP_IGNORE_STATUS_MEDIA=true`           |
 | `WHATSAPP_AUTO_REJECT_CALL`             | Auto-reject incoming WhatsApp calls                           | `false`                                      | `WHATSAPP_AUTO_REJECT_CALL=true`              |
@@ -410,6 +453,7 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK_IGNORE_JIDS`          | JIDs/wildcards to skip when forwarding (comma-separated)      | -                                            | `WHATSAPP_WEBHOOK_IGNORE_JIDS=@g.us`          |
 | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`  | Forward all linked-device receipts; consumers must handle duplicates and out-of-order updates   | `false`                                      | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS=true`   |
 | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`     | Also send messages sent through the API as `message` events (`is_from_me: true`, `source: "api"`) | `false` | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` |
+| `WHATSAPP_WEBHOOK_INCLUDE_RAW`          | Add whatsmeow's message info and protojson message as `payload.raw` to message events across all devices (may include media keys, URLs and message secrets) | `false` | `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` |
 | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`  | Per-device webhook adds to the global URLs instead of replacing them | `false`                               | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL=true`   |
 | `WHATSAPP_WEBHOOK_HEADERS`              | Extra headers for the global webhook URLs (`Name: value`, comma-separated) | -                                       | `WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"` |
 | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS`         | Delivery attempts per webhook URL, the first included (1-20)  | `5`                                          | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8`             |
@@ -574,7 +618,7 @@ operation:
 | `whatsapp_send`    | `text`, `image`, `video`, `audio`, `document`, `sticker`, `location`, `contact`, `poll`, `link`, `forward`, `interactive`, `chat_presence`, `presence`        |
 | `whatsapp_schedule` | `list`, `get`, `pause`, `resume`, `cancel`                                                                                                                    |
 | `whatsapp_message` | `react`, `poll_vote`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
-| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `read`, `set_disappearing`, `request_history`                                                |
+| `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `read`, `mute`, `set_disappearing`, `request_history`, `list_labels`, `create_label`, `update_label`, `delete_label`, `label_chat` |
 | `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
 | `whatsapp_newsletter` | `follow`, `unfollow`, `create`, `mute`, `unmute`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
@@ -588,6 +632,11 @@ To let an MCP OAuth client delete a chat through `whatsapp_chat`, authorize it w
 For `whatsapp_message` actions `pin` and `unpin`, supply the chat’s `phone` and the original
 `message_id` stored for the selected device. `pin` accepts an optional `duration` in seconds
 (`86400`, `604800`, or `2592000`, default `604800`). A successful response acknowledges the request.
+
+For typing indicators, pass `{"type":"chat_presence","phone":"123456789012345@lid","action":"start"}`
+to `whatsapp_send`. Use `"stop"` to clear the indicator. Like `POST /send/chat-presence`, the tool
+keeps explicit LIDs and group JIDs unchanged. For a phone number or phone JID, GOWA uses the
+known LID when available and falls back to the phone JID.
 
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
@@ -979,8 +1028,14 @@ You may also fork or modify the source code.
 | ✅       | Delete Chat                            | POST   | /chat/:chat_jid/delete              |
 | ✅       | Archive Chat                           | POST   | /chat/:chat_jid/archive             |
 | ✅       | Mark Chat as Read or Unread            | POST   | /chat/:chat_jid/read                |
+| ✅       | Mute Chat                              | POST   | /chat/:chat_jid/mute                |
 | ✅       | Set Disappearing Messages              | POST   | /chat/:chat_jid/disappearing        |
 | ✅       | Request Chat History (Load Older Msgs) | POST   | /chat/:chat_jid/history             |
+| ✅       | Add or Remove Chat Label               | POST   | /chat/:chat_jid/label               |
+| ✅       | List Labels                            | GET    | /labels                             |
+| ✅       | Create Label                           | POST   | /labels                             |
+| ✅       | Update Label                           | PATCH  | /labels/:label_id                   |
+| ✅       | Delete Label                           | DELETE | /labels/:label_id                   |
 | ✅       | Chatwoot Sync History                  | POST   | /chatwoot/sync                      |
 | ✅       | Chatwoot Sync Status                   | GET    | /chatwoot/sync/status               |
 | ✅       | List Chatwoot Configurations           | GET    | /chatwoot/configs                   |
