@@ -415,6 +415,13 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	// Last step before dispatch, so a replay or a local failure costs no allowance.
 	hold, err := service.pacing.Reserve(ctx, service.chatStorageRepo, client, sender, recipient)
 	if err != nil {
+		// A failed read sent nothing. A Blast keeps the row for another try,
+		// as it does when its own reservation cannot be written.
+		var paced pkgError.SendPacingError
+		if attempt != nil && !errors.As(err, &paced) {
+			logrus.WithError(err).WithField("blast_id", attempt.id).Warn("failed to read the send allowance of a blast recipient")
+			return whatsmeow.SendResponse{}, errBlastReservation
+		}
 		return whatsmeow.SendResponse{}, err
 	}
 	if attempt != nil {

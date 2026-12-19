@@ -157,8 +157,10 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 	if err != nil {
 		return nil, err
 	}
-	account.stored = sent
-	if sent+account.sends >= limit {
+	// A revoke or a cleared chat deletes rows, but those messages were sent:
+	// the day's count never goes down.
+	account.stored = max(account.stored, sent)
+	if account.stored+account.sends >= limit {
 		return spent()
 	}
 	if chat != "" {
@@ -210,7 +212,12 @@ func (h *PacingHold) dropLocked(unsent bool) {
 	}
 	h.closed = true
 	account.sends--
-	if !unsent || h.chat == "" {
+	if !unsent {
+		// Its row counts from here on, also once the row is deleted.
+		account.stored++
+		return
+	}
+	if h.chat == "" {
 		return
 	}
 	if account.newChats[h.chat]--; account.newChats[h.chat] <= 0 {

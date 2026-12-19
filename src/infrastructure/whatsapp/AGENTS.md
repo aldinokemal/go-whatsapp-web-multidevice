@@ -62,7 +62,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   `ErrStoreSentMessage`). `PacingHold.Store` keeps the account lock, so a
   count never sees the row next to its open hold. A hold is freed early only
   when dispatch provably did not happen. Keep the stored count of the day and
-  refuse from memory once it reaches the allowance. Check the conversation cap
+  refuse from memory once it reaches the allowance. Never lower it: a revoke
+  or a cleared chat deletes rows, not sends. Check the conversation cap
   before the daily count, so only a send that is about to leave reads the
   day's rows. Read the conversations started today once a day, before the
   first send, then count them in memory. Only

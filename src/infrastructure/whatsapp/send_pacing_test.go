@@ -13,6 +13,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // The gate's own rules are tested through sendAndStore in the usecase
@@ -91,9 +92,10 @@ func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
 func TestAutoReplyUsesTheSendAllowance(t *testing.T) {
 	setSendPacing(t, true, []int{1})
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	shared := Pacing
-	Pacing = NewSendPacing(func() time.Time { return now })
-	t.Cleanup(func() { Pacing = shared })
+	// The refused reply is logged. Only the running app sets the logger.
+	shared, logger := Pacing, log
+	Pacing, log = NewSendPacing(func() time.Time { return now }), waLog.Noop
+	t.Cleanup(func() { Pacing, log = shared, logger })
 
 	repo := eventTestStore(t)
 	client, account := pacingTestClient()

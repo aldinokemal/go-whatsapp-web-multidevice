@@ -172,10 +172,59 @@ func TestSendPacingStopsCountingOnceTheDayIsSpent(t *testing.T) {
 	for range 3 {
 		requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
 	}
-	// The send and the first refusal read storage. The rest answer from memory.
-	require.EqualValues(t, 2, counts.Load())
+	// The send reads storage. Its stored row is counted in memory, so every
+	// refusal answers from there.
+	require.EqualValues(t, 1, counts.Load())
 	f.now = f.now.Add(utcDay)
 	require.NoError(t, f.send(contact))
+}
+
+func TestSendPacingKeepsCountingDeletedMessages(t *testing.T) {
+	f := newPacingFixture(t, []int{3}, nil)
+	contact := pacingContact(1)
+	for range 2 {
+		require.NoError(t, f.send(contact))
+	}
+	f.service.Wait()
+	// A revoke or a cleared chat removes the rows, not the sends.
+	for _, id := range []string{"paced-1", "paced-2"} {
+		require.NoError(t, f.repo.DeleteMessageByDevice(scopeDeviceA, id, contact.String()))
+	}
+	require.NoError(t, f.send(contact))
+	f.service.Wait()
+	requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
+	require.EqualValues(t, 3, f.sends.Load())
+}
+
+type failingPacingCount struct {
+	domainChatStorage.IChatStorageRepository
+}
+
+func (failingPacingCount) CountSentSince(context.Context, string, time.Time) (int, error) {
+	return 0, errors.New("database is locked")
+}
+
+type reservedBlast struct {
+	domainChatStorage.BlastRepository
+}
+
+func (reservedBlast) ReserveBlastRecipient(string, string, string, string) (bool, error) {
+	return true, nil
+}
+
+func TestSendPacingReadFailureKeepsABlastRecipient(t *testing.T) {
+	f := newPacingFixture(t, []int{5}, nil)
+	f.service.chatStorageRepo = failingPacingCount{f.repo}
+	attempt := &blastAttempt{repo: reservedBlast{}, id: "blast"}
+	ctx := f.ctx
+	f.ctx = context.WithValue(ctx, blastAttemptKey{}, attempt)
+	// deliverBlast releases the claim for this error and fails the row for any other.
+	require.ErrorIs(t, f.send(pacingContact(1)), errBlastReservation)
+	require.False(t, attempt.dispatched)
+	// Outside a Blast the caller sees the failure itself.
+	f.ctx = ctx
+	require.ErrorContains(t, f.send(pacingContact(1)), "database is locked")
+	require.Zero(t, f.sends.Load())
 }
 
 func TestSendPacingCountsMessagesFromTheLinkedPhone(t *testing.T) {

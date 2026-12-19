@@ -44,7 +44,8 @@ to drain pending writes before shutdown.
   dispatch, so a replay or a local failure costs no allowance. Save the sent
   row through `PacingHold.Store`, also when a poll row is repaired on a retry.
   A scheduled send requeues a `SendPacingError` at its retry time without
-  using an attempt. Blast defers the account before it releases the claim.
+  using an attempt. Blast defers the account before it releases the claim,
+  and keeps the row pending when a pacing read fails.
 - `schedule.go` owns the worker and the `scheduledSendService` decorator. Keep
   `scheduleStore` limited to `ScheduledSendRepository` and scoped forward lookups.
   Branch on `IsScheduled()` in the decorator and register each schedulable type
