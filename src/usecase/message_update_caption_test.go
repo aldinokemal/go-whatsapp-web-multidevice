@@ -168,6 +168,7 @@ func TestUpdateMessageRejectsMediaTypeOfAnotherStoredType(t *testing.T) {
 		{"image type on a document", "document-1", "image", "media_type: message document-1 is document, not image."},
 		{"document type on an image", "image-1", "document", "media_type: message image-1 is image, not document."},
 		{"image type on a text message", "message-1", "image", "media_type: message message-1 is text, not image."},
+		{"image type on a catalog product", "product-1", "image", "media_type: message product-1 is a catalog product, its caption cannot be edited."},
 	}
 
 	for _, tt := range tests {
@@ -178,6 +179,8 @@ func TestUpdateMessageRejectsMediaTypeOfAnotherStoredType(t *testing.T) {
 			document := storedMediaMessage("document-1", "document", "invoice.pdf")
 			require.NoError(t, repo.StoreMessage(&image))
 			require.NoError(t, repo.StoreMessage(&document))
+			product := storedMediaMessage("product-1", "image", "product_20260101_120000_Day_trip.jpg")
+			require.NoError(t, repo.StoreMessage(&product))
 			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, _ *waE2E.Message) (whatsmeow.SendResponse, error) {
 				t.Fatal("a mismatched caption edit must not reach WhatsApp")
 				return whatsmeow.SendResponse{}, nil
