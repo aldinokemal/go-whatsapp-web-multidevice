@@ -612,3 +612,18 @@ func TestFormatInteractiveMessageSummaryFullBodyDropsButtons(t *testing.T) {
 		t.Fatalf("summary after a full body = len %d, want the body alone (len %d)", len(got), len(body))
 	}
 }
+
+func TestNativeFlowAsButtonForwardsPaymentParams(t *testing.T) {
+	params := `{"currency":"BRL","payment_settings":[{"type":"pix_static_code","pix_static_code":{"merchant_name":"Loja","key":"5531900000000","key_type":"PHONE"}}]}`
+
+	pix := nativeFlowAsButton("payment_info", params, "")
+	quick := nativeFlowAsButton("quick_reply", `{"display_text":"Sim","id":"yes"}`, "")
+	broken := nativeFlowAsButton("payment_info", "{", "")
+
+	if string(pix.Params) != params {
+		t.Fatalf("payment_info params not forwarded: %s", pix.Params)
+	}
+	if quick.Params != nil || broken.Params != nil {
+		t.Fatalf("params must only be forwarded for valid non-reply native-flow buttons")
+	}
+}
