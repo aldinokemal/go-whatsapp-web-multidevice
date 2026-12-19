@@ -193,6 +193,11 @@ func TestSendPacingKeepsCountingDeletedMessages(t *testing.T) {
 	f.service.Wait()
 	requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
 	require.EqualValues(t, 3, f.sends.Load())
+	// Only the remaining third row is recoverable after a restart.
+	f.restart()
+	require.NoError(t, f.send(contact))
+	require.NoError(t, f.send(contact))
+	requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
 }
 
 type failingPacingCount struct {
@@ -479,7 +484,7 @@ func TestSendPacingSharesHoldsWhenMappingAppears(t *testing.T) {
 	second := reserve(types.NewJID("628123", types.DefaultUserServer))
 	require.NoError(t, f.send(pacingContact(1)), "both holds use one conversation")
 	first.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
-	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "new conversations")
+	requirePaced(t, f.send(pacingContact(2)), time.Second, "new conversations")
 	second.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
 	require.NoError(t, f.send(pacingContact(2)), "the last unsent hold frees the conversation")
 }
@@ -525,4 +530,84 @@ func TestSendPacingRechecksConcurrentPhoneWrite(t *testing.T) {
 	})}
 	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "daily allowance")
 	require.Zero(t, f.sends.Load())
+}
+
+func TestSendPacingACKAcrossMidnight(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ack_first_%t", first), func(t *testing.T) {
+			f := newPacingFixture(t, []int{2}, []int{1})
+			known := pacingContact(1)
+			f.stored("incoming", known, false, f.now.Add(-utcDay))
+			hold, err := f.service.pacing.Reserve(f.ctx, f.repo, sentMessageDevice(f.ctx, f.client), pacingContact(2))
+			require.NoError(t, err)
+			f.now = f.now.Truncate(utcDay).Add(utcDay)
+			if !first {
+				require.NoError(t, f.send(known))
+				f.service.Wait()
+			}
+			hold.Finish(whatsmeow.SendResponse{ID: "late-ack", Timestamp: f.now}, nil)
+			if first {
+				requirePaced(t, f.send(pacingContact(3)), utcDay, "new conversations")
+				require.NoError(t, f.send(known))
+			}
+			requirePaced(t, f.send(known), utcDay, "daily allowance")
+		})
+	}
+}
+
+func TestSendPacingMergesRestoredChatsWhenMappingAppears(t *testing.T) {
+	f := newPacingFixture(t, []int{10}, []int{2})
+	f.client.Store.LIDs = nil
+	f.stored("lid", types.NewJID("111", types.HiddenUserServer), true, f.now)
+	f.stored("phone", types.NewJID("628123", types.DefaultUserServer), true, f.now)
+	requirePaced(t, f.send(pacingContact(1)), 12*time.Hour, "new conversations")
+
+	f.client.Store.LIDs = callLogsLIDs{}
+	require.NoError(t, f.send(pacingContact(1)), "the restored aliases now identify one contact")
+	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "new conversations")
+}
+
+func TestSendPacingCorrectsPhoneStartAfterEarlierHistoryArrives(t *testing.T) {
+	f := newPacingFixture(t, []int{10}, []int{1})
+	f.stored("phone", pacingContact(1), true, f.now)
+	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "new conversations")
+
+	f.stored("incoming", pacingContact(1), false, f.now.Add(-time.Hour))
+	require.NoError(t, f.send(pacingContact(2)), "the phone message was a reply")
+	requirePaced(t, f.send(pacingContact(3)), 12*time.Hour, "new conversations")
+}
+
+func TestSendPacingRechecksInFlightQuotaSoon(t *testing.T) {
+	for _, limits := range []struct {
+		daily  int
+		chats  []int
+		reason string
+	}{{1, nil, "daily allowance"}, {5, []int{1}, "new conversations"}} {
+		f := newPacingFixture(t, []int{limits.daily}, limits.chats)
+		hold, err := f.service.pacing.Reserve(f.ctx, f.repo, sentMessageDevice(f.ctx, f.client), pacingContact(1))
+		require.NoError(t, err)
+		requirePaced(t, f.send(pacingContact(2)), time.Second, limits.reason)
+		hold.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
+		require.NoError(t, f.send(pacingContact(2)))
+		f.service.Wait()
+		requirePaced(t, f.send(pacingContact(3)), 12*time.Hour, limits.reason)
+	}
+}
+
+func TestSendPacingFinishDuringRead(t *testing.T) {
+	f := newPacingFixture(t, []int{5}, nil)
+	hold, err := f.service.pacing.Reserve(f.ctx, f.repo, sentMessageDevice(f.ctx, f.client), pacingContact(1))
+	require.NoError(t, err)
+	f.stored("from-phone", pacingContact(2), true, f.now)
+	done := make(chan struct{})
+	f.service.chatStorageRepo = delayedPacingRead{f.repo, sync.OnceFunc(func() {
+		go func() { hold.Finish(whatsmeow.SendResponse{ID: "ack", Timestamp: f.now}, nil); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("ACK blocked behind storage")
+		}
+	})}
+	require.NoError(t, f.send(pacingContact(3)))
+	<-done
 }

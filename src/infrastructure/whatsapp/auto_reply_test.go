@@ -6,17 +6,33 @@ import (
 	"testing/synctest"
 	"time"
 
+	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
 
+type autoReplyPurgeStore struct {
+	domain.IChatStorageRepository
+	beforePurge func()
+}
+
+func (r autoReplyPurgeStore) PurgeDeviceData(id string, partitions ...string) error {
+	r.beforePurge()
+	return r.IChatStorageRepository.PurgeDeviceData(id, partitions...)
+}
+
 func TestAutoReplyDrainsBeforePurge(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		repo := eventTestStore(t)
-		manager := NewDeviceManager(nil, nil, repo)
 		slot := companionInstance("sales", "12025550101", 7)
+		manager := NewDeviceManager(nil, nil, autoReplyPurgeStore{repo, func() {
+			row, err := repo.GetMessageByIDAndDevice(slot.JID(), "reply")
+			if err != nil || row == nil {
+				t.Errorf("missing acknowledged reply before purge: %v", err)
+			}
+		}})
 		require.NoError(t, manager.AddDevice(slot))
 		event := slot.PairedSender()
 		ctx, cancel := context.WithCancel(ContextWithDevice(t.Context(), event))

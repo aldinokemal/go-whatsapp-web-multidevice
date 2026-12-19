@@ -256,6 +256,11 @@ type sendStore interface {
 	domainChatStorage.SendPacingStore
 }
 
+// A pacing lookup failed before dispatch. Keep the original API error text.
+type pacingReadError struct{ error }
+
+func (e pacingReadError) Unwrap() error { return e.error }
+
 type serviceSend struct {
 	chatStorageRepo sendStore
 	pending         sync.WaitGroup
@@ -413,14 +418,14 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	// Last step before dispatch, so a replay or a local failure costs no allowance.
 	hold, err := service.pacing.Reserve(ctx, service.chatStorageRepo, sender, recipient)
 	if err != nil {
-		// A failed read sent nothing. A Blast keeps the row for another try,
-		// as it does when its own reservation cannot be written.
-		var paced pkgError.SendPacingError
-		if attempt != nil && !errors.As(err, &paced) {
+		if _, limited := errors.AsType[pkgError.SendPacingError](err); limited {
+			return whatsmeow.SendResponse{}, err
+		}
+		if attempt != nil {
 			logrus.WithError(err).WithField("blast_id", attempt.id).Warn("failed to read the send allowance of a blast recipient")
 			return whatsmeow.SendResponse{}, errBlastReservation
 		}
-		return whatsmeow.SendResponse{}, err
+		return whatsmeow.SendResponse{}, pacingReadError{err}
 	}
 	if attempt != nil {
 		attempt.dispatched = true

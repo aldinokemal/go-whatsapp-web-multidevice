@@ -273,11 +273,15 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   - Scheduled sends and Blast wait for the retry time instead of failing. That time is stored with the schedule
     and the Blast account, so it survives a restart: raising the limits or turning pacing off does not release a
     send that is already waiting. After 5 sends in a row that WhatsApp refuses, the account pauses for 15 minutes.
-  - The daily count is the account's stored outgoing messages, so messages sent from the linked phone count too.
+  - The daily count includes outgoing messages from the linked phone. GOWA remembers counted message IDs
+    until midnight UTC. **After a restart, only messages still in storage count.** Deleted messages and
+    acknowledged messages that could not be saved no longer use the allowance after a restart.
     Pairing a different number in the same slot restarts both schedules at day 1. Reconnecting or pairing the
     same number again preserves its age. Neither action clears messages already counted for that account.
     The auto-reply uses the same allowance and is skipped once it is used up.
     Reactions, edits, revokes and poll votes are not paced.
+  - If another send temporarily holds the last place, retry in one second or at midnight UTC if sooner.
+    A failed pacing lookup leaves a scheduled send pending for 30 seconds without using an attempt.
 - Webhooks for received messages and other events:
   - `--webhook="http://yourwebhook.site/handler"`
   - Short form: `-w="http://yourwebhook.site/handler"`

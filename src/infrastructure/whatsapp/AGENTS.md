@@ -58,14 +58,15 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   receives the raw whatsmeow response. Release only proven unsent holds and
   count only `ErrServerReturnedError` toward the breaker. Track acknowledged
   message IDs before storage so echoes and retries count once. Keep the
-  daily count monotonic across deletions. Auto-replies use `BeginSend`
-  through the last storage write so purge waits for the reply.
+  daily count monotonic across deletions for this process. After a restart
+  restore only rows still present in chat storage. Auto-replies join the
+  send drain through their last storage write so purge waits for the reply.
   Use the confirmed pairing time for both schedules. Keep it across logout
   and same-number re-pairing. A change of bare JID starts day 1 without
   changing the slot's creation time or resetting the account's counts.
-  Reconcile phone sends at the start of the UTC day and after outgoing
-  events or imports. Share reservations across both phone and LID keys
-  with `GetAltJID`. Drop refused auto-replies.
+  Reconcile phone sends after outgoing events and imports. On new chat
+  admission, check current history and both phone and LID keys with
+  `GetAltJID`. Keep storage I/O outside the ACK lock. Drop refused auto-replies.
 - JIDs: use `NormalizeJIDFromLID` in `jid_utils.go` before phone-JID lookups/storage
   and `ToNonAD()` for stable identities. LID lookup may fail or have nil client,
   store, or LID store; preserve the original JID fallback.

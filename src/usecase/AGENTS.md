@@ -43,9 +43,10 @@ to drain pending writes before shutdown.
   reserved in `sendAndStore` after the idempotency replay and right before
   dispatch, so a replay or a local failure costs no allowance. Pass the raw
   WhatsApp response to `PacingHold.Finish` once before storage or error mapping.
-  A scheduled send requeues a `SendPacingError` at its retry time without
-  using an attempt. Blast defers the account in the transaction that releases the claim
-  and keeps the row pending when a pacing read fails.
+  Scheduled sends wait for the pacing retry time or 30 seconds after a
+  pacing read failure without using an attempt. Blast defers the account
+  in the transaction that releases the claim and keeps the row pending
+  when a pacing read fails.
 - `schedule.go` owns the worker and the `scheduledSendService` decorator. Keep
   `scheduleStore` limited to `ScheduledSendRepository` and scoped forward lookups.
   Branch on `IsScheduled()` in the decorator and register each schedulable type

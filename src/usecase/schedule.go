@@ -555,22 +555,15 @@ func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.Sc
 		return err
 	}
 	if err != nil {
-		// Nothing was sent: try again shortly, at no cost to the attempt budget.
-		if retryErr := s.repo.RetryScheduledSend(job.ID, job.LeaseToken, err.Error(), job.Attempts, s.now().Add(30*time.Second)); retryErr != nil {
-			return retryErr
-		}
-		return err
+		return s.waitForDispatch(job, err, 30*time.Second)
 	}
 	response, err := s.dispatch(ctx, job)
 	if err != nil {
-		// Send pacing refused the occurrence before dispatch: wait for the
-		// allowance, at no cost to the attempt budget.
-		var paced pkgError.SendPacingError
-		if errors.As(err, &paced) {
-			if retryErr := s.repo.RetryScheduledSend(job.ID, job.LeaseToken, err.Error(), job.Attempts, s.now().Add(paced.RetryAfter)); retryErr != nil {
-				return retryErr
-			}
-			return err
+		if paced, limited := errors.AsType[pkgError.SendPacingError](err); limited {
+			return s.waitForDispatch(job, err, paced.RetryAfter)
+		}
+		if _, failed := errors.AsType[pacingReadError](err); failed {
+			return s.waitForDispatch(job, err, 30*time.Second)
 		}
 		var validationErr pkgError.ValidationError
 		if errors.As(err, &validationErr) || errors.Is(err, errScheduledPayload) {
@@ -618,6 +611,14 @@ func (s *ScheduleService) stillPending(job *domainChatStorage.ScheduledSend) boo
 		return true
 	}
 	return stored != nil && (stored.Status == scheduleStatusActive || stored.Status == scheduleStatusRunning || stored.Status == scheduleStatusPaused)
+}
+
+// Nothing was dispatched. Keep this occurrence and its remaining attempts.
+func (s *ScheduleService) waitForDispatch(job *domainChatStorage.ScheduledSend, err error, delay time.Duration) error {
+	if retryErr := s.repo.RetryScheduledSend(job.ID, job.LeaseToken, err.Error(), job.Attempts, s.now().Add(delay)); retryErr != nil {
+		return retryErr
+	}
+	return err
 }
 
 func (s *ScheduleService) retry(job *domainChatStorage.ScheduledSend, reason string) error {
