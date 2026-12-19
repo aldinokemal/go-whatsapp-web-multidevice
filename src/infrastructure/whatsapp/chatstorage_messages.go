@@ -136,8 +136,9 @@ func StoreMessageEvent(ctx context.Context, repo domainChatStorage.MessageEventS
 	return repo.StoreMessage(message)
 }
 
-// ErrStoreSentMessage means the message transaction failed, as distinct from
-// a later failure to refresh chat activity.
+// ErrStoreSentMessage means the message row was not written: its transaction
+// failed or never started. A later failure to refresh chat activity is
+// returned without it.
 var ErrStoreSentMessage = errors.New("failed to store message")
 
 // StoreSentMessage writes the outgoing message before updating chat activity.
@@ -145,16 +146,16 @@ var ErrStoreSentMessage = errors.New("failed to store message")
 func StoreSentMessage(ctx context.Context, repo domainChatStorage.SentMessageStore, messageID, senderJID, recipientJID, content string, timestamp time.Time, msg *waE2E.Message) error {
 	ctx = effectiveStorageContext(ctx, repo)
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrStoreSentMessage, err)
 	}
 	jid, err := types.ParseJID(recipientJID)
 	if err != nil {
-		return fmt.Errorf("invalid JID format: %w", err)
+		return fmt.Errorf("%w: invalid JID format: %w", ErrStoreSentMessage, err)
 	}
 	client := ClientFromContext(ctx)
 	deviceID := StorageDeviceID(ctx, client)
 	if deviceID == "" {
-		return domainChatStorage.ErrMissingDeviceContext
+		return fmt.Errorf("%w: %w", ErrStoreSentMessage, domainChatStorage.ErrMissingDeviceContext)
 	}
 	jid = NormalizeJIDFromLID(ctx, jid, client)
 	message := &domainChatStorage.Message{

@@ -69,8 +69,12 @@ func sendAutoReply(ctx context.Context, repo domainChatStorage.IChatStorageRepos
 	if repo == nil {
 		return
 	}
+	// WhatsApp may answer close to the task's deadline. The row still has to
+	// be written, or the reply would stop counting toward the allowance.
+	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
 	err = hold.Store(func() error {
-		return StoreSentMessage(ctx, repo, response.ID, sender, recipient.String(), text, response.Timestamp, nil)
+		return StoreSentMessage(storeCtx, repo, response.ID, sender, recipient.String(), text, response.Timestamp, nil)
 	})
 	if err != nil {
 		log.Errorf("Failed to store auto-reply message in chat storage: %v", err)

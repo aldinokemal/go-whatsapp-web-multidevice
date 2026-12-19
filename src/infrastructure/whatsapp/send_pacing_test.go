@@ -77,6 +77,17 @@ func TestSendPacingHoldEndsOnceTheRowIsStored(t *testing.T) {
 	require.Zero(t, hold.account.sends)
 }
 
+// A hold ends on any store result but ErrStoreSentMessage, so a store that
+// never wrote the row has to say so.
+func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
+	_, account := pacingTestClient()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := StoreSentMessage(ctx, eventTestStore(t), "late", account.String(), "628222000222@s.whatsapp.net", "hello", time.Now(), nil)
+	require.ErrorIs(t, err, ErrStoreSentMessage)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestAutoReplyUsesTheSendAllowance(t *testing.T) {
 	setSendPacing(t, true, []int{1})
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
