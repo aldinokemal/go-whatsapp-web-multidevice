@@ -58,11 +58,12 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 	switch action {
 	case "list_chats":
 		req := domainChat.ListChatsRequest{
-			Limit:    request.GetInt("limit", 0),
-			Offset:   request.GetInt("offset", 0),
-			Search:   request.GetString("search", ""),
-			HasMedia: request.GetBool("has_media", false),
-			LabelID:  request.GetString("label_id", ""),
+			Limit:         request.GetInt("limit", 0),
+			Offset:        request.GetInt("offset", 0),
+			Search:        request.GetString("search", ""),
+			HasMedia:      request.GetBool("has_media", false),
+			LabelID:       request.GetString("label_id", ""),
+			IncludeLabels: true,
 		}
 		if archived, ok := request.GetArguments()["archived"].(bool); ok {
 			req.Archived = &archived
@@ -97,14 +98,15 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 			}
 		}
 		req := domainChat.GetChatMessagesRequest{
-			ChatJID:   chatJID,
-			Limit:     request.GetInt("limit", 0),
-			Offset:    request.GetInt("offset", 0),
-			StartTime: startTimePtr,
-			EndTime:   endTimePtr,
-			MediaOnly: request.GetBool("media_only", false),
-			IsFromMe:  isFromMePtr,
-			Search:    request.GetString("search", ""),
+			ChatJID:       chatJID,
+			Limit:         request.GetInt("limit", 0),
+			Offset:        request.GetInt("offset", 0),
+			StartTime:     startTimePtr,
+			EndTime:       endTimePtr,
+			MediaOnly:     request.GetBool("media_only", false),
+			IsFromMe:      isFromMePtr,
+			IncludeLabels: true,
+			Search:        request.GetString("search", ""),
 		}
 		resp, err := h.chatService.GetChatMessages(ctx, req)
 		if err != nil {

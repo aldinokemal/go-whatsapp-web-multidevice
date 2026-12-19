@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
+	"time"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -234,7 +235,7 @@ func TestSendLabelChat(t *testing.T) {
 
 	// The chat predates the mapping and only exists under its LID.
 	require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: labelAccount, JID: lid.String()}))
-	filtered, err := service.ListChats(ctx, domainChat.ListChatsRequest{LabelID: "1"})
+	filtered, err := service.ListChats(ctx, domainChat.ListChatsRequest{LabelID: "1", IncludeLabels: true})
 	require.NoError(t, err)
 	require.Len(t, filtered.Data, 1)
 	assert.Equal(t, 1, filtered.Pagination.Total)
@@ -272,7 +273,7 @@ func TestListChatsShowsAndFiltersLabels(t *testing.T) {
 	require.NoError(t, repo.SetChatLabel(labelAccount, domainChatStorage.ChatLabel{ChatJID: "628111@s.whatsapp.net", LabelID: "2", UpdatedAt: 1}, true))
 	require.NoError(t, repo.SetChatLabel(labelAccount, domainChatStorage.ChatLabel{ChatJID: "628111@s.whatsapp.net", LabelID: "10", UpdatedAt: 1}, true))
 
-	all, err := service.ListChats(ctx, domainChat.ListChatsRequest{})
+	all, err := service.ListChats(ctx, domainChat.ListChatsRequest{IncludeLabels: true})
 	require.NoError(t, err)
 	labels := map[string][]string{}
 	for _, chat := range all.Data {
@@ -285,8 +286,31 @@ func TestListChatsShowsAndFiltersLabels(t *testing.T) {
 	require.Len(t, filtered.Data, 1)
 	assert.Equal(t, "628111@s.whatsapp.net", filtered.Data[0].JID)
 	assert.Equal(t, 1, filtered.Pagination.Total)
+	assert.Nil(t, filtered.Data[0].Labels, "filtering alone must not add fields to the REST response")
 
-	detail, err := service.GetChatMessages(ctx, domainChat.GetChatMessagesRequest{ChatJID: filtered.Data[0].JID})
+	req := domainChat.GetChatMessagesRequest{ChatJID: filtered.Data[0].JID}
+	detail, err := service.GetChatMessages(ctx, req)
 	require.NoError(t, err)
-	assert.Equal(t, filtered.Data[0].Labels, detail.ChatInfo.Labels)
+	assert.Nil(t, detail.ChatInfo.Labels)
+	req.IncludeLabels = true
+	detail, err = service.GetChatMessages(ctx, req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"2", "10"}, detail.ChatInfo.Labels)
+}
+
+func TestLabelsBeforeChatHistoryArrives(t *testing.T) {
+	ctx, service, repo := labelTestService(t)
+	const jid = "628111@s.whatsapp.net"
+	require.NoError(t, repo.SetChatLabel(labelAccount, domainChatStorage.ChatLabel{ChatJID: jid, LabelID: "2"}, true))
+	for _, include := range []bool{false, true} {
+		detail, err := service.GetChatMessages(ctx, domainChat.GetChatMessagesRequest{ChatJID: jid, IncludeLabels: include})
+		require.NoError(t, err)
+		assert.Empty(t, detail.Data)
+		assert.Equal(t, include, len(detail.ChatInfo.Labels) > 0)
+		for _, stamp := range []string{detail.ChatInfo.LastMessageTime, detail.ChatInfo.CreatedAt, detail.ChatInfo.UpdatedAt} {
+			parsed, err := time.Parse(time.RFC3339, stamp)
+			require.NoError(t, err)
+			assert.True(t, parsed.IsZero())
+		}
+	}
 }
