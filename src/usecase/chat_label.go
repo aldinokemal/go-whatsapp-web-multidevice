@@ -239,7 +239,7 @@ func (service serviceChat) sendLabelChat(ctx context.Context, lids store.LIDStor
 		return pkgError.ValidationError("label " + labelID + " is the built-in WhatsApp list " + labels[i].Type + "; chats cannot be labeled with it")
 	}
 	target = target.ToNonAD()
-	other, err := whatsapp.CounterpartJID(ctx, lids, target)
+	other, err := counterpartJID(ctx, lids, target)
 	if err != nil {
 		return err
 	}

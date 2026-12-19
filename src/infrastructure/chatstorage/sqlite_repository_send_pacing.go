@@ -2,7 +2,6 @@ package chatstorage
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 )
 
@@ -24,28 +23,40 @@ func (r *SQLRepository) CountSentSince(ctx context.Context, deviceID string, sin
 	return count, err
 }
 
-func (r *SQLRepository) HasChatHistory(ctx context.Context, deviceID string, chatJIDs ...string) (bool, error) {
-	keys, err := json.Marshal(chatJIDs)
-	if err != nil {
-		return false, err
+func (r *SQLRepository) HasChatHistory(ctx context.Context, deviceID, chat, alias string, before time.Time) (bool, error) {
+	var query sqlTemplate = `SELECT EXISTS (SELECT 1 FROM messages
+		WHERE device_id = ? AND chat_jid IN (?, ?) AND (media_type IS NULL OR media_type != 'call')`
+	args := []any{deviceID, chat, alias}
+	if !before.IsZero() {
+		query += ` AND (timestamp < ?4 OR (timestamp = ?4 AND NOT is_from_me))`
+		args = append(args, formatMessageTime(before))
 	}
 	var found bool
-	err = r.bind(`SELECT EXISTS (SELECT 1 FROM messages WHERE device_id = ? AND chat_jid IN (`+r.jsonArrayValues()+`))`).
-		rowContext(ctx, r.db, deviceID, string(keys)).Scan(&found)
+	err := r.bind(query+")").rowContext(ctx, r.db, args...).Scan(&found)
 	return found, err
 }
 
-// A chat counts once even when several of its messages share the first second,
-// and not at all when a received message shares it: the contact wrote first.
-// A phone and a LID key of one contact are separate chats here, which can only
-// overcount.
-func (r *SQLRepository) CountChatsStartedSince(ctx context.Context, deviceID string, since time.Time) (int, error) {
-	var count int
-	err := r.bind("SELECT COUNT(DISTINCT m.chat_jid) "+r.sentSince()+`
+// An incoming message wins a tie with a reply in the same second.
+func (r *SQLRepository) ChatStartsSince(ctx context.Context, deviceID string, since time.Time) (map[string]time.Time, error) {
+	rows, err := r.bind("SELECT DISTINCT m.chat_jid, "+r.timeProjection("m.timestamp")+" "+r.sentSince()+`
 		AND (m.chat_jid LIKE '%@s.whatsapp.net' OR m.chat_jid LIKE '%@lid')
 		AND NOT EXISTS (SELECT 1 FROM messages p
 			WHERE p.chat_jid = m.chat_jid AND p.device_id = m.device_id AND p.timestamp <= m.timestamp
+				AND (p.media_type IS NULL OR p.media_type != 'call')
 				AND (p.timestamp < m.timestamp OR NOT p.is_from_me))`).
-		rowContext(ctx, r.db, deviceID, formatMessageTime(since)).Scan(&count)
-	return count, err
+		queryContext(ctx, r.db, deviceID, formatMessageTime(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	starts := make(map[string]time.Time)
+	for rows.Next() {
+		var chat string
+		var at time.Time
+		if err := rows.Scan(&chat, scanTime(&at)); err != nil {
+			return nil, err
+		}
+		starts[chat] = at
+	}
+	return starts, rows.Err()
 }

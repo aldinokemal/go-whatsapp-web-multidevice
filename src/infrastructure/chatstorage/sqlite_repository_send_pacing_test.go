@@ -22,6 +22,7 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 		{ID: "reply", ChatJID: "628000@s.whatsapp.net", DeviceID: "a", IsFromMe: true, Timestamp: day.In(wib)},
 		// Started today. Two messages in its first second are one conversation.
 		{ID: "new-1", ChatJID: direct, DeviceID: "a", IsFromMe: true, Timestamp: day.Add(10 * time.Hour)},
+		{ID: "call:0", ChatJID: direct, DeviceID: "a", MediaType: "call", Timestamp: day.Add(-time.Hour)},
 		{ID: "new-2", ChatJID: direct, DeviceID: "a", IsFromMe: true, Timestamp: day.Add(10 * time.Hour)},
 		{ID: "new-lid", ChatJID: lid, DeviceID: "a", IsFromMe: true, Timestamp: day.Add(12*time.Hour + time.Millisecond)},
 		// The contact wrote first, so the answer starts nothing.
@@ -46,21 +47,24 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	for since, want := range map[time.Time][2]int{day: {7, 2}, day.Add(10 * time.Hour): {5, 2}, day.Add(24 * time.Hour): {0, 0}} {
 		sent, err := r.CountSentSince(t.Context(), "a", since)
 		require.NoError(t, err)
-		started, err := r.CountChatsStartedSince(t.Context(), "a", since)
+		started, err := r.ChatStartsSince(t.Context(), "a", since)
 		require.NoError(t, err)
-		require.Equal(t, want, [2]int{sent, started}, since)
+		require.Equal(t, want, [2]int{sent, len(started)}, since)
 	}
 	for _, tc := range []struct {
-		device string
-		chats  []string
-		want   bool
+		device, chat, alias string
+		before              time.Time
+		want                bool
 	}{
-		{"a", []string{"628999@s.whatsapp.net", lid}, true},
-		{"a", []string{"628333@s.whatsapp.net"}, true},
-		{"a", []string{"628999@s.whatsapp.net"}, false},
-		{"b", []string{lid, "628000@s.whatsapp.net"}, false},
+		{"a", "628999@s.whatsapp.net", lid, time.Time{}, true},
+		{"a", "628333@s.whatsapp.net", "", time.Time{}, false},
+		{"a", "628999@s.whatsapp.net", "", time.Time{}, false},
+		{"b", lid, "628000@s.whatsapp.net", time.Time{}, false},
+		{"a", direct, lid, day.Add(10 * time.Hour), false},
+		{"a", direct, lid, day.Add(10*time.Hour + time.Nanosecond), true},
+		{"a", direct, "628222@s.whatsapp.net", day.Add(9 * time.Hour), true},
 	} {
-		known, err := r.HasChatHistory(t.Context(), tc.device, tc.chats...)
+		known, err := r.HasChatHistory(t.Context(), tc.device, tc.chat, tc.alias, tc.before)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, known, tc)
 	}

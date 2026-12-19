@@ -33,38 +33,22 @@ func pacingTestClient() (*whatsmeow.Client, types.JID) {
 	return &whatsmeow.Client{Store: &store.Device{ID: &account}}, account
 }
 
-// noSentMessages is storage without a row.
-type noSentMessages struct{}
-
-func (noSentMessages) CountSentSince(context.Context, string, time.Time) (int, error) {
-	return 0, nil
-}
-
-func (noSentMessages) HasChatHistory(context.Context, string, ...string) (bool, error) {
-	return false, nil
-}
-
-func (noSentMessages) CountChatsStartedSince(context.Context, string, time.Time) (int, error) {
-	return 0, nil
-}
-
 func TestSendPacingDisabledTouchesNothing(t *testing.T) {
 	setSendPacing(t, false, []int{1})
 	pacing := NewSendPacing(time.Now)
-	hold, err := pacing.Reserve(t.Context(), nil, nil, nil, types.JID{})
+	hold, err := pacing.Reserve(t.Context(), nil, nil, types.JID{})
 	require.NoError(t, err)
 	require.Nil(t, hold)
 	require.Empty(t, pacing.accounts)
 	// A send that was never paced settles like any other.
-	hold.Sent()
-	hold.Failed(errors.New("offline"), true)
+	hold.Finish(whatsmeow.SendResponse{}, nil)
 	require.NoError(t, hold.Store(func() error { return nil }))
 }
 
 func TestSendPacingHoldEndsOnceTheRowIsStored(t *testing.T) {
 	setSendPacing(t, true, []int{5})
 	client, _ := pacingTestClient()
-	hold, err := NewSendPacing(time.Now).Reserve(t.Context(), noSentMessages{}, client,
+	hold, err := NewSendPacing(time.Now).Reserve(t.Context(), eventTestStore(t),
 		NewDeviceInstance("", client, nil), types.NewJID("628222000222", types.DefaultUserServer))
 	require.NoError(t, err)
 	save := func(err error) error { return hold.Store(func() error { return err }) }
@@ -107,7 +91,7 @@ func TestAutoReplyUsesTheSendAllowance(t *testing.T) {
 		return whatsmeow.SendResponse{ID: fmt.Sprintf("auto-reply-%d", sent), Timestamp: now}, nil
 	}
 	for range 2 {
-		sendAutoReply(ctx, repo, client, account.String(), contact, "Back on Monday", send)
+		sendAutoReply(ctx, repo, account.String(), contact, "Back on Monday", send)
 	}
 	require.Equal(t, 1, sent, "the second reply is over the allowance of one")
 	stored, err := repo.CountSentSince(ctx, account.String(), now.Truncate(utcDay))

@@ -915,34 +915,34 @@ func TestCounterpartJID(t *testing.T) {
 	lid := types.NewJID("123456789", types.HiddenUserServer)
 	boom := lidStoreStub{err: errors.New("boom")}
 
-	got, err := whatsapp.CounterpartJID(ctx, lidStoreStub{lid: lid}, phone)
+	got, err := counterpartJID(ctx, lidStoreStub{lid: lid}, phone)
 	require.NoError(t, err)
 	assert.Equal(t, lid, got)
 
-	got, err = whatsapp.CounterpartJID(ctx, lidStoreStub{phone: phone}, lid)
+	got, err = counterpartJID(ctx, lidStoreStub{phone: phone}, lid)
 	require.NoError(t, err)
 	assert.Equal(t, phone, got)
 
-	got, err = whatsapp.CounterpartJID(ctx, lidStoreStub{}, phone)
+	got, err = counterpartJID(ctx, lidStoreStub{}, phone)
 	require.NoError(t, err)
 	assert.True(t, got.IsEmpty())
 
-	got, err = whatsapp.CounterpartJID(ctx, lidStoreStub{}, lid)
+	got, err = counterpartJID(ctx, lidStoreStub{}, lid)
 	require.NoError(t, err)
 	assert.True(t, got.IsEmpty())
 
-	got, err = whatsapp.CounterpartJID(ctx, boom, types.NewJID("120363025982934543", types.GroupServer))
+	got, err = counterpartJID(ctx, boom, types.NewJID("120363025982934543", types.GroupServer))
 	require.NoError(t, err, "group chats are not looked up")
 	assert.True(t, got.IsEmpty())
 
-	got, err = whatsapp.CounterpartJID(ctx, nil, phone)
+	got, err = counterpartJID(ctx, nil, phone)
 	require.NoError(t, err)
 	assert.True(t, got.IsEmpty())
 
-	_, err = whatsapp.CounterpartJID(ctx, boom, phone)
+	_, err = counterpartJID(ctx, boom, phone)
 	require.ErrorContains(t, err, "boom")
 
-	_, err = whatsapp.CounterpartJID(ctx, boom, lid)
+	_, err = counterpartJID(ctx, boom, lid)
 	require.ErrorContains(t, err, "boom")
 }
 

@@ -111,14 +111,14 @@ func (r noPacingQueries) CountSentSince(context.Context, string, time.Time) (int
 	return 0, nil
 }
 
-func (r noPacingQueries) HasChatHistory(context.Context, string, ...string) (bool, error) {
+func (r noPacingQueries) HasChatHistory(context.Context, string, string, string, time.Time) (bool, error) {
 	r.t.Error("disabled pacing looked up a chat")
 	return false, nil
 }
 
-func (r noPacingQueries) CountChatsStartedSince(context.Context, string, time.Time) (int, error) {
+func (r noPacingQueries) ChatStartsSince(context.Context, string, time.Time) (map[string]time.Time, error) {
 	r.t.Error("disabled pacing counted conversations")
-	return 0, nil
+	return nil, nil
 }
 
 func TestSendPacingDisabledRunsNoQueries(t *testing.T) {
@@ -257,9 +257,9 @@ func TestSendPacingNewConversationCap(t *testing.T) {
 	requirePaced(t, f.send(second), 12*time.Hour, "new conversations")
 	require.NoError(t, f.send(replied))
 	// The cap is about direct chats. A group only uses the daily allowance.
-	hold, err := f.service.pacing.Reserve(f.ctx, f.repo, f.client, sentMessageDevice(f.ctx, f.client), scopeGroup)
+	hold, err := f.service.pacing.Reserve(f.ctx, f.repo, sentMessageDevice(f.ctx, f.client), scopeGroup)
 	require.NoError(t, err)
-	hold.Failed(nil, true)
+	hold.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
 
 	// The conversations begun today are read back from storage.
 	f.restart()
@@ -281,6 +281,25 @@ func TestSendPacingKnowsAPhoneChatByItsLID(t *testing.T) {
 	f.stored("incoming", types.NewJID("628123", types.DefaultUserServer), false, f.now.Add(-utcDay))
 	require.NoError(t, f.send(types.NewJID("111", types.HiddenUserServer)))
 	require.NoError(t, f.send(pacingContact(1)), "the reply must not use up the cap")
+}
+
+func TestSendPacingRestoresConversationsAcrossAliases(t *testing.T) {
+	f := newPacingFixture(t, []int{100}, []int{1})
+	phone := types.NewJID("628123", types.DefaultUserServer)
+	lid := types.NewJID("111", types.HiddenUserServer)
+	f.stored("incoming", lid, false, f.now.Add(-utcDay))
+	require.NoError(t, f.send(phone))
+	f.restart()
+	require.NoError(t, f.send(pacingContact(1)), "a reply stored under the other key is still a reply after restart")
+	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "new conversations")
+}
+
+func TestSendPacingRestoresOneConversationForBothKeys(t *testing.T) {
+	f := newPacingFixture(t, []int{100}, []int{2})
+	f.stored("first", types.NewJID("111", types.HiddenUserServer), true, f.now)
+	f.stored("second", types.NewJID("628123", types.DefaultUserServer), true, f.now)
+	require.NoError(t, f.send(pacingContact(1)))
+	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "new conversations")
 }
 
 func TestSendPacingConcurrentSendsStayWithinBothCaps(t *testing.T) {
@@ -328,6 +347,14 @@ func TestSendPacingReleasesOnlyASendThatNeverLeft(t *testing.T) {
 	// whatsmeow checks its login before it prepares or writes a frame.
 	f.fail = func() error { return whatsmeow.ErrNotLoggedIn }
 	require.ErrorIs(t, f.send(contact), whatsmeow.ErrNotLoggedIn)
+	// SendMessage assigns the ID before group and LID lookup, and the chat before dispatch.
+	send := f.service.sendMessage
+	f.service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{ID: "lookup"}, fmt.Errorf("lookup: %w", whatsmeow.ErrNotConnected)
+	}
+	require.ErrorIs(t, f.send(scopeGroup), whatsmeow.ErrNotConnected)
+	require.ErrorIs(t, f.send(pacingContact(2)), whatsmeow.ErrNotConnected)
+	f.service.sendMessage = send
 	// An unanswered send may have been delivered, so it keeps both places.
 	f.fail = func() error { return whatsmeow.ErrMessageTimedOut }
 	require.ErrorIs(t, f.send(contact), whatsmeow.ErrMessageTimedOut)

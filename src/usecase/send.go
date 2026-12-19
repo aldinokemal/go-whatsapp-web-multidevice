@@ -413,7 +413,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		return whatsmeow.SendResponse{}, err
 	}
 	// Last step before dispatch, so a replay or a local failure costs no allowance.
-	hold, err := service.pacing.Reserve(ctx, service.chatStorageRepo, client, sender, recipient)
+	hold, err := service.pacing.Reserve(ctx, service.chatStorageRepo, sender, recipient)
 	if err != nil {
 		// A failed read sent nothing. A Blast keeps the row for another try,
 		// as it does when its own reservation cannot be written.
@@ -428,6 +428,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		attempt.dispatched = true
 	}
 	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
+	hold.Finish(ts, err)
 	if err != nil {
 		// In the pinned whatsmeow SendMessage, a phone-to-LID lookup wraps
 		// its error after setting ID, before setting Chat/Sender or writing a
@@ -437,9 +438,6 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			ts.Chat.IsEmpty() && ts.Sender.IsEmpty() && errors.Unwrap(err) != nil && offlineBeforeSend(err) {
 			attempt.dispatched = false
 		}
-		// The same proof frees the pacing allowance, as does whatsmeow's own
-		// login check, which runs before a frame is prepared or written.
-		hold.Failed(err, err == whatsmeow.ErrNotLoggedIn || (attempt != nil && !attempt.dispatched))
 		err = normalizeSendError(err)
 		// A 463 can arrive without a restriction event. Pause the account
 		// captured before SendMessage, even if the slot has since re-paired.
@@ -453,7 +451,6 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 		return whatsmeow.SendResponse{}, err
 	}
-	hold.Sent()
 	acknowledged = &sentRecord{resp: ts, recipient: recipient.String(), animatedSticker: msg.GetStickerMessage().GetIsAnimated()}
 	metrics.Inc(metrics.MessagesSent, "device_id", sender.ID())
 

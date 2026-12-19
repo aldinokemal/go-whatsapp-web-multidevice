@@ -85,11 +85,11 @@ type SendPacingStore interface {
 	// CountSentSince counts the account's stored outgoing messages from since on.
 	// It includes messages sent from the linked phone and excludes call records.
 	CountSentSince(ctx context.Context, deviceID string, since time.Time) (int, error)
-	// HasChatHistory reports whether a message is stored under any of the chat's keys.
-	HasChatHistory(ctx context.Context, deviceID string, chatJIDs ...string) (bool, error)
-	// CountChatsStartedSince counts direct chats whose first stored message is
-	// the account's own and was sent from since on.
-	CountChatsStartedSince(ctx context.Context, deviceID string, since time.Time) (int, error)
+	// HasChatHistory checks both keys before a send. A zero timestamp checks all history.
+	HasChatHistory(ctx context.Context, deviceID, chat, alias string, before time.Time) (bool, error)
+	// ChatStartsSince returns the first outbound message time for each new direct
+	// chat key. The caller resolves aliases before counting conversations.
+	ChatStartsSince(ctx context.Context, deviceID string, since time.Time) (map[string]time.Time, error)
 }
 
 // LabelStore keeps an account's WhatsApp labels and the chats under them.
