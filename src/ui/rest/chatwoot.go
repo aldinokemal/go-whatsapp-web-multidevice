@@ -45,16 +45,16 @@ func NewChatwootHandler(
 
 // composeOutgoingText prepares a Chatwoot agent reply for WhatsApp delivery:
 // it translates Chatwoot/GFM markdown (**bold**, *italic*, ~~strike~~, links,
-// backslash escapes) into what WhatsApp displays, and — when CHATWOOT_SIGN_MSG
-// is enabled — prefixes the agent's name (joined by CHATWOOT_SIGN_DELIMITER,
-// with literal "\n" escapes expanded). Returns "" when the reply has no text
-// body, which includes a message holding only Chatwoot's "--" signature
-// separator; callers must not send an empty text.
-func composeOutgoingText(payload chatwoot.WebhookPayload) string {
+// backslash escapes) into what WhatsApp displays, and — when sign is set —
+// prefixes the agent's name (joined by delimiter, with literal "\n" escapes
+// expanded). Returns "" when the reply has no text body, which includes a
+// message holding only Chatwoot's "--" signature separator; callers must not
+// send an empty text.
+func composeOutgoingText(payload chatwoot.WebhookPayload, sign bool, delimiter string) string {
 	text := utils.ChatwootToWhatsAppMarkdown(payload.Content)
-	if config.ChatwootSignMsg && text != "" {
+	if sign && text != "" {
 		if agent := strings.TrimSpace(payload.Sender.Name); agent != "" {
-			delimiter := strings.ReplaceAll(config.ChatwootSignDelimiter, "\\n", "\n")
+			delimiter = strings.ReplaceAll(delimiter, "\\n", "\n")
 			text = "*" + agent + "*" + delimiter + text
 		}
 	}
@@ -378,6 +378,33 @@ func (h *ChatwootHandler) resolveChatwootForDevice(deviceID string) *chatwoot.Re
 	return rc
 }
 
+// chatwootSignature reports whether a reply sent from deviceID is prefixed with
+// the agent's name, and the raw delimiter that follows it. What the device does
+// not set comes from CHATWOOT_SIGN_MSG and CHATWOOT_SIGN_DELIMITER.
+//
+// It reads the stored row, not the client registry: that resolves only devices
+// with a usable Chatwoot client, and a reply is delivered without one. When the
+// row cannot be read the reply goes out unsigned: the device may have switched
+// the signature off, and a name that was sent cannot be taken back.
+func (h *ChatwootHandler) chatwootSignature(deviceID string) (enabled bool, delimiter string) {
+	enabled, delimiter = config.ChatwootSignMsg, config.ChatwootSignDelimiter
+	if h.ChatStorageRepo == nil {
+		return enabled, delimiter
+	}
+	cfg, err := h.ChatStorageRepo.GetChatwootDeviceConfigByIdentifier(deviceID)
+	if err != nil {
+		logrus.Errorf("Chatwoot Webhook: failed to read signature settings for device %s; sending the reply unsigned: %v", deviceID, err)
+		return false, ""
+	}
+	if cfg != nil && cfg.SignMsg != nil {
+		enabled = *cfg.SignMsg
+	}
+	if cfg != nil && cfg.SignDelimiter != nil {
+		delimiter = *cfg.SignDelimiter
+	}
+	return enabled, delimiter
+}
+
 // HandleWebhook is the shared (legacy / single-webhook) Chatwoot endpoint. The
 // device is resolved from the payload (conversation link, contact attrs, inbox
 // map, or env fallback).
@@ -620,7 +647,8 @@ func (h *ChatwootHandler) deliverChatwootReply(c fiber.Ctx, payload chatwoot.Web
 	// Translate Chatwoot markdown to WhatsApp formatting and apply the optional
 	// agent signature once, so both the attachment caption and the text path use
 	// the same composed body.
-	outgoingText := composeOutgoingText(payload)
+	signMsg, signDelimiter := h.chatwootSignature(resolvedID)
+	outgoingText := composeOutgoingText(payload, signMsg, signDelimiter)
 
 	// The message the agent replied to, quoted by the text and by every
 	// attachment; nil sends them without a quote.

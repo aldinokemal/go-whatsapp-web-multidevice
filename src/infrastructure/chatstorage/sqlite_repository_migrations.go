@@ -492,6 +492,12 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 66: keep the original WhatsApp key for each association.
 		chatLabelAlias,
+
+		// Migration 67: Per-device agent signature (NULL inherits CHATWOOT_SIGN_MSG)
+		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_msg BOOLEAN DEFAULT NULL`,
+
+		// Migration 68: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
+		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_delimiter TEXT DEFAULT NULL`,
 	}
 }
 
