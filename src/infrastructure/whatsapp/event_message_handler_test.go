@@ -461,6 +461,33 @@ func TestOnlyBroadcastImagesNeedASeparateDownload(t *testing.T) {
 	}
 }
 
+func TestAutoMarkReadSkipsStatusBroadcasts(t *testing.T) {
+	adStatus := types.StatusBroadcastJID
+	adStatus.Device = 1
+	list := types.NewJID("123456789", types.BroadcastServer)
+	dm := types.NewJID("628123456789", types.DefaultUserServer)
+	group := types.NewJID("120363000000000000", types.GroupServer)
+
+	for _, chat := range []types.JID{types.StatusBroadcastJID, adStatus} {
+		if shouldAutoMarkRead(true, textEventForTest("status-1", chat)) {
+			t.Fatalf("status from %s would be marked as viewed", chat)
+		}
+	}
+	for _, chat := range []types.JID{dm, group, list} {
+		if !shouldAutoMarkRead(true, textEventForTest("msg-1", chat)) {
+			t.Fatalf("expected incoming message in %s to be marked read", chat)
+		}
+	}
+	if shouldAutoMarkRead(false, textEventForTest("msg-2", dm)) {
+		t.Fatal("marked read while auto mark read is disabled")
+	}
+	own := textEventForTest("msg-3", dm)
+	own.Info.IsFromMe = true
+	if shouldAutoMarkRead(true, own) {
+		t.Fatal("marked our own message as read")
+	}
+}
+
 func TestMessageTaskBoundsAndDrainsWork(t *testing.T) {
 	original := log
 	log = waLog.Noop
