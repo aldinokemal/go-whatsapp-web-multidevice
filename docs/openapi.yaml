@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.6.0"
+  version: "10.7.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -97,7 +97,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.6.0 }
+                      version: { type: string, example: v10.7.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -186,7 +186,7 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.6.0'
+                        example: 'v10.7.0'
                       os:
                         type: string
                         example: 'GOWA'
@@ -230,6 +230,9 @@ paths:
                       poll_vote:
                         type: boolean
                         description: Supports voting on stored polls.
+                      chat_mute:
+                        type: boolean
+                        description: Supports muting and unmuting chats.
                       delete_chat:
                         type: boolean
                         description: Supports deleting a chat and its local history.
@@ -252,6 +255,12 @@ paths:
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
+                      chatwoot_device_auto_create:
+                        type: boolean
+                        description: Whether PUT /devices/{device_id}/chatwoot/config can use auto_create and inbox_name in place of inbox_id. True only when Chatwoot is enabled and CHATWOOT_WEBHOOK_URL gives an absolute HTTP(S) webhook URL. Unrelated to the CHATWOOT_AUTO_CREATE setting.
+                      labels:
+                        type: boolean
+                        description: Whether the /labels routes, POST /chat/{chat_jid}/label, the label_id chat filter and chat labels are available. Older servers omit this field.
                       voip:
                         type: object
                         description: Optional voice worker status. Native call logs and rejection remain independent.
@@ -2459,8 +2468,12 @@ paths:
               properties:
                 phone:
                   type: string
-                  example: '6289685024051@s.whatsapp.net'
-                  description: Phone number with country code
+                  example: '123456789012345@lid'
+                  description: >-
+                    Use an international phone number, a phone JID (@s.whatsapp.net),
+                    a WhatsApp LID (@lid), or a group JID (@g.us). GOWA keeps explicit
+                    LIDs and group JIDs unchanged. For a number or phone JID, GOWA uses
+                    the known LID if available and otherwise sends to the phone JID.
                 action:
                   type: string
                   enum: [start, stop]
@@ -3449,9 +3462,8 @@ paths:
                 duration:
                   type: integer
                   enum: [86400, 604800, 2592000]
-                  default: 604800
                   example: 86400
-                  description: Requested pin duration in seconds (24 hours, 7 days or 30 days)
+                  description: Requested pin duration in seconds (24 hours, 7 days or 30 days). If omitted, the server uses 604800 (7 days).
               required:
                 - phone
       responses:
@@ -4095,6 +4107,12 @@ paths:
           schema:
             type: boolean
           description: Filter by archived status. true = archived only, false = non-archived only. Omit to return all chats.
+        - name: label_id
+          in: query
+          schema:
+            type: string
+          description: Only chats carrying this label (see GET /labels). Only chats already in chat storage are listed.
+        - $ref: '#/components/parameters/IncludeLabels'
       responses:
         '200':
           description: OK
@@ -4166,6 +4184,7 @@ paths:
           schema:
             type: string
           description: Search messages by content text
+        - $ref: '#/components/parameters/IncludeLabels'
       responses:
         '200':
           description: OK
@@ -4499,6 +4518,293 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MarkChatAsReadResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorUnauthorized'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /chat/{chat_jid}/label:
+    post:
+      operationId: labelChat
+      tags:
+        - chat
+      summary: Add or remove a label on a chat
+      description: |
+        Adds a label to a chat or removes it through an app state update, so the change reaches the
+        phone and the other linked devices. Removal clears both the phone number and LID form of the
+        chat, since the phone may have labeled either one. The label must be in GET /labels with
+        type NONE, CUSTOM or PREDEFINED; built-in lists such as UNREAD return 400.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: chat_jid
+          schema:
+            type: string
+          required: true
+          description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
+          example: '6289685028129@s.whatsapp.net'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label_id:
+                  type: string
+                  example: '5'
+                labeled:
+                  type: boolean
+                  example: true
+                  description: true adds the label, false removes it
+              required:
+                - label_id
+                - labeled
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelChatResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Label Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /labels:
+    get:
+      operationId: listLabels
+      tags:
+        - chat
+      summary: List labels
+      description: |
+        Lists the account's labels from local storage. GOWA reads them from WhatsApp once after
+        each start and after full app state syncs, and keeps them current from label events. WhatsApp keeps its
+        chat lists (Unread, Favorites, Groups, ...) in the same place, so they are listed too;
+        `type` tells them apart.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelListResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    post:
+      operationId: createLabel
+      tags:
+        - chat
+      summary: Create a label
+      description: |
+        Creates a label after fetching newer label changes from WhatsApp. Its ID follows the highest
+        label ID WhatsApp knows, deleted labels included. A label created on another device at the
+        same moment can receive the same ID. Labels are a WhatsApp Business feature; WhatsApp may
+        reject them on other accounts.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  example: VIP
+                color:
+                  $ref: '#/components/schemas/LabelColor'
+              required:
+                - name
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /labels/{label_id}:
+    patch:
+      operationId: updateLabel
+      tags:
+        - chat
+      summary: Rename or recolor a label
+      description: Changes the fields that are sent and keeps the label's other WhatsApp settings. Built-in lists such as UNREAD, and lists that WhatsApp marks as immutable, return 400.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/LabelIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Send name, color or both.
+              anyOf:
+                - required: [name]
+                - required: [color]
+              properties:
+                name:
+                  type: string
+                  example: Paid
+                color:
+                  $ref: '#/components/schemas/LabelColor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Label Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    delete:
+      operationId: deleteLabel
+      tags:
+        - chat
+      summary: Delete a label
+      description: Deletes the label in WhatsApp and removes it and its chat associations from the lists. Built-in lists such as UNREAD, and lists that WhatsApp marks as immutable, return 400.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/LabelIdPath'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Label deleted
+        '404':
+          description: Label Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /chat/{chat_jid}/mute:
+    post:
+      operationId: muteChat
+      tags:
+        - chat
+      summary: Mute or unmute a chat
+      description: Mute a chat for 8 hours, 1 week or always, or unmute it. The change is sent as an app state update, so it reaches the phone and the other linked devices.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: chat_jid
+          schema:
+            type: string
+          required: true
+          description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
+          example: '6289685028129@s.whatsapp.net'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                muted:
+                  type: boolean
+                  example: true
+                  description: Whether to mute (true) or unmute (false) the chat
+                duration_seconds:
+                  type: integer
+                  format: int64
+                  enum: [0, 28800, 604800]
+                  example: 28800
+                  description: How long the chat stays muted. Use 28800 for 8 hours, 604800 for 1 week or 0 for always. Omitting this field mutes the chat indefinitely. Ignored when muted is false.
+              required:
+                - muted
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MuteChatResponse'
         '400':
           description: Bad Request
           content:
@@ -6563,6 +6869,20 @@ components:
         minimum: 1
         maximum: 100
         default: 25
+    IncludeLabels:
+      name: include_labels
+      in: query
+      description: Include label IDs in each chat or in chat_info. Off by default. Filtering by label_id does not enable this option.
+      schema:
+        type: boolean
+    LabelIdPath:
+      name: label_id
+      in: path
+      required: true
+      description: Label ID from GET /labels.
+      schema:
+        type: string
+      example: '5'
     WholeListLimit:
       name: limit
       in: query
@@ -8852,6 +9172,12 @@ components:
           type: boolean
           example: false
           description: Whether the chat is archived
+        labels:
+          type: array
+          items:
+            type: string
+          example: ['5']
+          description: IDs from GET /labels. Omitted unless include_labels=true and the chat has labels.
 
     ChatMessagesResponse:
       type: object
@@ -9116,6 +9442,113 @@ components:
             read:
               type: boolean
               example: false
+    LabelColor:
+      type: integer
+      minimum: 0
+      maximum: 19
+      description: Index into WhatsApp's 20-color label palette. If omitted, creation uses 0 and an update keeps the existing color.
+    Label:
+      type: object
+      required: [id, name, color, type]
+      properties:
+        id:
+          type: string
+          example: '5'
+        name:
+          type: string
+          example: VIP
+        color:
+          type: integer
+          example: 1
+          description: Palette index as WhatsApp sends it, not limited to the 0-19 range accepted on requests.
+        type:
+          type: string
+          example: CUSTOM
+          description: WhatsApp list type, such as NONE or CUSTOM for labels, PREDEFINED for Business templates, or UNREAD, GROUPS and FAVORITES for built-in chat lists.
+    LabelResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Label created
+        results:
+          $ref: '#/components/schemas/Label'
+    LabelListResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Success get labels
+        results:
+          type: object
+          required: [data, pagination]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Label'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
+    LabelChatResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Label added to chat
+        results:
+          type: object
+          properties:
+            chat_jid:
+              type: string
+              example: '6289685028129@s.whatsapp.net'
+            label_id:
+              type: string
+              example: '5'
+            labeled:
+              type: boolean
+              example: true
+    MuteChatResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Chat muted successfully
+        results:
+          type: object
+          properties:
+            status:
+              type: string
+              example: success
+            message:
+              type: string
+              example: Chat muted successfully
+            chat_jid:
+              type: string
+              example: '6289685028129@s.whatsapp.net'
+            muted:
+              type: boolean
+              example: true
+            duration_seconds:
+              type: integer
+              format: int64
+              example: 28800
+            muted_until:
+              type: string
+              format: date-time
+              example: '2026-01-02T11:04:05Z'
+              description: End of a timed mute. Omitted when the chat is muted always or unmuted.
     GroupInfoResponse:
       type: object
       properties:

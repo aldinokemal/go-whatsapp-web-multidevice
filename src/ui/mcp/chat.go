@@ -31,7 +31,7 @@ func InitMcpChat(chatService domainChat.IChatUsecase, userService contactLister,
 
 func (h *ChatHandler) AddChatTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_chat",
-		mcpg.WithDescription("Query and manage WhatsApp chats and contacts: list_chats, list_contacts, get_messages (chat history with filters), archive/unarchive, delete (remove this account’s chat and local history), pin/unpin, read (mark the chat as read or unread, without read receipts), set_disappearing (disappearing-message timer), or request_history (ask the phone to sync older messages of a chat)."),
+		mcpg.WithDescription("Query and manage WhatsApp chats and contacts: list_chats, list_contacts, get_messages (chat history with filters), archive/unarchive, delete (remove this account’s chat and local history), pin/unpin, read (mark the chat as read or unread, without read receipts), mute/unmute, set_disappearing (disappearing-message timer), request_history (ask the phone to sync older messages of a chat), or manage labels: list_labels, create_label, update_label, delete_label and label_chat (add or remove a label on a chat)."),
 		mcpg.WithTitleAnnotation("Chat Management"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -58,10 +58,12 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 	switch action {
 	case "list_chats":
 		req := domainChat.ListChatsRequest{
-			Limit:    request.GetInt("limit", 0),
-			Offset:   request.GetInt("offset", 0),
-			Search:   request.GetString("search", ""),
-			HasMedia: request.GetBool("has_media", false),
+			Limit:         request.GetInt("limit", 0),
+			Offset:        request.GetInt("offset", 0),
+			Search:        request.GetString("search", ""),
+			HasMedia:      request.GetBool("has_media", false),
+			LabelID:       request.GetString("label_id", ""),
+			IncludeLabels: true,
 		}
 		if archived, ok := request.GetArguments()["archived"].(bool); ok {
 			req.Archived = &archived
@@ -96,14 +98,15 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 			}
 		}
 		req := domainChat.GetChatMessagesRequest{
-			ChatJID:   chatJID,
-			Limit:     request.GetInt("limit", 0),
-			Offset:    request.GetInt("offset", 0),
-			StartTime: startTimePtr,
-			EndTime:   endTimePtr,
-			MediaOnly: request.GetBool("media_only", false),
-			IsFromMe:  isFromMePtr,
-			Search:    request.GetString("search", ""),
+			ChatJID:       chatJID,
+			Limit:         request.GetInt("limit", 0),
+			Offset:        request.GetInt("offset", 0),
+			StartTime:     startTimePtr,
+			EndTime:       endTimePtr,
+			MediaOnly:     request.GetBool("media_only", false),
+			IsFromMe:      isFromMePtr,
+			IncludeLabels: true,
+			Search:        request.GetString("search", ""),
 		}
 		resp, err := h.chatService.GetChatMessages(ctx, req)
 		if err != nil {
@@ -150,6 +153,27 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
 		return mcpg.NewToolResultStructured(resp, resp.Message), nil
+	case "mute":
+		// JSON binding matches keys case-insensitively, unlike the tool schema.
+		for key, value := range request.GetArguments() {
+			switch {
+			case strings.EqualFold(key, "muted") && key != "muted",
+				strings.EqualFold(key, "duration_seconds") && key != "duration_seconds":
+				return mcpg.NewToolResultError("use lowercase muted and duration_seconds"), nil
+			case key == "duration_seconds" && value == nil:
+				return mcpg.NewToolResultError("duration_seconds cannot be null"), nil
+			}
+		}
+		var req domainChat.MuteChatRequest
+		if err := request.BindArguments(&req); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		req.ChatJID = chatJID
+		resp, err := h.chatService.MuteChat(ctx, req)
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructured(resp, resp.Message), nil
 	case "set_disappearing":
 		// Check the range before converting: 4294967296 would wrap to 0 and silently disable the timer.
 		timer := request.GetInt("timer_seconds", 0)
@@ -173,6 +197,60 @@ func (h *ChatHandler) handleChat(ctx context.Context, request mcpg.CallToolReque
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
 		return mcpg.NewToolResultStructured(resp, "History sync requested successfully"), nil
+	case "list_labels":
+		resp, err := h.chatService.ListLabels(ctx, pagination.Request{
+			Limit:  request.GetInt("limit", 0),
+			Offset: request.GetInt("offset", 0),
+		})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructuredOnly(resp), nil
+	case "create_label":
+		resp, err := h.chatService.CreateLabel(ctx, domainChat.CreateLabelRequest{
+			Name:  request.GetString("name", ""),
+			Color: request.GetInt("color", 0),
+		})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructured(resp, "Label created"), nil
+	case "update_label":
+		req := domainChat.UpdateLabelRequest{LabelID: request.GetString("label_id", "")}
+		args := request.GetArguments()
+		if _, ok := args["name"]; ok {
+			name := request.GetString("name", "")
+			req.Name = &name
+		}
+		if _, ok := args["color"]; ok {
+			color := request.GetInt("color", 0)
+			req.Color = &color
+		}
+		resp, err := h.chatService.UpdateLabel(ctx, req)
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructured(resp, "Label updated"), nil
+	case "delete_label":
+		if err := h.chatService.DeleteLabel(ctx, domainChat.DeleteLabelRequest{LabelID: request.GetString("label_id", "")}); err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultText("Label deleted"), nil
+	case "label_chat":
+		var labeled *bool
+		if _, ok := request.GetArguments()["labeled"]; ok {
+			v := request.GetBool("labeled", false)
+			labeled = &v
+		}
+		resp, err := h.chatService.LabelChat(ctx, domainChat.LabelChatRequest{
+			ChatJID: chatJID,
+			LabelID: request.GetString("label_id", ""),
+			Labeled: labeled,
+		})
+		if err != nil {
+			return mcpg.NewToolResultError(err.Error()), nil
+		}
+		return mcpg.NewToolResultStructuredOnly(resp), nil
 	default:
 		return mcpg.NewToolResultError(fmt.Sprintf("unknown chat action: %s", action)), nil
 	}

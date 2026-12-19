@@ -1693,6 +1693,15 @@ func enqueueChatwootForwardRetry(linkRepo domainChatStorage.IChatStorageReposito
 		return false
 	}
 
+	// Chatwoot never reads the raw message. Keep its keys out of the durable
+	// queue, on copies so the webhook legs still send it.
+	if data, ok := payload["payload"].(map[string]any); ok && data["raw"] != nil {
+		data = maps.Clone(data)
+		delete(data, "raw")
+		payload = maps.Clone(payload)
+		payload["payload"] = data
+	}
+
 	// Edit and revoke decisions live in memory. Queue this one with the event,
 	// on a copy so the live map is not changed. It follows the live rule, so this
 	// account's own event without a recorded decision stays authorized.

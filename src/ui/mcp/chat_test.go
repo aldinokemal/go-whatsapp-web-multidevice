@@ -21,8 +21,11 @@ type stubChatService struct {
 	archived *domainChat.ArchiveChatRequest
 	pinned   *domainChat.PinChatRequest
 	read     *domainChat.MarkChatAsReadRequest
+	muted    *domainChat.MuteChatRequest
 	timer    *domainChat.SetDisappearingTimerRequest
 	history  *domainChat.RequestChatHistoryRequest
+	label    *domainChat.UpdateLabelRequest
+	labeled  *domainChat.LabelChatRequest
 	err      error
 	listResp domainChat.ListChatsResponse
 	msgResp  domainChat.GetChatMessagesResponse
@@ -48,6 +51,10 @@ func (s *stubChatService) MarkChatAsRead(_ context.Context, r domainChat.MarkCha
 	s.read = &r
 	return domainChat.MarkChatAsReadResponse{Message: "marked"}, s.err
 }
+func (s *stubChatService) MuteChat(_ context.Context, r domainChat.MuteChatRequest) (domainChat.MuteChatResponse, error) {
+	s.muted = &r
+	return domainChat.MuteChatResponse{Message: "muted"}, s.err
+}
 func (s *stubChatService) SetDisappearingTimer(_ context.Context, r domainChat.SetDisappearingTimerRequest) (domainChat.SetDisappearingTimerResponse, error) {
 	s.timer = &r
 	return domainChat.SetDisappearingTimerResponse{Message: "timer set"}, s.err
@@ -55,6 +62,15 @@ func (s *stubChatService) SetDisappearingTimer(_ context.Context, r domainChat.S
 func (s *stubChatService) RequestChatHistory(_ context.Context, r domainChat.RequestChatHistoryRequest) (domainChat.RequestChatHistoryResponse, error) {
 	s.history = &r
 	return domainChat.RequestChatHistoryResponse{ChatJID: r.ChatJID, AnchorMessageID: "OLD1"}, s.err
+}
+
+func (s *stubChatService) UpdateLabel(_ context.Context, r domainChat.UpdateLabelRequest) (domainChat.Label, error) {
+	s.label = &r
+	return domainChat.Label{ID: r.LabelID}, s.err
+}
+func (s *stubChatService) LabelChat(_ context.Context, r domainChat.LabelChatRequest) (domainChat.LabelChatResponse, error) {
+	s.labeled = &r
+	return domainChat.LabelChatResponse{}, s.err
 }
 
 type stubUserService struct {
@@ -82,6 +98,7 @@ func TestHandleChatDispatch(t *testing.T) {
 		}))
 		require.NoError(t, err)
 		require.NotNil(t, cs.listed)
+		assert.True(t, cs.listed.IncludeLabels)
 		assert.Equal(t, 10, cs.listed.Limit)
 		assert.Equal(t, "bob", cs.listed.Search)
 		assert.True(t, cs.listed.HasMedia)
@@ -134,6 +151,7 @@ func TestHandleChatDispatch(t *testing.T) {
 		}))
 		require.NoError(t, err)
 		require.NotNil(t, cs.fetched)
+		assert.True(t, cs.fetched.IncludeLabels)
 		assert.Equal(t, "628@s.whatsapp.net", cs.fetched.ChatJID)
 		require.NotNil(t, cs.fetched.StartTime)
 		assert.Equal(t, "2026-01-01T00:00:00Z", *cs.fetched.StartTime)
@@ -188,6 +206,29 @@ func TestHandleChatDispatch(t *testing.T) {
 		}
 	})
 
+	t.Run("update_label sets only the given fields", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		res, err := h.handleChat(deviceCtx(), callReq(map[string]any{"action": "update_label", "label_id": "3", "color": float64(0)}))
+		require.NoError(t, err)
+		assert.False(t, res.IsError)
+		require.NotNil(t, cs.label)
+		assert.Equal(t, "3", cs.label.LabelID)
+		assert.Nil(t, cs.label.Name)
+		require.NotNil(t, cs.label.Color)
+		assert.Equal(t, 0, *cs.label.Color)
+	})
+
+	t.Run("label_chat keeps a missing flag nil", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		_, err := h.handleChat(deviceCtx(), callReq(map[string]any{"action": "label_chat", "chat_jid": "628", "label_id": "3"}))
+		require.NoError(t, err)
+		require.NotNil(t, cs.labeled)
+		assert.Equal(t, "628@s.whatsapp.net", cs.labeled.ChatJID)
+		assert.Nil(t, cs.labeled.Labeled, "a missing flag must reach validation as nil, not as removal")
+	})
+
 	t.Run("read without the flag", func(t *testing.T) {
 		cs := &stubChatService{}
 		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
@@ -197,6 +238,50 @@ func TestHandleChatDispatch(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, cs.read)
 		assert.Nil(t, cs.read.Read, "a missing flag must reach validation as nil, not as unread")
+	})
+
+	t.Run("mute", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		res, err := h.handleChat(deviceCtx(), callReq(map[string]any{
+			"action": "mute", "chat_jid": "628@s.whatsapp.net", "muted": true, "duration_seconds": float64(604800),
+		}))
+		require.NoError(t, err)
+		assert.False(t, res.IsError)
+		require.NotNil(t, cs.muted)
+		assert.Equal(t, "628@s.whatsapp.net", cs.muted.ChatJID)
+		require.NotNil(t, cs.muted.Muted)
+		assert.True(t, *cs.muted.Muted)
+		assert.Equal(t, int64(604800), cs.muted.DurationSeconds)
+	})
+
+	t.Run("invalid mute inputs never reach the service", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		for _, args := range []map[string]any{
+			{"muted": "false"},
+			{"muted": true, "MUTED": false},
+			{"muted": true, "DURATION_SECONDS": nil},
+			{"muted": true, "duration_seconds": nil},
+			{"muted": true, "duration_seconds": 0.5},
+		} {
+			args["action"], args["chat_jid"] = "mute", "628@s.whatsapp.net"
+			res, err := h.handleChat(deviceCtx(), callReq(args))
+			require.NoError(t, err)
+			assert.True(t, res.IsError, args)
+			assert.Nil(t, cs.muted)
+		}
+	})
+
+	t.Run("mute without the flag", func(t *testing.T) {
+		cs := &stubChatService{}
+		h := InitMcpChat(cs, &stubUserService{}, &stubResolver{})
+		_, err := h.handleChat(deviceCtx(), callReq(map[string]any{
+			"action": "mute", "chat_jid": "628@s.whatsapp.net",
+		}))
+		require.NoError(t, err)
+		require.NotNil(t, cs.muted)
+		assert.Nil(t, cs.muted.Muted, "a missing flag must reach validation as nil, not as an unmute")
 	})
 
 	t.Run("set_disappearing", func(t *testing.T) {

@@ -312,6 +312,7 @@ func initEnvConfig() {
 	envList("webhook-events", "whatsapp_webhook_events", &config.WhatsappWebhookEvents)
 	envTrimmedList("webhook-ignore-jids", "whatsapp_webhook_ignore_jids", &config.WhatsappWebhookIgnoreJids)
 	envBool("webhook-include-outgoing", "whatsapp_webhook_include_outgoing", &config.WhatsappWebhookIncludeOutgoing)
+	envBool("webhook-include-raw", "whatsapp_webhook_include_raw", &config.WhatsappWebhookIncludeRaw)
 	envBool("webhook-all-device-receipts", "whatsapp_webhook_all_device_receipts", &config.WhatsappWebhookAllDeviceReceipts)
 	envBool("webhook-device-merge-global", "whatsapp_webhook_device_merge_global", &config.WhatsappWebhookDeviceMergeGlobal)
 	envBool("auto-reject-call", "whatsapp_auto_reject_call", &config.WhatsappAutoRejectCall)
@@ -569,6 +570,12 @@ func initFlags() {
 		"webhook-include-outgoing", "",
 		config.WhatsappWebhookIncludeOutgoing,
 		`also send messages sent through the API to the webhooks as message events with source "api" --webhook-include-outgoing <true/false> | example: --webhook-include-outgoing=true`,
+	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.WhatsappWebhookIncludeRaw,
+		"webhook-include-raw", "",
+		config.WhatsappWebhookIncludeRaw,
+		`add whatsmeow's message info and protojson message as "raw" to message events across all devices (may include media keys, URLs and message secrets) --webhook-include-raw <true/false> | example: --webhook-include-raw=true`,
 	)
 	rootCmd.PersistentFlags().IntVarP(
 		&config.WhatsappWebhookMaxAttempts,

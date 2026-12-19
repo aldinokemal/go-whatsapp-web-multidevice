@@ -487,13 +487,44 @@ func (r *SQLRepository) getMigrations() []string {
 		// Keep its exact instant even when the server switches SQLite drivers.
 		updateDeviceCreationTime,
 
-		// Migration 65: Per-device agent signature (NULL inherits CHATWOOT_SIGN_MSG)
+		// Migration 65: WhatsApp labels and the chats under them, per account.
+		labelTables,
+
+		// Migration 66: keep the original WhatsApp key for each association.
+		chatLabelAlias,
+
+		// Migration 67: Per-device agent signature (NULL inherits CHATWOOT_SIGN_MSG)
 		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_msg BOOLEAN DEFAULT NULL`,
 
-		// Migration 66: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
+		// Migration 68: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
 		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_delimiter TEXT DEFAULT NULL`,
 
-		// Migration 67: Per-device ignore list (JSON array)
+		// Migration 69: Per-device ignore list (JSON array)
 		`ALTER TABLE chatwoot_device_configs ADD COLUMN ignore_jids TEXT DEFAULT NULL`,
 	}
 }
+
+// labelTables keys labels by account. postgresLabelTables must match it.
+const labelTables = `CREATE TABLE labels (
+	device_id TEXT NOT NULL,
+	id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	color INTEGER NOT NULL,
+	type TEXT NOT NULL,
+	deleted BOOLEAN NOT NULL,
+	action BLOB NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (device_id, id)
+);
+CREATE TABLE chat_labels (
+	device_id TEXT NOT NULL,
+	chat_jid TEXT NOT NULL,
+	label_id TEXT NOT NULL,
+	labeled BOOLEAN NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (device_id, chat_jid, label_id)
+)`
+
+// Shared with PostgreSQL. The next full label read replaces pre-upgrade rows.
+const chatLabelAlias = `ALTER TABLE chat_labels ADD COLUMN alias_jid TEXT NOT NULL DEFAULT '';
+CREATE INDEX chat_labels_alias ON chat_labels (device_id, alias_jid, label_id)`
