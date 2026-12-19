@@ -111,7 +111,7 @@ func (r noPacingQueries) SentIDsSince(context.Context, string, time.Time) ([]str
 	return nil, nil
 }
 
-func (r noPacingQueries) HasChatHistory(context.Context, string, string, string, time.Time) (bool, error) {
+func (r noPacingQueries) HasChatHistory(context.Context, string, string, string) (bool, error) {
 	r.t.Error("disabled pacing looked up a chat")
 	return false, nil
 }
@@ -610,4 +610,66 @@ func TestSendPacingFinishDuringRead(t *testing.T) {
 	})}
 	require.NoError(t, f.send(pacingContact(3)))
 	<-done
+}
+
+func TestSendPacingReclassifiesLocalStartAfterHistory(t *testing.T) {
+	f := newPacingFixture(t, []int{10}, []int{1})
+	require.NoError(t, f.send(pacingContact(1)))
+	f.service.Wait()
+	f.stored("old-incoming", pacingContact(1), false, f.now.Add(-utcDay))
+	require.NoError(t, f.send(pacingContact(2)))
+	requirePaced(t, f.send(pacingContact(3)), 12*time.Hour, "new conversations")
+}
+
+func TestSendPacingMergesBothLocalKeysWhenMappingAppears(t *testing.T) {
+	f := newPacingFixture(t, []int{10}, []int{2})
+	sender := sentMessageDevice(f.ctx, f.client)
+	f.client.Store.LIDs = nil
+	lid, err := f.service.pacing.Reserve(f.ctx, f.repo, sender, types.NewJID("111", types.HiddenUserServer))
+	require.NoError(t, err)
+	pn, err := f.service.pacing.Reserve(f.ctx, f.repo, sender, types.NewJID("628123", types.DefaultUserServer))
+	require.NoError(t, err)
+	f.client.Store.LIDs = callLogsLIDs{}
+	require.NoError(t, f.send(pacingContact(1)))
+	f.service.Wait()
+	lid.Finish(whatsmeow.SendResponse{ID: "lid", Timestamp: f.now}, nil)
+	pn.Finish(whatsmeow.SendResponse{ID: "pn", Timestamp: f.now}, nil)
+	requirePaced(t, f.send(pacingContact(2)), 12*time.Hour, "new conversations")
+}
+
+type countChatStartReads struct {
+	domainChatStorage.IChatStorageRepository
+	reads int
+}
+
+func (r *countChatStartReads) ChatStartsSince(ctx context.Context, id string, day time.Time) (map[string]time.Time, error) {
+	r.reads++
+	return r.IChatStorageRepository.ChatStartsSince(ctx, id, day)
+}
+func TestSendPacingDoesNotRescanOnEveryRefusal(t *testing.T) {
+	f := newPacingFixture(t, []int{10}, []int{1})
+	r := &countChatStartReads{IChatStorageRepository: f.repo}
+	f.service.chatStorageRepo = r
+	f.stored("phone", pacingContact(0), true, f.now)
+	for i := 1; i <= 3; i++ {
+		requirePaced(t, f.send(pacingContact(i)), 12*time.Hour, "new conversations")
+	}
+	require.Equal(t, 1, r.reads)
+}
+
+func TestSendPacingRecoversChargedIDWhenFull(t *testing.T) {
+	f := newPacingFixture(t, []int{1}, nil)
+	to := pacingContact(1)
+	f.stored("occurrence", to, true, f.now)
+	send := func(id string) error {
+		ctx := whatsapp.ContextWithSendMessageID(f.ctx, id)
+		hold, err := f.service.pacing.Reserve(ctx, f.repo, sentMessageDevice(ctx, f.client), to)
+		if err == nil {
+			hold.Finish(whatsmeow.SendResponse{ID: id, Timestamp: f.now}, nil)
+		}
+		return err
+	}
+	require.NoError(t, send("occurrence"))
+	requirePaced(t, send("fresh"), 12*time.Hour, "daily allowance")
+	require.NoError(t, send("occurrence"))
 }

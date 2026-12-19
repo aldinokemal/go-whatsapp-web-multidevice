@@ -35,9 +35,11 @@ type ScheduledSendRepository interface {
 	// ClearScheduledSendPendingMessageID forgets the message id of a paused
 	// job's occurrence and its poll secret when moving to another occurrence.
 	ClearScheduledSendPendingMessageID(deviceID, id string) error
-	// RetryScheduledSend returns a claimed job to the queue. attempts 0 means
-	// nothing of the occurrence that follows has been sent (a new occurrence,
-	// or one that never got to send): its pending message id is cleared.
+	// DeferScheduledSend releases the lease without changing the occurrence's
+	// attempt count, pending message ID or poll secret.
+	DeferScheduledSend(id, leaseToken, lastError string, nextRunAt time.Time) error
+	// RetryScheduledSend updates the attempt budget. A reset to zero clears
+	// the previous occurrence's pending message ID and poll secret.
 	RetryScheduledSend(id, leaseToken, lastError string, attempts int, nextRunAt time.Time) error
 	CompleteScheduledSend(id, leaseToken, status, lastMessageID string, occurrenceCount int, nextRunAt *time.Time) error
 	FailScheduledSend(id, leaseToken, lastError string) error
@@ -80,16 +82,24 @@ type MediaUpdater interface {
 	UpdateMessageMedia(deviceID, chatJID, messageID string, media MessageMedia) error
 }
 
+// PacingChatStart is one direct conversation after merging known phone and LID keys.
+type PacingChatStart struct {
+	Chat, Alias string
+	At          time.Time
+}
+
 // SendPacingStore reads an account's own activity for the opt-in send pacing gate.
 type SendPacingStore interface {
 	// OutgoingRevision changes when a live event or history sync can add phone sends.
 	OutgoingRevision(deviceID string) uint64
 	SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error)
-	// HasChatHistory checks both keys before a send. A zero timestamp checks all history.
-	HasChatHistory(ctx context.Context, deviceID, chat, alias string, before time.Time) (bool, error)
+	// HasChatHistory checks both keys before a send.
+	HasChatHistory(ctx context.Context, deviceID, chat, alias string) (bool, error)
 	// ChatStartsSince returns the first outbound message time for each new direct
 	// chat key. The caller resolves aliases before counting conversations.
 	ChatStartsSince(ctx context.Context, deviceID string, since time.Time) (map[string]time.Time, error)
+	// CountChatStarts excludes candidates with prior history under either key.
+	CountChatStarts(ctx context.Context, deviceID string, candidates []PacingChatStart) (int, error)
 }
 
 // LabelStore keeps an account's WhatsApp labels and the chats under them.

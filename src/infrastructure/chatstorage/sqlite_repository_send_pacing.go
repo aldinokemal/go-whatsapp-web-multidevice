@@ -2,8 +2,11 @@ package chatstorage
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"time"
+
+	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
 // sentSince selects an account's own messages of a day. Both counts read the
@@ -27,16 +30,11 @@ func (r *SQLRepository) SentIDsSince(ctx context.Context, deviceID string, since
 	return scanSendIDs(r.bind("SELECT m.id "+r.sentSince()).queryContext(ctx, r.db, deviceID, formatMessageTime(since)))
 }
 
-func (r *SQLRepository) HasChatHistory(ctx context.Context, deviceID, chat, alias string, before time.Time) (bool, error) {
-	var query sqlTemplate = `SELECT EXISTS (SELECT 1 FROM messages
-		WHERE device_id = ? AND chat_jid IN (?, ?) AND (media_type IS NULL OR media_type != 'call')`
-	args := []any{deviceID, chat, alias}
-	if !before.IsZero() {
-		query += ` AND (timestamp < ?4 OR (timestamp = ?4 AND NOT is_from_me))`
-		args = append(args, formatMessageTime(before))
-	}
+func (r *SQLRepository) HasChatHistory(ctx context.Context, deviceID, chat, alias string) (bool, error) {
 	var found bool
-	err := r.bind(query+")").rowContext(ctx, r.db, args...).Scan(&found)
+	err := r.bind(`SELECT EXISTS (SELECT 1 FROM messages WHERE device_id = ?
+		AND chat_jid IN (?, NULLIF(?, '')) AND (media_type IS NULL OR media_type != 'call'))`).
+		rowContext(ctx, r.db, deviceID, chat, alias).Scan(&found)
 	return found, err
 }
 
@@ -63,4 +61,33 @@ func (r *SQLRepository) ChatStartsSince(ctx context.Context, deviceID string, si
 		starts[chat] = at
 	}
 	return starts, rows.Err()
+}
+
+// Check both chat keys in one round trip, using the chat/device/time index.
+// Earlier history makes this a reply, as does an incoming message at the same time.
+func (r *SQLRepository) CountChatStarts(ctx context.Context, deviceID string, candidates []domain.PacingChatStart) (int, error) {
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+	rows := make([]struct{ Chat, Alias, At string }, len(candidates))
+	for i, c := range candidates {
+		rows[i].Chat, rows[i].Alias, rows[i].At = c.Chat, c.Alias, formatMessageTime(c.At)
+	}
+	data, err := json.Marshal(rows)
+	if err != nil {
+		return 0, err
+	}
+	var entries sqlTemplate = "json_each(?)"
+	if r.postgres {
+		entries = "json_array_elements(?::json)"
+	}
+	var count int
+	err = r.bind(`SELECT COUNT(*) FROM `+entries+` AS c
+		WHERE NOT EXISTS (SELECT 1 FROM messages m
+			WHERE m.device_id = ? AND m.chat_jid IN (c.value->>'Chat', NULLIF(c.value->>'Alias', ''))
+				AND (m.media_type IS NULL OR m.media_type != 'call')
+				AND m.timestamp <= c.value->>'At'
+				AND (m.timestamp < c.value->>'At' OR NOT m.is_from_me))`).
+		rowContext(ctx, r.db, string(data), deviceID).Scan(&count)
+	return count, err
 }

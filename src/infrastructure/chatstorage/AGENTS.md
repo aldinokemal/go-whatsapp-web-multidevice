@@ -60,8 +60,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - `scheduled_sends.pending_message_id` is the WhatsApp id of the occurrence being
   attempted: set under the lease before the first attempt, kept across retries,
   cleared when the occurrence completes or is given up (`RetryScheduledSend` with
-  attempts 0, or a paused job resumed at a later slot). A job whose lease lapsed
-  goes back to the queue with the id kept, so the same occurrence is resent under it.
+  attempts 0, or a paused job resumed at a later slot). Use `DeferScheduledSend`
+  to wait for pacing or a device without losing a pinned identity, even at
+  zero attempts. Lease recovery retries the same occurrence under its pinned id.
 - Poll occurrences persist `pending_poll_secret` atomically with the id; clear both
   when moving to a new occurrence. `legacy_attempt_unknown` marks pre-protocol
   running/retried rows for conservative skip/fail recovery, including paused retries.

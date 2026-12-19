@@ -66,6 +66,7 @@ to drain pending writes before shutdown.
   dispatches to must go through `wrapSendMessage` (or `sendAndStore`, its body), which applies
   the pinned id.
   Polls also persist `pending_poll_secret` with the id and reuse it in the builder.
+  Keep both through pre-dispatch waits, including pacing at zero attempts.
   Legacy unknown attempts are skipped/failed; no exactly-once delivery is promised.
 - `blast.go` and `blast_worker.go` use the undecorated sender. Store one rendered
   row per recipient and one shared upload. The registry and full preview

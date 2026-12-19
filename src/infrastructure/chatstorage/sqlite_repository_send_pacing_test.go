@@ -63,19 +63,31 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	}
 	for _, tc := range []struct {
 		device, chat, alias string
-		before              time.Time
 		want                bool
 	}{
-		{"a", "628999@s.whatsapp.net", lid, time.Time{}, true},
-		{"a", "628333@s.whatsapp.net", "", time.Time{}, false},
-		{"a", "628999@s.whatsapp.net", "", time.Time{}, false},
-		{"b", lid, "628000@s.whatsapp.net", time.Time{}, false},
-		{"a", direct, lid, day.Add(10 * time.Hour), false},
-		{"a", direct, lid, day.Add(10*time.Hour + time.Nanosecond), true},
-		{"a", direct, "628222@s.whatsapp.net", day.Add(9 * time.Hour), true},
+		{"a", "628999@s.whatsapp.net", lid, true},
+		{"a", "628333@s.whatsapp.net", "", false},
+		{"a", "628999@s.whatsapp.net", "", false},
+		{"b", lid, "628000@s.whatsapp.net", false},
 	} {
-		known, err := r.HasChatHistory(t.Context(), tc.device, tc.chat, tc.alias, tc.before)
+		known, err := r.HasChatHistory(t.Context(), tc.device, tc.chat, tc.alias)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, known, tc)
 	}
+	// Batch lookup must consider aliases, but ignore calls and other accounts.
+	candidates := []domain.PacingChatStart{
+		{Chat: direct, At: day.Add(10 * time.Hour).In(wib)},                           // outgoing tie counts once
+		{Chat: "111@lid", Alias: "628222@s.whatsapp.net", At: day.Add(9 * time.Hour)}, // incoming tie
+		{Chat: "222@lid", Alias: "628000@s.whatsapp.net", At: day},                    // one nanosecond earlier
+		{Chat: "628333@s.whatsapp.net", At: day.Add(14 * time.Hour)},                  // only a call
+	}
+	count, err := r.CountChatStarts(t.Context(), "a", candidates)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	count, err = r.CountChatStarts(t.Context(), "b", candidates)
+	require.NoError(t, err)
+	require.Equal(t, 3, count)
+	count, err = r.CountChatStarts(t.Context(), "a", nil)
+	require.NoError(t, err)
+	require.Zero(t, count)
 }

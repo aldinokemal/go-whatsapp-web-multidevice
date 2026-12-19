@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -38,7 +39,8 @@ type pacedAccount struct {
 	mu   sync.Mutex
 	gate chan struct{}
 	pacedDay
-	refusals    int // consecutive sends WhatsApp refused
+	settled     uint64 // Changes when an in-flight conversation settles.
+	refusals    int    // consecutive sends WhatsApp refused
 	pausedUntil time.Time
 }
 
@@ -50,18 +52,20 @@ type pacedDay struct {
 	seen     map[string]struct{} // Distinct outgoing IDs, including rows deleted later.
 	revision uint64
 	loaded   bool
-	newChats map[string]int // Positive for open holds, zero once the chat counts for the day.
+	starts   map[string]time.Time // Earliest potential start per raw chat key.
+	open     map[string]int       // Reservations without an outcome yet.
 }
 
 func (d *pacedDay) start(day time.Time) {
-	*d = pacedDay{day: day, seen: make(map[string]struct{}), newChats: make(map[string]int)}
+	*d = pacedDay{day: day, seen: make(map[string]struct{}), starts: make(map[string]time.Time), open: make(map[string]int)}
 }
 
 type PacingHold struct {
 	pacing  *SendPacing
 	account *pacedAccount
 	day     time.Time
-	chat    string // set when the send is to a conversation begun today
+	chat    string
+	replay  bool
 }
 
 func (p *SendPacing) account(jid string) *pacedAccount {
@@ -97,44 +101,43 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	pinned := SendMessageIDFromContext(ctx)
 	for ctx.Err() == nil {
 		a.mu.Lock()
 		now := p.now().UTC()
 		day := now.Truncate(utcDay)
 		age := int(day.Sub(pairedAt.UTC().Truncate(utcDay)) / utcDay)
 		limit := config.SendPacingLimit(config.SendPacingDailyLimits, age)
-		revision := repo.OutgoingRevision(deviceID)
-
 		if !a.day.Equal(day) {
 			a.start(day)
 		}
-		limited := a.limitError(now, limit)
+		revision := repo.OutgoingRevision(deviceID)
 		refresh := !a.loaded || a.revision != revision
+		limited := a.limitError(now, limit, pinned)
+		changed := a.settled
 		a.mu.Unlock()
-		if limited != nil {
+		if limited != nil && (!refresh || pinned == "") {
 			return nil, limited
 		}
-
-		var ids []string
-		var err error
 		if refresh {
-			ids, err = repo.SentIDsSince(ctx, deviceID, day)
-			if err != nil {
+			if err := a.restore(ctx, repo, deviceID, day, revision); err != nil {
 				return nil, err
 			}
+			continue
 		}
-		var chat, alias string
-		var starts map[string]string
+		var chat string
+		var used, held, chatLimit int
 		if len(config.SendPacingNewChatLimits) > 0 && isPrivateChat(recipient) {
-			chat, alias, starts, err = readChatStarts(ctx, repo, client, deviceID, recipient, day)
+			chatLimit = config.SendPacingLimit(config.SendPacingNewChatLimits, age)
+			var err error
+			chat, used, held, err = a.checkChat(ctx, repo, client, deviceID, recipient, chatLimit)
 			if err != nil {
 				return nil, err
 			}
 		}
 		a.mu.Lock()
 		now = p.now().UTC()
-		// Do not admit against a stale day or a concurrent linked-phone write.
-		if !now.Truncate(utcDay).Equal(day) || revision != repo.OutgoingRevision(deviceID) {
+		if !now.Truncate(utcDay).Equal(day) || a.settled != changed || revision != repo.OutgoingRevision(deviceID) {
 			a.mu.Unlock()
 			continue
 		}
@@ -142,29 +145,65 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		for _, id := range ids {
-			a.seen[id] = struct{}{}
-		}
-		a.loaded, a.revision = true, revision
-		if err := a.limitError(now, limit); err != nil {
+		if err := a.limitError(now, limit, pinned); err != nil {
 			return nil, err
 		}
 		if chat != "" {
-			chatLimit := config.SendPacingLimit(config.SendPacingNewChatLimits, age)
-			chat, err = a.reserveChat(chat, alias, starts, chatLimit, now)
-			if err != nil {
-				return nil, err
+			if used+held >= chatLimit {
+				return nil, a.quotaError(now, used < chatLimit, chatLimit, "new conversations")
 			}
+			a.open[chat]++
 		}
-		a.pending++
-		return &PacingHold{pacing: p, account: a, day: day, chat: chat}, nil
+		_, replay := a.seen[pinned]
+		replay = replay && pinned != ""
+		if !replay {
+			a.pending++
+		}
+		return &PacingHold{pacing: p, account: a, day: day, chat: chat, replay: replay}, nil
 	}
 	return nil, ctx.Err()
 }
 
-func (a *pacedAccount) limitError(now time.Time, limit int) error {
+// Read the day's rows once, then only after a linked send or history import.
+func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendPacingStore, deviceID string, day time.Time, revision uint64) error {
+	ids, err := repo.SentIDsSince(ctx, deviceID, day)
+	if err != nil {
+		return err
+	}
+	var starts map[string]time.Time
+	if len(config.SendPacingNewChatLimits) > 0 && len(ids) > 0 {
+		starts, err = repo.ChatStartsSince(ctx, deviceID, day)
+		if err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.day.Equal(day) {
+		return nil
+	}
+	for _, id := range ids {
+		a.seen[id] = struct{}{}
+	}
+	for key, at := range starts {
+		a.noteStart(key, at)
+	}
+	a.revision, a.loaded = revision, true
+	return nil
+}
+
+func (d *pacedDay) noteStart(key string, at time.Time) {
+	if prior, ok := d.starts[key]; !ok || at.Before(prior) {
+		d.starts[key] = at
+	}
+}
+
+func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error {
 	if now.Before(a.pausedUntil) {
 		return pkgError.SendPacingError{Reason: fmt.Sprintf("WhatsApp refused %d sends in a row, so this account is paused", PacingBreakerThreshold), RetryAfter: a.pausedUntil.Sub(now)}
+	}
+	if _, counted := a.seen[pinned]; counted && pinned != "" {
+		return nil
 	}
 	charged := len(a.seen) + a.unknown
 	if charged+a.pending >= limit {
@@ -183,42 +222,6 @@ func (d *pacedDay) quotaError(now time.Time, pending bool, limit int, unit strin
 	return pkgError.SendPacingError{Reason: fmt.Sprintf("the daily allowance of %d %s is used up", limit, unit), RetryAfter: retry}
 }
 
-func (d *pacedDay) reserveChat(key, alias string, starts map[string]string, limit int, now time.Time) (string, error) {
-	if _, found := d.newChats[alias]; found {
-		key = alias
-	}
-	if holds, found := d.newChats[key]; found {
-		if holds == 0 {
-			return "", nil
-		}
-	} else {
-		// Union stored starts with local reservations and ACKs not yet stored.
-		for phone, lid := range starts {
-			if _, found := d.newChats[lid]; found {
-				delete(starts, phone)
-				starts[lid] = ""
-			}
-		}
-		charged := len(starts)
-		pending := 0
-		for local, holds := range d.newChats {
-			if _, stored := starts[local]; stored {
-				continue
-			}
-			if holds > 0 {
-				pending++
-			} else {
-				charged++
-			}
-		}
-		if charged+pending >= limit {
-			return "", d.quotaError(now, charged < limit, limit, "new conversations")
-		}
-	}
-	d.newChats[key]++
-	return key, nil
-}
-
 func pacedChat(ctx context.Context, client *whatsmeow.Client, jid types.JID) (string, string, error) {
 	jid = jid.ToNonAD()
 	if client == nil || client.Store == nil || client.Store.LIDs == nil {
@@ -231,43 +234,67 @@ func pacedChat(ctx context.Context, client *whatsmeow.Client, jid types.JID) (st
 	return jid.String(), other.ToNonAD().String(), err
 }
 
-// Only a new recipient needs a count. Rebuild the stored starts from current
-// history because an earlier incoming message or a LID mapping can arrive late.
-func readChatStarts(ctx context.Context, repo domainChatStorage.SendPacingStore, client *whatsmeow.Client, deviceID string, recipient types.JID, day time.Time) (string, string, map[string]string, error) {
+// Only inspect prior starts if this new recipient could exceed the limit.
+// Snapshot the raw keys so an ACK can finish while we read history.
+func (a *pacedAccount) checkChat(ctx context.Context, repo domainChatStorage.SendPacingStore, client *whatsmeow.Client, deviceID string, recipient types.JID, limit int) (string, int, int, error) {
 	key, alias, err := pacedChat(ctx, client, recipient)
 	if err != nil {
-		return "", "", nil, err
+		return "", 0, 0, err
 	}
-	known, err := repo.HasChatHistory(ctx, deviceID, key, alias, time.Time{})
+	known, err := repo.HasChatHistory(ctx, deviceID, key, alias)
 	if err != nil || known {
-		return "", "", nil, err
+		return "", 0, 0, err
 	}
-	rows, err := repo.ChatStartsSince(ctx, deviceID, day)
-	if err != nil {
-		return "", "", nil, err
+	a.mu.Lock()
+	for _, id := range []string{key, alias} {
+		if _, started := a.starts[id]; started {
+			a.mu.Unlock()
+			return "", 0, 0, nil
+		}
+		if a.open[id] > 0 {
+			a.mu.Unlock()
+			return id, 0, 0, nil
+		}
 	}
-	starts := make(map[string]string, len(rows))
-	for raw, at := range rows {
+	if len(a.starts)+len(a.open) < limit {
+		a.mu.Unlock()
+		return key, 0, 0, nil
+	}
+	candidates := maps.Clone(a.starts)
+	for raw := range a.open {
+		if _, ok := candidates[raw]; !ok {
+			candidates[raw] = time.Time{}
+		}
+	}
+	a.mu.Unlock()
+
+	// Re-resolve aliases and earlier history. Both can arrive after a send.
+	unique := make(map[string]domainChatStorage.PacingChatStart, len(candidates))
+	for raw, at := range candidates {
 		jid, err := types.ParseJID(raw)
 		if err != nil {
-			return "", "", nil, err
+			return "", 0, 0, err
 		}
 		phone, lid, err := pacedChat(ctx, client, jid)
 		if err != nil {
-			return "", "", nil, err
+			return "", 0, 0, err
 		}
-		if lid != "" {
-			known, err := repo.HasChatHistory(ctx, deviceID, phone, lid, at)
-			if err != nil {
-				return "", "", nil, err
-			}
-			if known {
-				continue
-			}
+		prior := unique[phone]
+		if prior.At.IsZero() || (!at.IsZero() && at.Before(prior.At)) {
+			unique[phone] = domainChatStorage.PacingChatStart{Chat: phone, Alias: lid, At: at}
 		}
-		starts[phone] = lid
 	}
-	return key, alias, starts, nil
+	if len(unique) < limit {
+		return key, 0, 0, nil
+	}
+	confirmed := make([]domainChatStorage.PacingChatStart, 0, len(unique))
+	for _, candidate := range unique {
+		if !candidate.At.IsZero() {
+			confirmed = append(confirmed, candidate)
+		}
+	}
+	used, err := repo.CountChatStarts(ctx, deviceID, confirmed)
+	return key, used, len(unique) - len(confirmed), err
 }
 
 // Finish accounts for the message ID before storage. A repair, linked-device
@@ -300,25 +327,34 @@ func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 	if err == nil && ackDay.After(account.day) && ackDay.Equal(h.pacing.now().UTC().Truncate(utcDay)) {
 		account.start(ackDay)
 	}
-	if !account.day.Equal(h.day) {
-		if err != nil || !ackDay.Equal(account.day) {
-			return
-		}
-	} else {
-		account.pending--
-	}
-	if !unsent {
-		if resp.ID == "" {
-			account.unknown++
-		} else {
-			account.seen[resp.ID] = struct{}{}
+	if account.day.Equal(h.day) {
+		if !h.replay {
+			account.pending--
 		}
 		if h.chat != "" {
-			account.newChats[h.chat] = 0
+			if account.open[h.chat]--; account.open[h.chat] == 0 {
+				delete(account.open, h.chat)
+			}
 		}
-	} else if account.newChats[h.chat] > 0 {
-		if account.newChats[h.chat]--; account.newChats[h.chat] == 0 {
-			delete(account.newChats, h.chat)
+	} else if err != nil || !ackDay.Equal(account.day) {
+		return
+	}
+	if h.chat != "" {
+		account.settled++
+	}
+	if unsent {
+		return
+	}
+	if resp.ID != "" {
+		account.seen[resp.ID] = struct{}{}
+	} else if !h.replay {
+		account.unknown++
+	}
+	if h.chat != "" {
+		at := resp.Timestamp
+		if at.IsZero() {
+			at = h.pacing.now()
 		}
+		account.noteStart(h.chat, at)
 	}
 }

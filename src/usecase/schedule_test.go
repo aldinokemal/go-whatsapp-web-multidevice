@@ -429,6 +429,47 @@ func TestScheduledSendPacingReadFailurePreservesLastAttempt(t *testing.T) {
 	require.EqualValues(t, 1, f.sends.Load())
 }
 
+func TestScheduledPollPacingPreservesPendingAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		attempts int
+	}{
+		{"before first send", 0},
+		{"before last send", scheduleMaxAttempts - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPacingFixture(t, []int{1}, nil)
+			f.service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
+			service, repo := newScheduleTestService(t, f.service)
+			job := newScheduleTestJob("paced-poll", "once", scheduleTestNow)
+			job.Attempts = tc.attempts
+			job.MessageType = "poll"
+			job.PayloadJSON = `{"phone":"628123456789","question":"Lunch?","options":["Pizza","Sushi"],"max_answer":1}`
+			first := claimScheduleTestJob(t, service, repo, job)
+			f.service.chatStorageRepo = failingPacingCount{f.repo}
+			require.ErrorContains(t, service.deliver(f.ctx, first), "database is locked")
+			require.NotEmpty(t, first.PendingMessageID)
+			require.Len(t, first.PendingPollSecret, 32)
+			reclaim := func(token string) *domainChatStorage.ScheduledSend {
+				t.Helper()
+				next := reclaimScheduleTestJob(t, repo, token)
+				require.Equal(t, job.Attempts, next.Attempts)
+				require.Equal(t, first.PendingMessageID, next.PendingMessageID)
+				require.Equal(t, first.PendingPollSecret, next.PendingPollSecret)
+				return next
+			}
+			f.service.chatStorageRepo = f.repo
+			f.stored("phone", pacingContact(1), true, f.now)
+			requirePaced(t, service.deliver(f.ctx, reclaim("limited")), 12*time.Hour, "daily allowance")
+			require.NoError(t, service.Pause(f.ctx, job.ID))
+			require.NoError(t, service.Resume(f.ctx, job.ID))
+			require.NoError(t, service.processJob(f.ctx, reclaim("offline")))
+			reclaim("retry")
+			require.Zero(t, f.sends.Load())
+		})
+	}
+}
+
 func TestScheduleDeliverFailsForwardOfDeletedMessage(t *testing.T) {
 	service, repo := newScheduleTestService(t, &scheduleSendStub{})
 	job := newScheduleTestJob("job", "daily", scheduleTestNow.Add(-time.Minute))
