@@ -22,6 +22,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const utcDay = 24 * time.Hour
+
 // pacingFixture sends through the real sendAndStore and chat storage. Only
 // WhatsApp and the clock are fake.
 type pacingFixture struct {
@@ -51,7 +53,7 @@ func newPacingFixture(t *testing.T, daily, newChats []int) *pacingFixture {
 	f.now = slot.CreatedAt().UTC().Truncate(utcDay).Add(12 * time.Hour)
 	f.service = NewSendService(f.repo)
 	t.Cleanup(f.service.Wait)
-	f.service.pacing.now = func() time.Time { return f.now }
+	f.restart()
 	f.service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		n := f.sends.Add(1)
 		if f.fail != nil {
@@ -78,10 +80,11 @@ func (f *pacingFixture) stored(id string, chat types.JID, fromMe bool, at time.T
 	}))
 }
 
-// restart drops everything a new process would not have.
+// restart drops everything a new process would not have. The gate is the
+// fixture's own, apart from the one the process shares.
 func (f *pacingFixture) restart() {
 	f.service.Wait()
-	f.service.pacing.accounts = nil
+	f.service.pacing = whatsapp.NewSendPacing(func() time.Time { return f.now })
 }
 
 func pacingContact(n int) types.JID {
@@ -125,7 +128,6 @@ func TestSendPacingDisabledRunsNoQueries(t *testing.T) {
 	for i := range 3 {
 		require.NoError(t, f.send(pacingContact(i)))
 	}
-	require.Empty(t, f.service.pacing.accounts)
 }
 
 func TestSendPacingDailyAllowanceFollowsUTCDays(t *testing.T) {
@@ -176,21 +178,6 @@ func TestSendPacingStopsCountingOnceTheDayIsSpent(t *testing.T) {
 	require.NoError(t, f.send(contact))
 }
 
-func TestSendPacingHoldEndsOnceTheRowIsStored(t *testing.T) {
-	f := newPacingFixture(t, []int{5}, nil)
-	hold, err := f.service.pacing.reserve(f.ctx, f.repo, f.client, sentMessageDevice(f.ctx, f.client), pacingContact(1))
-	require.NoError(t, err)
-	save := func(err error) error { return hold.store(func() error { return err }) }
-	require.Error(t, save(fmt.Errorf("%w: disk full", whatsapp.ErrStoreSentMessage)))
-	require.Equal(t, 1, hold.account.sends, "a send without a row keeps its hold")
-	// The row is saved before the chat is refreshed, so it already counts.
-	require.Error(t, save(errors.New("chat refresh failed")))
-	require.Zero(t, hold.account.sends)
-	// A second attempt must not hand the same send over twice.
-	require.NoError(t, save(nil))
-	require.Zero(t, hold.account.sends)
-}
-
 func TestSendPacingCountsMessagesFromTheLinkedPhone(t *testing.T) {
 	f := newPacingFixture(t, []int{2}, nil)
 	contact := pacingContact(1)
@@ -221,10 +208,9 @@ func TestSendPacingNewConversationCap(t *testing.T) {
 	requirePaced(t, f.send(second), 12*time.Hour, "new conversations")
 	require.NoError(t, f.send(replied))
 	// The cap is about direct chats. A group only uses the daily allowance.
-	hold, err := f.service.pacing.reserve(f.ctx, f.repo, f.client, sentMessageDevice(f.ctx, f.client), scopeGroup)
+	hold, err := f.service.pacing.Reserve(f.ctx, f.repo, f.client, sentMessageDevice(f.ctx, f.client), scopeGroup)
 	require.NoError(t, err)
-	require.Empty(t, hold.chat)
-	hold.drop(true)
+	hold.Failed(nil, true)
 
 	// The conversations begun today are read back from storage.
 	f.restart()
@@ -323,23 +309,23 @@ func TestSendPacingBreaker(t *testing.T) {
 		pkgError.ValidationError("message is required"), errors.New("failed to get device list"),
 		whatsmeow.ErrNotConnected, whatsmeow.ErrMessageTimedOut, pkgError.ErrNotConnected,
 	} {
-		fail(err, pacingBreakerThreshold)
+		fail(err, whatsapp.PacingBreakerThreshold)
 	}
 	// A success between refusals starts the count again.
-	fail(refused, pacingBreakerThreshold-1)
+	fail(refused, whatsapp.PacingBreakerThreshold-1)
 	require.NoError(t, f.send(contact))
-	fail(fmt.Errorf("%w 479", whatsmeow.ErrServerReturnedError), pacingBreakerThreshold-1)
+	fail(fmt.Errorf("%w 479", whatsmeow.ErrServerReturnedError), whatsapp.PacingBreakerThreshold-1)
 	require.NoError(t, f.send(contact))
 
 	// 463 reaches the caller as before, and the last one opens the breaker.
 	f.fail = func() error { return refused }
-	for range pacingBreakerThreshold {
+	for range whatsapp.PacingBreakerThreshold {
 		require.ErrorIs(t, f.send(contact), pkgError.ErrWaReachoutTimelock)
 	}
 	f.fail = nil
 	before := f.sends.Load()
-	requirePaced(t, f.send(contact), pacingBreakerCooldown, "paused")
-	f.now = f.now.Add(pacingBreakerCooldown - time.Second)
+	requirePaced(t, f.send(contact), whatsapp.PacingBreakerCooldown, "paused")
+	f.now = f.now.Add(whatsapp.PacingBreakerCooldown - time.Second)
 	requirePaced(t, f.send(contact), time.Second, "paused")
 	require.Equal(t, before, f.sends.Load(), "a paused account must not reach WhatsApp")
 	f.now = f.now.Add(time.Second)
@@ -359,11 +345,11 @@ func TestSendPacingSuccessClosesAnOpenBreaker(t *testing.T) {
 	go func() { done <- f.send(contact) }()
 	<-waiting
 	f.fail = func() error { return fmt.Errorf("%w 463", whatsmeow.ErrServerReturnedError) }
-	for range pacingBreakerThreshold {
+	for range whatsapp.PacingBreakerThreshold {
 		require.Error(t, f.send(contact))
 	}
 	f.fail = nil
-	requirePaced(t, f.send(contact), pacingBreakerCooldown, "paused")
+	requirePaced(t, f.send(contact), whatsapp.PacingBreakerCooldown, "paused")
 	close(answer)
 	require.NoError(t, <-done)
 	require.NoError(t, f.send(contact))

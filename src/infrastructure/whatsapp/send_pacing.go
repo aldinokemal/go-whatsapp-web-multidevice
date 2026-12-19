@@ -1,4 +1,4 @@
-package usecase
+package whatsapp
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -18,20 +17,29 @@ import (
 
 // Fixed until someone needs them changed.
 const (
-	pacingBreakerThreshold = 5
-	pacingBreakerCooldown  = 15 * time.Minute
+	PacingBreakerThreshold = 5
+	PacingBreakerCooldown  = 15 * time.Minute
 )
 
 const utcDay = 24 * time.Hour
 
-// sendPacing is the opt-in gate in front of every sendAndStore dispatch. It
-// caps what one paired account sends per UTC day and how many of those sends
-// start a direct conversation, and pauses an account WhatsApp keeps refusing.
-// Stored messages are the count, so a restart loses nothing but open holds.
-type sendPacing struct {
+// SendPacing is the opt-in gate in front of every sendAndStore dispatch and
+// every auto-reply. It caps what one paired account sends per UTC day and how
+// many of those sends start a direct conversation, and pauses an account
+// WhatsApp keeps refusing. Stored messages are the count, so a restart loses
+// nothing but open holds.
+type SendPacing struct {
 	mu       sync.Mutex
 	accounts map[string]*pacedAccount
 	now      func() time.Time
+}
+
+// Pacing is the one gate of this process. The holds and the breaker only
+// work when every paced send of an account goes through the same one.
+var Pacing = NewSendPacing(time.Now)
+
+func NewSendPacing(now func() time.Time) *SendPacing {
+	return &SendPacing{now: now}
 }
 
 // pacedAccount holds what storage cannot answer yet: sends in flight, sends
@@ -54,15 +62,15 @@ type pacedDay struct {
 	newChats map[string]int // conversations begun since, with their holds
 }
 
-type pacingHold struct {
-	pacing  *sendPacing
+type PacingHold struct {
+	pacing  *SendPacing
 	account *pacedAccount
 	day     time.Time
 	chat    string // set when the send is to a conversation begun today
 	closed  bool   // guarded by the account lock
 }
 
-func (p *sendPacing) account(jid string) *pacedAccount {
+func (p *SendPacing) account(jid string) *pacedAccount {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	account := p.accounts[jid]
@@ -76,10 +84,10 @@ func (p *sendPacing) account(jid string) *pacedAccount {
 	return account
 }
 
-// reserve admits one send or refuses it with a SendPacingError. The account
+// Reserve admits one send or refuses it with a SendPacingError. The account
 // lock spans the storage reads, so concurrent sends cannot pass a cap together.
 // A failed read stops the send, as an unknown count must not admit it.
-func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPacingStore, client *whatsmeow.Client, sender *whatsapp.DeviceInstance, recipient types.JID) (*pacingHold, error) {
+func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPacingStore, client *whatsmeow.Client, sender *DeviceInstance, recipient types.JID) (*PacingHold, error) {
 	if !config.SendPacingEnabled {
 		return nil, nil
 	}
@@ -90,11 +98,11 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 	// yesterday's date would reopen that day and drop today's holds.
 	now := p.now().UTC()
 	day := now.Truncate(utcDay)
-	refuse := func(until time.Time, reason string, args ...any) (*pacingHold, error) {
+	refuse := func(until time.Time, reason string, args ...any) (*PacingHold, error) {
 		return nil, pkgError.SendPacingError{Reason: fmt.Sprintf(reason, args...), RetryAfter: until.Sub(now)}
 	}
 	if now.Before(account.pausedUntil) {
-		return refuse(account.pausedUntil, "WhatsApp refused %d sends in a row, so this account is paused", pacingBreakerThreshold)
+		return refuse(account.pausedUntil, "WhatsApp refused %d sends in a row, so this account is paused", PacingBreakerThreshold)
 	}
 	if !account.day.Equal(day) {
 		account.pacedDay = pacedDay{day: day}
@@ -102,7 +110,7 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 	// The slot's creation time survives logout and pairing another account.
 	age := int(day.Sub(sender.CreatedAt().UTC().Truncate(utcDay)) / utcDay)
 	limit := config.SendPacingLimit(config.SendPacingDailyLimits, age)
-	spent := func() (*pacingHold, error) {
+	spent := func() (*PacingHold, error) {
 		return refuse(day.Add(utcDay), "the daily allowance of %d sends is used up", limit)
 	}
 	// A spent day stays spent, so repeated refusals cost no storage read. The
@@ -160,7 +168,7 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 		account.newChats[chat]++
 	}
 	account.sends++
-	return &pacingHold{pacing: p, account: account, day: day, chat: chat}, nil
+	return &PacingHold{pacing: p, account: account, day: day, chat: chat}, nil
 }
 
 // pacedChat returns the keys a direct chat can be stored under, and the one
@@ -172,7 +180,7 @@ func pacedChat(ctx context.Context, client *whatsmeow.Client, recipient types.JI
 		lids = client.Store.LIDs
 	}
 	chat := recipient.ToNonAD()
-	other, err := counterpartJID(ctx, lids, chat)
+	other, err := CounterpartJID(ctx, lids, chat)
 	if err != nil {
 		return "", nil, err
 	}
@@ -189,13 +197,13 @@ func pacedChat(ctx context.Context, client *whatsmeow.Client, recipient types.JI
 
 // drop closes the hold on a send. The conversation it began stays counted
 // unless the message provably never left.
-func (h *pacingHold) drop(unsent bool) {
+func (h *PacingHold) drop(unsent bool) {
 	h.account.mu.Lock()
 	defer h.account.mu.Unlock()
 	h.dropLocked(unsent)
 }
 
-func (h *pacingHold) dropLocked(unsent bool) {
+func (h *PacingHold) dropLocked(unsent bool) {
 	account := h.account
 	if h.closed || !account.day.Equal(h.day) {
 		return
@@ -210,29 +218,29 @@ func (h *pacingHold) dropLocked(unsent bool) {
 	}
 }
 
-// store runs one attempt to save the sent message and hands the send over to
+// Store runs one attempt to save the sent message and hands the send over to
 // its row, which counts from then on. The account lock spans both: a count
 // that saw the new row next to its open hold would refuse a send the
 // allowance still covers. Only ErrStoreSentMessage means the row is missing: a
 // later failure, such as the chat refresh, leaves it behind. A send that is
 // never stored keeps its hold until the UTC day ends.
-func (h *pacingHold) store(save func() error) error {
+func (h *PacingHold) Store(save func() error) error {
 	if h == nil {
 		return save()
 	}
 	h.account.mu.Lock()
 	defer h.account.mu.Unlock()
 	err := save()
-	if !errors.Is(err, whatsapp.ErrStoreSentMessage) {
+	if !errors.Is(err, ErrStoreSentMessage) {
 		h.dropLocked(false)
 	}
 	return err
 }
 
-// failed settles a send without an acknowledgement. Only a refusal by WhatsApp
+// Failed settles a send without an acknowledgement. Only a refusal by WhatsApp
 // (463 or another server-returned error) moves the breaker. Validation, client
 // and connection errors say nothing about the account.
-func (h *pacingHold) failed(err error, unsent bool) {
+func (h *PacingHold) Failed(err error, unsent bool) {
 	if h == nil {
 		return
 	}
@@ -246,14 +254,14 @@ func (h *pacingHold) failed(err error, unsent bool) {
 	account := h.account
 	account.mu.Lock()
 	defer account.mu.Unlock()
-	if account.refusals++; account.refusals >= pacingBreakerThreshold {
+	if account.refusals++; account.refusals >= PacingBreakerThreshold {
 		account.refusals = 0
-		account.pausedUntil = h.pacing.now().Add(pacingBreakerCooldown)
+		account.pausedUntil = h.pacing.now().Add(PacingBreakerCooldown)
 	}
 }
 
-// sent closes the breaker: WhatsApp accepted a message from this account.
-func (h *pacingHold) sent() {
+// Sent closes the breaker: WhatsApp accepted a message from this account.
+func (h *PacingHold) Sent() {
 	if h == nil {
 		return
 	}

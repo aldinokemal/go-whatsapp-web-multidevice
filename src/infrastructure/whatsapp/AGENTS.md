@@ -53,6 +53,21 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   here, outside SQLite transactions. Display `status@broadcast` as `Status`.
   Use `startMessageTask` for asynchronous message delivery and auto-reply.
   It bounds concurrency and tracks admitted work for shutdown. Log metadata only.
+- Send pacing: `send_pacing.go` holds the opt-in gate (`config.SendPacingEnabled`)
+  and `Pacing`, the one instance of the process. `sendAndStore` and the
+  auto-reply reserve from it, because holds and the breaker only work when
+  every paced send of an account shares one gate. While disabled it must add
+  no query, lock or map access. Stored outgoing rows are the daily count. A
+  hold covers a send until its row is stored (any store result but
+  `ErrStoreSentMessage`). `PacingHold.Store` keeps the account lock, so a
+  count never sees the row next to its open hold. A hold is freed early only
+  when dispatch provably did not happen. Keep the stored count of the day and
+  refuse from memory once it reaches the allowance. Check the conversation cap
+  before the daily count, so only a send that is about to leave reads the
+  day's rows. Read the conversations started today once a day, before the
+  first send, then count them in memory. Only
+  `whatsmeow.ErrServerReturnedError` moves the breaker. A refused auto-reply
+  is dropped.
 - JIDs: use `NormalizeJIDFromLID` in `jid_utils.go` before phone-JID lookups/storage
   and `ToNonAD()` for stable identities. LID lookup may fail or have nil client,
   store, or LID store; preserve the original JID fallback.

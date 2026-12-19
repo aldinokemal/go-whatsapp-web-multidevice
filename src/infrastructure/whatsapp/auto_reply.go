@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -36,15 +37,42 @@ func handleAutoReply(ctx context.Context, evt *events.Message, repo domainChatSt
 	recipient := evt.Info.Sender.ToNonAD()
 	sender := OwnSenderJID(client)
 	startMessageTask(ctx, autoReplySlots, 30*time.Second, func(ctx context.Context) {
-		response, err := client.SendMessage(ctx, recipient, &waE2E.Message{Conversation: proto.String(text)})
-		if err != nil {
-			log.Errorf("Failed to send auto-reply message: %v", err)
+		sendAutoReply(ctx, repo, client, sender, recipient, text, func(ctx context.Context, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+			return client.SendMessage(ctx, recipient, msg)
+		})
+	})
+}
+
+// sendAutoReply uses the account's send allowance like any other send. A reply
+// that send pacing refuses is dropped: the contact's next message asks again.
+func sendAutoReply(ctx context.Context, repo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client, sender string, recipient types.JID, text string, send func(context.Context, *waE2E.Message) (whatsmeow.SendResponse, error)) {
+	var hold *PacingHold
+	if repo != nil {
+		device, _ := DeviceFromContext(ctx)
+		if device == nil {
+			device = NewDeviceInstance("", client, nil)
+		}
+		var err error
+		if hold, err = Pacing.Reserve(ctx, repo, client, device, recipient); err != nil {
+			log.Infof("Auto-reply skipped: %v", err)
 			return
 		}
-		if repo != nil {
-			if err := StoreSentMessage(ctx, repo, response.ID, sender, recipient.String(), text, response.Timestamp, nil); err != nil {
-				log.Errorf("Failed to store auto-reply message in chat storage: %v", err)
-			}
-		}
+	}
+	response, err := send(ctx, &waE2E.Message{Conversation: proto.String(text)})
+	if err != nil {
+		// whatsmeow checks its login before it prepares or writes a frame.
+		hold.Failed(err, errors.Is(err, whatsmeow.ErrNotLoggedIn))
+		log.Errorf("Failed to send auto-reply message: %v", err)
+		return
+	}
+	hold.Sent()
+	if repo == nil {
+		return
+	}
+	err = hold.Store(func() error {
+		return StoreSentMessage(ctx, repo, response.ID, sender, recipient.String(), text, response.Timestamp, nil)
 	})
+	if err != nil {
+		log.Errorf("Failed to store auto-reply message in chat storage: %v", err)
+	}
 }

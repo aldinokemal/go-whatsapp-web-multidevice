@@ -518,7 +518,7 @@ func (service serviceChat) sendDeleteChat(ctx context.Context, lids store.LIDSto
 		return domainChatStorage.ErrMissingDeviceContext
 	}
 	keys := []string{target.String()}
-	other, err := counterpartJID(ctx, lids, target)
+	other, err := whatsapp.CounterpartJID(ctx, lids, target)
 	if err != nil {
 		return err
 	}
@@ -607,7 +607,7 @@ func (service serviceChat) sendMarkChatAsRead(ctx context.Context, lids store.LI
 	if parsed := utils.FormatJID(requested); !parsed.IsEmpty() {
 		keys = append(keys, parsed.String())
 	}
-	other, err := counterpartJID(ctx, lids, target)
+	other, err := whatsapp.CounterpartJID(ctx, lids, target)
 	if err != nil {
 		logrus.WithError(err).WithField("chat_jid", requested).Error("Failed to look up the chat's LID mapping")
 		return err
@@ -630,33 +630,6 @@ func (service serviceChat) sendMarkChatAsRead(ctx context.Context, lids store.LI
 		return err
 	}
 	return nil
-}
-
-// counterpartJID returns the other key a user chat can be stored under: the LID
-// of a phone JID, or the phone JID of a LID. Unlike utils.ResolvePhoneToLID and
-// utils.ResolveLIDToPhone it keeps a failed lookup apart from a missing
-// mapping: a chat that is not a user chat or has no mapping returns an empty
-// JID and no error, and a failed lookup returns the error.
-func counterpartJID(ctx context.Context, lids store.LIDStore, jid types.JID) (types.JID, error) {
-	if lids == nil {
-		return types.JID{}, nil
-	}
-	switch jid.Server {
-	case types.DefaultUserServer:
-		lid, err := lids.GetLIDForPN(ctx, jid)
-		if err != nil {
-			return types.JID{}, fmt.Errorf("look up LID for %s: %w", jid.String(), err)
-		}
-		return lid, nil
-	case types.HiddenUserServer:
-		phone, err := lids.GetPNForLID(ctx, jid)
-		if err != nil {
-			return types.JID{}, fmt.Errorf("look up phone number for %s: %w", jid.String(), err)
-		}
-		return phone, nil
-	default:
-		return types.JID{}, nil
-	}
 }
 
 // lastMessageKey returns the timestamp and key of the newest stored message of

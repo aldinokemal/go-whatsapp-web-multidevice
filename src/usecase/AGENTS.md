@@ -39,21 +39,12 @@ to drain pending writes before shutdown.
   A storage lookup error must stop the send. Keyed polls reuse the secret from
   whatsmeow's message secret store. When outgoing webhooks are enabled, reserve
   capacity before sending and release it after delivery or on send failure.
-- `send_pacing.go` is the opt-in gate (`config.SendPacingEnabled`) inside
-  `sendAndStore`, after the idempotency replay and right before dispatch. While
-  disabled it must add no query, lock or map access. Stored outgoing rows are
-  the daily count. A hold covers a send until its row is stored (any store result but
-  `ErrStoreSentMessage`, including a later poll repair). Save the row through
-  `pacingHold.store`, which keeps the account lock so a count never sees the
-  row next to its open hold. A hold is freed
-  early only when dispatch provably did not happen. Once stored rows alone
-  reach the allowance, refuse from memory until the UTC day ends. Check the
-  conversation cap before the daily count, so only a send that is about to
-  leave reads the day's rows. Read the conversations
-  started today once a day, before the first send, then count them in memory.
-  Only `whatsmeow.ErrServerReturnedError` moves the breaker. A scheduled send
-  requeues a `SendPacingError` at its retry time without using an attempt.
-  Blast defers the account before it releases the claim.
+- Send pacing (`whatsapp.Pacing`, see the WhatsApp infrastructure notes) is
+  reserved in `sendAndStore` after the idempotency replay and right before
+  dispatch, so a replay or a local failure costs no allowance. Save the sent
+  row through `PacingHold.Store`, also when a poll row is repaired on a retry.
+  A scheduled send requeues a `SendPacingError` at its retry time without
+  using an attempt. Blast defers the account before it releases the claim.
 - `schedule.go` owns the worker and the `scheduledSendService` decorator. Keep
   `scheduleStore` limited to `ScheduledSendRepository` and scoped forward lookups.
   Branch on `IsScheduled()` in the decorator and register each schedulable type

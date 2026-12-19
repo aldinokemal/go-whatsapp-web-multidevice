@@ -411,7 +411,7 @@ func (service serviceMessage) checkPollOptions(ctx context.Context, client *what
 	poll, err := service.chatStorageRepo.GetPollDefinition(deviceID, chat.String(), request.MessageID)
 	if err == nil && poll == nil {
 		// The catalogue and message can have been saved under different aliases.
-		alias, lookupErr := counterpartJID(ctx, client.Store.LIDs, chat)
+		alias, lookupErr := whatsapp.CounterpartJID(ctx, client.Store.LIDs, chat)
 		if lookupErr != nil {
 			return lookupErr
 		}
