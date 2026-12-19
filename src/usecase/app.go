@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -338,6 +339,32 @@ func (service *serviceApp) Reconnect(ctx context.Context, deviceID string) (err 
 	instance.UpdateStateFromClient()
 	if err != nil {
 		logrus.Errorf("[RECONNECT][%s] Reconnect failed: %v", deviceID, err)
+	}
+	return err
+}
+
+// ConnectIfOffline is Reconnect without dropping the current socket. whatsmeow
+// checks for an open one under its own lock, so a connection that came up while
+// this call waited for the login lock is kept.
+func (service *serviceApp) ConnectIfOffline(ctx context.Context, deviceID string) error {
+	unlock, err := service.lockLogin(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	instance, client, err := service.ensureClient(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	if sender := instance.PairedSender(); sender == nil || sender.GetClient() != client {
+		return pkgError.ErrNotLoggedIn
+	}
+
+	err = client.Connect()
+	instance.UpdateStateFromClient()
+	if errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+		return nil
 	}
 	return err
 }
