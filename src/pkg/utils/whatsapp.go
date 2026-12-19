@@ -22,7 +22,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/socket"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"go.mau.fi/whatsmeow/util/cbcutil"
@@ -1535,7 +1537,7 @@ func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID
 	// the spelling the account registered (Brazil's ninth digit, Mexico's 521 vs 52).
 	results, err := lookup.IsOnWhatsApp(ctx, []string{"+" + jid.User})
 	if err != nil {
-		return jid, false, fmt.Errorf("failed to check %s on WhatsApp: %w", jid.User, err)
+		return jid, false, recipientLookupFailure(jid.User, err)
 	}
 	for _, result := range results {
 		if !result.IsIn {
@@ -1553,9 +1555,42 @@ func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID
 	// Sending looks the JID up directly, so ask the same way before rejecting it.
 	info, err := lookup.GetUserInfo(ctx, []types.JID{jid})
 	if err != nil {
-		return jid, false, fmt.Errorf("failed to check %s on WhatsApp: %w", jid.User, err)
+		return jid, false, recipientLookupFailure(jid.User, err)
 	}
 	return jid, !info[jid].LID.IsEmpty(), nil
+}
+
+// recipientLookupFailure marks a failed lookup as retryable only when asking
+// again can succeed. A refusal from WhatsApp and a canceled caller stay as they are.
+func recipientLookupFailure(phone string, err error) error {
+	if transientLookupFailure(err) {
+		return pkgError.RecipientLookupError{Phone: phone, Err: err}
+	}
+	return fmt.Errorf("failed to check %s on WhatsApp: %w", phone, err)
+}
+
+func transientLookupFailure(err error) bool {
+	if iq, ok := errors.AsType[*whatsmeow.IQError](err); ok {
+		return iq.Code == http.StatusTooManyRequests || iq.Code >= http.StatusInternalServerError
+	}
+	if disconnected, ok := errors.AsType[*whatsmeow.DisconnectedError](err); ok {
+		return !sessionEnded(disconnected.Node)
+	}
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, whatsmeow.ErrIQTimedOut) ||
+		errors.Is(err, whatsmeow.ErrNotConnected) ||
+		errors.Is(err, socket.ErrSocketClosed)
+}
+
+// sessionEnded reports a disconnect that whatsmeow does not reconnect after:
+// WhatsApp rejected the session, or another client took it over.
+func sessionEnded(node *waBinary.Node) bool {
+	if node == nil || node.Tag != "stream:error" {
+		return false
+	}
+	conflict := node.GetChildByTag("conflict")
+	reason := conflict.AttrGetter().OptionalString("type")
+	return node.AttrGetter().OptionalString("code") == "401" || reason == "replaced" || reason == "device_removed"
 }
 
 // ValidateJidWithLogin validates JID with login check

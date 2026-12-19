@@ -3,9 +3,12 @@ package utils
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -28,6 +31,15 @@ type fakeWhatsappLookup struct {
 	userInfo      map[types.JID]types.UserInfo
 	userInfoErr   error
 	userInfoJIDs  []types.JID
+
+	waitOn  string // the step that blocks until its context ends
+	waiting chan struct{}
+}
+
+func (f *fakeWhatsappLookup) wait(ctx context.Context) error {
+	close(f.waiting)
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 type cancelledLookup struct{ fakeWhatsappLookup }
@@ -45,13 +57,19 @@ func TestRecipientLookupHonorsParentCancellation(t *testing.T) {
 	}
 }
 
-func (f *fakeWhatsappLookup) IsOnWhatsApp(_ context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
+func (f *fakeWhatsappLookup) IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
 	f.phones = phones
+	if f.waitOn == "number" {
+		return nil, f.wait(ctx)
+	}
 	return f.numberResults, f.numberErr
 }
 
-func (f *fakeWhatsappLookup) GetUserInfo(_ context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error) {
+func (f *fakeWhatsappLookup) GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error) {
 	f.userInfoJIDs = jids
+	if f.waitOn == "user info" {
+		return nil, f.wait(ctx)
+	}
 	return f.userInfo, f.userInfoErr
 }
 
@@ -114,13 +132,13 @@ func TestResolveOnWhatsapp(t *testing.T) {
 		{
 			name:    "a failed lookup is an error, not a negative",
 			jid:     typed,
-			lookup:  &fakeWhatsappLookup{numberErr: errors.New("timed out")},
+			lookup:  &fakeWhatsappLookup{numberErr: context.DeadlineExceeded},
 			wantErr: true,
 		},
 		{
 			name:    "a failed JID lookup is an error, not a negative",
 			jid:     typed,
-			lookup:  &fakeWhatsappLookup{userInfoErr: errors.New("timed out")},
+			lookup:  &fakeWhatsappLookup{userInfoErr: context.DeadlineExceeded},
 			wantErr: true,
 		},
 		{
@@ -135,6 +153,11 @@ func TestResolveOnWhatsapp(t *testing.T) {
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("ResolveOnWhatsapp() error = nil, want an error")
+				}
+				// Typed, so a caller can tell "could not ask, retry" from "not registered".
+				var lookup pkgError.RecipientLookupError
+				if !errors.As(err, &lookup) || lookup.StatusCode() != http.StatusServiceUnavailable {
+					t.Fatalf("ResolveOnWhatsapp() error = %T, want RecipientLookupError", err)
 				}
 				return
 			}
@@ -156,6 +179,32 @@ func TestResolveOnWhatsapp(t *testing.T) {
 				}
 			} else if len(tc.lookup.phones) != 1 || tc.lookup.phones[0] != wantPhone {
 				t.Errorf("phone-number lookup got %q, want [%s]", tc.lookup.phones, wantPhone)
+			}
+		})
+	}
+}
+
+func TestResolveOnWhatsappStopsWithItsCaller(t *testing.T) {
+	for _, step := range []string{"number", "user info"} {
+		t.Run(step, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			lookup := &fakeWhatsappLookup{waitOn: step, waiting: make(chan struct{})}
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := ResolveOnWhatsapp(ctx, lookup, types.NewJID("5573912345678", types.DefaultUserServer))
+				done <- err
+			}()
+			<-lookup.waiting
+			cancel()
+			select {
+			case err := <-done:
+				var transient pkgError.RecipientLookupError
+				if !errors.Is(err, context.Canceled) || errors.As(err, &transient) {
+					t.Fatalf("ResolveOnWhatsapp() error = %v, want the caller's cancellation", err)
+				}
+			case <-time.After(5 * time.Second): // below the lookup's own 10 seconds
+				t.Fatal("the lookup outlived its caller")
 			}
 		})
 	}

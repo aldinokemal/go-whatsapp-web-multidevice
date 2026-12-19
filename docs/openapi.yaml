@@ -1654,6 +1654,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /user/business-profile:
     get:
       operationId: userBusinessProfile
@@ -1773,6 +1775,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/image:
     post:
       operationId: sendImage
@@ -1862,6 +1866,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/audio:
     post:
       operationId: sendAudio
@@ -1926,6 +1932,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/file:
     post:
       operationId: sendFile
@@ -1999,6 +2007,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/sticker:
     post:
       operationId: sendSticker
@@ -2064,6 +2074,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/video:
     post:
       operationId: sendVideo
@@ -2157,6 +2169,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/contact:
     post:
       operationId: sendContact
@@ -2213,6 +2227,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/link:
     post:
       operationId: sendLink
@@ -2282,6 +2298,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/location:
     post:
       operationId: sendLocation
@@ -2338,6 +2356,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/poll:
     post:
       operationId: sendPoll
@@ -2405,6 +2425,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/presence:
     post:
       operationId: sendPresence
@@ -3596,6 +3618,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /message/{message_id}/download:
     get:
       operationId: downloadMessageMedia
@@ -4905,6 +4929,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants:
     get:
       operationId: getGroupParticipants
@@ -4942,6 +4968,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
     post:
       operationId: addParticipantToGroup
       tags:
@@ -4973,6 +5001,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/export:
     get:
       operationId: exportGroupParticipants
@@ -5041,6 +5071,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/promote:
     post:
       operationId: promoteParticipantToAdmin
@@ -5073,6 +5105,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/demote:
     post:
       operationId: demoteParticipantToMember
@@ -5105,6 +5139,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/join-with-link:
     post:
       operationId: joinGroupWithLink
@@ -5259,6 +5295,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participant-requests/reject:
     post:
       operationId: rejectGroupParticipantRequest
@@ -5305,6 +5343,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/leave:
     post:
       operationId: leaveGroup
@@ -6750,6 +6790,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
 
 components:
   responses:
@@ -6824,6 +6866,28 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/VoiceCallResponse'
+    RecipientLookupFailed:
+      description: >
+        WhatsApp could not be asked whether the recipient exists, for a reason
+        that passes: a timeout, a lost connection, a rate limit or a WhatsApp
+        server error. Nothing was sent and the number was not rejected, so the
+        same request can be retried. Returned when a phone number lookup fails
+        before sending, checking `/user/check`, or resolving group participants.
+        A lookup WhatsApp refuses returns 500 instead.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code:
+                type: string
+                example: RECIPIENT_LOOKUP_FAILED
+              message:
+                type: string
+                example: 'failed to check 6289685028129 on WhatsApp: context deadline exceeded'
+              results:
+                type: object
+                example: null
   parameters:
     IdempotencyKey:
       name: Idempotency-Key

@@ -2,16 +2,22 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
 	"testing"
 
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/socket"
+	"go.mau.fi/whatsmeow/types"
 )
 
 func TestDeviceStateFailuresDoNotChallengeCredentials(t *testing.T) {
@@ -39,6 +45,76 @@ func TestRecoveryMapsWrappedDeadlineToGatewayTimeout(t *testing.T) {
 	resp, err := app.Test(httptest.NewRequest("GET", "/slow", nil))
 	assert.NoError(t, err)
 	assert.Equal(t, 504, resp.StatusCode)
+}
+
+// failedRecipientLookup fails both lookup steps, or only the second one.
+type failedRecipientLookup struct {
+	err        error
+	secondStep bool
+}
+
+func (l failedRecipientLookup) IsOnWhatsApp(context.Context, []string) ([]types.IsOnWhatsAppResponse, error) {
+	if l.secondStep {
+		return nil, nil
+	}
+	return nil, l.err
+}
+
+func (l failedRecipientLookup) GetUserInfo(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
+	return nil, l.err
+}
+
+func streamError(code, conflict string) error {
+	node := &waBinary.Node{Tag: "stream:error", Attrs: waBinary.Attrs{"code": code}}
+	if conflict != "" {
+		node.Content = []waBinary.Node{{Tag: "conflict", Attrs: waBinary.Attrs{"type": conflict}}}
+	}
+	return &whatsmeow.DisconnectedError{Action: "info query", Node: node}
+}
+
+func TestRecipientLookupFailureResponses(t *testing.T) {
+	const retryable, permanent = "RECIPIENT_LOOKUP_FAILED", "INTERNAL_SERVER_ERROR"
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"lookup deadline", context.DeadlineExceeded, 503, retryable},
+		{"info query timeout", whatsmeow.ErrIQTimedOut, 503, retryable},
+		{"not connected", whatsmeow.ErrNotConnected, 503, retryable},
+		{"disconnected", &whatsmeow.DisconnectedError{Action: "info query"}, 503, retryable},
+		{"server restart", streamError("503", ""), 503, retryable},
+		{"session rejected", streamError("401", ""), 500, permanent},
+		{"device removed", streamError("401", "device_removed"), 500, permanent},
+		{"session replaced", streamError("", "replaced"), 500, permanent},
+		{"socket closed", socket.ErrSocketClosed, 503, retryable},
+		{"rate limit", whatsmeow.ErrIQRateOverLimit, 503, retryable},
+		{"WhatsApp unavailable", whatsmeow.ErrIQServiceUnavailable, 503, retryable},
+		{"bad request", whatsmeow.ErrIQBadRequest, 500, permanent},
+		{"forbidden", whatsmeow.ErrIQForbidden, 500, permanent},
+		{"canceled", context.Canceled, 500, permanent},
+		{"unknown", errors.New("unknown"), 500, permanent},
+	} {
+		for _, secondStep := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/second step %t", tc.name, secondStep), func(t *testing.T) {
+				app := fiber.New()
+				app.Use(Recovery())
+				app.Get("/", func(c fiber.Ctx) error {
+					_, _, err := utils.ResolveOnWhatsapp(c.Context(), failedRecipientLookup{tc.err, secondStep}, types.NewJID("628123", types.DefaultUserServer))
+					require.ErrorIs(t, err, tc.err)
+					panic(err)
+				})
+				resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				var body utils.ResponseData
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+				assert.Equal(t, tc.status, resp.StatusCode)
+				assert.Equal(t, tc.code, body.Code)
+			})
+		}
+	}
 }
 
 func TestRecoveryMapsUnregisteredRecipientToInvalidJID(t *testing.T) {

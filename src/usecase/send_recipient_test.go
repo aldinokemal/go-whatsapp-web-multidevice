@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -45,13 +46,14 @@ func TestRegisteredRecipient(t *testing.T) {
 	group := types.NewJID("120363000000000000", types.GroupServer)
 
 	for _, tc := range []struct {
-		name      string
-		jid       types.JID
-		lids      fakeLIDs
-		lookup    *fakeRecipientLookup
-		want      types.JID
-		wantErr   error
-		wantCalls int
+		name          string
+		jid           types.JID
+		lids          fakeLIDs
+		lookup        *fakeRecipientLookup
+		want          types.JID
+		wantErr       error
+		wantTransient bool
+		wantCalls     int
 	}{
 		{name: "groups are sent as given", jid: group, lookup: &fakeRecipientLookup{}, want: group},
 		{name: "a known number costs no lookup", jid: typed, lids: fakeLIDs{lid: lid}, lookup: &fakeRecipientLookup{}, want: typed},
@@ -79,10 +81,18 @@ func TestRegisteredRecipient(t *testing.T) {
 			wantCalls: 2,
 		},
 		{
-			name:      "a failed lookup is an error",
+			name:          "a transient lookup failure is retryable",
+			jid:           typed,
+			lookup:        &fakeRecipientLookup{err: context.DeadlineExceeded},
+			wantErr:       context.DeadlineExceeded,
+			wantTransient: true,
+			wantCalls:     1,
+		},
+		{
+			name:      "a permanent lookup refusal stays permanent",
 			jid:       typed,
-			lookup:    &fakeRecipientLookup{err: context.DeadlineExceeded},
-			wantErr:   context.DeadlineExceeded,
+			lookup:    &fakeRecipientLookup{err: whatsmeow.ErrIQBadRequest},
+			wantErr:   whatsmeow.ErrIQBadRequest,
 			wantCalls: 1,
 		},
 	} {
@@ -91,6 +101,8 @@ func TestRegisteredRecipient(t *testing.T) {
 			require.Equal(t, tc.wantCalls, tc.lookup.calls)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
+				var transient pkgError.RecipientLookupError
+				require.Equal(t, tc.wantTransient, errors.As(err, &transient))
 				return
 			}
 			require.NoError(t, err)
