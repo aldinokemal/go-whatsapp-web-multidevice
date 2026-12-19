@@ -93,11 +93,12 @@ func TestBuildEventPayloadUnwrapsAssociatedChildMessage(t *testing.T) {
 		}},
 	}
 
-	eventType, payload, err := buildEventPayload(context.Background(), nil, interactiveTestEvent("CLIP1", msg))
-	require.NoError(t, err)
+	evt := interactiveTestEvent("CLIP1", msg)
+	eventType, payload := buildEventPayload(context.Background(), nil, evt)
 	assert.Equal(t, EventTypeMessage, eventType)
 	assert.Equal(t, map[string]any{"url": "https://mmg.whatsapp.net/clip", "caption": ""}, payload["video"])
-	assert.True(t, hasRecognizedMessageType(utils.UnwrapMessage(msg)))
+	assert.Equal(t, map[string]any{"type": "motion_photo", "parent_id": "PHOTO1"}, payload["association"])
+	assert.True(t, buildMessageContent(t.Context(), nil, evt, utils.UnwrapMessage(msg), map[string]any{}))
 }
 
 func TestBuildEventPayloadOmitsAbsentMetadataFields(t *testing.T) {

@@ -665,10 +665,11 @@ func TestBuildEventPayloadAlbumItemIncludesAlbumID(t *testing.T) {
 	eventType, payload := buildEventPayload(context.Background(), nil, evt)
 	assert.Equal(t, EventTypeMessage, eventType)
 	assert.Equal(t, "ALBUM1", payload["album_id"])
+	assert.Equal(t, map[string]any{"type": "media_album", "parent_id": "ALBUM1"}, payload["association"])
 	assert.Contains(t, payload, "image")
 }
 
-func TestBuildEventPayloadIgnoresNonAlbumAssociations(t *testing.T) {
+func TestBuildEventPayloadNonAlbumAssociationHasNoAlbumID(t *testing.T) {
 	previous := config.WhatsappAutoDownloadMedia
 	config.WhatsappAutoDownloadMedia = false
 	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = previous })
@@ -687,6 +688,24 @@ func TestBuildEventPayloadIgnoresNonAlbumAssociations(t *testing.T) {
 	_, payload := buildEventPayload(context.Background(), nil, evt)
 	_, hasAlbumID := payload["album_id"]
 	assert.False(t, hasAlbumID)
+	assert.Equal(t, map[string]any{"type": "motion_photo", "parent_id": "PARENT"}, payload["association"])
+}
+
+func TestBuildEventPayloadOmitsAssociationWithoutParent(t *testing.T) {
+	previous := config.WhatsappAutoDownloadMedia
+	config.WhatsappAutoDownloadMedia = false
+	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = previous })
+
+	hdType := waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD
+	evt := albumEventForTest("ITEM3", &waE2E.Message{
+		ImageMessage: &waE2E.ImageMessage{},
+		MessageContextInfo: &waE2E.MessageContextInfo{
+			MessageAssociation: &waE2E.MessageAssociation{AssociationType: &hdType},
+		},
+	})
+
+	_, payload := buildEventPayload(context.Background(), nil, evt)
+	assert.NotContains(t, payload, "association")
 }
 
 func TestAlbumHeaderIsNotForwardedToChatwootAsUnsupported(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -435,13 +436,15 @@ func buildMessageContent(ctx context.Context, client *whatsmeow.Client, evt *eve
 		payload["referral"] = referral
 	}
 
-	addAlbumAssociation(evt, msg, payload)
+	addMessageAssociation(evt, msg, payload)
 	addMessageMetadataFields(ctx, client, msg, payload)
 	return recognized
 }
 
-// Each album item carries its parent ID separately from the album header.
-func addAlbumAssociation(evt *events.Message, msg *waE2E.Message, payload map[string]any) {
+// A message tied to another one (an album item, a motion photo's clip, an HD
+// copy, ...) carries the parent's ID and the kind of link, so consumers can
+// pair or drop it. Album items also keep their historical album_id field.
+func addMessageAssociation(evt *events.Message, msg *waE2E.Message, payload map[string]any) {
 	if msg.GetAlbumMessage() != nil {
 		return
 	}
@@ -449,10 +452,15 @@ func addAlbumAssociation(evt *events.Message, msg *waE2E.Message, payload map[st
 	if association == nil {
 		association = msg.GetMessageContextInfo().GetMessageAssociation()
 	}
-	if association.GetAssociationType() != waE2E.MessageAssociation_MEDIA_ALBUM {
+	parentID := association.GetParentMessageKey().GetID()
+	if parentID == "" {
 		return
 	}
-	if parentID := association.GetParentMessageKey().GetID(); parentID != "" {
+	payload["association"] = map[string]any{
+		"type":      strings.ToLower(association.GetAssociationType().String()),
+		"parent_id": parentID,
+	}
+	if association.GetAssociationType() == waE2E.MessageAssociation_MEDIA_ALBUM {
 		payload["album_id"] = parentID
 	}
 }

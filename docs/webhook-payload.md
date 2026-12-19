@@ -2082,6 +2082,39 @@ Each item carries `album_id`, the `id` of its header, so the items can be groupe
 
 The header is not forwarded to Chatwoot, since it has no content of its own.
 
+### Linked Messages
+
+Some messages belong to another message that was sent just before them. For example, the video clip of a motion photo
+follows the photo as a separate message with its own `id`. Such a message carries an `association` object:
+
+| **Field**   | **Type** | **Description**                                                                             |
+|-------------|----------|---------------------------------------------------------------------------------------------|
+| `type`      | string   | Kind of link, as WhatsApp's `MessageAssociation.AssociationType` in lower case, e.g. `media_album`, `motion_photo`, `hd_image_dual_upload`, `hd_video_dual_upload` |
+| `parent_id` | string   | `id` of the message this one belongs to                                                     |
+
+```json
+{
+  "event": "message",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
+  "payload": {
+    "id": "3EB0D4C3B2A1F0E9D8C7",
+    "chat_id": "120363012345678901@g.us",
+    "from": "628123456789@s.whatsapp.net",
+    "from_name": "John Doe",
+    "timestamp": "2023-10-15T11:42:02Z",
+    "video": "statics/media/1752405122-video.mp4",
+    "association": {
+      "type": "motion_photo",
+      "parent_id": "3EB0A9B8C7D6E5F4A3B2"
+    }
+  }
+}
+```
+
+Use `parent_id` to attach the message to its parent, or `type` to skip kinds you don't need. Album items carry both
+`association` (with `type` `media_album`) and `album_id`. `association` is omitted when WhatsApp sends no parent ID.
+
 ### Forwarded Message
 
 ```json
