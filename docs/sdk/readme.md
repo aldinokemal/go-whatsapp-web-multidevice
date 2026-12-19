@@ -34,9 +34,11 @@ instead of comparing whole chat structs.
 | `listChats` | 7th | 8th | 9th |
 | `getChatMessages` | — | 10th | 11th |
 
-To skip the filter, pass `undefined` in Node.js or `null` in PHP. PHP also supports named arguments.
-Existing calls that omit the new arguments can keep passing Axios options or the PHP
-`application/json` content type in their original position.
+For clients generated directly from OpenAPI, move trailing request options to argument 9 of
+`listChats` or argument 11 of `getChatMessages`. Otherwise the generator treats them as a label
+filter or inclusion flag. To skip the filter, pass `undefined` in Node.js or `null` in PHP.
+Use `false` for the inclusion flag to keep the original response shape. PHP also supports named arguments.
+
 When renaming a label, omit `color` to keep its current color. Sending `0` selects the first palette color.
 
 ## Video calls and Chatwoot inboxes
