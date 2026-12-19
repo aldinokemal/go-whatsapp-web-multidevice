@@ -226,3 +226,23 @@ func TestShouldForwardReceipt_AllDevicesWhenEnabled(t *testing.T) {
 		t.Error("receipt from a linked device should be forwarded when all-device forwarding is enabled")
 	}
 }
+
+// whatsmeow hands receipts a []types.MessageID; the Chatwoot status and read
+// syncs must read those ids back out of the webhook payload.
+func TestReceiptPayloadIDsReachChatwootSync(t *testing.T) {
+	own := types.NewJID("628111111111", types.DefaultUserServer)
+	contact := types.NewJID("628123456789", types.DefaultUserServer)
+	client := &whatsmeow.Client{Store: &store.Device{ID: &own}}
+
+	body := createReceiptPayload(context.Background(), &events.Receipt{
+		MessageSource: types.MessageSource{Chat: contact, Sender: contact},
+		MessageIDs:    []types.MessageID{"3EB0A1", "3EB0A2"},
+		Type:          types.ReceiptTypeDelivered,
+	}, own.String(), client)
+
+	payload, ok := body["payload"].(map[string]any)
+	if !assert.True(t, ok) {
+		return
+	}
+	assert.Equal(t, []string{"3EB0A1", "3EB0A2"}, extractReceiptMessageIDs(payload))
+}

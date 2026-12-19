@@ -108,9 +108,14 @@ type routeAuthSend struct {
 	domainSend.ISendUsecase
 	mu    sync.Mutex
 	sends []string // "<device alias> -> <phone>"
+	// onSend, when set, runs while the message is being sent.
+	onSend func()
 }
 
 func (s *routeAuthSend) SendText(ctx context.Context, request domainSend.MessageRequest) (domainSend.GenericResponse, error) {
+	if s.onSend != nil {
+		s.onSend()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	device := "<no device>"

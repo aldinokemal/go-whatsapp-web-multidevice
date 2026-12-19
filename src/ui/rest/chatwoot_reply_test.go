@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -843,5 +846,225 @@ func TestChatwootReplyValidatesTheDeliveredPhone(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A pending status is applied only with a client of the route's config: the
+// device's own client when it matches, else the payload inbox's, else none.
+func TestChatwootClientForRouteMatchesTheRouteConfig(t *testing.T) {
+	configs := &routeAuthRepo{configs: []*domainChatStorage.ChatwootDeviceConfig{
+		{ID: 11, DeviceID: "slot-a", ChatwootURL: "https://a.invalid", APIToken: "a", AccountID: 3, InboxID: 5, Enabled: true},
+		{ID: 12, DeviceID: "slot-b", ChatwootURL: "https://b.invalid", APIToken: "b", AccountID: 3, InboxID: 6, Enabled: true},
+	}}
+	chatwoot.InitClientRegistry(configs)
+	t.Cleanup(func() { chatwoot.InitClientRegistry(nil) })
+	h := &ChatwootHandler{}
+	payload := func(inbox int) chatwoot.WebhookPayload {
+		var p chatwoot.WebhookPayload
+		p.Account.ID, p.Conversation.InboxID = 3, inbox
+		return p
+	}
+
+	cw, key, _ := h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 11, AccountID: 3}, "slot-a", payload(5))
+	require.NotNil(t, cw)
+	require.Equal(t, "https://a.invalid", cw.BaseURL, "the device's own client is used when it is the route's config")
+	require.Equal(t, "slot-a", key)
+
+	cw, key, _ = h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 12, AccountID: 3}, "slot-a", payload(6))
+	require.NotNil(t, cw)
+	require.Equal(t, "https://b.invalid", cw.BaseURL, "the payload inbox's client is used when the device is another config")
+	require.Equal(t, "slot-b", key, "a retry resolves the slot that owns the config")
+
+	cw, _, _ = h.chatwootClientForRoute(chatwootWebhookRoute{ConfigID: 13, AccountID: 3}, "slot-a", payload(5))
+	require.Nil(t, cw, "no client of another config is returned")
+}
+
+// Companion slots share the account JID that agent replies store links
+// under. The retry key must be the slot owning the route's config, never the
+// shared JID, which the config lookup rejects as ambiguous.
+func TestChatwootClientForRouteKeysRetriesBySlot(t *testing.T) {
+	const jid = "628111000111@s.whatsapp.net"
+	configs := &routeAuthRepo{configs: []*domainChatStorage.ChatwootDeviceConfig{
+		{ID: 11, DeviceID: "slot-a", DeviceJID: jid, ChatwootURL: "https://a.invalid", APIToken: "a", AccountID: 3, InboxID: 5, Enabled: true},
+		{ID: 12, DeviceID: "slot-b", DeviceJID: jid, ChatwootURL: "https://b.invalid", APIToken: "b", AccountID: 3, InboxID: 6, Enabled: true},
+	}}
+	chatwoot.InitClientRegistry(configs)
+	t.Cleanup(func() { chatwoot.InitClientRegistry(nil) })
+	h := &ChatwootHandler{}
+	var p chatwoot.WebhookPayload
+	p.Account.ID, p.Conversation.InboxID = 3, 6
+
+	cw, key, _ := h.chatwootClientForRoute(chatwootWebhookRoute{DeviceID: "slot-b", ConfigID: 12, AccountID: 3}, jid, p)
+	require.NotNil(t, cw)
+	require.Equal(t, "https://b.invalid", cw.BaseURL)
+	require.Equal(t, "slot-b", key)
+}
+
+// An agent reply's link is stored only if the route's config still points at
+// the Chatwoot server, account and inbox it pointed at before the send.
+// Otherwise the link would carry the old server's message IDs and later
+// receipts would reach the new server. Its pending status is discarded too.
+func TestAgentReplyLinkRequiresTheSameChatwootDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		change   func(*domainChatStorage.ChatwootDeviceConfig)
+		wantLink bool
+	}{
+		{name: "unchanged", wantLink: true},
+		{name: "server changed during the send", change: func(c *domainChatStorage.ChatwootDeviceConfig) { c.ChatwootURL = "https://other.example.com" }},
+		{name: "inbox changed during the send", change: func(c *domainChatStorage.ChatwootDeviceConfig) { c.InboxID = 9 }},
+		{name: "config disabled during the send", change: func(c *domainChatStorage.ChatwootDeviceConfig) { c.Enabled = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouteAuthFixture(t, "")
+			var discarded []string
+			orig := discardPendingChatwootStatus
+			discardPendingChatwootStatus = func(deviceID, waMessageID string) {
+				discarded = append(discarded, deviceID+"/"+waMessageID)
+			}
+			t.Cleanup(func() { discardPendingChatwootStatus = orig })
+			if tc.change != nil {
+				f.send.onSend = func() {
+					f.repo.mu.Lock()
+					defer f.repo.mu.Unlock()
+					tc.change(f.repo.configs[0]) // "sales", inbox 2
+				}
+			}
+
+			body := agentReplyBody(2, 77)
+			require.Equal(t, 200, postChatwootWebhook(t, f.app, webhookAuthRequest{
+				path: "/chatwoot/webhook/sales", body: body, headers: chatwootSigned(routeAuthSalesSecret, body),
+			}))
+			require.Equal(t, []string{"sales -> 628999999999"}, f.send.taken())
+
+			f.repo.mu.Lock()
+			stored := len(f.repo.stored)
+			f.repo.mu.Unlock()
+			if tc.wantLink {
+				require.Equal(t, 1, stored)
+				require.Empty(t, discarded)
+				return
+			}
+			require.Zero(t, stored, "no link to the old server's message")
+			require.Equal(t, []string{routeAuthSalesJID + "/WA-1"}, discarded, "its pending status is dropped")
+		})
+	}
+}
+
+// flakyConfigStore fails the first failures config reads, then serves configs.
+type flakyConfigStore struct {
+	mu       sync.Mutex
+	failures int
+	configs  []*domainChatStorage.ChatwootDeviceConfig
+}
+
+func (s *flakyConfigStore) fail() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failures == 0 {
+		return nil
+	}
+	s.failures--
+	return fmt.Errorf("database is locked")
+}
+
+func (s *flakyConfigStore) GetChatwootDeviceConfigByIdentifier(identifier string) (*domainChatStorage.ChatwootDeviceConfig, error) {
+	if err := s.fail(); err != nil {
+		return nil, err
+	}
+	for _, cfg := range s.configs {
+		if identifier != "" && (identifier == cfg.DeviceID || identifier == cfg.DeviceJID) {
+			return cfg, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *flakyConfigStore) GetChatwootDeviceConfigByInbox(accountID, inboxID int) (*domainChatStorage.ChatwootDeviceConfig, error) {
+	if err := s.fail(); err != nil {
+		return nil, err
+	}
+	for _, cfg := range s.configs {
+		if cfg.AccountID == accountID && cfg.InboxID == inboxID {
+			return cfg, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *flakyConfigStore) CountChatwootDeviceConfigs() (int, error) {
+	if err := s.fail(); err != nil {
+		return 0, err
+	}
+	return len(s.configs), nil
+}
+
+// A config read that fails after the send cannot show the destination
+// changed. The read is retried once; if it still fails, the reply, which was
+// delivered, keeps its link with the destination captured before the send and
+// its pending status is applied.
+func TestAgentReplyLinkSurvivesAConfigReadFailure(t *testing.T) {
+	// One config read tries three lookups: slot, storage JID, then inbox.
+	const oneRead = 3
+	for _, tc := range []struct {
+		name          string
+		failures      int
+		serverChanged bool
+		wantLink      bool
+	}{
+		{name: "read keeps failing", failures: 1000, wantLink: true},
+		{name: "first read fails, retry confirms the destination", failures: oneRead, wantLink: true},
+		{name: "first read fails, retry shows the server changed", failures: oneRead, serverChanged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouteAuthFixture(t, "")
+			origStatus, origDelay := config.ChatwootMessageStatus, chatwootConfigReadRetryDelay
+			origDiscard, origApply := discardPendingChatwootStatus, applyPendingChatwootStatus
+			t.Cleanup(func() {
+				config.ChatwootMessageStatus, chatwootConfigReadRetryDelay = origStatus, origDelay
+				discardPendingChatwootStatus, applyPendingChatwootStatus = origDiscard, origApply
+			})
+			config.ChatwootMessageStatus, chatwootConfigReadRetryDelay = true, time.Millisecond
+			var discarded, applied []string
+			discardPendingChatwootStatus = func(deviceID, waMessageID string) {
+				discarded = append(discarded, deviceID+"/"+waMessageID)
+			}
+			applyPendingChatwootStatus = func(link *domainChatStorage.ChatwootMessageLink, cw *chatwoot.Client, configID int64, routeKey string, _ domainChatStorage.IChatStorageRepository) {
+				applied = append(applied, fmt.Sprintf("%s %s config=%d key=%s", link.WhatsAppMessageID, cw.BaseURL, configID, routeKey))
+			}
+			// The config store becomes unreadable while the reply is sent.
+			f.send.onSend = func() {
+				f.repo.mu.Lock()
+				configs := make([]*domainChatStorage.ChatwootDeviceConfig, len(f.repo.configs))
+				for i, cfg := range f.repo.configs {
+					cloned := *cfg
+					configs[i] = &cloned
+				}
+				f.repo.mu.Unlock()
+				if tc.serverChanged {
+					configs[0].ChatwootURL = "https://other.example.com" // "sales"
+				}
+				chatwoot.InitClientRegistry(&flakyConfigStore{failures: tc.failures, configs: configs})
+			}
+
+			body := agentReplyBody(2, 77)
+			require.Equal(t, 200, postChatwootWebhook(t, f.app, webhookAuthRequest{
+				path: "/chatwoot/webhook/sales", body: body, headers: chatwootSigned(routeAuthSalesSecret, body),
+			}))
+			require.Equal(t, []string{"sales -> 628999999999"}, f.send.taken())
+
+			f.repo.mu.Lock()
+			stored := len(f.repo.stored)
+			f.repo.mu.Unlock()
+			if !tc.wantLink {
+				require.Zero(t, stored, "the retry read shows another server")
+				require.Equal(t, []string{routeAuthSalesJID + "/WA-1"}, discarded)
+				require.Empty(t, applied)
+				return
+			}
+			require.Equal(t, 1, stored, "a delivered reply keeps its link")
+			require.Empty(t, discarded)
+			require.Equal(t, []string{"WA-1 https://chat.example.com config=1 key=sales"}, applied)
+		})
 	}
 }

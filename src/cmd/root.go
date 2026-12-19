@@ -345,6 +345,7 @@ func initEnvConfig() {
 	envTrimmedList("chatwoot-events", "chatwoot_events", &config.ChatwootEvents)
 	envBool("chatwoot-forward-deletes", "chatwoot_forward_deletes", &config.ChatwootForwardDeletes)
 	envBool("chatwoot-message-read", "chatwoot_message_read", &config.ChatwootMessageRead)
+	envBool("chatwoot-message-status", "chatwoot_message_status", &config.ChatwootMessageStatus)
 	envBool("chatwoot-message-delete", "chatwoot_message_delete", &config.ChatwootMessageDelete)
 	envBool("chatwoot-revoke-on-delete", "chatwoot_revoke_on_delete", &config.ChatwootRevokeOnDelete)
 
@@ -778,6 +779,12 @@ func initFlags() {
 		"chatwoot-message-read", "",
 		config.ChatwootMessageRead,
 		`sync read state between WhatsApp and Chatwoot for linked messages --chatwoot-message-read <true/false> | example: --chatwoot-message-read=true`,
+	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.ChatwootMessageStatus,
+		"chatwoot-message-status", "",
+		config.ChatwootMessageStatus,
+		`mark outgoing Chatwoot messages delivered/read from WhatsApp receipts (double and blue ticks) --chatwoot-message-status <true/false> | example: --chatwoot-message-status=true`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
 		&config.ChatwootMessageDelete,

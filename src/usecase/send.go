@@ -436,7 +436,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	acknowledged = &sentRecord{resp: ts, recipient: recipient.String(), animatedSticker: msg.GetStickerMessage().GetIsAnimated()}
 	metrics.Inc(metrics.MessagesSent, "device_id", sender.ID())
 
-	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file)
+	mirror := whatsapp.PrepareRESTSendMirror(ctx, recipient, msg, ts, file, content)
 
 	// Preserve the acknowledgement even if local storage is unavailable.
 	// Only failed polls need their original options for a storage-only replay.
@@ -718,7 +718,7 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 	if request.Caption != "" {
 		caption = request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploadedImage.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, caption, dataWaImage, whatsmeow.SendRequestExtra{MediaHandle: uploadedImage.Handle})
 	if err != nil {
 		return response, err
 	}
@@ -1243,7 +1243,7 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	if request.Caption != "" {
 		caption = "🎥 " + request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploaded.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, caption, video.data, whatsmeow.SendRequestExtra{MediaHandle: uploaded.Handle})
 	if err != nil {
 		return response, err
 	}
@@ -1541,7 +1541,7 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 
 	content := "🎵 Audio"
 
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, whatsmeow.SendRequestExtra{MediaHandle: audioUploaded.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, content, audioBytes, whatsmeow.SendRequestExtra{MediaHandle: audioUploaded.Handle})
 	if err != nil {
 		return response, err
 	}
@@ -1892,7 +1892,7 @@ func (service *serviceSend) SendSticker(ctx context.Context, request domainSend.
 		},
 	}
 
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
+	ts, err := service.sendAndStore(ctx, client, dataWaRecipient, msg, content, stickerBytes, whatsmeow.SendRequestExtra{MediaHandle: stickerUploaded.Handle})
 	if err != nil {
 		return response, err
 	}

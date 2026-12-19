@@ -9,7 +9,8 @@ usecases. REST and MCP share the `rest` process and device manager.
   the existing `utils.ResponseData` success envelope (`Status: 200`, `Code: "SUCCESS"`).
 - Device operations belong behind `DeviceMiddleware`; management routes sit
   outside it. Pass `c.Context()` through directly. The middleware already sets
-  the device. Only text and file sends opt in via `ContextForChatwootRESTSend`.
+  the device. Every `/send/*` message handler opts in to Chatwoot REST mirroring
+  through `restSendContext` (`ContextForChatwootRESTSend`).
   Browser websockets select a device with `?device_id=`.
   Only exact, nonempty slot matches receive device events. Startup injects
   `whatsapp.NotifyDeviceEvent` for bounded notifications. Never log event
