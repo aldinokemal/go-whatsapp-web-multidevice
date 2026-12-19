@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -135,7 +136,7 @@ func TestHubDoesNotBlockWhenClientStopsReading(t *testing.T) {
 	healthy := &recordingConn{}
 	// The healthy queue holds both broadcasts, so only the stalled client can
 	// be dropped as slow.
-	subs := []*subscriber{newSubscriber(stalled), {conn: healthy, send: make(chan []byte, 2), done: make(chan struct{})}}
+	subs := []*subscriber{newSubscriber(stalled, nil), {conn: healthy, send: make(chan []byte, 2), done: make(chan struct{})}}
 	// Runs before the cleanup above: the writers read writeTimeout, so they
 	// must exit before it is restored.
 	t.Cleanup(func() {
@@ -313,5 +314,74 @@ func TestDeviceEventsAndInventoryStayOnTheirSocket(t *testing.T) {
 		} else {
 			require.Equal(t, []domainApp.DevicesResponse{{Device: check.id}}, reply.Result)
 		}
+	}
+}
+
+func TestWebhookEventsReachOnlySubscribedSocketsOfTheSlot(t *testing.T) {
+	endpoint := "ws://" + websocketTestServer(t, testDevices{}) + "/ws?device_id="
+	dial := func(query string) *websocket.Conn {
+		conn, resp, err := websocket.DefaultDialer.Dial(endpoint+query, nil)
+		require.NoError(t, err)
+		resp.Body.Close()
+		t.Cleanup(func() { conn.Close() })
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+		return conn
+	}
+	t.Cleanup(func() { waitForSockets(t, 0) })
+	messages, legacy, all, other := dial("a&events=%20MESSAGE,"), dial("a"), dial("a&events=*"), dial("b&events=message")
+	waitForSockets(t, 4)
+
+	// Event subscribers get the larger queue; legacy sockets keep the small one.
+	clientsMu.Lock()
+	for sub := range clients {
+		if _, ok := sub.conn.(*fiberws.Conn); ok {
+			want := eventQueueSize
+			if len(sub.events) == 0 {
+				want = clientQueueSize
+			}
+			require.Equal(t, want, cap(sub.send), "events %q", sub.events)
+		}
+	}
+	clientsMu.Unlock()
+
+	require.True(t, Subscribed("a", "message"))
+	require.True(t, Subscribed("a", "presence"), "events=* subscribes to every event")
+	require.False(t, Subscribed("b", "message.ack"))
+	require.False(t, Subscribed("c", "message"))
+	require.False(t, Subscribed("", "message"))
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for _, event := range []string{"message", "message.ack"} {
+		require.True(t, Publish(ctx, BroadcastMessage{DeviceID: "a", Event: event, Code: "WEBHOOK_EVENT", Message: event, Result: json.RawMessage(`{"event":"` + event + `"}`)}))
+	}
+	require.True(t, Publish(ctx, BroadcastMessage{DeviceID: "a", Code: "LOGIN_SUCCESS"}))
+
+	// FETCH_DEVICES is answered after everything already queued on that socket.
+	for _, check := range []struct {
+		conn *websocket.Conn
+		want []string
+	}{
+		{messages, []string{"WEBHOOK_EVENT message", "LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{legacy, []string{"LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{all, []string{"WEBHOOK_EVENT message", "WEBHOOK_EVENT message.ack", "LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{other, []string{"LIST_DEVICES"}},
+	} {
+		require.NoError(t, check.conn.WriteJSON(BroadcastMessage{Code: "FETCH_DEVICES"}))
+		var got []string
+		for range check.want {
+			var msg struct {
+				Code    string
+				Message string
+				Result  json.RawMessage
+			}
+			require.NoError(t, check.conn.ReadJSON(&msg))
+			if msg.Code == "WEBHOOK_EVENT" {
+				require.JSONEq(t, `{"event":"`+msg.Message+`"}`, string(msg.Result))
+				msg.Code += " " + msg.Message
+			}
+			got = append(got, msg.Code)
+		}
+		require.Equal(t, check.want, got)
 	}
 }

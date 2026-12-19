@@ -41,6 +41,7 @@ The following events can be received via webhook:
 | `device.paired`      | A QR code or pairing code was accepted                  |
 | `device.connected`   | The device connected and authenticated                  |
 | `device.disconnected` | The connection closed, with the reason              |
+| `device.qr`          | QR login state: a new QR code, or the end of the QR window. Opt-in: sent only when listed |
 
 ## Event Filtering
 
@@ -71,7 +72,7 @@ WHATSAPP_WEBHOOK_EVENTS=newsletter.joined,newsletter.left,newsletter.message,new
 WHATSAPP_WEBHOOK_EVENTS=call.offer,call.accept,call.reject,call.terminate
 
 # Receive device events
-WHATSAPP_WEBHOOK_EVENTS=device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban,device.reachout_timelock
+WHATSAPP_WEBHOOK_EVENTS=device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban,device.reachout_timelock,device.qr
 
 # Receive all group and newsletter events
 WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.joined,newsletter.left,newsletter.message
@@ -89,7 +90,9 @@ WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.jo
 
 **Behavior:**
 
-- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** are forwarded (default behavior)
+- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** are forwarded (default behavior), except
+  `device.qr`
+- `device.qr` is forwarded only when the global `WHATSAPP_WEBHOOK_EVENTS` or the device's `webhook_events` lists it
 - If configured, only the specified events are forwarded to webhooks
 - Event names are case-insensitive
 
@@ -233,7 +236,7 @@ All webhook payloads follow a consistent top-level structure:
 
 | **Field**    | **Type** | **Description**                                                                                                     |
 |--------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
+| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock`, `device.qr` |
 | `device_id`  | string   | Device ID, the same value REST takes in `X-Device-Id` and `/devices/{device_id}` (the ID registered via `POST /devices`; auto-created slots may use a WhatsApp JID). Device events always set it; other events omit it when the account JID maps to no device. |
 | `device_jid` | string   | WhatsApp JID of the account that received the event (e.g., `628123456789@s.whatsapp.net`); omitted while a device is not paired |
 | `timestamp`  | string   | RFC 3339 time of the event. Every event sets it; `message` events also keep their copy in `payload.timestamp`.      |
@@ -302,9 +305,10 @@ without its device-sent, ephemeral and view-once wrappers, for received and API-
 and WhatsApp, so their fields can change with a GOWA update.
 
 This setting applies to all devices. Every global or per-device webhook that receives a matching event also receives
-`raw`. Existing routing rules and event filters still apply.
+`raw`. WebSocket clients subscribed to matching events receive the same field, even when no webhook URL is set.
+Existing routing rules and event filters still apply.
 
-Enable this option only if you trust all receiving webhooks. Raw messages can include media keys, direct paths and
+Enable this option only if you trust all receiving webhooks and WebSocket subscribers. Raw messages can include media keys, direct paths and
 URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
 which WhatsApp uses to decrypt poll votes and encrypted edits. GOWA omits group sender-key distributions.
 Base64 thumbnails and other raw fields increase payload size.
@@ -1478,11 +1482,49 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 }
 ```
 
+### Device QR
+
+Sent while a QR login (`GET /devices/{device_id}/login`) waits for a scan, in the order whatsmeow reports it. Every QR
+code is sent with `status: "code"`, including the one the login request returns. `sequence` counts the codes of that
+login from 1, so a receiver can stop a login that keeps rotating. Other statuses carry the number of codes shown so
+far and no code:
+
+| **`status`**                       | **Meaning**                                                                                   |
+|------------------------------------|-----------------------------------------------------------------------------------------------|
+| `code`                             | A new QR code to show                                                                         |
+| `timeout`                          | The codes ran out without a scan, or the server closed the connection; the QR window ended   |
+| `error`                            | Pairing failed after a scan, or a passkey step failed                                         |
+| `err-unexpected-state`             | A connect, connect failure, logout or ban arrived during the QR login; the QR window ended     |
+| `err-client-outdated`              | WhatsApp rejected this GOWA version; the QR window ended                                      |
+| `err-scanned-without-multidevice`  | A phone without multi-device support scanned the code; codes continue                         |
+
+After `timeout`, whatsmeow disconnects the device. A server-side close also sends `device.disconnected`. A successful
+scan is reported as `device.paired`. Pairing codes are returned to the caller only and have no event.
+
+The QR code lets whoever scans it link their own account to this device slot while it is valid. Webhooks therefore
+receive `device.qr` only when `WHATSAPP_WEBHOOK_EVENTS` or the device's `webhook_events` lists it; an empty list does
+not include it. Keep the code out of logs.
+
+```json
+{
+  "event": "device.qr",
+  "device_id": "org_2",
+  "timestamp": "2026-12-18T09:00:00Z",
+  "payload": {
+    "status": "code",
+    "sequence": 1,
+    "code": "2@AbCdEf...,Base64Key...,Base64Key...,Base64Key...",
+    "timeout_seconds": 60,
+    "expires_at": "2026-12-18T09:01:00Z"
+  }
+}
+```
+
 ### Device Event Fields
 
 | **Field**                    | **Type** | **Description**                                                                                                     |
 |------------------------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban` or `device.reachout_timelock` |
+| `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` or `device.qr` |
 | `device_id`                  | string   | Device ID: the ID registered via `POST /devices`, or a WhatsApp JID for devices gowa created; always set            |
 | `device_jid`                 | string   | WhatsApp JID of the device the event is about; omitted when the device has no JID yet                                |
 | `timestamp`                  | string   | RFC3339 formatted timestamp when the event was received                                                             |
@@ -1497,6 +1539,11 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 | `payload.jid`                | string   | Paired: JID of the paired account                                                                                   |
 | `payload.reason`             | string   | Disconnected: `connection_lost`, `stream_replaced`, `connect_failure` or `client_outdated`                          |
 | `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
+| `payload.status`             | string   | QR: `code` for a new QR code, otherwise whatsmeow's QR state such as `timeout` or `error`                           |
+| `payload.sequence`           | number   | QR: number of this code within the login, from 1; on other statuses, the number of codes shown so far               |
+| `payload.code`               | string   | QR: the QR code content to render                                                                                   |
+| `payload.timeout_seconds`    | number   | QR: seconds until whatsmeow issues the next code                                                                    |
+| `payload.expires_at`         | string   | QR: RFC3339 time the code is replaced                                                                               |
 
 ## Media Messages
 
@@ -1917,6 +1964,11 @@ Live locations can also include `caption`, `sequence_number` and `time_offset`.
   }
 }
 ```
+
+### Group Invite Message
+
+A private group invite, such as the one `POST /group/participants` sends with `send_invite`, carries its
+caption in `body`. The payload does not include the invite code.
 
 ## Protocol Messages
 
@@ -2500,6 +2552,38 @@ Ensure your webhook endpoint:
 - Returns HTTP 2xx status for successful processing
 - Handles duplicate events gracefully
 - Validates signatures for security
+
+## WebSocket Events
+
+Authenticated `/ws` clients can receive the same events without a webhook URL. Select one device slot with
+`device_id` and list the events with `events`, or use `events=*` for all of them:
+
+```
+/ws?device_id=org_2&events=message,message.ack,device.qr
+```
+
+Each event arrives as a text frame:
+
+```json
+{
+  "code": "WEBHOOK_EVENT",
+  "message": "message.ack",
+  "result": {
+    "event": "message.ack",
+    "device_id": "org_2",
+    "device_jid": "628123456789@s.whatsapp.net",
+    "timestamp": "2026-12-18T09:00:00Z",
+    "payload": {}
+  }
+}
+```
+
+`result` is the webhook body, built once for both transports. A socket receives only the events of its exact
+`device_id`, and only those it listed; names are case-insensitive. Without `events` the socket keeps receiving only
+the existing device codes. Webhook URLs, `WHATSAPP_WEBHOOK_EVENTS`, device `webhook_events` and
+`WHATSAPP_WEBHOOK_IGNORE_JIDS` do not filter websocket delivery. Events that occur while the socket is disconnected are
+not replayed, and a socket that falls behind is disconnected. Browsers authenticate with the `authorization` query
+parameter as described in the OpenAPI document. `/app/info` reports `ws_events: true` when the server supports this.
 
 ## Configuration
 

@@ -51,7 +51,10 @@ func TestAppRequiresConfirmedSession(t *testing.T) {
 	require.Empty(t, status.JID)
 	require.Empty(t, convertInstance(slot).SenderRef)
 	require.ErrorIs(t, svc.Reconnect(ctx, slot.ID()), pkgError.ErrNotLoggedIn)
+	previous, cancel := context.WithCancel(ctx)
+	require.True(t, slot.TrackLoginQR(client, cancel))
 	_, err = svc.Login(ctx, slot.ID())
+	require.ErrorIs(t, previous.Err(), context.Canceled)
 	require.Error(t, err) // No store container for a replacement QR client.
 	require.Nil(t, slot.GetClient(), "login must replace the unconfirmed client")
 
@@ -159,17 +162,35 @@ func TestDeviceSessionEventsExcludeSiblingDevices(t *testing.T) {
 	require.ErrorIs(t, devices.ReconnectDevice(t.Context(), "unknown"), pkgError.ErrDeviceNotFound)
 }
 
-func TestLoginQRIsASnapshotOfTheFirstCode(t *testing.T) {
+func TestLoginQRIsASnapshotOfTheFirstCodeAndReportsEveryState(t *testing.T) {
 	events := make(chan whatsmeow.QRChannelItem, 8)
 	first := make(chan whatsmeow.QRChannelItem, 1)
-	go forwardFirstQR(t.Context(), events, first)
+	var reported []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		drainLoginQR(t.Context(), events, first, func(item whatsmeow.QRChannelItem, sequence int) {
+			reported = append(reported, fmt.Sprintf("%s %s %d", item.Event, item.Code, sequence))
+		})
+	}()
 	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyRequest}
 	qr := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "first", Timeout: time.Minute}
 	events <- qr
-	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "second", Timeout: 20 * time.Second}
+	second := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "second", Timeout: 20 * time.Second}
+	events <- second
+	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyResponse}
+	events <- whatsmeow.QRChannelScannedWithoutMultidevice
+	events <- whatsmeow.QRChannelErrUnexpectedEvent
+	events <- whatsmeow.QRChannelTimeout
 	events <- whatsmeow.QRChannelSuccess
 	close(events)
 	require.Equal(t, qr, <-first)
 	_, ok := <-first
 	require.False(t, ok)
+	<-done
+	// Passkey prompts have their own codes and success is device.paired.
+	require.Equal(t, []string{
+		"code first 1", "code second 2",
+		"err-scanned-without-multidevice  2", "err-unexpected-state  2", "timeout  2",
+	}, reported)
 }

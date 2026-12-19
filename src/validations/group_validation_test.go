@@ -726,3 +726,54 @@ func TestGroupMembershipSettings(t *testing.T) {
 	assert.Error(t, ValidateSetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: "123@s.whatsapp.net", JoinApproval: new(true)}))
 	assert.NoError(t, ValidateSetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group, JoinApproval: new(false)}))
 }
+
+func TestValidateCommunities(t *testing.T) {
+	ctx := t.Context()
+	const community = "120363025246125486@g.us"
+	createCases := []struct {
+		name    string
+		request domainGroup.CreateGroupRequest
+		err     error
+	}{
+		{"community without participants", domainGroup.CreateGroupRequest{Title: "C", IsCommunity: true}, nil},
+		{"community with participants", domainGroup.CreateGroupRequest{Title: "C", IsCommunity: true, Participants: []string{"628"}},
+			pkgError.ValidationError("participants: must be empty when creating a community.")},
+		{"community inside a community", domainGroup.CreateGroupRequest{Title: "C", IsCommunity: true, CommunityID: community},
+			pkgError.ValidationError("community_id: cannot be set when creating a community.")},
+		{"group inside a community", domainGroup.CreateGroupRequest{Title: "G", Participants: []string{"628"}, CommunityID: community}, nil},
+		{"group inside a non-group JID", domainGroup.CreateGroupRequest{Title: "G", Participants: []string{"628"}, CommunityID: "628@s.whatsapp.net"},
+			pkgError.ValidationError("community_id: must be in a valid format.")},
+		{"group inside a community still needs participants", domainGroup.CreateGroupRequest{Title: "G", CommunityID: community},
+			pkgError.ValidationError("participants: cannot be blank.")},
+	}
+	for _, tt := range createCases {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.err, ValidateCreateGroup(ctx, tt.request))
+		})
+	}
+
+	link := domainGroup.CommunityGroupRequest{CommunityID: community, GroupID: "120363025246125487@g.us"}
+	assert.NoError(t, ValidateCommunityGroup(ctx, link))
+	assert.Error(t, ValidateCommunityGroup(ctx, domainGroup.CommunityGroupRequest{CommunityID: community}))
+	assert.Error(t, ValidateCommunityGroup(ctx, domainGroup.CommunityGroupRequest{CommunityID: "628@s.whatsapp.net", GroupID: link.GroupID}))
+
+	assert.NoError(t, ValidateGetCommunitySubGroups(ctx, domainGroup.GetCommunitySubGroupsRequest{CommunityID: community, Limit: 100}))
+	assert.Error(t, ValidateGetCommunitySubGroups(ctx, domainGroup.GetCommunitySubGroupsRequest{}))
+	assert.Error(t, ValidateGetCommunitySubGroups(ctx, domainGroup.GetCommunitySubGroupsRequest{CommunityID: community, Limit: 101}))
+}
+
+func TestValidateParticipantInvites(t *testing.T) {
+	ctx := t.Context()
+	add := domainGroup.ParticipantRequest{GroupID: "123@g.us", Participants: []string{"628"}, Action: whatsmeow.ParticipantChangeAdd, SendInvite: true}
+	assert.NoError(t, ValidateParticipant(ctx, add))
+	add.InviteCaption = "Join us"
+	assert.NoError(t, ValidateParticipant(ctx, add))
+
+	remove := add
+	remove.Action = whatsmeow.ParticipantChangeRemove
+	assert.Equal(t, pkgError.ValidationError("send_invite: is only supported when adding participants."), ValidateParticipant(ctx, remove))
+
+	captionOnly := add
+	captionOnly.SendInvite = false
+	assert.Equal(t, pkgError.ValidationError("invite_caption: requires send_invite."), ValidateParticipant(ctx, captionOnly))
+}

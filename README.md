@@ -140,7 +140,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 - **Lists** — List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. See the [v10 migration guide](docs/migrasi-v10.md).
 - **WebSocket** — Select the pairing slot with `/ws?device_id=<id>` before login. Each socket receives events for its selected device only. Without a selection it receives no device events. `FETCH_DEVICES` replies to that socket with at most the selected slot. Use `GET /devices` for the full inventory.
-- **MCP OAuth** — Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:delete_chat`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices).
+- **MCP OAuth** — Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices).
 - **Webhooks** — `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). Device `webhook_url` values must be `http` or `https` URLs and may list several, comma-separated. Webhook URLs are delivered in parallel, and retries follow `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` instead of stopping after 30 seconds.
 - **Device API** — `/devices/:device_id/...` is the only device lifecycle API. `GET /app/login`, `/app/login-with-code`, `/app/logout`, `/app/reconnect`, `/app/status`, and `/app/devices` are removed: use `GET /devices/:device_id/login`, `POST /devices/:device_id/login/code` with JSON `{"phone":"628912344551"}`, `POST /devices/:device_id/logout`, `POST /devices/:device_id/reconnect`, `GET /devices/:device_id/status`, and `GET /devices`. Passkey pairing moves from `/app/passkey` to `/devices/:device_id/passkey`. `/app` keeps only server routes (`/app/info`, `/app/metrics`).
 - **Response shapes** — `GET /group/info` returns snake_case fields (`jid`, `name`, `owner_jid`, `is_locked`, `participant_count`, `admin_count`, ...) instead of whatsmeow's PascalCase struct, the same in REST and MCP, and no longer embeds the member roster (use `/group/participants`). `GET /user/info` device entries use `user`, `agent`, `device`, `server`, `ad`. Every webhook carries `timestamp` at the top level, including `message` events.
@@ -293,8 +293,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   `"source": "api"`. Skip `is_from_me: true` in bots that reply to every message.
 - **Raw message in webhooks** — Set `--webhook-include-raw=true` or `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (default `false`)
   to add whatsmeow's message info and protojson message as `payload.raw` to message events. This setting applies to all
-  devices. Only enable it if you trust every receiving webhook with media keys, URLs and message secrets.
+  devices. Only enable it if you trust every receiving webhook and WebSocket subscriber with media keys, URLs and message secrets.
   See [Raw Message](./docs/webhook-payload.md#raw-message).
+- **Webhook events over WebSocket** — Connect to `/ws?device_id=<id>&events=message,message.ack` (or `events=*`) to
+  receive that device's webhook events without a webhook URL. See [WebSocket Events](./docs/webhook-payload.md#websocket-events).
 - **Webhook signatures** — Webhook requests include an HMAC-SHA-256 signature in the `X-Hub-Signature-256`
   header. Set a private key with `--webhook-secret` or `WHATSAPP_WEBHOOK_SECRET`. The old published
   default `secret` is not used. If no secret is configured, the process generates a random key and
@@ -339,8 +341,9 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   | `device.paired`      | A QR code or pairing code was accepted        |
   | `device.connected`   | The device connected                          |
   | `device.disconnected` | The connection closed, with the reason       |
+  | `device.qr`          | QR login state; sent only when listed explicitly |
 
-  If this setting is empty, all events are forwarded.
+  If this setting is empty, all events except `device.qr` are forwarded.
 - **Webhook JID filtering**
 
   You can skip events for specific chats or senders (for example, mute all groups) before they are forwarded:
@@ -449,7 +452,7 @@ To use environment variables:
 | `WHATSAPP_WEBHOOK`                      | Webhook URL(s) for events (comma-separated)                   | -                                            | `WHATSAPP_WEBHOOK=https://webhook.site/xxx`   |
 | `WHATSAPP_WEBHOOK_SECRET`               | Webhook HMAC secret; generate one with `openssl rand -hex 32`. Empty or a published value (`secret`, `super-secret-key`, `your-private-key`) is replaced by a random per-process key | -            | `WHATSAPP_WEBHOOK_SECRET=<generated key>`    |
 | `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY` | Skip TLS verification for webhooks (insecure)                 | `false`                                      | `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY=true`  |
-| `WHATSAPP_WEBHOOK_EVENTS`               | Whitelist of events to forward (comma-separated, empty = all) | -                                            | `WHATSAPP_WEBHOOK_EVENTS=message,message.ack` |
+| `WHATSAPP_WEBHOOK_EVENTS`               | Whitelist of events to forward (comma-separated, empty = all except `device.qr`) | -                                            | `WHATSAPP_WEBHOOK_EVENTS=message,message.ack` |
 | `WHATSAPP_WEBHOOK_IGNORE_JIDS`          | JIDs/wildcards to skip when forwarding (comma-separated)      | -                                            | `WHATSAPP_WEBHOOK_IGNORE_JIDS=@g.us`          |
 | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`  | Forward all linked-device receipts; consumers must handle duplicates and out-of-order updates   | `false`                                      | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS=true`   |
 | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`     | Also send messages sent through the API as `message` events (`is_from_me: true`, `source: "api"`) | `false` | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` |
@@ -619,15 +622,16 @@ operation:
 | `whatsapp_schedule` | `list`, `get`, `pause`, `resume`, `cancel`                                                                                                                    |
 | `whatsapp_message` | `react`, `poll_vote`, `edit`, `revoke`, `delete`, `mark_read`, `mark_played`, `star`, `unstar`, `pin`, `unpin`, `download_media`                                           |
 | `whatsapp_chat`    | `list_chats`, `list_contacts`, `get_messages`, `delete`, `archive`, `pin`, `read`, `mute`, `set_disappearing`, `request_history`, `list_labels`, `create_label`, `update_label`, `delete_label`, `label_chat` |
-| `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
+| `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests`, `sub_groups`, `link_group`, `unlink_group` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
 | `whatsapp_newsletter` | `follow`, `unfollow`, `create`, `mute`, `unmute`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
-| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
+| `whatsapp_user`    | `info`, `check`, `lid`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `set_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
 
 [GOWA v10.5.0](docs/migrasi-v10.md#account-and-messaging-updates) adds actions to existing tools.
 For example, call `whatsapp_message` with `{"action":"poll_vote","phone":"120363025246125486@g.us","message_id":"POLL-1","options":["Sushi"]}`.
 Supply the original poll ID. An explicit empty array withdraws the vote.
 To let an MCP OAuth client delete a chat through `whatsapp_chat`, authorize it with the separate `whatsapp:delete_chat` scope.
+To let it change privacy settings through `whatsapp_user` `set_privacy`, authorize it with the separate `whatsapp:privacy` scope.
 
 For `whatsapp_message` actions `pin` and `unpin`, supply the chat’s `phone` and the original
 `message_id` stored for the selected device. `pin` accepts an optional `duration` in seconds
@@ -935,9 +939,11 @@ You may also fork or modify the source code.
 | ✅       | List My Groups*                        | GET    | /user/my/groups                     |
 | ✅       | List My Newsletters                    | GET    | /user/my/newsletters                |
 | ✅       | Get My Privacy Settings                | GET    | /user/my/privacy                    |
+| ✅       | Change My Privacy Setting              | POST   | /user/my/privacy                    |
 | ✅       | List My Contacts                       | GET    | /user/my/contacts                   |
 | ✅       | List My Contacts (detailed names)      | GET    | /user/my/contacts/detailed          |
 | ✅       | Check WhatsApp User                    | GET    | /user/check                         |
+| ✅       | Look Up Contact LID and Phone          | GET    | /user/lid                           |
 | ✅       | Get Business Profile                   | GET    | /user/business-profile              |
 | ✅       | Send Message                           | POST   | /send/message                       |
 | ✅       | Send Image                             | POST   | /send/image                         |
@@ -1009,6 +1015,9 @@ You may also fork or modify the source code.
 | ✅       | Set Group Announcement Mode            | POST   | /group/announce                     |
 | ✅       | Set Group Topic                        | POST   | /group/topic                        |
 | ✅       | Get Group Invite Link                  | GET    | /group/invite-link                  |
+| ✅       | List Community Groups                  | GET    | /group/community/sub-groups         |
+| ✅       | Link Group to Community                | POST   | /group/community/link               |
+| ✅       | Unlink Group from Community            | POST   | /group/community/unlink             |
 | ✅       | Follow Newsletter                      | POST   | /newsletter/follow                  |
 | ✅       | Unfollow Newsletter                    | POST   | /newsletter/unfollow                |
 | ✅       | Create Newsletter                      | POST   | /newsletter/create                  |

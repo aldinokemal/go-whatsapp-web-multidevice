@@ -82,11 +82,11 @@ func TestForwardSentMessage(t *testing.T) {
 	assert.Equal(t, "hello from the API", payload["body"])
 }
 
-func TestRawMessageIsOptInAndUnwrapped(t *testing.T) {
+func TestRawMessageIsOptInAndSharedWithWebsocket(t *testing.T) {
 	quietLog(t)
 	got := captureDeviceWebhooks(t)
-	original := config.WhatsappWebhookIncludeRaw
-	t.Cleanup(func() { config.WhatsappWebhookIncludeRaw = original })
+	origRaw, origSubscribed := config.WhatsappWebhookIncludeRaw, wsSubscribedFn
+	t.Cleanup(func() { config.WhatsappWebhookIncludeRaw, wsSubscribedFn = origRaw, origSubscribed })
 
 	client := mentionClient()
 	ctx := ContextWithDevice(context.Background(), NewDeviceInstance("sales", client, nil))
@@ -109,9 +109,16 @@ func TestRawMessageIsOptInAndUnwrapped(t *testing.T) {
 	assert.NotContains(t, recvWebhook(t, got).body["payload"], "raw", "raw is off by default")
 
 	config.WhatsappWebhookIncludeRaw = true
-	require.NoError(t, forwardMessageToWebhook(ctx, client, evt))
-	delivered, err := json.Marshal(recvWebhook(t, got).body)
+	wsSubscribedFn = func(slot, event string) bool { return slot == "sales" && event == EventTypeMessage }
+	done := make(chan error, 1)
+	go func() { done <- forwardMessageToWebhook(ctx, client, evt) }()
+	msg := recvBroadcast(t)
+	delivered := recvWebhook(t, got)
+	require.NoError(t, <-done)
+	webhookBody, err := json.Marshal(delivered.body)
 	require.NoError(t, err)
+	assert.JSONEq(t, string(webhookBody), string(msg.Result.(json.RawMessage)), "/ws carries the webhook body")
+
 	var body struct {
 		Payload struct {
 			Raw struct {
@@ -120,7 +127,7 @@ func TestRawMessageIsOptInAndUnwrapped(t *testing.T) {
 			} `json:"raw"`
 		} `json:"payload"`
 	}
-	require.NoError(t, json.Unmarshal(delivered, &body))
+	require.NoError(t, json.Unmarshal(webhookBody, &body))
 	assert.Equal(t, "MSG-RAW", body.Payload.Raw.Info["ID"])
 	assert.Equal(t, mentionPhone.String(), body.Payload.Raw.Info["Chat"])
 	assert.NotContains(t, body.Payload.Raw.Message, "viewOnceMessage")

@@ -13,6 +13,7 @@ const (
 	ScopeRead       = "whatsapp:read"
 	ScopeSend       = "whatsapp:send"
 	ScopeManage     = "whatsapp:manage"
+	ScopePrivacy    = "whatsapp:privacy"
 	ScopeDelete     = "whatsapp:delete"
 	ScopeDeleteChat = "whatsapp:delete_chat"
 	ScopeSession    = "whatsapp:session"
@@ -22,7 +23,7 @@ const (
 )
 
 // SupportedScopes lists the permission scopes in display order.
-var SupportedScopes = []string{ScopeRead, ScopeSend, ScopeManage, ScopeDelete, ScopeDeleteChat, ScopeSession}
+var SupportedScopes = []string{ScopeRead, ScopeSend, ScopeManage, ScopePrivacy, ScopeDelete, ScopeDeleteChat, ScopeSession}
 
 // Grant is what an OAuth access token allows. Devices is nil when every
 // device is allowed.

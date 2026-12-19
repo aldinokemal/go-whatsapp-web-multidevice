@@ -46,6 +46,24 @@ func reconnectsByItself(client *whatsmeow.Client) bool {
 	return client != nil && client.EnableAutoReconnect && client.Store != nil && client.Store.ID != nil
 }
 
+// qrPayload describes one login QR code or another QR channel state, using
+// whatsmeow's QR channel event names as the status.
+func qrPayload(item whatsmeow.QRChannelItem, sequence int, now time.Time) map[string]any {
+	payload := map[string]any{"status": item.Event, "sequence": sequence}
+	if item.Event == whatsmeow.QRChannelEventCode {
+		payload["code"] = item.Code
+		payload["timeout_seconds"] = int64(item.Timeout / time.Second)
+		payload["expires_at"] = now.Add(item.Timeout).UTC().Format(time.RFC3339)
+	}
+	return payload
+}
+
+// ForwardLoginQR reports a QR channel item of a login as device.qr, with the
+// number of codes shown so far. The code is a pairing secret: never log it.
+func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, item whatsmeow.QRChannelItem, sequence int) {
+	forwardDeviceEvent(ctx, EventTypeDeviceQR, instance, qrPayload(item, sequence, time.Now()))
+}
+
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
 	payload := disconnectedPayload(disconnectConnectFailure, false)
 	payload["code"] = int(evt.Reason)
@@ -166,24 +184,33 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 		body["device_jid"] = jid
 	}
 	repo, slotID := instance.GetChatStorage(), instance.ID()
-	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
+	ctx = webhookParent(ctx, eventName)
+	webhookConfig, lookupErr := slotWebhookConfig(ctx, repo, slotID, false)
+	if ctx.Err() != nil {
+		return // A replacement login retired this QR during the lookup.
+	}
+	// Deferred so webhook delivery starts first; it also runs when no webhook is configured.
+	defer publishWebhookEvent(ctx, slotID, eventName, body)
 	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
 		return // no device or global webhook: connection events are frequent, skip the goroutine
 	}
 
 	go func() {
-		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
 		if lookupErr != nil {
-			webhookConfig, lookupErr = retryWebhookConfig(webhookCtx, lookupErr, func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
+			retryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			webhookConfig, lookupErr = retryWebhookConfig(retryCtx, lookupErr, func(ctx context.Context) (*domainChatStorage.DeviceWebhookConfig, error) {
 				return slotWebhookConfig(ctx, repo, slotID, true)
 			})
-			if lookupErr != nil {
-				logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
-				return
-			}
 		}
-		if err := forwardPayloadWithWebhookConfig(webhookCtx, body, eventName, webhookConfig); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if lookupErr != nil {
+			logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
+			return
+		}
+		if err := forwardPayloadWithWebhookConfig(ctx, body, eventName, webhookConfig); err != nil {
 			logrus.Errorf("Failed to forward %s event to webhook: %v", eventName, err)
 		}
 	}()

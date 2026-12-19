@@ -254,9 +254,9 @@ Every webhook now includes a top-level `timestamp`, including `message`, `messag
 
 ## MCP OAuth permissions
 
-OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. Only then does the consent page show the registered devices and let users deselect individual permissions.
+OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. Only then does the consent page show the registered devices and let users deselect individual permissions.
 
-The page leaves `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` unchecked even when the client requests them. Users must select devices individually or explicitly check **All devices**, which starts unchecked. Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error. Basic Auth retains full access.
+The page leaves `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` unchecked even when the client requests them. Users must select devices individually or explicitly check **All devices**, which starts unchecked. Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error. Basic Auth retains full access.
 
 When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Clients such as the Claude connector must authorize again after the upgrade. See [MCP OAuth](mcp-oauth.md#permissions-and-devices).
 

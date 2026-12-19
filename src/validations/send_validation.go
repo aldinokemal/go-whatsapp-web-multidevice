@@ -13,6 +13,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/dustin/go-humanize"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-ozzo/ozzo-validation/v4/is"
@@ -318,6 +319,17 @@ func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) err
 		return err
 	}
 
+	// Video notes have no caption, view-once or GIF rendering. whatsmeow gives
+	// PTV no media type, which channels and the status sender-key path need.
+	if request.AsNote {
+		if request.Caption != "" || request.ViewOnce || request.GifPlayback {
+			return pkgError.ValidationError("as_note cannot be combined with caption, view_once or gif_playback")
+		}
+		if phone := strings.TrimSpace(request.Phone); utils.IsNewsletterJID(phone) || phone == types.StatusBroadcastJID.String() {
+			return pkgError.ValidationError("as_note is not supported for channels or status")
+		}
+	}
+
 	if err := validateDuration(request.Duration); err != nil {
 		return err
 	}
@@ -330,10 +342,12 @@ func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) err
 }
 
 func ValidateSendContact(ctx context.Context, request domainSend.ContactRequest) error {
+	// Exactly one shape: contact_name and contact_phone, or the contacts list.
+	single := len(request.Contacts) == 0
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
-		validation.Field(&request.ContactPhone, validation.Required),
-		validation.Field(&request.ContactName, validation.Required),
+		validation.Field(&request.ContactPhone, validation.When(single, validation.Required).Else(validation.Empty)),
+		validation.Field(&request.ContactName, validation.When(single, validation.Required).Else(validation.Empty)),
 	)
 
 	if err != nil {
@@ -346,8 +360,22 @@ func ValidateSendContact(ctx context.Context, request domainSend.ContactRequest)
 	}
 
 	// Custom validation for contact phone number format
-	if err := validatePhoneNumber(request.ContactPhone); err != nil {
-		return pkgError.ValidationError("contact " + err.Error())
+	if single {
+		if err := validatePhoneNumber(request.ContactPhone); err != nil {
+			return pkgError.ValidationError("contact " + err.Error())
+		}
+	}
+	// Channels accept a single vcard but not a contact_array (Baileys NEWSLETTER_MEDIA_TYPES).
+	if len(request.Contacts) > 1 && utils.IsNewsletterJID(strings.TrimSpace(request.Phone)) {
+		return pkgError.ValidationError("contacts with more than one entry are not supported for channels")
+	}
+	for i, contact := range request.Contacts {
+		if strings.TrimSpace(contact.Name) == "" {
+			return pkgError.ValidationError(fmt.Sprintf("contacts[%d].name: cannot be blank", i))
+		}
+		if err := validatePhoneNumber(contact.Phone); err != nil {
+			return pkgError.ValidationError(fmt.Sprintf("contacts[%d].phone: %s", i, err.Error()))
+		}
 	}
 
 	if err := validateDuration(request.Duration); err != nil {
@@ -503,7 +531,7 @@ func ValidateSendPresence(ctx context.Context, request domainSend.PresenceReques
 func ValidateSendChatPresence(ctx context.Context, request domainSend.ChatPresenceRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
-		validation.Field(&request.Action, validation.Required, validation.In("start", "stop")),
+		validation.Field(&request.Action, validation.Required, validation.In("start", "stop", "recording")),
 	)
 
 	if err != nil {

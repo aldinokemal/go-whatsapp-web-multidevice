@@ -39,6 +39,7 @@ var toolScopes = map[string]map[string]string{
 		"promote": oauth.ScopeManage, "demote": oauth.ScopeManage, "invite_link": oauth.ScopeManage,
 		"set_name": oauth.ScopeManage, "set_topic": oauth.ScopeManage, "set_settings": oauth.ScopeManage,
 		"set_photo": oauth.ScopeManage, "remove_photo": oauth.ScopeManage, "manage_join_requests": oauth.ScopeManage,
+		"sub_groups": oauth.ScopeRead, "link_group": oauth.ScopeManage, "unlink_group": oauth.ScopeManage,
 		"leave": oauth.ScopeDelete, "remove_participants": oauth.ScopeDelete,
 	},
 	"whatsapp_app": {
@@ -53,10 +54,10 @@ var toolScopes = map[string]map[string]string{
 		"live_updates_subscribe": oauth.ScopeManage, "live_updates_unsubscribe": oauth.ScopeManage,
 	},
 	"whatsapp_user": {
-		"info": oauth.ScopeRead, "check": oauth.ScopeRead, "business_profile": oauth.ScopeRead, "avatar": oauth.ScopeRead,
+		"info": oauth.ScopeRead, "check": oauth.ScopeRead, "lid": oauth.ScopeRead, "business_profile": oauth.ScopeRead, "avatar": oauth.ScopeRead,
 		"my_privacy": oauth.ScopeRead, "my_groups": oauth.ScopeRead, "my_newsletters": oauth.ScopeRead, "my_contacts_detailed": oauth.ScopeRead,
 		"subscribe_presence": oauth.ScopeManage, "set_push_name": oauth.ScopeManage, "set_about": oauth.ScopeManage,
-		"remove_avatar": oauth.ScopeManage,
+		"remove_avatar": oauth.ScopeManage, "set_privacy": oauth.ScopePrivacy,
 	},
 }
 
@@ -92,15 +93,26 @@ func scopeToolFilter(ctx context.Context, tools []mcpg.Tool) []mcpg.Tool {
 	return visible
 }
 
+// argumentScope is a second scope an argument needs: a private group invite
+// is a message, so a manage-only token cannot send one.
+func argumentScope(request mcpg.CallToolRequest) string {
+	if request.Params.Name == "whatsapp_group" && request.GetString("action", "") == "add_participants" && request.GetBool("send_invite", false) {
+		return oauth.ScopeSend
+	}
+	return ""
+}
+
 // scopeMiddleware rejects a call whose action needs a scope the token lacks.
 func scopeMiddleware(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 		if grant, ok := oauth.MCPGrant(ctx); ok {
 			action := request.GetString("action", "")
-			if scope := requiredScope(request.Params.Name, action); !grant.Allows(scope) {
-				return mcpg.NewToolResultError(fmt.Sprintf(
-					"insufficient scope: %s %s requires %s; re-authorize this client with that permission",
-					request.Params.Name, action, scope)), nil
+			for _, scope := range []string{requiredScope(request.Params.Name, action), argumentScope(request)} {
+				if scope != "" && !grant.Allows(scope) {
+					return mcpg.NewToolResultError(fmt.Sprintf(
+						"insufficient scope: %s %s requires %s; re-authorize this client with that permission",
+						request.Params.Name, action, scope)), nil
+				}
 			}
 		}
 		return next(ctx, request)

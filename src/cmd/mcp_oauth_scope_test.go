@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -97,6 +98,24 @@ func TestMcpOAuthScopesLimitTools(t *testing.T) {
 	token = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:delete_chat"}, "all_devices": {"1"}}, "whatsapp:delete_chat")
 	result = call(bearer, deleteChat)["result"].(map[string]any)
 	assert.Contains(t, result["content"].([]any)[0].(map[string]any)["text"], "device identification required", "only the explicit grant reaches the chat handler")
+
+	// A private group invite is a message, so a manage-only grant cannot send one.
+	token = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:manage"}, "all_devices": {"1"}}, "whatsapp:manage")
+	addCall := func(invite bool) string {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"whatsapp_group","arguments":{"action":"add_participants","group_id":"123@g.us","participants":["628"],"send_invite":%t}}}`, invite)
+		return call(bearer, body)["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	}
+	assert.Contains(t, addCall(true), "insufficient scope: whatsapp_group add_participants requires whatsapp:send")
+	assert.Contains(t, addCall(false), "device identification required", "a plain add needs only manage")
+
+	// Grants issued before whatsapp:privacy existed carry manage; they must not gain privacy changes.
+	const setPrivacy = `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"whatsapp_user","arguments":{"action":"set_privacy","setting":"last_seen","value":"none"}}}`
+	privacyText := func() string {
+		return call(bearer, setPrivacy)["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	}
+	assert.Contains(t, privacyText(), "insufficient scope: whatsapp_user set_privacy requires whatsapp:privacy")
+	token = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:privacy"}, "all_devices": {"1"}}, "whatsapp:privacy")
+	assert.Contains(t, privacyText(), "device identification required", "only the explicit grant reaches the user handler")
 }
 
 // A token limited to one device cannot act on another, whether chosen by device_id or X-Device-Id.

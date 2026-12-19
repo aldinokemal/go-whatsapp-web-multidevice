@@ -32,6 +32,9 @@ type stubGroupService struct {
 	managedJoins *domainGroup.GroupRequestParticipantsRequest
 	linkInfoReq  *domainGroup.GetGroupInfoFromLinkRequest
 	photoReq     *domainGroup.SetGroupPhotoRequest
+	linked       *domainGroup.CommunityGroupRequest
+	unlinked     *domainGroup.CommunityGroupRequest
+	subGroupsReq *domainGroup.GetCommunitySubGroupsRequest
 	infoResp     domainGroup.GroupInfoResponse
 	partsResp    domainGroup.GetGroupParticipantsResponse
 	joinReqsResp domainGroup.GroupJoinRequestsResponse
@@ -110,6 +113,19 @@ func (s *stubGroupService) SetGroupPhoto(_ context.Context, r domainGroup.SetGro
 	return "pic-1", nil
 }
 
+func (s *stubGroupService) LinkGroup(_ context.Context, r domainGroup.CommunityGroupRequest) error {
+	s.linked = &r
+	return nil
+}
+func (s *stubGroupService) UnlinkGroup(_ context.Context, r domainGroup.CommunityGroupRequest) error {
+	s.unlinked = &r
+	return nil
+}
+func (s *stubGroupService) GetCommunitySubGroups(_ context.Context, r domainGroup.GetCommunitySubGroupsRequest) (domainGroup.CommunitySubGroupsResponse, error) {
+	s.subGroupsReq = &r
+	return domainGroup.CommunitySubGroupsResponse{Data: []domainGroup.CommunitySubGroup{{JID: "456@g.us", Name: "Announcements", IsDefaultSubGroup: true}}}, nil
+}
+
 func TestHandleGroupDispatch(t *testing.T) {
 	newHandler := func() (*stubGroupService, *GroupHandler) {
 		svc := &stubGroupService{}
@@ -125,6 +141,49 @@ func TestHandleGroupDispatch(t *testing.T) {
 		require.NotNil(t, svc.created)
 		assert.Equal(t, "T", svc.created.Title)
 		assert.Equal(t, []string{"628"}, svc.created.Participants)
+	})
+
+	t.Run("create community and a group inside it", func(t *testing.T) {
+		svc, h := newHandler()
+		_, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "create", "title": "C", "is_community": true}))
+		require.NoError(t, err)
+		require.Equal(t, &domainGroup.CreateGroupRequest{Title: "C", Participants: []string{}, IsCommunity: true}, svc.created)
+
+		_, err = h.handleGroup(deviceCtx(), callReq(map[string]any{
+			"action": "create", "title": "G", "participants": []any{"628"}, "community_id": " 120363025246125486 ",
+		}))
+		require.NoError(t, err)
+		assert.False(t, svc.created.IsCommunity)
+		assert.Equal(t, "120363025246125486@g.us", svc.created.CommunityID)
+	})
+
+	t.Run("community groups", func(t *testing.T) {
+		svc, h := newHandler()
+		res, err := h.handleGroup(deviceCtx(), callReq(map[string]any{"action": "sub_groups", "community_id": "1@g.us", "limit": 5, "offset": 1}))
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		require.Equal(t, &domainGroup.GetCommunitySubGroupsRequest{CommunityID: "1@g.us", Limit: 5, Offset: 1}, svc.subGroupsReq)
+		text, ok := mcpg.AsTextContent(res.Content[0])
+		require.True(t, ok)
+		assert.Contains(t, text.Text, `"is_default_sub_group":true`)
+
+		for action, got := range map[string]**domainGroup.CommunityGroupRequest{"link_group": &svc.linked, "unlink_group": &svc.unlinked} {
+			res, err = h.handleGroup(deviceCtx(), callReq(map[string]any{"action": action, "community_id": "1@g.us", "group_id": "2@g.us"}))
+			require.NoError(t, err, action)
+			require.False(t, res.IsError, action)
+			require.Equal(t, &domainGroup.CommunityGroupRequest{CommunityID: "1@g.us", GroupID: "2@g.us"}, *got, action)
+		}
+	})
+
+	t.Run("add_participants passes the invite options", func(t *testing.T) {
+		svc, h := newHandler()
+		_, err := h.handleGroup(deviceCtx(), callReq(map[string]any{
+			"action": "add_participants", "group_id": "123@g.us", "participants": []any{"628"}, "send_invite": true, "invite_caption": "Join us",
+		}))
+		require.NoError(t, err)
+		require.NotNil(t, svc.managed)
+		assert.True(t, svc.managed.SendInvite)
+		assert.Equal(t, "Join us", svc.managed.InviteCaption)
 	})
 
 	t.Run("join_with_link", func(t *testing.T) {

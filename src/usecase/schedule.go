@@ -713,7 +713,15 @@ func (s *scheduledSendService) SendContact(ctx context.Context, req domainSend.C
 	if !req.IsScheduled() {
 		return s.base.SendContact(ctx, req)
 	}
-	return s.scheduler.Create(ctx, "contact", req.Phone, req.ContactName, req.ScheduleOptions, req, nil)
+	summary := req.ContactName
+	if len(req.Contacts) > 0 {
+		names := make([]string, len(req.Contacts))
+		for i, contact := range req.Contacts {
+			names[i] = contact.Name
+		}
+		summary = strings.Join(names, ", ")
+	}
+	return s.scheduler.Create(ctx, "contact", req.Phone, summary, req.ScheduleOptions, req, nil)
 }
 func (s *scheduledSendService) SendLink(ctx context.Context, req domainSend.LinkRequest) (domainSend.GenericResponse, error) {
 	if !req.IsScheduled() {

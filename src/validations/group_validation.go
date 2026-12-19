@@ -50,8 +50,10 @@ func ValidateLeaveGroup(ctx context.Context, request domainGroup.LeaveGroupReque
 func ValidateCreateGroup(ctx context.Context, request domainGroup.CreateGroupRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Title, validation.Required),
-		validation.Field(&request.Participants, validation.Required),
+		// Members join a community through its groups, as in the official apps.
+		validation.Field(&request.Participants, validation.When(request.IsCommunity, validation.Empty.Error("must be empty when creating a community")).Else(validation.Required)),
 		validation.Field(&request.Participants, validation.Each(validation.Required)),
+		validation.Field(&request.CommunityID, validation.When(request.IsCommunity, validation.Empty.Error("cannot be set when creating a community")).Else(validation.Match(groupJID))),
 	)
 
 	if err != nil {
@@ -66,6 +68,8 @@ func ValidateParticipant(ctx context.Context, request domainGroup.ParticipantReq
 		validation.Field(&request.GroupID, validation.Required),
 		validation.Field(&request.Participants, validation.Required),
 		validation.Field(&request.Participants, validation.Each(validation.Required)),
+		validation.Field(&request.SendInvite, validation.When(request.Action != whatsmeow.ParticipantChangeAdd, validation.Empty.Error("is only supported when adding participants"))),
+		validation.Field(&request.InviteCaption, validation.When(!request.SendInvite, validation.Empty.Error("requires send_invite"))),
 	)
 
 	if err != nil {
@@ -252,4 +256,23 @@ func ValidateSetGroupJoinApproval(ctx context.Context, request domainGroup.SetGr
 		return pkgError.ValidationError(err.Error())
 	}
 	return nil
+}
+
+func ValidateCommunityGroup(ctx context.Context, request domainGroup.CommunityGroupRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.CommunityID, validation.Required, validation.Match(groupJID)),
+		validation.Field(&request.GroupID, validation.Required, validation.Match(groupJID)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+	return nil
+}
+
+func ValidateGetCommunitySubGroups(ctx context.Context, request domainGroup.GetCommunitySubGroupsRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.CommunityID, validation.Required, validation.Match(groupJID)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+	return ValidatePage(&request.Limit, request.Offset)
 }
