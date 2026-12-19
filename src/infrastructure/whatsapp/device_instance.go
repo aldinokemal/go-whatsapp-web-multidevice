@@ -40,6 +40,8 @@ type DeviceInstance struct {
 	logoutPending   bool   // Guarded by DeviceManager.mu to serialize cleanup with client attachment.
 	registryOnly    bool   // Stored JID is a routing hint until a WhatsApp session confirms it.
 	createdAt       time.Time
+	lastPairedJID   string // Pacing only. Logout clears the active identity but keeps this number's age.
+	pairedAt        time.Time
 	onLoggedOut     func(deviceID string) // Callback for remote logout cleanup
 
 	// Snapshots share their original slot's lifetime, even if its alias is reused.
@@ -243,6 +245,15 @@ func (d *DeviceInstance) CreatedAt() time.Time {
 	return d.createdAt
 }
 
+func (d *DeviceInstance) deviceRecord() *domainChatStorage.DeviceRecord {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return &domainChatStorage.DeviceRecord{
+		DeviceID: d.id, DisplayName: d.displayName, JID: d.jid, ADJID: d.adJID,
+		CreatedAt: d.createdAt, LastPairedJID: d.lastPairedJID, PairedAt: d.pairedAt,
+	}
+}
+
 // SetClient attaches a WhatsApp client to this instance and updates metadata.
 func (d *DeviceInstance) SetClient(client *whatsmeow.Client) {
 	d.setClient(client, nil)
@@ -362,6 +373,18 @@ func businessAccount(platform, businessName string) bool {
 	return strings.TrimSpace(businessName) != ""
 }
 
+// Both startup reconciliation and confirmed pairings use the bare number.
+// A different companion of the same account keeps its pairing age.
+func (d *DeviceInstance) adoptJIDLocked(jid types.JID) {
+	d.registryOnly = false
+	d.jid = jid.ToNonAD().String()
+	d.adJID = jid.String()
+	if d.jid != d.lastPairedJID {
+		d.lastPairedJID = d.jid
+		d.pairedAt = time.Now().UTC()
+	}
+}
+
 // Adopt a restored client or a confirmed pairing. During pairing whatsmeow
 // sets ID before Save initializes Contacts and can still roll back afterwards.
 // Polls and unrelated events must never infer a session from that provisional ID.
@@ -371,9 +394,7 @@ func (d *DeviceInstance) refreshIdentityLocked() {
 		// clears ID and replaces Contacts concurrently with LoggedOut handlers.
 		if d.registryOnly || d.jid == "" {
 			if jid := d.client.Store.GetJID(); !jid.IsEmpty() {
-				d.registryOnly = false
-				d.jid = jid.ToNonAD().String()
-				d.adJID = jid.String()
+				d.adoptJIDLocked(jid)
 				d.lid = d.client.Store.GetLID()
 				d.isBusiness = businessAccount(d.client.Store.Platform, d.client.Store.BusinessName)
 				d.contacts = d.client.Store.Contacts
@@ -424,6 +445,7 @@ func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
 		id: d.id, jid: d.jid, adJID: d.adJID, registryOnly: d.registryOnly, displayName: d.displayName, isBusiness: d.isBusiness,
 		client: d.client, contacts: d.contacts, msgSecrets: d.msgSecrets, lid: d.lid,
 		chatStorageRepo: d.chatStorageRepo, sendOwner: cmp.Or(d.sendOwner, d), createdAt: d.createdAt,
+		lastPairedJID: d.lastPairedJID, pairedAt: d.pairedAt,
 	}
 }
 

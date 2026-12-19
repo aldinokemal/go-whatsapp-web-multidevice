@@ -78,7 +78,9 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 	if sender == nil || repo == nil {
 		return nil, domainChatStorage.ErrMissingDeviceContext
 	}
-	deviceID := sender.JID()
+	sender.mu.RLock()
+	deviceID, pairedAt, client := sender.jid, sender.pairedAt, sender.client
+	sender.mu.RUnlock()
 	if deviceID == "" {
 		return nil, domainChatStorage.ErrMissingDeviceContext
 	}
@@ -98,8 +100,7 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 	if !account.day.Equal(day) {
 		account.pacedDay = pacedDay{day: day}
 	}
-	// The slot's creation time survives logout and pairing another account.
-	age := int(day.Sub(sender.CreatedAt().UTC().Truncate(utcDay)) / utcDay)
+	age := int(day.Sub(pairedAt.UTC().Truncate(utcDay)) / utcDay)
 	limit := config.SendPacingLimit(config.SendPacingDailyLimits, age)
 	spent := func() (*PacingHold, error) {
 		return refuse(day.Add(utcDay), "the daily allowance of %d sends is used up", limit)
@@ -110,7 +111,6 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 	}
 	var chat string
 	if len(config.SendPacingNewChatLimits) > 0 && isPrivateChat(recipient) {
-		client := sender.GetClient()
 		if account.newChats == nil {
 			chats, err := restoreStartedChats(ctx, repo, client, deviceID, day)
 			if err != nil {

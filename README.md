@@ -124,6 +124,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 ## Breaking Changes
 
+### Send pacing
+
+- **PostgreSQL rollback** — Back up chat storage before upgrading, even with pacing disabled. GOWA v10.7.0 rejects the [new schema](docs/migrasi-v10.md#send-pacing).
+
 ### v10.7.0
 
 - **PostgreSQL rollback** — Back up chat storage before upgrading. GOWA v10.6.1 rejects the new schema. See the [migration guide](docs/migrasi-v10.md#chat-labels-and-notifications-in-v1070) for rollback and client compatibility.
@@ -260,9 +264,9 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   - `--presence-pulse-duration=5m` controls how long the account stays `available` before returning to `unavailable`.
 - Opt-in send pacing, to ramp a new number up instead of running into a WhatsApp restriction:
   - `--send-pacing-enabled=true` with `--send-pacing-daily-limits="20,40,80,160"` caps the sends of each paired
-    account per UTC day. Each entry is one day of the device's age, counted from the day the device was added, and
-    the last entry repeats. `--send-pacing-new-chat-limits="5,10,20"` separately caps the direct conversations an
-    account starts per day; a reply never counts. GOWA ships no default limits.
+    account per UTC day. Day 1 starts when the number pairs with the slot. The next entry takes effect at
+    midnight UTC, and the last entry repeats. `--send-pacing-new-chat-limits="5,10,20"` separately caps the direct
+    conversations an account starts per day. Replies never count. GOWA ships no default limits.
   - A send over a limit is not sent. REST answers `429` with code `SEND_PACING_LIMITED`, a `Retry-After` header and
     `results.retry_after` in seconds. MCP returns the same code and `retry_after`. This is separate from
     `WA_REACHOUT_TIMELOCK`, which is WhatsApp's own refusal (error 463).
@@ -270,7 +274,8 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
     and the Blast account, so it survives a restart: raising the limits or turning pacing off does not release a
     send that is already waiting. After 5 sends in a row that WhatsApp refuses, the account pauses for 15 minutes.
   - The daily count is the account's stored outgoing messages, so messages sent from the linked phone count too.
-    Logging out and pairing another number in the same device keeps its age: add a new device to start over.
+    Pairing a different number in the same slot restarts both schedules at day 1. Reconnecting or pairing the
+    same number again preserves its age. Neither action clears messages already counted for that account.
     The auto-reply uses the same allowance and is skipped once it is used up.
     Reactions, edits, revokes and poll votes are not paced.
 - Webhooks for received messages and other events:
@@ -482,7 +487,7 @@ To use environment variables:
 | `WHATSAPP_PRESENCE_PULSE_INTERVAL`      | Interval between presence pulses                              | `24h`                                        | `WHATSAPP_PRESENCE_PULSE_INTERVAL=24h`        |
 | `WHATSAPP_PRESENCE_PULSE_DURATION`      | Duration to stay available during each pulse                  | `5m`                                         | `WHATSAPP_PRESENCE_PULSE_DURATION=5m`         |
 | `WHATSAPP_SEND_PACING_ENABLED`          | Limit daily sends and new conversations per paired account    | `false`                                      | `WHATSAPP_SEND_PACING_ENABLED=true`           |
-| `WHATSAPP_SEND_PACING_DAILY_LIMITS`     | Sends per UTC day by device age, last entry repeats (required when pacing is enabled) | -                    | `WHATSAPP_SEND_PACING_DAILY_LIMITS=20,40,80,160` |
+| `WHATSAPP_SEND_PACING_DAILY_LIMITS`     | Sends per UTC day by pairing age, last entry repeats (required when pacing is enabled) | -                    | `WHATSAPP_SEND_PACING_DAILY_LIMITS=20,40,80,160` |
 | `WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS`  | New direct conversations per UTC day, same format (`0` = no cap) | `0`                                       | `WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS=5,10,20` |
 | `CHATWOOT_ENABLED`                      | Enable Chatwoot integration                                   | `false`                                      | `CHATWOOT_ENABLED=true`                       |
 | `CHATWOOT_URL`                          | Chatwoot instance URL                                         | -                                            | `CHATWOOT_URL=https://app.chatwoot.com`       |

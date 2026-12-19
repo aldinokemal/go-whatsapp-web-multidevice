@@ -8,11 +8,14 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
@@ -43,6 +46,68 @@ func TestSendPacingDisabledTouchesNothing(t *testing.T) {
 	// A send that was never paced settles like any other.
 	hold.Finish(whatsmeow.SendResponse{}, nil)
 	require.NoError(t, hold.Store(func() error { return nil }))
+}
+
+func TestSendPacingAgeFollowsPairedNumber(t *testing.T) {
+	setSendPacing(t, true, []int{2, 10})
+	config.SendPacingNewChatLimits = []int{1, 5}
+	ctx, repo := t.Context(), eventTestStore(t)
+	created := time.Now().UTC().Add(-10 * utcDay)
+	first := types.NewADJID("12025550101", 0, 1)
+	require.NoError(t, repo.SaveDeviceRecord(&domain.DeviceRecord{
+		DeviceID: "sales", CreatedAt: created, JID: first.ToNonAD().String(), ADJID: first.String(),
+	}))
+	reload := func() (*DeviceManager, *DeviceInstance) {
+		records, err := repo.ListDeviceRecords()
+		require.NoError(t, err)
+		manager := NewDeviceManager(nil, nil, repo)
+		manager.loadFromRegistry(records)
+		slot, ok := manager.GetDevice("sales")
+		require.True(t, ok)
+		require.True(t, slot.CreatedAt().Equal(created))
+		return manager, slot
+	}
+	pair := func(slot *DeviceInstance, jid types.JID) *whatsmeow.Client {
+		client := &whatsmeow.Client{Store: &store.Device{}}
+		slot.SetClient(client)
+		client.Store.ID = &jid
+		slot.snapshotForEvent(client, &events.PairSuccess{ID: jid})
+		require.NotNil(t, persistDeviceSession(slot, client))
+		return client
+	}
+
+	manager, slot := reload()
+	slot.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &first}})
+	require.True(t, slot.PairedSender().pairedAt.Equal(created))
+	require.NoError(t, manager.resetDeviceKeepSlot(slot, slot.GetClient()))
+	manager, slot = reload()
+	same := pair(slot, types.NewADJID(first.User, 0, 2))
+	require.True(t, slot.PairedSender().pairedAt.Equal(created), "same number after logout and restart")
+	require.NoError(t, manager.resetDeviceKeepSlot(slot, same))
+	second := types.NewADJID("12025550104", 0, 3)
+	before := time.Now()
+	client := pair(slot, second)
+	paired := slot.PairedSender().pairedAt
+	require.False(t, paired.Before(before))
+	require.True(t, slot.eventDevice(client).pairedAt.Equal(paired))
+	manager, slot = reload()
+	manager.applyStoreJID(slot, second)
+	slot.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &second}})
+	sender := slot.PairedSender()
+	require.True(t, sender.pairedAt.Equal(paired), "restart preserves the confirmed pairing")
+
+	gate := NewSendPacing(func() time.Time { return paired })
+	reserve := func(phone string) error {
+		_, err := gate.Reserve(ctx, repo, sender, types.NewJID(phone, types.DefaultUserServer))
+		return err
+	}
+	var limited pkgError.SendPacingError
+	require.NoError(t, reserve("12025550102"))
+	require.ErrorAs(t, reserve("12025550103"), &limited)
+	require.Contains(t, limited.Reason, "new conversations")
+	require.NoError(t, reserve("12025550102"))
+	require.ErrorAs(t, reserve("12025550102"), &limited)
+	require.Contains(t, limited.Reason, "2 sends")
 }
 
 func TestSendPacingHoldEndsOnceTheRowIsStored(t *testing.T) {

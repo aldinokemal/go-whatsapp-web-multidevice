@@ -6,10 +6,8 @@ import (
 	"strings"
 )
 
-// Opt-in send pacing. Each list holds one limit per UTC day of the device
-// slot's age, starting with the day it was created; the last entry applies
-// from then on. There are no default limits: WhatsApp publishes no thresholds,
-// so the operator chooses them.
+// Each list starts on the UTC day the number paired with this slot.
+// The last limit repeats. Operators choose their own limits.
 var (
 	SendPacingEnabled       = false
 	SendPacingDailyLimits   []int // sends per UTC day
@@ -30,7 +28,7 @@ func ParseSendPacingLimits(raw string) ([]int, error) {
 	return limits, nil
 }
 
-// SendPacingLimit returns the limit for a slot that is ageDays UTC days old.
+// SendPacingLimit takes the number of UTC days since pairing.
 func SendPacingLimit(limits []int, ageDays int) int {
 	return limits[min(max(ageDays, 0), len(limits)-1)]
 }

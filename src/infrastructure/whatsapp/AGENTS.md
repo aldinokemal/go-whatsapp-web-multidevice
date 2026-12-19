@@ -59,6 +59,9 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   count only `ErrServerReturnedError` toward the breaker. `PacingHold.Store`
   hands a hold to its stored row under the account lock, even if a later
   chat refresh fails. Keep the daily count monotonic across deletions.
+  Use the confirmed pairing time for both schedules. Keep it across logout
+  and same-number re-pairing. A change of bare JID starts day 1 without
+  changing the slot's creation time or resetting the account's counts.
   On the first direct send of the UTC day, restore new conversations across
   both phone and LID keys with `GetAltJID`. Drop refused auto-replies.
 - JIDs: use `NormalizeJIDFromLID` in `jid_utils.go` before phone-JID lookups/storage

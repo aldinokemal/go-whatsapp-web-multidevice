@@ -684,7 +684,7 @@ func initFlags() {
 		&sendPacingDaily,
 		"send-pacing-daily-limits", "",
 		"",
-		`sends allowed per UTC day, one entry per day of the device's age, the last one repeating --send-pacing-daily-limits <list> | example: --send-pacing-daily-limits="20,40,80,160"`,
+		`sends allowed per UTC day since pairing, the last entry repeating --send-pacing-daily-limits <list> | example: --send-pacing-daily-limits="20,40,80,160"`,
 	)
 	rootCmd.PersistentFlags().StringVarP(
 		&sendPacingNewChats,

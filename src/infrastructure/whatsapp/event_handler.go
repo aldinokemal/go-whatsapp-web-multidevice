@@ -301,13 +301,7 @@ func persistDeviceSession(instance *DeviceInstance, client *whatsmeow.Client) *D
 	if repo == nil {
 		return nil
 	}
-	updated, err := repo.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
-		DeviceID:    sender.ID(),
-		DisplayName: sender.DisplayName(),
-		JID:         sender.JID(),
-		ADJID:       sender.ADJID(),
-		CreatedAt:   instance.CreatedAt(),
-	})
+	updated, err := repo.UpdateDeviceSession(sender.deviceRecord())
 	if err != nil {
 		logrus.Warnf("Failed to persist device record for %s: %v", sender.ID(), err)
 		return nil

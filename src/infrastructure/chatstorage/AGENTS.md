@@ -97,7 +97,8 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   original `created_at` so a delayed write cannot recreate a purged slot or
   change its replacement. Keep that timestamp in `formatMessageTime` UTC
   across SQLite drivers. Keep partial webhook updates atomic and clear
-  credentials when URLs change.
+  credentials when URLs change. Preserve `last_paired_jid` and `paired_at`
+  on logout for send pacing only. Never use them to restore a session.
 - `PurgeDeviceData` deletes the slot, its `scheduled_sends`, blasts and recipients, Chatwoot config
   and unshared history in one transaction. Recheck persisted sibling slots
   before deleting account data. Capture the deleted Blast IDs and asset metadata
