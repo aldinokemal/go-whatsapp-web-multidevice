@@ -36,7 +36,7 @@ func TestDeviceCreationTimeSurvivesDriverChange(t *testing.T) {
 		"modernc": "2026-11-18 17:00:00.123456789 +0700 WIB m=+0.123",
 		"mattn":   "2026-11-18 05:00:00.123456789-05:00",
 	} {
-		_, err := repo.db.Exec("INSERT INTO devices(device_id,created_at) VALUES (?,?)", id, raw)
+		_, err := repo.db.Exec("INSERT INTO devices(device_id,created_at,jid) VALUES (?,?,?)", id, raw, id+"@s.whatsapp.net")
 		require.NoError(t, err)
 	}
 	require.NoError(t, repo.InitializeSchema())
@@ -49,6 +49,10 @@ func TestDeviceCreationTimeSurvivesDriverChange(t *testing.T) {
 	require.Len(t, rows, 4)
 	for _, row := range rows {
 		require.True(t, created.Equal(row.CreatedAt), row.DeviceID)
+		if row.JID != "" {
+			require.Equal(t, row.JID, row.LastPairedJID)
+			require.True(t, created.Equal(row.PairedAt))
+		}
 		var raw string
 		require.NoError(t, repo.db.QueryRow("SELECT CAST(created_at AS TEXT) FROM devices WHERE device_id=?", row.DeviceID).Scan(&raw))
 		require.Equal(t, "2026-11-18 10:00:00.123456789+00:00", raw)

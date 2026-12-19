@@ -27,6 +27,7 @@ type statement struct{ text string }
 
 type sqlRunner interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	Exec(string, ...any) (sql.Result, error)
 	Query(string, ...any) (*sql.Rows, error)
@@ -53,8 +54,8 @@ func (s statement) rowContext(ctx context.Context, db *sql.DB, args ...any) *sql
 	return db.QueryRowContext(ctx, s.text, args...)
 }
 
-func (s statement) queryContext(ctx context.Context, tx *sql.Tx, args ...any) (*sql.Rows, error) {
-	return tx.QueryContext(ctx, s.text, args...)
+func (s statement) queryContext(ctx context.Context, db sqlRunner, args ...any) (*sql.Rows, error) {
+	return db.QueryContext(ctx, s.text, args...)
 }
 
 func (s statement) prepare(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {

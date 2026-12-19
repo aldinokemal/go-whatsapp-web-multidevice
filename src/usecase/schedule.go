@@ -441,9 +441,7 @@ func (s *ScheduleService) processDue(ctx context.Context) {
 // The slot (next_run_at) and the occurrence count are left alone, so a
 // recurring schedule resumes the interrupted occurrence, not the one after it.
 // A pinned occurrence is charged an attempt: a send that keeps taking the
-// process down runs out of budget like one that keeps failing, and a pinned
-// job in the queue always has attempts on record, which is what keeps its id
-// through RetryScheduledSend.
+// process down runs out of budget like one that keeps failing.
 func (s *ScheduleService) recoverInterrupted() {
 	const reason = "execution interrupted before completion"
 	for {
@@ -488,7 +486,7 @@ func (s *ScheduleService) processJob(parent context.Context, job *domainChatStor
 	}
 	if instance == nil || instance.GetClient() == nil || !instance.IsConnected() || !instance.IsLoggedIn() {
 		// Waiting for the device is not the job's fault, so it costs no attempt.
-		return s.repo.RetryScheduledSend(job.ID, job.LeaseToken, "device is offline", job.Attempts, s.now().Add(30*time.Second))
+		return s.repo.DeferScheduledSend(job.ID, job.LeaseToken, "device is offline", s.now().Add(30*time.Second))
 	}
 	// Detached from the worker context so shutdown does not abort a send
 	// already in flight.
@@ -555,14 +553,16 @@ func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.Sc
 		return err
 	}
 	if err != nil {
-		// Nothing was sent: try again shortly, at no cost to the attempt budget.
-		if retryErr := s.repo.RetryScheduledSend(job.ID, job.LeaseToken, err.Error(), job.Attempts, s.now().Add(30*time.Second)); retryErr != nil {
-			return retryErr
-		}
-		return err
+		return s.waitForDispatch(job, err, 30*time.Second)
 	}
 	response, err := s.dispatch(ctx, job)
 	if err != nil {
+		if paced, limited := errors.AsType[pkgError.SendPacingError](err); limited {
+			return s.waitForDispatch(job, err, paced.RetryAfter)
+		}
+		if _, failed := errors.AsType[pacingReadError](err); failed {
+			return s.waitForDispatch(job, err, 30*time.Second)
+		}
 		var validationErr pkgError.ValidationError
 		if errors.As(err, &validationErr) || errors.Is(err, errScheduledPayload) {
 			if failErr := s.repo.FailScheduledSend(job.ID, job.LeaseToken, err.Error()); failErr != nil {
@@ -609,6 +609,14 @@ func (s *ScheduleService) stillPending(job *domainChatStorage.ScheduledSend) boo
 		return true
 	}
 	return stored != nil && (stored.Status == scheduleStatusActive || stored.Status == scheduleStatusRunning || stored.Status == scheduleStatusPaused)
+}
+
+// Nothing was dispatched. Keep this occurrence and its remaining attempts.
+func (s *ScheduleService) waitForDispatch(job *domainChatStorage.ScheduledSend, err error, delay time.Duration) error {
+	if retryErr := s.repo.DeferScheduledSend(job.ID, job.LeaseToken, err.Error(), s.now().Add(delay)); retryErr != nil {
+		return retryErr
+	}
+	return err
 }
 
 func (s *ScheduleService) retry(job *domainChatStorage.ScheduledSend, reason string) error {

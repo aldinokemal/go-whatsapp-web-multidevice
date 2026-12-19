@@ -13,11 +13,12 @@ type SQLiteRepository = SQLRepository
 
 // SQLRepository shares business rules between SQLite and PostgreSQL.
 type SQLRepository struct {
-	db               *sql.DB
-	postgres         bool
-	removeBlastAsset func(id, assetJSON string)
-	blastPauseMu     sync.Mutex
-	blastPauses      map[string]*blastPause
+	outgoingRevisions sync.Map // account JID -> *atomic.Uint64 for active pacing readers
+	db                *sql.DB
+	postgres          bool
+	removeBlastAsset  func(id, assetJSON string)
+	blastPauseMu      sync.Mutex
+	blastPauses       map[string]*blastPause
 }
 
 // NewStorageRepository creates a repository without a managed upload directory.

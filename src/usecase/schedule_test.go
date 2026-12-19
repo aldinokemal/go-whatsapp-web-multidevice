@@ -19,6 +19,8 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 )
 
 type scheduleSendStub struct {
@@ -335,6 +337,18 @@ func TestScheduleDeliverClassifiesFailures(t *testing.T) {
 			wantAssets:   true,
 		},
 		{
+			name:       "send pacing waits for the allowance without using an attempt",
+			recurrence: "once",
+			attempts:   scheduleMaxAttempts - 1,
+			send: func() (domainSend.GenericResponse, error) {
+				return domainSend.GenericResponse{}, pkgError.SendPacingError{Reason: "the daily allowance of 20 sends is used up", RetryAfter: 2 * time.Hour}
+			},
+			wantStatus:   scheduleStatusActive,
+			wantAttempts: scheduleMaxAttempts - 1,
+			wantNext:     scheduleTestNow.Add(2 * time.Hour),
+			wantAssets:   true,
+		},
+		{
 			name:       "validation error fails permanently",
 			recurrence: "once",
 			send: func() (domainSend.GenericResponse, error) {
@@ -383,6 +397,75 @@ func TestScheduleDeliverClassifiesFailures(t *testing.T) {
 			}
 			_, statErr := os.Stat(filepath.Join(service.mediaRoot, "scheduled", "job"))
 			require.Equal(t, tt.wantAssets, statErr == nil)
+		})
+	}
+}
+
+func TestScheduledSendPacingReadFailurePreservesLastAttempt(t *testing.T) {
+	f := newPacingFixture(t, []int{5}, nil)
+	f.service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
+	f.service.chatStorageRepo = failingPacingCount{f.repo}
+	service, repo := newScheduleTestService(t, f.service)
+	job := newScheduleTestJob("paced", "once", scheduleTestNow)
+	job.Attempts = scheduleMaxAttempts - 1
+	claimed := claimScheduleTestJob(t, service, repo, job)
+
+	require.ErrorContains(t, service.deliver(f.ctx, claimed), "database is locked")
+	require.Zero(t, f.sends.Load())
+	stored, err := repo.GetScheduledSend(job.DeviceID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, scheduleStatusActive, stored.Status)
+	require.Equal(t, job.Attempts, stored.Attempts)
+	require.NotEmpty(t, stored.PendingMessageID)
+	require.Equal(t, claimed.PendingMessageID, stored.PendingMessageID)
+	require.True(t, stored.NextRunAt.Equal(scheduleTestNow.Add(30*time.Second)))
+
+	f.service.chatStorageRepo = f.repo
+	service.now = func() time.Time { return stored.NextRunAt }
+	retry, err := repo.ClaimNextScheduledSend(service.now(), service.now().Add(2*time.Minute), "retry")
+	require.NoError(t, err)
+	require.NotNil(t, retry)
+	require.NoError(t, service.deliver(f.ctx, retry))
+	require.EqualValues(t, 1, f.sends.Load())
+}
+
+func TestScheduledPollPacingPreservesPendingAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		attempts int
+	}{
+		{"before first send", 0},
+		{"before last send", scheduleMaxAttempts - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPacingFixture(t, []int{1}, nil)
+			f.service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
+			service, repo := newScheduleTestService(t, f.service)
+			job := newScheduleTestJob("paced-poll", "once", scheduleTestNow)
+			job.Attempts = tc.attempts
+			job.MessageType = "poll"
+			job.PayloadJSON = `{"phone":"628123456789","question":"Lunch?","options":["Pizza","Sushi"],"max_answer":1}`
+			first := claimScheduleTestJob(t, service, repo, job)
+			f.service.chatStorageRepo = failingPacingCount{f.repo}
+			require.ErrorContains(t, service.deliver(f.ctx, first), "database is locked")
+			require.NotEmpty(t, first.PendingMessageID)
+			require.Len(t, first.PendingPollSecret, 32)
+			reclaim := func(token string) *domainChatStorage.ScheduledSend {
+				t.Helper()
+				next := reclaimScheduleTestJob(t, repo, token)
+				require.Equal(t, job.Attempts, next.Attempts)
+				require.Equal(t, first.PendingMessageID, next.PendingMessageID)
+				require.Equal(t, first.PendingPollSecret, next.PendingPollSecret)
+				return next
+			}
+			f.service.chatStorageRepo = f.repo
+			f.stored("phone", pacingContact(1), true, f.now)
+			requirePaced(t, service.deliver(f.ctx, reclaim("limited")), 12*time.Hour, "daily allowance")
+			require.NoError(t, service.Pause(f.ctx, job.ID))
+			require.NoError(t, service.Resume(f.ctx, job.ID))
+			require.NoError(t, service.processJob(f.ctx, reclaim("offline")))
+			reclaim("retry")
+			require.Zero(t, f.sends.Load())
 		})
 	}
 }

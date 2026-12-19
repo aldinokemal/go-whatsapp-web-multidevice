@@ -165,8 +165,13 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 	// include local paths, signed upload URLs and media tool output.
 	status, reason := "sent", ""
 	var invalidJID pkgError.InvalidJID
+	var paced pkgError.SendPacingError
 	switch {
 	case err == nil:
+	case errors.As(err, &paced):
+		// Send pacing refused the row before dispatch. Keep it and hold the
+		// account until the allowance returns.
+		status = "pending"
 	case errors.Is(err, pkgError.ErrWaReachoutTimelock):
 		status, reason = "restricted", blastReachoutReason
 	case errors.Is(err, errBlastDuplicate):
@@ -197,7 +202,7 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 	for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
 		var writeErr error
 		if status == "pending" {
-			writeErr = s.repo.ReleaseBlastRecipient(b.DeviceID, b.ID, row.MessageID, finished)
+			writeErr = s.repo.ReleaseBlastRecipient(b.DeviceID, b.ID, row.MessageID, finished, paced.RetryAfter)
 		} else {
 			writeErr = s.repo.FinishBlastRecipient(b.DeviceID, b.ID, row.MessageID, status, reason, finished)
 		}

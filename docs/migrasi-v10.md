@@ -2,6 +2,17 @@
 
 GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
+## Send pacing
+
+Back up chat storage before upgrading. Startup adds two columns to `devices` even when
+pacing is disabled. GOWA v10.7.0 rejects the upgraded PostgreSQL schema. To roll back,
+preserve newer writes before restoring the backup.
+
+Existing paired slots use their creation time because earlier versions did not record
+pairing time. GOWA keeps the last paired number and pairing time across logout so the
+same number keeps its age. A first pairing or a different number starts both
+[send pacing schedules](../README.md#configuration) on day 1.
+
 ## Chat labels and notifications in v10.7.0
 
 Back up chat storage before the first start. GOWA v10.6.1 rejects the upgraded PostgreSQL schema.

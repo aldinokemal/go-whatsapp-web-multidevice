@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -61,10 +62,24 @@ func (r *SQLRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*
 	return edits, rows.Err()
 }
 
+// Pacing already counts GOWA sends at acknowledgement. Only events and history
+// imports can add outgoing rows that a reader hasn't seen.
+func (r *SQLRepository) notePhoneMessage(message *domainChatStorage.Message) {
+	if message.IsFromMe {
+		if rev, ok := r.outgoingRevisions.Load(message.DeviceID); ok {
+			rev.(*atomic.Uint64).Add(1)
+		}
+	}
+}
+
 // StoreMessage creates or updates a message. Empty ContextMetadata means context
 // was not supplied, so partial replays preserve any stored reply relationship.
 func (r *SQLRepository) StoreMessage(message *domainChatStorage.Message) error {
-	return r.upsertMessage(context.Background(), message, false)
+	err := r.upsertMessage(context.Background(), message, false)
+	if err == nil {
+		r.notePhoneMessage(message)
+	}
+	return err
 }
 
 // StoreSentMessage preserves edits that arrived before async storage.
@@ -153,7 +168,13 @@ func (r *SQLRepository) UpdateMessageMedia(deviceID, chatJID, messageID string, 
 }
 
 func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message) error {
-	return r.storeMessages(context.Background(), messages, false)
+	err := r.storeMessages(context.Background(), messages, false)
+	if err == nil {
+		for _, message := range messages {
+			r.notePhoneMessage(message)
+		}
+	}
+	return err
 }
 
 // A same-second deletion cannot distinguish a pending poll from a legacy

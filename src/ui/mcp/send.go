@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"mime/multipart"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -226,12 +228,24 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 	}
 
 	if err != nil {
-		return mcpg.NewToolResultError(err.Error()), nil
+		return sendError(err), nil
 	}
 	if res.ScheduleID != "" {
 		return mcpg.NewToolResultStructured(res, fmt.Sprintf("%s scheduled with schedule_id %s, next run %s", msgType, res.ScheduleID, res.NextRunAt)), nil
 	}
 	return mcpg.NewToolResultText(fmt.Sprintf("%s sent successfully with ID %s", msgType, res.MessageID)), nil
+}
+
+// sendError reports a failed send. MCP has no status code, so a pacing refusal
+// carries its code and retry time in the text and as structured content.
+func sendError(err error) *mcpg.CallToolResult {
+	var paced pkgError.SendPacingError
+	if !errors.As(err, &paced) {
+		return mcpg.NewToolResultError(err.Error())
+	}
+	result := mcpg.NewToolResultError(paced.ErrCode() + ": " + paced.Error())
+	result.StructuredContent = map[string]any{"code": paced.ErrCode(), "retry_after": paced.RetryAfterSeconds()}
+	return result
 }
 
 // mediaSource prepares an upload or URL before dispatch. The caller owns the

@@ -1,13 +1,13 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -499,11 +499,7 @@ func (m *DeviceManager) resetDeviceKeepSlot(inst *DeviceInstance, client *whatsm
 	m.mu.Unlock()
 
 	if m.storage != nil && strings.TrimSpace(deviceID) != "" {
-		if _, err := m.storage.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
-			DeviceID:    deviceID,
-			DisplayName: inst.DisplayName(),
-			CreatedAt:   inst.CreatedAt(),
-		}); err != nil {
+		if _, err := m.storage.UpdateDeviceSession(inst.deviceRecord()); err != nil {
 			return fmt.Errorf("persist logged-out device %s: %w", deviceID, err)
 		}
 	}
@@ -672,12 +668,9 @@ func (m *DeviceManager) applyStoreJID(instance *DeviceInstance, storeJID types.J
 	if instance == nil || storeJID.IsEmpty() {
 		return
 	}
-	nonAD := storeJID.ToNonAD().String()
 	instance.mu.Lock()
-	instance.registryOnly = false
-	instance.jid = nonAD
-	instance.adJID = storeJID.String()
-	instance.chatStorageRepo = newDeviceChatStorage(nonAD, m.storage)
+	instance.adoptJIDLocked(storeJID)
+	instance.chatStorageRepo = newDeviceChatStorage(instance.jid, m.storage)
 	instance.refreshChatStorageLocked()
 	instance.mu.Unlock()
 }
@@ -687,14 +680,7 @@ func (m *DeviceManager) persistInstanceRecord(inst *DeviceInstance) error {
 	if m.storage == nil || inst == nil || strings.TrimSpace(inst.ID()) == "" {
 		return nil
 	}
-	return m.storage.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
-		DeviceID:    inst.ID(),
-		DisplayName: inst.DisplayName(),
-		JID:         inst.JID(),
-		ADJID:       inst.ADJID(),
-		CreatedAt:   inst.CreatedAt(),
-		UpdatedAt:   time.Now(),
-	})
+	return m.storage.SaveDeviceRecord(inst.deviceRecord())
 }
 
 // loadFromRegistry loads devices from the registry. Boot reconciliation never deletes
@@ -751,6 +737,10 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		instance.registryOnly = true
 		instance.jid = rec.JID
 		instance.adJID = rec.ADJID
+		instance.lastPairedJID = cmp.Or(rec.LastPairedJID, rec.JID)
+		if instance.lastPairedJID != "" {
+			instance.pairedAt = cmp.Or(rec.PairedAt, instance.createdAt)
+		}
 		instance.refreshChatStorageLocked()
 
 		// Publish the destination and retire the source under one registry lock.

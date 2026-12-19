@@ -39,6 +39,14 @@ to drain pending writes before shutdown.
   A storage lookup error must stop the send. Keyed polls reuse the secret from
   whatsmeow's message secret store. When outgoing webhooks are enabled, reserve
   capacity before sending and release it after delivery or on send failure.
+- Send pacing (`whatsapp.Pacing`, see the WhatsApp infrastructure notes) is
+  reserved in `sendAndStore` after the idempotency replay and right before
+  dispatch, so a replay or a local failure costs no allowance. Pass the raw
+  WhatsApp response to `PacingHold.Finish` once before storage or error mapping.
+  Scheduled sends wait for the pacing retry time or 30 seconds after a
+  pacing read failure without using an attempt. Blast defers the account
+  in the transaction that releases the claim and keeps the row pending
+  when a pacing read fails.
 - `schedule.go` owns the worker and the `scheduledSendService` decorator. Keep
   `scheduleStore` limited to `ScheduledSendRepository` and scoped forward lookups.
   Branch on `IsScheduled()` in the decorator and register each schedulable type
@@ -58,6 +66,7 @@ to drain pending writes before shutdown.
   dispatches to must go through `wrapSendMessage` (or `sendAndStore`, its body), which applies
   the pinned id.
   Polls also persist `pending_poll_secret` with the id and reuse it in the builder.
+  Keep both through pre-dispatch waits, including pacing at zero attempts.
   Legacy unknown attempts are skipped/failed; no exactly-once delivery is promised.
 - `blast.go` and `blast_worker.go` use the undecorated sender. Store one rendered
   row per recipient and one shared upload. The registry and full preview
