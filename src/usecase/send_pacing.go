@@ -48,6 +48,7 @@ type pacedAccount struct {
 type pacedDay struct {
 	day      time.Time
 	sends    int            // open holds
+	spent    bool           // stored sends alone reached the day's allowance
 	seeded   bool           // started was read for this day
 	started  int            // conversations begun today before that read
 	newChats map[string]int // conversations begun since, with their holds
@@ -98,11 +99,17 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 	// The slot's creation time survives logout and pairing another account.
 	age := int(day.Sub(sender.CreatedAt().UTC().Truncate(utcDay)) / utcDay)
 	limit := config.SendPacingLimit(config.SendPacingDailyLimits, age)
-	sent, err := repo.CountSentSince(ctx, sender.JID(), day)
-	if err != nil {
-		return nil, err
+	// A spent day stays spent, so repeated refusals cost no storage read.
+	var left int
+	if !account.spent {
+		sent, err := repo.CountSentSince(ctx, sender.JID(), day)
+		if err != nil {
+			return nil, err
+		}
+		left = limit - sent
+		account.spent = left <= 0
 	}
-	if sent+account.sends >= limit {
+	if account.sends >= left {
 		return refuse(day.Add(utcDay), "the daily allowance of %d sends is used up", limit)
 	}
 	hold := &pacingHold{pacing: p, account: account, day: day}
@@ -110,10 +117,11 @@ func (p *sendPacing) reserve(ctx context.Context, repo domainChatStorage.SendPac
 		// Read before the day's first send. A later read could count a reply
 		// stored under the contact's other key as a new conversation.
 		if !account.seeded {
-			if account.started, err = repo.CountChatsStartedSince(ctx, sender.JID(), day); err != nil {
+			started, err := repo.CountChatsStartedSince(ctx, sender.JID(), day)
+			if err != nil {
 				return nil, err
 			}
-			account.seeded = true
+			account.started, account.seeded = started, true
 		}
 		if recipient.Server == types.DefaultUserServer || recipient.Server == types.HiddenUserServer {
 			chat, keys, err := pacedChat(ctx, client, recipient)

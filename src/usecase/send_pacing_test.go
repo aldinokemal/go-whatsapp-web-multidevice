@@ -150,6 +150,32 @@ func TestSendPacingDailyAllowanceFollowsUTCDays(t *testing.T) {
 	}
 }
 
+type countedPacingQueries struct {
+	domainChatStorage.IChatStorageRepository
+	counts *atomic.Int32
+}
+
+func (r countedPacingQueries) CountSentSince(ctx context.Context, deviceID string, since time.Time) (int, error) {
+	r.counts.Add(1)
+	return r.IChatStorageRepository.CountSentSince(ctx, deviceID, since)
+}
+
+func TestSendPacingStopsCountingOnceTheDayIsSpent(t *testing.T) {
+	f := newPacingFixture(t, []int{1}, nil)
+	var counts atomic.Int32
+	f.service.chatStorageRepo = countedPacingQueries{f.repo, &counts}
+	contact := pacingContact(1)
+	require.NoError(t, f.send(contact))
+	f.service.Wait()
+	for range 3 {
+		requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
+	}
+	// The send and the first refusal read storage. The rest answer from memory.
+	require.EqualValues(t, 2, counts.Load())
+	f.now = f.now.Add(utcDay)
+	require.NoError(t, f.send(contact))
+}
+
 func TestSendPacingCountsMessagesFromTheLinkedPhone(t *testing.T) {
 	f := newPacingFixture(t, []int{2}, nil)
 	contact := pacingContact(1)
