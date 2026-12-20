@@ -96,9 +96,16 @@ func TestPostgresBlastSiblingClaims(t *testing.T) {
 	claimTestBlast(t, r, id, id, "m2", now.Add(2*time.Second), 2)
 	_, err = r.ChangeBlastStatus(id, id, "cancel")
 	require.NoError(t, err)
-	require.NoError(t, r.ReleaseBlastRecipient(id, id, "m2", now.Add(2*time.Second)))
+	require.NoError(t, r.ReleaseBlastRecipient(id, id, "m2", now.Add(2*time.Second), time.Hour))
 	job, err := r.GetBlast(id, id)
 	require.NoError(t, err)
 	require.Equal(t, 2, job.Cancelled)
 	require.Zero(t, job.Sending)
+
+	// Cancellation does not lift the account's cooldown for its other slot.
+	_, err = r.ChangeBlastStatus(winner.id, winner.id, "resume")
+	require.NoError(t, err)
+	until := now.Add(2*time.Second + time.Hour)
+	claimTestBlast(t, r, winner.id, winner.id, "early", until.Add(-time.Nanosecond), 0)
+	claimTestBlast(t, r, winner.id, winner.id, "m3", until, 3)
 }

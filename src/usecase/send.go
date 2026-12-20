@@ -253,12 +253,19 @@ type sendStore interface {
 	messageLookup
 	domainChatStorage.SentMessageStore
 	domainChatStorage.MediaUpdater
+	domainChatStorage.SendPacingStore
 }
+
+// A pacing lookup failed before dispatch. Keep the original API error text.
+type pacingReadError struct{ error }
+
+func (e pacingReadError) Unwrap() error { return e.error }
 
 type serviceSend struct {
 	chatStorageRepo sendStore
 	pending         sync.WaitGroup
 	webhookSlots    chan struct{}
+	pacing          *whatsapp.SendPacing
 
 	validateRecipient func(*whatsmeow.Client, string) (types.JID, error)
 	sendMessage       func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
@@ -274,6 +281,7 @@ func NewSendService(chatStorageRepo sendStore) *serviceSend {
 	service := &serviceSend{
 		sendMessage:     (*whatsmeow.Client).SendMessage,
 		chatStorageRepo: chatStorageRepo,
+		pacing:          whatsapp.Pacing,
 	}
 	if config.WhatsappWebhookIncludeOutgoing {
 		// Match the incoming pool's capacity without taking slots from device events.
@@ -407,10 +415,23 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	if err := ctx.Err(); err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
+	// Last step before dispatch, so a replay or a local failure costs no allowance.
+	hold, err := service.pacing.Reserve(ctx, service.chatStorageRepo, sender, recipient)
+	if err != nil {
+		if _, limited := errors.AsType[pkgError.SendPacingError](err); limited {
+			return whatsmeow.SendResponse{}, err
+		}
+		if attempt != nil {
+			logrus.WithError(err).WithField("blast_id", attempt.id).Warn("failed to read the send allowance of a blast recipient")
+			return whatsmeow.SendResponse{}, errBlastReservation
+		}
+		return whatsmeow.SendResponse{}, pacingReadError{err}
+	}
 	if attempt != nil {
 		attempt.dispatched = true
 	}
 	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
+	hold.Finish(ts, err)
 	if err != nil {
 		// In the pinned whatsmeow SendMessage, a phone-to-LID lookup wraps
 		// its error after setting ID, before setting Chat/Sender or writing a

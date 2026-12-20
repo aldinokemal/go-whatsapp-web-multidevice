@@ -207,10 +207,16 @@ func (r *SQLRepository) ClearScheduledSendPendingMessageID(deviceID, id string) 
 	return err
 }
 
+func (r *SQLRepository) DeferScheduledSend(id, leaseToken, lastError string, nextRunAt time.Time) error {
+	const query = `UPDATE scheduled_sends SET status = 'active', last_error = ?, next_run_at = ?,
+		lease_token = '', lease_until = NULL, updated_at = ?
+		WHERE id = ? AND status = 'running' AND lease_token = ?`
+	_, err := r.bind(query).exec(r.db, lastError, r.scheduleTime(nextRunAt), r.scheduleTime(time.Now().UTC()), id, leaseToken)
+	return err
+}
+
 func (r *SQLRepository) RetryScheduledSend(id, leaseToken, lastError string, attempts int, nextRunAt time.Time) error {
-	// With no attempt on record, what runs next has not been sent under any
-	// id yet (a new occurrence after a skipped one, or one that only waited
-	// for its device): it must not inherit the id of an earlier occurrence.
+	// A skipped occurrence must not pass its identity to the next slot.
 	const query = `UPDATE scheduled_sends SET status = 'active', attempts = ?1, last_error = ?2, next_run_at = ?3,
 		lease_token = '', lease_until = NULL, updated_at = ?4,
 		pending_message_id = CASE WHEN ?1 > 0 THEN pending_message_id ELSE '' END,

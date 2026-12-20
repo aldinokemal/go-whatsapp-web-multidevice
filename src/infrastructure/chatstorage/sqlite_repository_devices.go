@@ -108,6 +108,13 @@ func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) e
 	return nil
 }
 
+func devicePairingTime(record *domainChatStorage.DeviceRecord) any {
+	if record.PairedAt.IsZero() {
+		return nil
+	}
+	return formatMessageTime(record.PairedAt)
+}
+
 // SaveDeviceRecord registers sessions discovered during startup reconciliation.
 // Callbacks must use UpdateDeviceSession so they cannot recreate a purged slot.
 func (r *SQLRepository) SaveDeviceRecord(record *domainChatStorage.DeviceRecord) error {
@@ -122,12 +129,14 @@ func (r *SQLRepository) SaveDeviceRecord(record *domainChatStorage.DeviceRecord)
 	record.UpdatedAt = now
 
 	_, err := r.bind(`
-		INSERT INTO devices (device_id, display_name, jid, ad_jid, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO devices (device_id, display_name, jid, ad_jid, created_at, updated_at, last_paired_jid, paired_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			display_name = excluded.display_name, jid = excluded.jid,
-			ad_jid = excluded.ad_jid, updated_at = excluded.updated_at
-	`).exec(r.db, record.DeviceID, record.DisplayName, record.JID, record.ADJID, formatMessageTime(record.CreatedAt), formatMessageTime(record.UpdatedAt))
+			ad_jid = excluded.ad_jid, updated_at = excluded.updated_at,
+			last_paired_jid = excluded.last_paired_jid, paired_at = excluded.paired_at
+	`).exec(r.db, record.DeviceID, record.DisplayName, record.JID, record.ADJID, formatMessageTime(record.CreatedAt),
+		formatMessageTime(record.UpdatedAt), record.LastPairedJID, devicePairingTime(record))
 	return err
 }
 
@@ -135,9 +144,9 @@ func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceReco
 	if record == nil || record.DeviceID == "" || record.CreatedAt.IsZero() {
 		return false, fmt.Errorf("device id and creation time are required")
 	}
-	result, err := r.bind(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?
+	result, err := r.bind(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?, last_paired_jid=?, paired_at=?
 		WHERE device_id=? AND created_at=?`).exec(r.db, record.DisplayName, record.JID, record.ADJID,
-		formatMessageTime(time.Now()), record.DeviceID, formatMessageTime(record.CreatedAt))
+		formatMessageTime(time.Now()), record.LastPairedJID, devicePairingTime(record), record.DeviceID, formatMessageTime(record.CreatedAt))
 	if err != nil {
 		return false, err
 	}
@@ -148,7 +157,8 @@ func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceReco
 // ListDeviceRecords returns all registered devices.
 func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
 	rows, err := r.bind(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), created_at, ` + r.timeProjection("updated_at") + `
+		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), last_paired_jid,
+			COALESCE(paired_at, created_at), created_at, ` + r.timeProjection("updated_at") + `
 		FROM devices
 		ORDER BY created_at ASC, device_id
 	`).query(r.db)
@@ -160,7 +170,8 @@ func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, 
 	var records []*domainChatStorage.DeviceRecord
 	for rows.Next() {
 		var rec domainChatStorage.DeviceRecord
-		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, scanTime(&rec.CreatedAt), scanTime(&rec.UpdatedAt)); err != nil {
+		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.LastPairedJID,
+			scanTime(&rec.PairedAt), scanTime(&rec.CreatedAt), scanTime(&rec.UpdatedAt)); err != nil {
 			return nil, err
 		}
 		if rec.CreatedAt.IsZero() {
@@ -183,7 +194,8 @@ func (r *SQLRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.Dev
 	}
 
 	rows, err := r.bind(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, ''), created_at, `+r.timeProjection("updated_at")+`
+		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), last_paired_jid, COALESCE(paired_at, created_at),
+			webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(webhook_headers, ''), created_at, `+r.timeProjection("updated_at")+`
 		FROM devices
 		WHERE jid = ? OR ad_jid = ?
 		LIMIT 2
@@ -202,6 +214,8 @@ func (r *SQLRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.Dev
 			&rec.DisplayName,
 			&rec.JID,
 			&rec.ADJID,
+			&rec.LastPairedJID,
+			scanTime(&rec.PairedAt),
 			&rec.WebhookURL,
 			&rec.WebhookSecret,
 			&rec.WebhookEvents,

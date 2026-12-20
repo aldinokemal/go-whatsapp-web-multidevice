@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -54,6 +55,11 @@ func Recovery() fiber.Handler {
 					res.Status = errValidation.StatusCode()
 					res.Code = errValidation.ErrCode()
 					res.Message = errValidation.Error()
+				}
+				// A pacing refusal also tells the client when to send again.
+				if paced, ok := err.(pkgError.SendPacingError); ok {
+					ctx.Set(fiber.HeaderRetryAfter, strconv.Itoa(paced.RetryAfterSeconds()))
+					res.Results = map[string]int{"retry_after": paced.RetryAfterSeconds()}
 				}
 
 				_ = ctx.Status(res.Status).JSON(res)

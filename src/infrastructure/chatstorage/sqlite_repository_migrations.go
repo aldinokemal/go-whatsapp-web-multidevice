@@ -492,6 +492,9 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 66: keep the original WhatsApp key for each association.
 		chatLabelAlias,
+
+		// Migration 67: keep pairing age separate from the slot generation.
+		devicePairingAge,
 	}
 }
 
@@ -519,3 +522,8 @@ CREATE TABLE chat_labels (
 // Shared with PostgreSQL. The next full label read replaces pre-upgrade rows.
 const chatLabelAlias = `ALTER TABLE chat_labels ADD COLUMN alias_jid TEXT NOT NULL DEFAULT '';
 CREATE INDEX chat_labels_alias ON chat_labels (device_id, alias_jid, label_id)`
+
+// Shared with PostgreSQL. Existing paired slots keep their original age.
+const devicePairingAge = `ALTER TABLE devices ADD COLUMN last_paired_jid TEXT NOT NULL DEFAULT '';
+ALTER TABLE devices ADD COLUMN paired_at TEXT;
+UPDATE devices SET last_paired_jid = jid, paired_at = created_at WHERE jid <> ''`

@@ -198,6 +198,8 @@ type DeviceRecord struct {
 	WebhookEvents             string  `db:"webhook_events"`
 	WebhookInsecureSkipVerify bool    `db:"webhook_insecure_skip_verify"`
 	WebhookHeaders            map[string]string
+	LastPairedJID             string    `db:"last_paired_jid"` // Retained on logout for send pacing only.
+	PairedAt                  time.Time `db:"paired_at"`
 	CreatedAt                 time.Time `db:"created_at"`
 	UpdatedAt                 time.Time `db:"updated_at"`
 }

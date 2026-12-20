@@ -1767,6 +1767,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -1856,6 +1858,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -1920,6 +1924,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -1993,6 +1999,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2058,6 +2066,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2151,6 +2161,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2207,6 +2219,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2276,6 +2290,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2332,6 +2348,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2399,6 +2417,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -3590,6 +3610,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -6744,6 +6766,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Device, media upload, or WhatsApp send failure
           content:
@@ -6818,6 +6842,34 @@ components:
             message: ffmpeg not installed
     BlastTimeout:
       description: The request deadline expired (GATEWAY_TIMEOUT). Retry an identical submission with the same key.
+    SendLimited:
+      description: |
+        The message was not sent. SEND_PACING_LIMITED: opt-in send pacing
+        (`WHATSAPP_SEND_PACING_ENABLED`) refused it before it reached WhatsApp. The
+        account's daily allowance or new conversation allowance is used up, or
+        WhatsApp refused several sends in a row. Retry after `results.retry_after`
+        seconds. WA_REACHOUT_TIMELOCK: WhatsApp itself refused the send with error
+        463, and no retry time is known.
+      headers:
+        Retry-After:
+          description: Seconds until the send is admitted. Sent with SEND_PACING_LIMITED only.
+          schema: { type: integer, example: 3600 }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorSendLimited'
+          examples:
+            pacing:
+              summary: Refused by send pacing
+              value:
+                code: SEND_PACING_LIMITED
+                message: 'Send pacing: the daily allowance of 20 sends is used up. Retry in 3600 seconds.'
+                results: { retry_after: 3600 }
+            reachout:
+              summary: Refused by WhatsApp (463)
+              value:
+                code: WA_REACHOUT_TIMELOCK
+                message: WhatsApp rejected this send with error 463 (reach-out timelock).
     VoiceCallStatus:
       description: Direct voice or video call status for the selected device
       content:
@@ -8290,6 +8342,24 @@ components:
           type: object
           example: null
           description: 'additional data'
+    ErrorSendLimited:
+      type: object
+      properties:
+        code:
+          type: string
+          enum: [SEND_PACING_LIMITED, WA_REACHOUT_TIMELOCK]
+          example: SEND_PACING_LIMITED
+        message:
+          type: string
+          example: 'Send pacing: the daily allowance of 20 sends is used up. Retry in 3600 seconds.'
+        results:
+          type: object
+          description: Present with SEND_PACING_LIMITED only.
+          properties:
+            retry_after:
+              type: integer
+              description: Seconds until the send is admitted.
+              example: 3600
     ErrorForbidden:
       type: object
       properties:
