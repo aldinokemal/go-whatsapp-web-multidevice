@@ -2,13 +2,11 @@ package whatsapp
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -720,34 +718,34 @@ func TestAlbumHeaderIsNotForwardedToChatwootAsUnsupported(t *testing.T) {
 	assert.False(t, isAlbumHeaderPayload(EventTypeMessageReaction, payload))
 }
 
-func TestDualUploadCopyIsNotForwardedToChatwoot(t *testing.T) {
-	previous := config.WhatsappAutoDownloadMedia
-	config.WhatsappAutoDownloadMedia = false
-	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = previous })
-
-	associated := func(id string, kind waE2E.MessageAssociation_AssociationType) *events.Message {
-		return albumEventForTest(id, &waE2E.Message{
+func TestIsDualUploadCopy(t *testing.T) {
+	associated := func(kind waE2E.MessageAssociation_AssociationType, child *waE2E.Message) *waE2E.Message {
+		return &waE2E.Message{
 			MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
 				AssociationType:  kind.Enum(),
 				ParentMessageKey: &waCommon.MessageKey{ID: protoString("PARENT")},
 			}},
-			AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}},
-		})
+			AssociatedChildMessage: &waE2E.FutureProofMessage{Message: child},
+		}
 	}
+	image := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
+	video := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}}
 
-	eventType, hdCopy := buildEventPayload(context.Background(), nil, associated("HD1", waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD))
-	assert.True(t, isDualUploadCopyPayload(eventType, hdCopy))
-	assert.False(t, isDualUploadCopyPayload(EventTypeMessageReaction, hdCopy))
+	assert.True(t, isDualUploadCopy(associated(waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD, image)))
+	assert.True(t, isDualUploadCopy(associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, video)))
 
 	// A motion photo's clip is content of its own, so it is still posted.
-	eventType, clip := buildEventPayload(context.Background(), nil, associated("CLIP1", waE2E.MessageAssociation_MOTION_PHOTO))
-	assert.False(t, isDualUploadCopyPayload(eventType, clip))
-	assert.False(t, isDualUploadCopyPayload(EventTypeMessage, map[string]any{"image": "x.jpg"}))
+	assert.False(t, isDualUploadCopy(associated(waE2E.MessageAssociation_MOTION_PHOTO, video)))
 
-	// The retry queue stores payloads as JSON; the check must survive a round trip.
-	encoded, err := json.Marshal(hdCopy)
-	require.NoError(t, err)
-	var decoded map[string]any
-	require.NoError(t, json.Unmarshal(encoded, &decoded))
-	assert.True(t, isDualUploadCopyPayload(EventTypeMessage, decoded))
+	orphan := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, video)
+	orphan.MessageContextInfo.MessageAssociation.ParentMessageKey = nil
+	assert.False(t, isDualUploadCopy(orphan))
+
+	withContent := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, video)
+	withContent.Conversation = protoString("text of its own")
+	assert.False(t, isDualUploadCopy(withContent))
+
+	// The check needs the envelope: after unwrapping, the copy is plain media.
+	assert.False(t, isDualUploadCopy(video))
+	assert.False(t, isDualUploadCopy(nil))
 }

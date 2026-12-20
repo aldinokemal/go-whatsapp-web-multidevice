@@ -36,13 +36,17 @@ type webhookContactPayload struct {
 	PhoneNumber string `json:"phone_number,omitempty"`
 }
 
-// WhatsApp sends the HD copy separately. The parent already carries the
-// photo and caption, so only ordinary webhooks need the child event.
-func isHDImageChild(msg *waE2E.Message) bool {
+// isDualUploadCopy reports whether msg is the second copy WhatsApp sends for an
+// HD photo or video (association types ending in _dual_upload). The parent
+// already carries the media and caption, so only ordinary webhooks need the
+// copy, not Chatwoot. msg is the event's message as whatsmeow delivers it, with
+// associatedChildMessage still in place. An envelope that also carries content
+// of its own is not treated as a copy.
+func isDualUploadCopy(msg *waE2E.Message) bool {
 	a := msg.GetMessageContextInfo().GetMessageAssociation()
-	return a.GetAssociationType() == waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD &&
+	return utils.IsDualUploadAssociation(strings.ToLower(a.GetAssociationType().String())) &&
 		a.GetParentMessageKey().GetID() != "" &&
-		msg.GetAssociatedChildMessage().GetMessage().GetImageMessage() != nil &&
+		msg.GetAssociatedChildMessage().GetMessage() != nil &&
 		// Only messageContextInfo and associatedChildMessage may be set.
 		len(populatedMessageFields(msg)) == 2
 }
@@ -51,9 +55,7 @@ func isHDImageChild(msg *waE2E.Message) bool {
 func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) error {
 	webhookEvent := createWebhookEvent(ctx, client, evt, preparedPoll...)
 
-	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{
-		skipChatwoot: isHDImageChild(utils.UnwrapMessage(evt.Message)),
-	})
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{skipChatwoot: isDualUploadCopy(evt.Message)})
 }
 
 // ForwardSentMessage sends a message this device sent through the API to the
@@ -225,7 +227,7 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 		}
 	}
 
-	if !recognized && payload["body"] == nil && !isHDImageChild(msg) {
+	if !recognized && payload["body"] == nil {
 		// Field names identify unsupported kinds without disclosing message
 		// contents, media URLs or decryption keys.
 		logrus.Warnf("Unrecognized message type from %s (id=%s): populated proto fields=%v", sanitizeLogText(evt.Info.Sender.String()), sanitizeLogText(evt.Info.ID), populatedMessageFields(msg))

@@ -1816,13 +1816,6 @@ func syncPayloadToChatwoot(ctx context.Context, payload map[string]any, eventNam
 		return nil
 	}
 
-	if isDualUploadCopyPayload(eventName, data) {
-		// An HD (or other dual-upload) copy repeats media and caption that
-		// were already posted with its parent message.
-		logrus.Debugf("Chatwoot: Skipping dual-upload copy %v", data["id"])
-		return nil
-	}
-
 	switch eventName {
 	case EventTypeMessageAck:
 		syncReadReceiptsToChatwoot(cw, deviceID, linkRepo, resolved.ConfigID, data)
@@ -1949,18 +1942,6 @@ func isAlbumHeaderPayload(eventName string, data map[string]any) bool {
 	}
 	_, ok := data["album"]
 	return ok
-}
-
-// isDualUploadCopyPayload reports whether a message event is a second copy of
-// media already sent in its parent message, such as the HD version of a photo
-// (association types ending in _dual_upload).
-func isDualUploadCopyPayload(eventName string, data map[string]any) bool {
-	if eventName != EventTypeMessage {
-		return false
-	}
-	association, _ := data["association"].(map[string]any)
-	kind, _ := association["type"].(string)
-	return utils.IsDualUploadAssociation(kind)
 }
 
 // forwardToChatwoot reports whether the existing retry queue now owns the delivery.
