@@ -115,7 +115,7 @@ release notes and `GET /app/info` when using a pinned binary or container tag.
 
 For GOWA v10.6.0, use n8n package v4.4.0 and workflow node version 2 to distinguish video offers from voice calls. Start and answer video calls in the dashboard. **Vote in Poll** requires package v4.3.0 or later. The [n8n guide](https://github.com/aldinokemal/n8n-node-gowa#operations) covers the available operations. The server, dashboard and n8n package have separate releases.
 
-For [chat labels and muting in v10.7.0](docs/migrasi-v10.md#chat-labels-and-notifications-in-v1070), use workflow node version 2 with package v4.5.0 once published. On v4.4.0, use an HTTP Request node.
+For [chat labels and muting in v10.7.0](docs/migrasi-v10.md#chat-labels-and-notifications-in-v1070), use workflow node version 2 with package v4.5.0 or later. On v4.4.0, use an HTTP Request node.
 
 For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check that the server reports `blast_sends: true`. Run **Send → Preview Blast**, verify the sender and confirm consent before **Send → Create Blast**.
 
@@ -124,7 +124,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 ## Breaking Changes
 
-### Send pacing
+### v10.8.0
 
 - **PostgreSQL rollback** — Back up chat storage before upgrading, even with pacing disabled. GOWA v10.7.0 rejects the [new schema](docs/migrasi-v10.md#send-pacing).
 

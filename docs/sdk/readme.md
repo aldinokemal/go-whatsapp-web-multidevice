@@ -1,14 +1,20 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. GOWA v10.7.0 uses OpenAPI 10.7.0. The packages ship separately.
+compatible SDK. GOWA v10.8.0 uses OpenAPI 10.8.0. The packages ship separately.
 Until a package is available, generate it from the [server contract](../openapi.yaml).
 
-| SDK | Install once published for OpenAPI 10.7.0 |
+| SDK | Install once published for OpenAPI 10.8.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.7.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.7.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.7.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.8.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.8.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.8.0` |
+
+## Send limits in v10.8.0
+
+Send and forward requests keep their existing parameters. On HTTP 429, check the response code before retrying.
+For `SEND_PACING_LIMITED`, wait at least `results.retry_after` seconds. The `Retry-After` header gives the same delay.
+For `WA_REACHOUT_TIMELOCK`, WhatsApp rejected the send with error 463 and supplied no retry time.
 
 ## Chat labels and notifications
 
