@@ -35,11 +35,22 @@ type webhookContactPayload struct {
 	PhoneNumber string `json:"phone_number,omitempty"`
 }
 
+// WhatsApp sends the HD copy separately. The parent already carries the
+// photo and caption, so only ordinary webhooks need the child event.
+func isHDImageChild(msg *waE2E.Message) bool {
+	a := msg.GetMessageContextInfo().GetMessageAssociation()
+	return a.GetAssociationType() == waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD &&
+		a.GetParentMessageKey().GetID() != "" &&
+		msg.GetAssociatedChildMessage().GetMessage().GetImageMessage() != nil &&
+		// Only messageContextInfo and associatedChildMessage may be set.
+		len(populatedMessageFields(msg)) == 2
+}
+
 // forwardMessageToWebhook is a helper function to forward message event to webhook url
 func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) error {
 	webhookEvent := createWebhookEvent(ctx, client, evt, preparedPoll...)
 
-	return forwardPayloadToConfiguredWebhooks(ctx, webhookEvent.body(), webhookEvent.Event)
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, nil, !isHDImageChild(utils.UnwrapMessage(evt.Message)))
 }
 
 // ForwardSentMessage sends a message this device sent through the API to the
@@ -70,7 +81,7 @@ func (hook *OutgoingWebhook) ForwardSentMessage(ctx context.Context, client *wha
 	}
 	webhookEvent := createWebhookEvent(ctx, client, evt)
 	webhookEvent.Payload["source"] = "api"
-	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, hook)
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, hook, false)
 }
 
 // body wraps the event in the webhook envelope; timestamp sits at the top level
@@ -211,7 +222,7 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 		}
 	}
 
-	if !recognized && payload["body"] == nil {
+	if !recognized && payload["body"] == nil && !isHDImageChild(msg) {
 		// Field names identify unsupported kinds without disclosing message
 		// contents, media URLs or decryption keys.
 		logrus.Warnf("Unrecognized message type from %s (id=%s): populated proto fields=%v", sanitizeLogText(evt.Info.Sender.String()), sanitizeLogText(evt.Info.ID), populatedMessageFields(msg))
