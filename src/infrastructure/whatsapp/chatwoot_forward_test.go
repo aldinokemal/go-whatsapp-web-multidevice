@@ -1062,6 +1062,11 @@ func TestChatwootSkipsOnlyAssociatedHDImageChild(t *testing.T) {
 	require.Equal(t, 1, lookups)
 	require.Equal(t, 2, deliveries)
 
+	child.ImageMessage = photo.ImageMessage
+	send("WITH_PHOTO", child)
+	require.Equal(t, 2, lookups)
+	child.ImageMessage = nil
+
 	child.AssociatedChildMessage = nil
 	send("NO_CHILD", child)
 	child.AssociatedChildMessage = &waE2E.FutureProofMessage{Message: photo}
@@ -1070,5 +1075,5 @@ func TestChatwootSkipsOnlyAssociatedHDImageChild(t *testing.T) {
 	association.ParentMessageKey = &waCommon.MessageKey{ID: protoString("PARENT")}
 	association.AssociationType = waE2E.MessageAssociation_MOTION_PHOTO.Enum()
 	send("OTHER", child)
-	require.Equal(t, 4, lookups)
+	require.Equal(t, 5, lookups)
 }

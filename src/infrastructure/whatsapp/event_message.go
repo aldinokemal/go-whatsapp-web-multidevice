@@ -41,7 +41,9 @@ func isHDImageChild(msg *waE2E.Message) bool {
 	a := msg.GetMessageContextInfo().GetMessageAssociation()
 	return a.GetAssociationType() == waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD &&
 		a.GetParentMessageKey().GetID() != "" &&
-		msg.GetAssociatedChildMessage().GetMessage().GetImageMessage() != nil
+		msg.GetAssociatedChildMessage().GetMessage().GetImageMessage() != nil &&
+		// Only messageContextInfo and associatedChildMessage may be set.
+		len(populatedMessageFields(msg)) == 2
 }
 
 // forwardMessageToWebhook is a helper function to forward message event to webhook url
