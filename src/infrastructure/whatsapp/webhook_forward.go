@@ -135,6 +135,9 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 			deviceID, linkRepo := chatwootLinkStorageFromContext(ctx)
 			enqueueChatwootForwardRetry(linkRepo, deviceID, eventName, payload, errNoChatwootForwardSlot)
 		})
+	} else if turn, _ := ctx.Value(chatwootTurnContextKey{}).(*chatwootTurn); turn != nil {
+		// A skipped event must not hold up the chat during webhook retries.
+		turn.finish()
 	}
 
 	if ambiguous {

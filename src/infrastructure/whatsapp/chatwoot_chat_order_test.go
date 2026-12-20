@@ -16,6 +16,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -283,4 +284,38 @@ func TestChatwootForwardWithoutASlotIsQueuedForRetry(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestSkippedChatwootEditReleasesTurnBeforeWebhookDelivery(t *testing.T) {
+	turns := useChatwootTurnsForTest(t, 1, time.Minute)
+	enabled, edits := config.ChatwootEnabled, config.ChatwootForwardEdits
+	hooks, submit := config.WhatsappWebhook, submitWebhookFn
+	defer func() {
+		config.ChatwootEnabled, config.ChatwootForwardEdits = enabled, edits
+		config.WhatsappWebhook, submitWebhookFn = hooks, submit
+	}()
+	config.ChatwootEnabled, config.ChatwootForwardEdits = true, false
+	config.WhatsappWebhook = []string{"https://example.invalid"}
+
+	chat := types.NewJID("628111", types.DefaultUserServer)
+	var readyDuringDelivery bool
+	submitWebhookFn = func(context.Context, map[string]any, string, *domainChatStorage.DeviceWebhookConfig) error {
+		// The next message must be free to start while the edit webhook is still running.
+		next := turns.reserve("", chat.String())
+		defer next.finish()
+		select {
+		case <-next.ready:
+			readyDuringDelivery = true
+		default:
+		}
+		return nil
+	}
+	edit := textEventForTest("EDIT", chat)
+	edit.Message = &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(), EditedMessage: edit.Message,
+	}}
+	handleWebhookForward(t.Context(), edit, nil)
+	incomingMessageTasks.Wait()
+	require.True(t, readyDuringDelivery)
+	require.Empty(t, turns.last)
 }
