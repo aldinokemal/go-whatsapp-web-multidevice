@@ -1,0 +1,12 @@
+version: "2.0"
+extends: plumber:default
+
+github:
+  controls:
+    tagMustBeProtected:
+      # Releases are cut from v* tags (release.yml, build-docker-image.yaml),
+      # and the repository's tag rulesets protect refs/tags/v*. Without this
+      # list the check asks for rulesets on all tags. Delete these lines if
+      # the rulesets are widened to all tags.
+      namePatterns:
+        - "v*"
