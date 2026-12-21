@@ -1439,6 +1439,12 @@ func (service *serviceSend) SendLocation(ctx context.Context, request domainSend
 			DegreesLongitude: proto.Float64(utils.StrToFloat64(request.Longitude)),
 		},
 	}
+	if request.Name != "" {
+		msg.LocationMessage.Name = proto.String(request.Name)
+	}
+	if request.Address != "" {
+		msg.LocationMessage.Address = proto.String(request.Address)
+	}
 
 	msg.LocationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 

@@ -35,6 +35,8 @@ const sendSchema = `{
     "mime_type": {"type": "string", "description": "Optional media type for inline bytes, e.g. application/pdf. Otherwise the type comes from the filename extension or file contents."},
     "latitude": {"type": "string", "description": "type=location: latitude as string"},
     "longitude": {"type": "string", "description": "type=location: longitude as string"},
+    "name": {"type": "string", "description": "type=location: optional place name"},
+    "address": {"type": "string", "description": "type=location: optional place address"},
     "contact_name": {"type": "string", "description": "type=contact: contact display name"},
     "contact_phone": {"type": "string", "description": "type=contact: contact phone number"},
     "question": {"type": "string", "description": "type=poll: the poll question"},

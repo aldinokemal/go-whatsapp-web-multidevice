@@ -344,10 +344,12 @@ func TestHandleSendDispatch(t *testing.T) {
 		svc := &stubSendService{}
 		h := InitMcpSend(svc, &stubResolver{})
 		_, err := h.handleSend(deviceCtx(), callReq(map[string]any{
-			"type": "location", "phone": "628", "latitude": "-6.2", "longitude": "106.8",
+			"type": "location", "phone": "628", "latitude": "-6.2", "longitude": "106.8", "name": "Monas", "address": "Jakarta",
 		}))
 		require.NoError(t, err)
 		require.NotNil(t, svc.lastLocation)
+		assert.Equal(t, "Monas", svc.lastLocation.Name)
+		assert.Equal(t, "Jakarta", svc.lastLocation.Address)
 	})
 
 	t.Run("contact", func(t *testing.T) {

@@ -2327,6 +2327,14 @@ paths:
                   type: string
                   example: '110.370529'
                   description: Longitude coordinate
+                name:
+                  type: string
+                  example: Tugu Yogyakarta
+                  description: Optional place name
+                address:
+                  type: string
+                  example: Jl. Jend. Sudirman, Yogyakarta
+                  description: Optional place address
                 is_forwarded:
                   type: boolean
                   example: false

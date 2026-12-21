@@ -167,6 +167,8 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			BaseRequest: base,
 			Latitude:    request.GetString("latitude", ""),
 			Longitude:   request.GetString("longitude", ""),
+			Name:        request.GetString("name", ""),
+			Address:     request.GetString("address", ""),
 		})
 	case "contact":
 		res, err = s.sendService.SendContact(ctx, domainSend.ContactRequest{
