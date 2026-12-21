@@ -135,6 +135,7 @@ func AppInfo(c fiber.Ctx) error {
 			"webhook_headers":             true,
 			"login_code_body":             true,
 			"labels":                      true,
+			"ws_events":                   true,
 			"voip":                        voice,
 			"voice_calls":                 voice.Available,
 			"video_calls":                 voice.VideoAvailable(),

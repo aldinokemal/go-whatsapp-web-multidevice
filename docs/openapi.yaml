@@ -14,6 +14,7 @@ info:
     - If the selected device needs pairing or a reconnect, handle HTTP 409
       `DEVICE_NOT_READY` by checking its status. HTTP 401 indicates API authentication failure.
     - Connect to `/ws?device_id=<id>` for events from that device only. Without a selection, no device events are sent.
+      Add `&events=message,message.ack` (or `events=*`) to also receive those webhook events as `WEBHOOK_EVENT` frames.
     - WebSocket auth (when basic auth is enabled): browsers cannot set an
       Authorization header on WebSocket connections, so also pass
       `&authorization=<base64(user:pass)>` in the query string. Use TLS in
@@ -255,6 +256,9 @@ paths:
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
+                      ws_events:
+                        type: boolean
+                        description: Whether /ws accepts an events query parameter and sends the selected webhook events. Older servers omit this field.
                       chatwoot_device_auto_create:
                         type: boolean
                         description: Whether PUT /devices/{device_id}/chatwoot/config can use auto_create and inbox_name in place of inbox_id. True only when Chatwoot is enabled and CHATWOOT_WEBHOOK_URL gives an absolute HTTP(S) webhook URL. Unrelated to the CHATWOOT_AUTO_CREATE setting.

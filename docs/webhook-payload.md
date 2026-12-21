@@ -302,9 +302,10 @@ without its device-sent, ephemeral and view-once wrappers, for received and API-
 and WhatsApp, so their fields can change with a GOWA update.
 
 This setting applies to all devices. Every global or per-device webhook that receives a matching event also receives
-`raw`. Existing routing rules and event filters still apply.
+`raw`. WebSocket clients subscribed to matching events receive the same field, even when no webhook URL is set.
+Existing routing rules and event filters still apply.
 
-Enable this option only if you trust all receiving webhooks. Raw messages can include media keys, direct paths and
+Enable this option only if you trust all receiving webhooks and WebSocket subscribers. Raw messages can include media keys, direct paths and
 URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
 which WhatsApp uses to decrypt poll votes and encrypted edits. GOWA omits group sender-key distributions.
 Base64 thumbnails and other raw fields increase payload size.
@@ -2500,6 +2501,38 @@ Ensure your webhook endpoint:
 - Returns HTTP 2xx status for successful processing
 - Handles duplicate events gracefully
 - Validates signatures for security
+
+## WebSocket Events
+
+Authenticated `/ws` clients can receive the same events without a webhook URL. Select one device slot with
+`device_id` and list the events with `events`, or use `events=*` for all of them:
+
+```
+/ws?device_id=org_2&events=message,message.ack
+```
+
+Each event arrives as a text frame:
+
+```json
+{
+  "code": "WEBHOOK_EVENT",
+  "message": "message.ack",
+  "result": {
+    "event": "message.ack",
+    "device_id": "org_2",
+    "device_jid": "628123456789@s.whatsapp.net",
+    "timestamp": "2026-12-18T09:00:00Z",
+    "payload": {}
+  }
+}
+```
+
+`result` is the webhook body, built once for both transports. A socket receives only the events of its exact
+`device_id`, and only those it listed. Names are case-insensitive. Without `events` the socket keeps receiving only
+the existing device codes. Webhook URLs, `WHATSAPP_WEBHOOK_EVENTS`, device `webhook_events` and
+`WHATSAPP_WEBHOOK_IGNORE_JIDS` do not filter websocket delivery. Events that occur while the socket is disconnected are
+not replayed, and a socket that falls behind is disconnected. Browsers authenticate with the `authorization` query
+parameter as described in the OpenAPI document. `/app/info` reports `ws_events: true` when the server supports this.
 
 ## Configuration
 

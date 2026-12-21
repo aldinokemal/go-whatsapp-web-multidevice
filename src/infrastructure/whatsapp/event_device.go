@@ -166,6 +166,7 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 		body["device_jid"] = jid
 	}
 	repo, slotID := instance.GetChatStorage(), instance.ID()
+	websocket.PublishEvent(slotID, eventName, body)
 	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
 	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
 		return // no device or global webhook: connection events are frequent, skip the goroutine

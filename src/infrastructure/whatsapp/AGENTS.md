@@ -80,7 +80,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   Device events (`event_device.go`) capture the session id before returning,
   since `handleLoggedOut` forwards
   just before `TriggerLoggedOut` clears the JID; delivery starts before the bounded
-  websocket broadcast.
+  websocket broadcast. Stream the finished body to subscribed sockets using
+  the emitting slot before HTTP destination filtering, including when no URL is set.
 - Webhook delivery: `forwardToWebhooks` delivers URLs in parallel on
   `webhookDeliveryBudget`, detached from the event handler's deadline; retry and
   header settings live in `config`. Global headers go only to global URLs, device
