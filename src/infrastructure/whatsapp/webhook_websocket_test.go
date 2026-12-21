@@ -1,0 +1,92 @@
+package whatsapp
+
+import (
+	"context"
+	"net"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	ws "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
+	"github.com/fasthttp/websocket"
+	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
+)
+
+type websocketDevices struct{}
+
+func (websocketDevices) GetDevice(_ context.Context, id string) (*device.Device, error) {
+	return &device.Device{ID: id}, nil
+}
+
+func TestWebSocketForwardingWithoutHTTPDelivery(t *testing.T) {
+	// RunHub lives for the process lifetime. Other tests consume its Broadcast channel directly.
+	if os.Getenv("GOWA_TEST_WS_HUB") != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), "GOWA_TEST_WS_HUB=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+
+	httpCalls := captureDeviceWebhooks(t)
+	urls := config.WhatsappWebhook
+	config.WhatsappWebhook = nil
+	client := mentionClient()
+	slot := NewDeviceInstance("sales", client, nil)
+	ctx := ContextWithDevice(t.Context(), slot)
+
+	app := fiber.New()
+	ws.RegisterRoutes(app, websocketDevices{})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	go ws.RunHub()
+	go app.Listener(ln)
+	conn, resp, err := websocket.DefaultDialer.Dial("ws://"+ln.Addr().String()+"/ws?device_id=sales&events=message,device.connected", nil)
+	require.NoError(t, err)
+	resp.Body.Close()
+	defer conn.Close()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+
+	// A reply confirms the subscription is registered before the first event.
+	require.NoError(t, conn.WriteJSON(ws.BroadcastMessage{Code: "FETCH_DEVICES"}))
+	var ready ws.BroadcastMessage
+	require.NoError(t, conn.ReadJSON(&ready))
+	require.Equal(t, "LIST_DEVICES", ready.Code)
+
+	read := func(event string) map[string]any {
+		t.Helper()
+		var frame ws.BroadcastMessage
+		require.NoError(t, conn.ReadJSON(&frame))
+		require.Equal(t, "WEBHOOK_EVENT", frame.Code)
+		require.Equal(t, event, frame.Message)
+		body := frame.Result.(map[string]any)
+		require.Equal(t, event, body["event"])
+		require.Equal(t, slot.ID(), body["device_id"])
+		require.Equal(t, slot.JID(), body["device_jid"])
+		require.NotEmpty(t, body["timestamp"])
+		return body["payload"].(map[string]any)
+	}
+	send := func(id string) {
+		t.Helper()
+		evt := interactiveTestEvent(id, &waE2E.Message{Conversation: proto.String("hello")})
+		require.NoError(t, forwardMessageToWebhook(ctx, client, evt))
+		payload := read(EventTypeMessage)
+		require.Equal(t, id, payload["id"])
+		require.Equal(t, "hello", payload["body"])
+	}
+	send("no-url")
+	forwardDeviceEvent(ctx, EventTypeDeviceConnected, slot, map[string]any{})
+	require.Empty(t, read(EventTypeDeviceConnected))
+
+	config.WhatsappWebhook = urls
+	config.WhatsappWebhookEvents = []string{EventTypeMessageAck}
+	send("filtered")
+	require.Empty(t, httpCalls)
+}
