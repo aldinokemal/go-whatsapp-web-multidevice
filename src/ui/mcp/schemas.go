@@ -174,6 +174,8 @@ const groupSchema = `{
     "group_id": {"type": "string", "description": "Group JID or numeric ID (all actions except create/join_with_link/info_from_link)"},
     "title": {"type": "string", "description": "create: group subject"},
     "participants": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "create / add_participants / remove_participants / promote / demote / manage_join_requests: phone numbers without suffix"},
+    "send_invite": {"type": "boolean", "description": "add_participants: privately invite participants when WhatsApp refuses the add and provides an invite code (default false, also requires whatsapp:send)"},
+    "invite_caption": {"type": "string", "description": "add_participants with send_invite: invitation message text"},
     "invite_link": {"type": "string", "minLength": 1, "description": "join_with_link/info_from_link: WhatsApp invite link or code"},
     "reset": {"type": "boolean", "description": "invite_link: revoke and regenerate the link (default false)"},
     "name": {"type": "string", "maxLength": 25, "description": "set_name: new group name (max 25 characters)"},

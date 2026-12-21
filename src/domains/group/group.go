@@ -27,12 +27,24 @@ type ParticipantRequest struct {
 	GroupID      string                      `json:"group_id" form:"group_id"`
 	Participants []string                    `json:"participants" form:"participants"`
 	Action       whatsmeow.ParticipantChange `json:"action" form:"action"`
+	// SendInvite messages a private invite to each participant whose privacy
+	// settings refused the add.
+	SendInvite    bool   `json:"send_invite" form:"send_invite"`
+	InviteCaption string `json:"invite_caption" form:"invite_caption"`
 }
 
 type ParticipantStatus struct {
-	Participant string `json:"participant"`
-	Status      string `json:"status"`
-	Message     string `json:"message"`
+	Participant string                 `json:"participant"`
+	Status      string                 `json:"status"`
+	Message     string                 `json:"message"`
+	AddRequest  *ParticipantAddRequest `json:"add_request,omitempty"`
+}
+
+// ParticipantAddRequest reports the outcome separately from group membership.
+type ParticipantAddRequest struct {
+	InviteSent      bool   `json:"invite_sent"`
+	InviteMessageID string `json:"invite_message_id,omitempty"`
+	InviteError     string `json:"invite_error,omitempty"`
 }
 
 type GetGroupParticipantsRequest struct {

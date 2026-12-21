@@ -726,3 +726,19 @@ func TestGroupMembershipSettings(t *testing.T) {
 	assert.Error(t, ValidateSetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: "123@s.whatsapp.net", JoinApproval: new(true)}))
 	assert.NoError(t, ValidateSetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group, JoinApproval: new(false)}))
 }
+
+func TestValidateParticipantInvites(t *testing.T) {
+	ctx := t.Context()
+	add := domainGroup.ParticipantRequest{GroupID: "123@g.us", Participants: []string{"628"}, Action: whatsmeow.ParticipantChangeAdd, SendInvite: true}
+	assert.NoError(t, ValidateParticipant(ctx, add))
+	add.InviteCaption = "Join us"
+	assert.NoError(t, ValidateParticipant(ctx, add))
+
+	remove := add
+	remove.Action = whatsmeow.ParticipantChangeRemove
+	assert.Equal(t, pkgError.ValidationError("send_invite: is only supported when adding participants."), ValidateParticipant(ctx, remove))
+
+	captionOnly := add
+	captionOnly.SendInvite = false
+	assert.Equal(t, pkgError.ValidationError("invite_caption: requires send_invite."), ValidateParticipant(ctx, captionOnly))
+}

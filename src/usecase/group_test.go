@@ -2,10 +2,15 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
+	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waVnameCert"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
@@ -26,6 +31,78 @@ func TestParticipantStatusesReportEveryFailure(t *testing.T) {
 		require.Equal(t, "error", rows[i+1].Status)
 		require.Contains(t, rows[i+1].Message, code)
 	}
+}
+
+func TestInviteIdempotencyKeyIsStablePerGroupAndRecipient(t *testing.T) {
+	group := types.NewJID("120363", types.GroupServer)
+	other := types.NewJID("120364", types.GroupServer)
+	recipient := types.NewJID("200", types.DefaultUserServer)
+	require.Equal(t, inviteIdempotencyKey("k", group, recipient), inviteIdempotencyKey("k", group, recipient), "a retry must derive the same key")
+	require.NotEqual(t, inviteIdempotencyKey("k", group, recipient), inviteIdempotencyKey("k", other, recipient), "another group must send its own invite")
+}
+
+func TestSendAddInvitesMessagesOnlyRefusedParticipants(t *testing.T) {
+	groupJID := types.NewJID("120363", types.GroupServer)
+	added := types.NewJID("100", types.DefaultUserServer)
+	blocked := types.NewJID("200", types.HiddenUserServer)
+	failing := types.NewJID("300", types.DefaultUserServer)
+	expires := time.Now().Add(time.Hour)
+	participants := []types.GroupParticipant{
+		{JID: added},
+		{JID: added, Error: 409},
+		{JID: added, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Expiration: expires}},
+		{JID: added, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Code: "expired", Expiration: time.Unix(1, 0)}},
+		{JID: blocked, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Code: "code-200", Expiration: expires}},
+		{JID: failing, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Code: "code-300", Expiration: expires}},
+	}
+	type sent struct {
+		to      types.JID
+		msg     *waE2E.GroupInviteMessage
+		content string
+		key     string
+	}
+	var sends []sent
+	infoReads := 0
+	svc := serviceGroup{
+		fetchGroupInfo: func(context.Context, *whatsmeow.Client, string) (*types.GroupInfo, error) {
+			infoReads++
+			return &types.GroupInfo{GroupName: types.GroupName{Name: "Family"}, GroupParent: types.GroupParent{IsParent: true}}, nil
+		},
+		sendMessage: func(ctx context.Context, _ *whatsmeow.Client, to types.JID, msg *waE2E.Message, content string, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+			sends = append(sends, sent{to, msg.GetGroupInviteMessage(), content, whatsapp.IdempotencyKeyFromContext(ctx)})
+			if to == failing {
+				return whatsmeow.SendResponse{}, errors.New("offline")
+			}
+			return whatsmeow.SendResponse{ID: "3EB0INVITE"}, nil
+		},
+	}
+	rows := participantStatuses(participants, "add")
+	for _, row := range rows {
+		require.Nil(t, row.AddRequest)
+	}
+	ctx := whatsapp.ContextWithIdempotencyKey(t.Context(), "retry-1")
+	svc.sendAddInvites(ctx, nil, groupJID, participants, rows, "")
+
+	require.Equal(t, 1, infoReads)
+	require.Len(t, sends, 2)
+	require.Equal(t, blocked, sends[0].to)
+	invite := sends[0].msg
+	require.Equal(t, groupJID.String(), invite.GetGroupJID())
+	require.Equal(t, "code-200", invite.GetInviteCode())
+	require.Equal(t, expires.Unix(), invite.GetInviteExpiration())
+	require.Equal(t, "Family", invite.GetGroupName())
+	require.Equal(t, defaultGroupInviteCaption, invite.GetCaption())
+	require.Equal(t, waE2E.GroupInviteMessage_PARENT, invite.GetGroupType())
+	require.Equal(t, defaultGroupInviteCaption, sends[0].content)
+	require.Equal(t, inviteIdempotencyKey("retry-1", groupJID, blocked), sends[0].key)
+	require.NotEqual(t, sends[0].key, sends[1].key, "each invite needs its own idempotency key")
+
+	for _, row := range rows[:4] {
+		require.Nil(t, row.AddRequest)
+	}
+	require.Equal(t, "error", rows[4].Status, "an invitation does not add the participant")
+	require.Equal(t, &domainGroup.ParticipantAddRequest{InviteSent: true, InviteMessageID: "3EB0INVITE"}, rows[4].AddRequest)
+	require.Equal(t, &domainGroup.ParticipantAddRequest{InviteError: "offline"}, rows[5].AddRequest)
 }
 
 type countingContactStore struct {

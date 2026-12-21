@@ -4969,8 +4969,15 @@ paths:
       tags:
         - group
       summary: Adding more participants to group
+      description: >
+        Set `send_invite` to send a private invitation if WhatsApp refuses an add
+        and supplies a valid invitation code for that participant. The add still
+        reports an error. Check `add_request` for the separate invitation outcome.
+        An `Idempotency-Key` deduplicates invitations per group and recipient.
+        A retry runs the add again.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -7173,6 +7180,29 @@ components:
             - '6819241294719274'
             - '6829241294719274'
             - '6839241294719274'
+        send_invite:
+          type: boolean
+          default: false
+          description: Add only (`POST /group/participants`). Send a private invite message to each participant whose privacy settings refuse the add. Other participant actions reject it.
+        invite_caption:
+          type: string
+          description: Add only, and requires `send_invite`. Invite message text. Defaults to "You have been invited to join this WhatsApp group."
+          example: Join our project group
+    ParticipantAddRequest:
+      type: object
+      additionalProperties: false
+      description: Present only for private invitations attempted with send_invite.
+      required: [invite_sent]
+      properties:
+        invite_sent:
+          type: boolean
+          description: True when GOWA sent the invite message because the request set `send_invite`.
+        invite_message_id:
+          type: string
+          example: 3EB0B430B6F8F1D0E053AC120E0A9E5C
+        invite_error:
+          type: string
+          description: Why the invite message could not be sent.
     ManageParticipantResponse:
       type: object
       additionalProperties: false
@@ -7198,6 +7228,8 @@ components:
               message:
                 type: string
                 example: Participant added
+              add_request:
+                $ref: '#/components/schemas/ParticipantAddRequest'
     GroupParticipantsResponse:
       type: object
       additionalProperties: false
