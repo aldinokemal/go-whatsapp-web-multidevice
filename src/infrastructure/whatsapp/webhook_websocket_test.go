@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"os"
-	"os/exec"
 	"testing"
 	"time"
 
@@ -27,10 +26,15 @@ func (websocketDevices) GetDevice(_ context.Context, id string) (*device.Device,
 func TestWebSocketForwardingWithoutHTTPDelivery(t *testing.T) {
 	// RunHub lives for the process lifetime. Other tests consume its Broadcast channel directly.
 	if os.Getenv("GOWA_TEST_WS_HUB") != "1" {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
-		cmd.Env = append(os.Environ(), "GOWA_TEST_WS_HUB=1")
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", out)
+		binary, err := os.Executable()
+		require.NoError(t, err)
+		proc, err := os.StartProcess(binary, []string{binary, "-test.run=^" + t.Name() + "$", "-test.timeout=20s"}, &os.ProcAttr{
+			Env: []string{"GOWA_TEST_WS_HUB=1"}, Files: []*os.File{nil, os.Stdout, os.Stderr},
+		})
+		require.NoError(t, err)
+		state, err := proc.Wait()
+		require.NoError(t, err)
+		require.True(t, state.Success(), "WebSocket forwarding test failed: %s", state)
 		return
 	}
 
