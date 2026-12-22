@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,37 @@ func TestDoctorStorageSelection(t *testing.T) {
 		}
 		return result
 	}
+	t.Run("missing SQLite files", func(t *testing.T) {
+		configureStorage(t, "file:session.db")
+		oldMCP, oldEnabled := config.McpEnabled, config.McpOAuthEnabled
+		t.Cleanup(func() {
+			config.McpEnabled, config.McpOAuthEnabled = oldMCP, oldEnabled
+			config.DBKeysURI, config.McpOAuthDBURI = "", ""
+		})
+		for _, tc := range []struct{ options, code string }{
+			{"?mode=rw", "STORE_PATH_UNREADABLE"},
+			{"?mode=ro", "STORE_PATH_UNREADABLE"},
+			{"?immutable=true", "STORE_PATH_UNREADABLE"},
+			{"?mode=rwc", "STORE_SELECTED"},
+			{"", "STORE_SELECTED"},
+			{"?mode=memory", "STORE_SELECTED"},
+		} {
+			config.DBURI = "file:session.db" + tc.options
+			config.DBKeysURI = "file:keys.db" + tc.options
+			config.ChatStorageURI = "file:chat.db" + tc.options
+			config.McpOAuthDBURI = "file:oauth.db" + tc.options
+			config.McpEnabled, config.McpOAuthEnabled = true, true
+			checks := check()
+			for _, role := range []string{"session", "keys", "chat", "oauth"} {
+				assert.Equal(t, tc.code, checks[role].Code, "%s%s", role, tc.options)
+			}
+			config.McpOAuthEnabled = false
+			assert.Equal(t, "STORE_SELECTED", check()["oauth"].Code, tc.options)
+			config.McpEnabled, config.McpOAuthEnabled = false, true
+			assert.Equal(t, "STORE_SELECTED", check()["oauth"].Code, tc.options)
+		}
+		require.Empty(t, dirEntries(t, "."))
+	})
 	t.Run("directory at default or override", func(t *testing.T) {
 		configureStorage(t, config.DBURI)
 		t.Cleanup(func() { config.McpOAuthDBURI = "" })
@@ -79,10 +111,14 @@ func TestDoctorStorageSelection(t *testing.T) {
 	config.ChatStorageURI = "file:app.db"
 	config.McpOAuthDBURI = "oauth.db"
 	paths := []string{"app.db", "app.db-wal", "storages/blasts/job/upload", "storages/scheduled/job/upload"}
+	modes := make(map[string]os.FileMode)
 	for _, path := range paths {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 		require.NoError(t, os.WriteFile(path, []byte("fixture"), 0644))
 		require.NoError(t, os.Chmod(path, 0644))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		modes[path] = info.Mode().Perm()
 	}
 	checks := check()
 	for _, role := range []string{"keys", "chat", "oauth"} {
@@ -95,7 +131,7 @@ func TestDoctorStorageSelection(t *testing.T) {
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0644), info.Mode().Perm())
+		require.Equal(t, modes[path], info.Mode().Perm())
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, "fixture", string(data))
@@ -122,5 +158,26 @@ func TestDoctorPostgresOptIn(t *testing.T) {
 		if env == "DB_URI=file:test.db" {
 			require.Contains(t, out, "POSTGRES_NOT_CONFIGURED")
 		}
+	}
+}
+
+func TestDoctorPostgresPreferStandby(t *testing.T) {
+	// Keep a driver retry loop bounded by runCLI's subprocess timeout.
+	for _, source := range []string{"dsn", "environment"} {
+		t.Run(source, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			uri := "DB_URI=postgres://test@" + listener.Addr().String() + "/db"
+			require.NoError(t, listener.Close())
+			env := []string{"APP_HOST=localhost"}
+			if source == "dsn" {
+				uri += "?target_session_attrs=prefer-standby"
+			} else {
+				env = append(env, "PGTARGETSESSIONATTRS=prefer-standby")
+			}
+			out, _, rc := runCLI(t, t.TempDir(), append(env, uri), "doctor", "--check-postgres", "--json")
+			require.Equal(t, 1, rc)
+			require.Contains(t, out, "POSTGRES_UNREACHABLE")
+		})
 	}
 }

@@ -221,7 +221,8 @@ func storageChecks(ctx context.Context, checkPostgres bool, probe postgresProbe)
 			}
 		case strings.HasPrefix(uri, "file:") || (store.Role == "oauth" && !strings.Contains(uri, "://")):
 			c.Backend = "sqlite"
-			if err := whatsapp.CheckSQLiteFile(uri); err != nil {
+			required := store.Role != "oauth" || (config.McpEnabled && config.McpOAuthEnabled)
+			if err := whatsapp.CheckSQLiteFile(uri, required); err != nil {
 				c.Status, c.Code, c.Action = "fail", "STORE_PATH_UNREADABLE", "inspect_files"
 			} else if retained {
 				c.Status, c.Code = "warn", "SQLITE_RETAINED"

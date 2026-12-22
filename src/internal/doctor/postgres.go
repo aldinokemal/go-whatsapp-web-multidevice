@@ -53,7 +53,16 @@ func checkPostgres(ctx context.Context, stores []Store, ping func(context.Contex
 }
 
 func pingPostgres(ctx context.Context, dsn string) error {
-	connector, err := pq.NewConnector(dsn)
+	cfg, err := pq.NewConfig(dsn)
+	if err != nil {
+		return err
+	}
+	// Doctor makes one connectivity attempt. lib/pq v1.12.3 otherwise
+	// restarts its prefer-standby fallback indefinitely on failure.
+	if cfg.TargetSessionAttrs == pq.TargetSessionAttrsPreferStandby {
+		cfg.TargetSessionAttrs = pq.TargetSessionAttrsAny
+	}
+	connector, err := pq.NewConnectorConfig(cfg)
 	if err != nil {
 		return err
 	}

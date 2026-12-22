@@ -128,7 +128,9 @@ Confirm the version and help in the intended runtime before probing. Run `whatsa
 - The repository's [Compose file](../docker-compose.yml) loads `src/.env` but mounts **root-level** `./storages` and `./statics`. From the repository root use `docker compose exec -T --user gowauser whatsapp_go /app/whatsapp doctor --json` on a supporting image.
 - The generated Compose project uses `.env` alongside `compose.gowa.yaml`. Keep both `./storages:/app/storages` and `./statics:/app/statics` even with PostgreSQL. For one-off diagnostics always pass an explicit user and `--entrypoint /app/whatsapp` to bypass the startup wrapper, especially with flags before the subcommand.
 
-Offline Doctor reads settings, checks paths and looks for tools. It never opens a database, migrates files, starts clients or connects to a server. Fresh SQLite files can be absent. Existing chat and OAuth SQLite files take precedence independently over a PostgreSQL default. Respect `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI`. Review queued uploads before changing stores. An authorized `whatsapp doctor --json --check-postgres` pings selected PostgreSQL stores with a shared five-second limit. It cannot verify schemas, grants or disk writes.
+Offline Doctor reads settings, checks paths and looks for tools. It never opens a database, migrates files, starts clients or connects to a server. Required SQLite files can be absent only when the URI permits creation. With `mode=rw`, `mode=ro` or `immutable=true`, the file must already exist. Existing chat and OAuth SQLite files take precedence independently over a PostgreSQL default. Respect `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI`. Review queued uploads before changing stores.
+
+With authorization, run `whatsapp doctor --json --check-postgres` to check connectivity. Doctor makes one connection attempt per distinct PostgreSQL connection string within a shared five-second limit. It skips host failover and treats `target_session_attrs=prefer-standby` as `any` for this probe only. The check cannot verify standby selection, schemas, grants or disk writes.
 
 Before upgrading, retain the previous artifact, configuration and consistent backups of every store and volume. Stop the new process before restoring. Replacing the executable alone cannot roll back migrations.
 
@@ -146,7 +148,7 @@ whatsapp doctor --json --server http://127.0.0.1:3000 --local-auth
 whatsapp doctor --json --server http://127.0.0.1:3000 --local-auth --device support
 ```
 
-Only an authenticated response for that slot with both connection and login confirmed yields `DEVICE_READY`. Check delivery separately. For MCP, connect the client to the public `/mcp` endpoint and **stop for operator [OAuth consent](mcp-oauth.md)** with only the necessary scopes and devices. Report actual tool execution separately.
+`DEVICE_READY` means Doctor sent credentials and the server reported that the requested slot was connected and logged in. This check cannot establish whether the server enforces authentication. Check delivery separately. For MCP, connect the client to the public `/mcp` endpoint and **stop for operator [OAuth consent](mcp-oauth.md)** with only the necessary scopes and devices. Report actual tool execution separately.
 
 ## Test an isolated webhook receiver
 

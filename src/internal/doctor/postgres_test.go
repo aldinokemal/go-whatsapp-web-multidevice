@@ -84,7 +84,14 @@ func TestDoctorPostgresTLSRefusal(t *testing.T) {
 			if _, err := io.ReadFull(conn, request[:]); err != nil || request != [8]byte{0, 0, 0, 8, 4, 210, 22, 47} {
 				t.Error("expected only an SSLRequest")
 			}
-			_, _ = conn.Write([]byte("N"))
+			if _, err := conn.Write([]byte("N")); err != nil {
+				t.Error(err)
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Error(err)
+			} else if n, err := conn.Read(request[:]); n != 0 || !errors.Is(err, io.EOF) {
+				t.Errorf("expected close after TLS refusal, got %d bytes and %v", n, err)
+			}
 			conn.Close()
 		}
 	}()

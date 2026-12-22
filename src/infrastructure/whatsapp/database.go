@@ -143,14 +143,14 @@ func ExistingSQLiteFileURI(uri string) (string, error) {
 }
 
 // CheckSQLiteFile inspects the selected path without opening or creating it.
-// Missing files and memory stores are valid for a fresh installation.
-func CheckSQLiteFile(uri string) error {
+// A required file may be absent only if SQLite can create it on startup.
+func CheckSQLiteFile(uri string, required bool) error {
 	target, err := sqliteSessionTarget(sqlite.FileURI(uri))
 	if err != nil || target.path == "" {
 		return err
 	}
 	info, err := os.Stat(target.path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && (!required || target.create) {
 		return nil
 	}
 	if err != nil {
