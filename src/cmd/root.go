@@ -19,6 +19,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/cli"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -1033,9 +1034,68 @@ func initApp(ctx context.Context) services {
 	}
 }
 
-// Execute adds all child commands to the root command and sets flags appropriately.
-func Execute() {
-	if err := rootCmd.Execute(); err != nil {
-		os.Exit(1)
+// Report commands own both output streams. Cobra may include flag values
+// and positional arguments in its errors, so never print those errors.
+func configureReportCommand(cmd *cobra.Command, name, mode string) {
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	cmd.Args = cobra.NoArgs
+	cmd.Annotations = map[string]string{"reportCommand": name, "reportMode": mode}
+	cmd.Flags().Bool("json", false, "Print one JSON report")
+}
+
+type reportExit int
+
+func (code reportExit) Error() string { return "command report completed with nonzero status" }
+
+func writeReport(cmd *cobra.Command, report cli.Report) error {
+	jsonMode, _ := cmd.Flags().GetBool("json")
+	if code := renderReport(cmd, report, jsonMode); code != 0 {
+		return reportExit(code)
 	}
+	return nil
+}
+
+func renderReport(cmd *cobra.Command, report cli.Report, jsonMode bool) int {
+	if err := cli.Write(cmd.OutOrStdout(), report, jsonMode); err != nil {
+		return 3
+	}
+	return cli.ExitCode(report)
+}
+
+// Flag parsing may have stopped before reaching --json.
+func usageJSON(args []string) bool {
+	enabled := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--json" {
+			enabled = true
+		}
+		if value, ok := strings.CutPrefix(arg, "--json="); ok {
+			b, err := strconv.ParseBool(value)
+			enabled = err != nil || b
+		}
+	}
+	return enabled
+}
+
+// Execute preserves Cobra's legacy output and status for ordinary commands.
+func Execute() {
+	cmd, err := rootCmd.ExecuteC()
+	if err == nil {
+		return
+	}
+	if code, ok := err.(reportExit); ok {
+		os.Exit(int(code))
+	}
+	if name := cmd.Annotations["reportCommand"]; name != "" {
+		report := cli.NewReport(name, cmd.Annotations["reportMode"], "correct_arguments", cli.Check{
+			ID: "arguments", Status: "fail", Code: "INVALID_ARGUMENTS", Action: "correct_arguments",
+		})
+		report.Status = "usage_error"
+		os.Exit(renderReport(cmd, report, usageJSON(os.Args[1:])))
+	}
+	os.Exit(1)
 }
