@@ -246,20 +246,27 @@ func loadDeviceName(cmd *cobra.Command, name string) {
 }
 
 func loadMediaStorage() error {
+	remote, err := configuredMediaStore()
+	if err == nil {
+		mediastore.Remote = remote
+	}
+	return err
+}
+
+func configuredMediaStore() (*mediastore.S3, error) {
 	switch strings.ToLower(strings.TrimSpace(config.MediaStorage)) {
 	case "local":
-		mediastore.Remote = nil
-		return nil
+		return nil, nil
 	case "s3":
 		var pathStyle bool
 		var err error
 		if raw := viper.GetString("s3_force_path_style"); raw != "" {
 			pathStyle, err = strconv.ParseBool(strings.TrimSpace(raw))
 			if err != nil {
-				return fmt.Errorf("S3_FORCE_PATH_STYLE must be true or false")
+				return nil, fmt.Errorf("S3_FORCE_PATH_STYLE must be true or false")
 			}
 		}
-		mediastore.Remote, err = mediastore.NewS3(mediastore.S3Config{
+		return mediastore.NewS3(mediastore.S3Config{
 			Bucket:          viper.GetString("s3_bucket"),
 			Region:          viper.GetString("s3_region"),
 			Endpoint:        viper.GetString("s3_endpoint"),
@@ -269,9 +276,8 @@ func loadMediaStorage() error {
 			SessionToken:    viper.GetString("s3_session_token"),
 			ForcePathStyle:  pathStyle,
 		})
-		return err
 	default:
-		return fmt.Errorf("MEDIA_STORAGE or --media-storage must be local or s3")
+		return nil, fmt.Errorf("MEDIA_STORAGE or --media-storage must be local or s3")
 	}
 }
 
@@ -279,6 +285,15 @@ func loadMediaStorage() error {
 func initEnvConfig() {
 	utils.LoadConfig(".")
 	fmt.Println(utils.RedactSettings(viper.AllSettings()))
+	if err := applyEnvSettings(); err != nil {
+		logrus.Fatal(err)
+	}
+	if err := loadMediaStorage(); err != nil {
+		logrus.Fatal(err)
+	}
+}
+
+func applyEnvSettings() error {
 	flags := rootCmd.PersistentFlags()
 	envString := func(flag, key string, target *string) {
 		if raw := viper.GetString(key); raw != "" && !flags.Changed(flag) {
@@ -304,19 +319,19 @@ func initEnvConfig() {
 
 	loadDeviceName(rootCmd, viper.GetString("app_os"))
 	if err := loadFullHistoryConfig(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
 	}
 	if err := loadTimezoneConfig(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
 	}
 	if err := loadPositiveDurations(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
 	}
 	if err := loadWebhookDeliveryConfig(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
 	}
 	if err := loadSendPacingConfig(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
 	}
 
 	envString("port", "app_port", &config.AppPort)
@@ -327,7 +342,7 @@ func initEnvConfig() {
 		// A typo must not silently leave files public.
 		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
 		if err != nil {
-			logrus.Fatal("APP_STATICS_REQUIRE_AUTH must be true or false")
+			return fmt.Errorf("APP_STATICS_REQUIRE_AUTH must be true or false")
 		}
 		config.AppStaticsRequireAuth = enabled
 	}
@@ -346,9 +361,6 @@ func initEnvConfig() {
 	envString("db-keys-uri", "db_keys_uri", &config.DBKeysURI)
 	envString("chat-storage-uri", "chat_storage_uri", &config.ChatStorageURI)
 	envString("media-storage", "media_storage", &config.MediaStorage)
-	if err := loadMediaStorage(); err != nil {
-		logrus.Fatal(err)
-	}
 
 	envString("autoreply", "whatsapp_auto_reply", &config.WhatsappAutoReplyMessage)
 	envBool("auto-mark-read", "whatsapp_auto_mark_read", &config.WhatsappAutoMarkRead)
@@ -416,6 +428,7 @@ func initEnvConfig() {
 		config.ChatwootInboxID = viper.GetInt("chatwoot_inbox_id")
 	}
 	config.ChatwootForwardRESTSends = viper.GetBool("chatwoot_forward_rest_sends")
+	return nil
 }
 
 func initFlags() {
