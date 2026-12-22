@@ -86,6 +86,10 @@ before=$(snapshot)
 for mode in ro rw; do
 	report=$(with_volumes "$mode" --rm --env-file .env "$image" doctor --json)
 	echo "$report" | grep -q '"next_action":"verify_server"'
+	report=$(with_volumes "$mode" --rm --env-file .env "$image" --port 3000 doctor --json)
+	echo "$report" | grep -q '"next_action":"verify_server"'
+	report=$(with_volumes "$mode" --rm --env-file .env "$image" --os rest doctor --json)
+	echo "$report" | grep -q '"next_action":"verify_server"'
 	[ "$before" = "$(snapshot)" ]
 done
 

@@ -43,7 +43,7 @@ Match the bare version to the tag without `v`. Inspect subcommand help only for 
 
 ## Prepare a new project
 
-For **either** installation below, create an empty private directory outside Git. Use a local filesystem supporting hard links. Check ownership and permissions before applying. Unix requires no group or other permissions. On Windows restrict inherited ACLs to the intended user first.
+For **either** installation below, create an empty private directory outside Git. Use a local filesystem supporting hard links. Check ownership and permissions before applying. Unix requires no group or other permissions. On Windows allow only your account, SYSTEM and local Administrators. Setup checks the directory, the staging files before writing secrets and the generated files on replay. It refuses access if it cannot verify the ACL.
 
 ```sh
 umask 077
@@ -120,17 +120,19 @@ First apply creates a private `.env` with independent random values for the `adm
 
 Replaying the same inputs in an unchanged generated project returns `UNCHANGED`. Preserve existing files on conflict, edits or partial creation. Inspect them privately before trying a new directory. Setup never starts services, adopts an existing installation or sends a webhook.
 
+Use a clean environment for setup and startup. Clear any stale `WHATSAPP_WEBHOOK` and `WHATSAPP_WEBHOOK_HEADERS` settings. An inherited destination or authorization header can otherwise affect a new project. Preview reports `ENV_SHADOW` by key only. Apply refuses conflicting settings.
+
 ## Existing installations
 
 Confirm the version and help in the intended runtime before probing. Run `whatsapp doctor --json` with the service's working directory, environment and relevant flags. Explicit flags take priority over process settings, then local `.env`, then defaults.
 
 - A checkout runs natively from `src/` with `src/.env`, `src/storages/` and `src/statics/`.
 - The repository's [Compose file](../docker-compose.yml) loads `src/.env` but mounts **root-level** `./storages` and `./statics`. From the repository root use `docker compose exec -T --user gowauser whatsapp_go /app/whatsapp doctor --json` on a supporting image.
-- The generated Compose project uses `.env` alongside `compose.gowa.yaml`. Keep both `./storages:/app/storages` and `./statics:/app/statics` even with PostgreSQL. For one-off diagnostics always pass an explicit user and `--entrypoint /app/whatsapp` to bypass the startup wrapper, especially with flags before the subcommand.
+- The generated Compose project uses `.env` alongside `compose.gowa.yaml`. Keep both `./storages:/app/storages` and `./statics:/app/statics` even with PostgreSQL. The image entrypoint repairs ownership only for REST startup. For one-off diagnostics you can also use an explicit user and `--entrypoint /app/whatsapp`.
 
 Offline Doctor reads settings, checks paths and looks for tools. It never opens a database, migrates files, starts clients or connects to a server. Required SQLite files can be absent only when the URI permits creation. With `mode=rw`, `mode=ro` or `immutable=true`, the file must already exist. Existing chat and OAuth SQLite files take precedence independently over a PostgreSQL default. Respect `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI`. Review queued uploads before changing stores.
 
-With authorization, run `whatsapp doctor --json --check-postgres` to check connectivity. Doctor makes one connection attempt per distinct PostgreSQL connection string within a shared five-second limit. It skips host failover and treats `target_session_attrs=prefer-standby` as `any` for this probe only. The check cannot verify standby selection, schemas, grants or disk writes.
+With authorization, run `whatsapp doctor --json --check-postgres` to check connectivity. Unset `PQGO_DEBUG` first. Doctor refuses a probe if driver tracing could print connection secrets. Doctor makes one connection attempt per distinct PostgreSQL connection string within a shared five-second limit. It skips host failover and treats `target_session_attrs=prefer-standby` as `any` for this probe only. The check cannot verify standby selection, schemas, grants or disk writes.
 
 Before upgrading, retain the previous artifact, configuration and consistent backups of every store and volume. Stop the new process before restoring. Replacing the executable alone cannot roll back migrations.
 
@@ -140,7 +142,7 @@ Before upgrading, retain the previous artifact, configuration and consistent bac
 whatsapp doctor --json --server http://127.0.0.1:3000 --local-auth
 ```
 
-`--local-auth` requires one configured Basic Auth account, a literal loopback IP, and the matching port and base path. For a remote server, inject **one** target-specific `user:password` via the process variable `GOWA_CLI_AUTH` and use `--server https://example.org/gowa` including the actual base path. Never combine these methods or forward local credentials. Basic Auth grants global administrator access. No credentials go to the root `/health` check. A successful public API check alone cannot verify a slot.
+`--local-auth` requires one configured Basic Auth account and a literal loopback IP matching the effective host, port and base path. Match the address family of a wildcard bind. For `APP_HOST=localhost`, use `127.0.0.1`. For a remote server, inject **one** target-specific `user:password` via the process variable `GOWA_CLI_AUTH` and use `--server https://example.org/gowa` including the actual base path. Never combine these methods or forward local credentials. Basic Auth grants global administrator access. No credentials go to the root `/health` check. A successful public API check alone cannot verify a slot.
 
 **Stop for the operator** to select or create the intended device in the dashboard and pair if needed. Never collect pairing material, log out or reconnect automatically. After confirmation, repeat the probe with the exact slot ID. For Compose append `--device support` to the previous in-container probe.
 
@@ -191,12 +193,12 @@ Use the codes to decide how far the installation progressed. A skipped check pro
 | --- | --- |
 | `SETUP_READY` | `apply_setup` after approval |
 | `SETUP_CREATED`, `UNCHANGED` | `run_doctor` |
-| `SETUP_CONFLICT` | `review_existing` and leave it untouched |
+| `SETUP_CONFLICT`, `PRIVATE_DIRECTORY` | `review_existing` and leave it untouched |
 | `SETUP_PARTIAL`, `STORE_PATH_UNREADABLE`, `WORKDIR_UNAVAILABLE` | `inspect_files` without starting services |
 | `SETUP_IO`, `WEBHOOK_SIGNING_FAILED` | `stop` and preserve state |
 | `INVALID_ARGUMENTS` | `correct_arguments` using the installed help |
 | `CONFIG_INVALID`, `AUTH_REQUIRED`, `SETUP_INVALID`, `SERVER_AUTH_INVALID`, `ENV_SHADOW` on failure | `review_config`. Name only affected keys and rerun after correction. |
-| `STORE_URI_INVALID`, `POSTGRES_NOT_CONFIGURED`, `POSTGRES_UNREACHABLE` | `review_config`. Verify the selected stores and connection settings. |
+| `STORE_URI_INVALID`, `POSTGRES_NOT_CONFIGURED`, `POSTGRES_UNREACHABLE`, `POSTGRES_TRACE_ENABLED` | `review_config`. Verify the selected stores, connection settings and tracing policy. |
 | `OAUTH_URL_INVALID`, `WEBHOOK_URL_INVALID`, `MEDIA_CONFIG_INVALID`, `WEBHOOK_TEST_INVALID` | `review_config`. Check the affected integration privately. |
 | Offline or PostgreSQL checks passed | `verify_server`. Review warnings such as `SQLITE_RETAINED`, `UPLOADS_UNVERIFIED` or `TOOL_MISSING`. |
 | `HEALTH_OK` or `HEALTH_PATH_MISSING` | Check `API_OK` separately. A proxy may omit root health. |
