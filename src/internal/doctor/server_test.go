@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -201,4 +202,28 @@ func TestDoctorLoopbackTLS(t *testing.T) {
 	checks := CheckServer(t.Context(), client, target)
 	require.Equal(t, "API_OK", checks[1].Code)
 	require.Equal(t, "skip", checks[2].Status)
+}
+
+type probeTransport func(*http.Request) (*http.Response, error)
+
+func (probe probeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return probe(r) }
+
+func TestDoctorProbeSharedDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	client := &http.Client{Transport: probeTransport(func(r *http.Request) (*http.Response, error) {
+		got, ok := r.Context().Deadline()
+		require.True(t, ok)
+		require.Equal(t, deadline, got)
+		body := map[string]string{
+			"/health":                 "OK",
+			"/app/info":               apiOK,
+			"/devices/support/status": `{"code":"SUCCESS","results":{"device_id":"support","is_connected":true,"is_logged_in":true}}`,
+		}[r.URL.Path]
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	checks := CheckServer(ctx, client, ServerTarget{BaseURL: "https://example.invalid", Credential: "user:CANARY", DeviceID: "support"})
+	require.Len(t, checks, 3)
+	require.Equal(t, "DEVICE_READY", checks[2].Code)
 }

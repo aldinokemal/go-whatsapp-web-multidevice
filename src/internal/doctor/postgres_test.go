@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -62,4 +63,33 @@ func TestDoctorPostgresFixture(t *testing.T) {
 	var tables int
 	require.NoError(t, db.QueryRow("SELECT count(*) FROM pg_tables WHERE schemaname=current_schema()").Scan(&tables))
 	require.Zero(t, tables)
+}
+
+func TestDoctorPostgresTLSRefusal(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	done := make(chan int, 1)
+	go func() {
+		attempts := 0
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				done <- attempts
+				return
+			}
+			attempts++
+			// PostgreSQL SSLRequest. Reject TLS and detect any plaintext retry.
+			var request [8]byte
+			if _, err := io.ReadFull(conn, request[:]); err != nil || request != [8]byte{0, 0, 0, 8, 4, 210, 22, 47} {
+				t.Error("expected only an SSLRequest")
+			}
+			_, _ = conn.Write([]byte("N"))
+			conn.Close()
+		}
+	}()
+	checks := CheckPostgres(t.Context(), []Store{{"session", "postgres://test@" + listener.Addr().String() + "/db?sslmode=prefer"}})
+	listener.Close()
+	require.Equal(t, 1, <-done)
+	require.Equal(t, "POSTGRES_UNREACHABLE", checks[0].Code)
 }

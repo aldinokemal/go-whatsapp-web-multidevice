@@ -112,5 +112,10 @@ func TestWebhookIsolation(t *testing.T) {
 	require.Equal(t, int32(1), testCalls.Load())
 	require.Contains(t, probe(srv.URL+"/retry", "canary-test"), "WEBHOOK_REJECTED")
 	require.Equal(t, int32(2), testCalls.Load())
+	// Go bypasses HTTP_PROXY for literal loopback addresses and "localhost".
+	// An uppercase hostname still resolves locally but exercises proxy selection.
+	localURL := strings.Replace(srv.URL, "127.0.0.1", "LOCALHOST", 1)
+	require.Contains(t, probe(localURL+"/retry", "canary-test"), "WEBHOOK_REJECTED")
+	require.Equal(t, int32(3), testCalls.Load())
 	require.Zero(t, productionCalls.Load())
 }

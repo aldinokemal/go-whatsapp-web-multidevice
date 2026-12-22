@@ -52,3 +52,49 @@ jobs:
         env:
           GOWA_TEST_POSTGRES_URI: postgres://gowa:test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/gowa_test?sslmode=disable
       - run: go vet ./...
+      - name: Smoke test the compiled CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          bin="$work/whatsapp"
+          go build -o "$bin" .
+          mkdir "$work/project"
+          cd "$work/project"
+
+          "$bin" > "$work/bare"
+          "$bin" --help > "$work/help"
+          cmp "$work/bare" "$work/help"
+          APP_TIMEZONE=invalid "$bin" rest --help > "$work/rest"
+          grep -q -- '--port' "$work/rest"
+          version=$("$bin" version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+
+          check_report() {
+            local expected=$1 code=$2 rc=0
+            shift 2
+            "$bin" "$@" > "$work/report" 2> "$work/stderr" || rc=$?
+            test "$rc" = "$expected"
+            test ! -s "$work/stderr"
+            jq -es --arg code "$code" --arg version "v$version" '
+              length == 1 and (.[0] | .schema_version == 1 and .cli_version == $version
+                and any(.checks[]; .code == $code))
+            ' "$work/report" > /dev/null
+          }
+          check_report 1 CONFIG_INVALID doctor --json --port=invalid
+          check_report 2 INVALID_ARGUMENTS doctor --json --unknown
+          test -z "$(ls -A)"
+          if [ "$(id -u)" -ne 0 ]; then
+            mkdir -m 500 "$work/read-only"
+            (cd "$work/read-only" && check_report 3 SETUP_IO setup --json --apply)
+          fi
+          check_report 0 SETUP_READY setup --json
+          test -z "$(ls -A)"
+          check_report 0 SETUP_CREATED setup --json --apply
+          cp .env "$work/original"
+          check_report 0 UNCHANGED setup --json --apply
+          check_report 0 CONFIG_OK doctor --json
+          cmp .env "$work/original"
+          test "$(ls -A)" = .env

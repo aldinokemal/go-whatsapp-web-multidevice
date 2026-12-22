@@ -9,10 +9,12 @@ storages=
 statics=
 server=
 cleanup() {
-	if [ -n "$server" ]; then docker rm -f "$server" >/dev/null; fi
-	if [ -n "$storages" ]; then docker volume rm "$storages" >/dev/null; fi
-	if [ -n "$statics" ]; then docker volume rm "$statics" >/dev/null; fi
-	rm -rf "$work"
+	status=$?
+	if [ -n "$server" ]; then docker rm -f "$server" >/dev/null || status=1; fi
+	if [ -n "$storages" ]; then docker volume rm "$storages" >/dev/null || status=1; fi
+	if [ -n "$statics" ]; then docker volume rm "$statics" >/dev/null || status=1; fi
+	rm -rf "$work" || status=1
+	exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM

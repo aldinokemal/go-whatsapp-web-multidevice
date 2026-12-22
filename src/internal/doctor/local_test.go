@@ -1,8 +1,9 @@
 package doctor
 
 import (
-	"github.com/stretchr/testify/require"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestLocalBind(t *testing.T) {
@@ -20,11 +21,17 @@ func TestLocalBind(t *testing.T) {
 func TestLocalWarnings(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	checks := CheckLocal(Settings{Host: "localhost", Port: "3000", AuthAllowed: true, AuthComplete: true, SamplePassword: true, WebhookEnabled: true, WebhookValid: true, UnstableKey: true, MediaValid: true})
+	var missing []string
 	statuses := map[string]string{}
 	for _, c := range checks {
 		statuses[c.Code] = c.Status
+		if c.Code == "TOOL_MISSING" {
+			require.Equal(t, "warn", c.Status)
+			missing = append(missing, c.ID)
+		}
 	}
-	for _, code := range []string{"SAMPLE_PASSWORD", "STATICS_PUBLIC", "WEBHOOK_KEY_UNSTABLE", "TOOL_MISSING"} {
+	require.ElementsMatch(t, []string{"ffmpeg", "cwebp", "dwebp", "webpmux"}, missing)
+	for _, code := range []string{"SAMPLE_PASSWORD", "STATICS_PUBLIC", "WEBHOOK_KEY_UNSTABLE"} {
 		require.Equal(t, "warn", statuses[code])
 	}
 	require.Equal(t, "skip", statuses["REMOTE_UNVERIFIED"])
