@@ -42,27 +42,54 @@ func TestInviteIdempotencyKeyIsStablePerGroupAndRecipient(t *testing.T) {
 	require.NotEqual(t, inviteIdempotencyKey("k", group, recipient), inviteIdempotencyKey("k", other, recipient), "another group must send its own invite")
 }
 
-func TestSendAddInvitesSkipsCodeExpiringDuringLookup(t *testing.T) {
+func TestSendAddInvitesChecksExpiryUntilDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx := scopeContext(scopeDeviceA)
-		participants := []types.GroupParticipant{{
-			JID: scopeMember, Error: 403,
-			AddRequest: &types.GroupParticipantAddRequest{Code: "short", Expiration: time.Now().Add(time.Second)},
-		}}
+		ctx, cancel := context.WithTimeout(scopeContext(scopeDeviceA), 10*time.Second)
+		defer cancel()
+		ctx = whatsapp.ContextWithIdempotencyKey(ctx, t.Name())
+		key := inviteIdempotencyKey(t.Name(), scopeGroup, scopeMember)
+		lookup := time.Second
 		svc := serviceGroup{
 			sender: &serviceSend{},
 			fetchGroupInfo: func(context.Context, *whatsmeow.Client, string) (*types.GroupInfo, error) {
-				time.Sleep(time.Second)
+				time.Sleep(lookup)
 				return &types.GroupInfo{}, nil
 			},
 		}
-		svc.sender.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
-			t.Error("attempted to send an expired invite")
-			return whatsmeow.SendResponse{}, errors.New("expired")
+		svc.sender.sendMessage = func(_ *whatsmeow.Client, sendCtx context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+			require.Less(t, time.Now().Unix(), msg.GetGroupInviteMessage().GetInviteExpiration())
+			require.Equal(t, idempotentMessageID(scopeDeviceA, key), whatsapp.SendMessageIDFromContext(sendCtx))
+			time.Sleep(2 * time.Second)
+			require.NoError(t, sendCtx.Err(), "the code lifetime must not cut an acknowledgement short")
+			return whatsmeow.SendResponse{}, context.DeadlineExceeded
 		}
-		rows := participantStatuses(participants, "add")
-		svc.sendAddInvites(ctx, whatsapp.ClientFromContext(ctx), scopeGroup, participants, rows, "")
-		require.Nil(t, rows[0].AddRequest)
+		send := func() *domainGroup.ParticipantAddRequest {
+			participants := []types.GroupParticipant{{
+				JID: scopeMember, Error: 403,
+				AddRequest: &types.GroupParticipantAddRequest{Code: "short", Expiration: time.Now().Add(time.Second)},
+			}}
+			rows := participantStatuses(participants, "add")
+			svc.sendAddInvites(ctx, whatsapp.ClientFromContext(ctx), scopeGroup, participants, rows, "")
+			return rows[0].AddRequest
+		}
+		require.Nil(t, send(), "expired during group lookup")
+
+		lookup = 0
+		_, _, finish, err := beginIdempotentSend(whatsapp.ContextWithIdempotencyKey(ctx, key), nil, scopeDeviceA, scopeMember)
+		require.NoError(t, err)
+		blocked := send()
+		finish(nil)
+		require.Nil(t, blocked, "expired waiting for an in-flight send")
+
+		svc.sender.webhookSlots = make(chan struct{}, 1)
+		svc.sender.webhookSlots <- struct{}{}
+		start := time.Now()
+		require.Nil(t, send(), "expired while waiting for webhook capacity")
+		require.Equal(t, time.Second, time.Since(start))
+		<-svc.sender.webhookSlots
+
+		require.Equal(t, &domainGroup.ParticipantAddRequest{InviteError: context.DeadlineExceeded.Error()}, send())
+		require.Empty(t, svc.sender.webhookSlots)
 	})
 }
 

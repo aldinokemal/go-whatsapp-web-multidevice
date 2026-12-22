@@ -207,13 +207,12 @@ func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeo
 		if key := whatsapp.IdempotencyKeyFromContext(ctx); key != "" {
 			sendCtx = whatsapp.ContextWithIdempotencyKey(ctx, inviteIdempotencyKey(key, groupJID, participant.JID))
 		}
-		// The code can expire during the group and chat lookups.
-		if !req.Expiration.After(time.Now()) {
+		resp, err := service.sender.wrapSendMessage(sendCtx, client, participant.JID, &waE2E.Message{GroupInviteMessage: invite}, caption)
+		if err == whatsapp.ErrSendExpired {
 			continue
 		}
 		addRequest := &domainGroup.ParticipantAddRequest{}
 		result[i].AddRequest = addRequest
-		resp, err := service.sender.wrapSendMessage(sendCtx, client, participant.JID, &waE2E.Message{GroupInviteMessage: invite}, caption)
 		if err != nil {
 			addRequest.InviteError = err.Error()
 			continue

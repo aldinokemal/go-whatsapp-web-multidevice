@@ -348,6 +348,9 @@ func TestSendPacingConcurrentSendsStayWithinBothCaps(t *testing.T) {
 func TestSendPacingReleasesOnlyASendThatNeverLeft(t *testing.T) {
 	f := newPacingFixture(t, []int{1}, []int{1})
 	contact := pacingContact(1)
+	hold, err := f.service.pacing.Reserve(f.ctx, f.repo, sentMessageDevice(f.ctx, f.client), pacingContact(2))
+	require.NoError(t, err)
+	hold.Finish(whatsmeow.SendResponse{}, whatsapp.ErrSendExpired)
 	// whatsmeow checks its login before it prepares or writes a frame.
 	f.fail = func() error { return whatsmeow.ErrNotLoggedIn }
 	require.ErrorIs(t, f.send(contact), whatsmeow.ErrNotLoggedIn)

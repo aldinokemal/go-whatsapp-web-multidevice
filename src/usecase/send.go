@@ -337,7 +337,7 @@ func (service *serviceSend) wrapSendMessage(ctx context.Context, client *whatsme
 	return service.sendAndStore(ctx, client, recipient, msg, content, nil, extra...)
 }
 
-func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (ts whatsmeow.SendResponse, err error) {
 	sender := sentMessageDevice(ctx, client)
 	releaseSender, ok := sender.BeginSend()
 	if !ok {
@@ -364,6 +364,20 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		if !reserved {
 			return whatsmeow.SendResponse{}, errBlastDuplicate
 		}
+	}
+	// Bound pre-dispatch waits by the invite lifetime, but let an in-flight
+	// send wait for its acknowledgement under the original request deadline.
+	dispatchCtx := ctx
+	invite := msg.GetGroupInviteMessage()
+	if invite != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, time.Unix(invite.GetInviteExpiration(), 0), whatsapp.ErrSendExpired)
+		defer cancel()
+		defer func() {
+			if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) == whatsapp.ErrSendExpired {
+				err = whatsapp.ErrSendExpired
+			}
+		}()
 	}
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
 	ctx, prior, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, sender.JID(), recipient)
@@ -427,10 +441,17 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		}
 		return whatsmeow.SendResponse{}, pacingReadError{err}
 	}
+	if invite != nil {
+		if time.Now().Unix() >= invite.GetInviteExpiration() {
+			hold.Finish(whatsmeow.SendResponse{}, whatsapp.ErrSendExpired)
+			return whatsmeow.SendResponse{}, whatsapp.ErrSendExpired
+		}
+		ctx = whatsapp.ContextWithSendMessageID(dispatchCtx, whatsapp.SendMessageIDFromContext(ctx))
+	}
 	if attempt != nil {
 		attempt.dispatched = true
 	}
-	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
+	ts, err = service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
 	hold.Finish(ts, err)
 	if err != nil {
 		// In the pinned whatsmeow SendMessage, a phone-to-LID lookup wraps
