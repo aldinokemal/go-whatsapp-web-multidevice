@@ -37,6 +37,15 @@ type File struct {
 }
 
 var hints = map[string]string{
+	"SETUP_READY":             "Apply only in an empty, private working directory.",
+	"SETUP_CREATED":           "Retrieve the admin password and webhook key privately from .env.",
+	"UNCHANGED":               "The existing project matches. Keep credentials in .env private.",
+	"SETUP_CONFLICT":          "Review the existing project. Use an empty, private directory for a new installation.",
+	"SETUP_PARTIAL":           "Inspect the project files before continuing. Preserve existing credentials.",
+	"SETUP_IO":                "Check directory access and filesystem support for hard links.",
+	"SETUP_INVALID":           "Check setup inputs and conflicting environment settings. PostgreSQL requires GOWA_SETUP_DB_URI.",
+	"ENV_SHADOW":              "This process setting takes precedence over local configuration.",
+	"PRIVATE_DIRECTORY":       "Restrict the directory ACL before saving credentials.",
 	"SQLITE_RETAINED":         "The existing SQLite file takes precedence over PostgreSQL sessions.",
 	"STORE_PATH_UNREADABLE":   "Inspect the configured storage path and its parent directories.",
 	"STORE_URI_INVALID":       "Check the storage URI scheme and connection settings.",
