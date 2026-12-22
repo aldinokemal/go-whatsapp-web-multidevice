@@ -10,8 +10,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-const eventTypeChatArchive = "chat.archive"
-
 // handleArchiveEvent forwards the change as chat.archive and stores the archive
 // state. The webhook is sent even when the chat is not in chat storage: the
 // receiver may know the chat even if this device has not stored it yet.
@@ -34,15 +32,15 @@ func forwardChatArchiveToWebhook(ctx context.Context, evt *events.Archive, devic
 	}
 
 	body := map[string]any{
-		"event":     eventTypeChatArchive,
+		"event":     EventTypeChatArchive,
 		"timestamp": chatArchiveTimestamp(evt),
 		"payload":   payload,
 	}
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 
-	return forwardPayloadToConfiguredWebhooks(ctx, body, eventTypeChatArchive)
+	return forwardPayloadToConfiguredWebhooks(ctx, body, EventTypeChatArchive)
 }
 
 // buildChatArchivePayload returns nil for events without an archive action,

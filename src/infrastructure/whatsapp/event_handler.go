@@ -93,7 +93,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.Receipt:
 		handleReceipt(ctx, evt, device.JID(), client)
 	case *events.Archive:
-		handleArchiveEvent(ctx, evt, instance.JID(), chatStorageRepo, client)
+		handleArchiveEvent(ctx, evt, device.JID(), chatStorageRepo, client)
 	case *events.Presence:
 		handlePresence(ctx, evt, device.JID(), client)
 	case *events.ChatPresence:

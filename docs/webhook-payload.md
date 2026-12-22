@@ -888,7 +888,8 @@ from WhatsApp app-state sync and is forwarded as `chat.archive`, whether or not 
 ```json
 {
   "event": "chat.archive",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-11-30T21:40:12.345Z",
   "payload": {
     "chat_id": "628987654321@s.whatsapp.net",

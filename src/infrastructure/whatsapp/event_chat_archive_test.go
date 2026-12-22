@@ -134,7 +134,7 @@ func TestHandleArchiveEvent_ForwardsWhenChatNotStored(t *testing.T) {
 	originalWebhooks := config.WhatsappWebhook
 	originalEvents := config.WhatsappWebhookEvents
 	config.WhatsappWebhook = []string{"https://archive-webhook.example.com"}
-	config.WhatsappWebhookEvents = []string{"chat.archive"}
+	config.WhatsappWebhookEvents = []string{EventTypeChatArchive}
 	defer func() {
 		config.WhatsappWebhook = originalWebhooks
 		config.WhatsappWebhookEvents = originalEvents
@@ -172,7 +172,7 @@ func TestHandleArchiveEvent_ForwardsWhenChatNotStored(t *testing.T) {
 				if repo.storeChatCalls != 0 {
 					t.Fatalf("expected chat storage to stay untouched, got %d StoreChat calls", repo.storeChatCalls)
 				}
-				if body["event"] != "chat.archive" || body["timestamp"] != "2026-11-30T21:40:12.000Z" || body["device_id"] != "5511999999999@s.whatsapp.net" {
+				if body["event"] != "chat.archive" || body["timestamp"] != "2026-11-30T21:40:12.000Z" || body["device_jid"] != "5511999999999@s.whatsapp.net" {
 					t.Fatalf("unexpected envelope: %#v", body)
 				}
 				assertPayloadEqual(t, body["payload"].(map[string]any), map[string]any{
@@ -191,15 +191,15 @@ func TestHandleArchiveEvent_ForwardsWhenChatNotStored(t *testing.T) {
 
 func TestChatArchiveIsFilteredByEventListAndIgnoredJIDs(t *testing.T) {
 	payload := map[string]any{
-		"event":     "chat.archive",
-		"device_id": "org_1",
-		"payload":   map[string]any{"chat_id": "120363424051089958@g.us", "archived": true, "from_full_sync": false},
+		"event":      EventTypeChatArchive,
+		"device_jid": "org_1",
+		"payload":    map[string]any{"chat_id": "120363424051089958@g.us", "archived": true, "from_full_sync": false},
 	}
 
-	if !runIgnoreJidForward(t, nil, "chat.archive", payload) {
+	if !runIgnoreJidForward(t, nil, EventTypeChatArchive, payload) {
 		t.Fatal("chat.archive should be forwarded when no ignore list is set")
 	}
-	if runIgnoreJidForward(t, []string{"@g.us"}, "chat.archive", payload) {
+	if runIgnoreJidForward(t, []string{"@g.us"}, EventTypeChatArchive, payload) {
 		t.Fatal("chat.archive for a group should be dropped by the @g.us ignore rule")
 	}
 
