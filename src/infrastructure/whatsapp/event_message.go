@@ -83,7 +83,13 @@ func (hook *OutgoingWebhook) ForwardSentMessage(ctx context.Context, client *wha
 	}
 	webhookEvent := createWebhookEvent(ctx, client, evt)
 	webhookEvent.Payload["source"] = "api"
-	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{outgoing: hook, skipChatwoot: true})
+	// A delayed acknowledgement belongs to the captured sender. A replacement
+	// client can already have subscribers under the same slot ID.
+	sender, _ := DeviceFromContext(ctx)
+	replaced := sender != nil && sender.sendOwner != nil && sender.sendOwner.GetClient() != client
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{
+		outgoing: hook, skipChatwoot: true, skipWebSocket: replaced,
+	})
 }
 
 // body wraps the event in the webhook envelope; timestamp sits at the top level

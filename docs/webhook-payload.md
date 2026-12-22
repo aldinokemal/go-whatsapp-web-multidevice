@@ -273,21 +273,21 @@ resolution order.
 
 ## Message Events
 
-Messages sent from the phone or another linked device arrive as `message` events with `is_from_me: true`. Messages
-sent through GOWA's send endpoints are not echoed back by WhatsApp; set `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true`
-(`--webhook-include-outgoing=true`) to receive them too. They use the same `message` payload with `is_from_me: true` and
-`"source": "api"`, are filtered by `WHATSAPP_WEBHOOK_EVENTS` and the ignore-JID rules like any other message, and are
-not sent to Chatwoot, which mirrors API sends itself. Revokes, edits, and reactions made through the API are not
-included. The default is `false`. A bot that replies to every `message` event must skip `is_from_me: true` once this is
-enabled, or it will answer its own messages.
+Messages sent from the phone or another linked device arrive as `message` events with `is_from_me: true`.
+WhatsApp does not echo messages sent through GOWA's send endpoints. Set `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true`
+(`--webhook-include-outgoing=true`) to receive these events over HTTP and WebSocket. The default is `false`.
+The `message` payload includes `is_from_me: true` and `"source": "api"`. HTTP delivery follows
+`WHATSAPP_WEBHOOK_EVENTS` and the ignore-JID rules. Chatwoot mirrors API sends separately.
+This option excludes API revokes, edits, and reactions. Bots should skip events with `is_from_me: true`
+to avoid replying to their own messages.
 
 With outgoing webhooks enabled, the sender reserves one of 64 slots before sending to WhatsApp.
 If all slots are busy, new sends wait for a slot or their request deadline. Delivery runs in
 the background after WhatsApp acknowledges the send. Incoming events use a separate pool.
 GOWA checks the sending slot's webhook configuration before sending and again before
 webhook delivery. If the configuration changed or cannot be verified, GOWA skips
-that callback and logs a warning. This keeps earlier messages from reaching a
-replacement destination. The WhatsApp send result remains unchanged.
+the HTTP callback and logs a warning. This keeps earlier messages from reaching a
+replacement destination. The WhatsApp send result and WebSocket delivery are unaffected.
 
 ### Raw Message
 
@@ -301,9 +301,9 @@ which leaves payloads unchanged.
 without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
 and WhatsApp, so their fields can change with a GOWA update.
 
-This setting applies to all devices. Every global or per-device webhook that receives a matching event also receives
-`raw`. WebSocket clients subscribed to matching events receive the same field, even when no webhook URL is set.
-Existing routing rules and event filters still apply.
+This setting applies to all devices. HTTP webhooks receive `raw` only for events that pass their event and JID filters.
+[WebSocket subscribers](#websocket-events) receive `raw` for their selected device and events, even when no webhook URL
+is set or `WHATSAPP_WEBHOOK_IGNORE_JIDS` excludes the chat from HTTP delivery.
 
 Enable this option only if you trust all receiving webhooks and WebSocket subscribers. Raw messages can include media keys, direct paths and
 URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,

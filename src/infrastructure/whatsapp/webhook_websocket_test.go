@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	ws "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/fasthttp/websocket"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -93,6 +95,43 @@ func TestWebSocketForwardingWithoutHTTPDelivery(t *testing.T) {
 	require.Empty(t, read(EventTypeDeviceConnected))
 
 	config.WhatsappWebhook = urls
+	// An unavailable policy at dispatch only disables HTTP, even if the
+	// webhook destination becomes readable again before the acknowledgement.
+	oldOutgoing := config.WhatsappWebhookIncludeOutgoing
+	t.Cleanup(func() { config.WhatsappWebhookIncludeOutgoing = oldOutgoing })
+	config.WhatsappWebhookIncludeOutgoing = true
+	repo := &deviceEventConfigRepo{}
+	owner := NewDeviceInstance(slot.ID(), client, repo)
+	sender := owner.PairedSender()
+	outCtx := ContextWithDevice(t.Context(), sender)
+	unverified := PrepareOutgoingWebhook(outCtx, sender)
+	require.NotNil(t, unverified)
+	repo.records = []*chatstorage.DeviceRecord{{DeviceID: slot.ID(), WebhookURL: &urls[0]}}
+	poll := client.BuildPollCreation("Lunch?", []string{"Yes", "No"}, 1)
+	ack := whatsmeow.SendResponse{ID: "poll", Timestamp: time.Now()}
+	require.NoError(t, unverified.ForwardSentMessage(outCtx, client, mentionPhone, poll, ack))
+	outgoing := read(EventTypeMessage)
+	require.Equal(t, ack.ID, outgoing["id"])
+	require.Equal(t, "api", outgoing["source"])
+	require.Empty(t, httpCalls)
+
+	verified := PrepareOutgoingWebhook(outCtx, sender)
+	msg := &waE2E.Message{Conversation: proto.String("sent")}
+	ack.ID = "text"
+	require.NoError(t, verified.ForwardSentMessage(outCtx, client, mentionPhone, msg, ack))
+	require.Equal(t, ack.ID, read(EventTypeMessage)["id"])
+	require.Len(t, httpCalls, 1)
+	require.Equal(t, urls[0], (<-httpCalls).url)
+
+	// A replacement client must not receive delayed sends from the old one.
+	// Any leaked frame would arrive before the label events below.
+	owner.SetClient(mentionClient())
+	for _, hook := range []*OutgoingWebhook{unverified, verified} {
+		require.NoError(t, hook.ForwardSentMessage(outCtx, client, mentionPhone, msg, ack))
+	}
+	require.Len(t, httpCalls, 1)
+	require.Equal(t, urls[0], (<-httpCalls).url)
+
 	// A removal clears both aliases. The socket gets the first one, while
 	// HTTP must get the phone alias even if the ignored LID arrives first.
 	oldIgnore := config.WhatsappWebhookIgnoreJids
