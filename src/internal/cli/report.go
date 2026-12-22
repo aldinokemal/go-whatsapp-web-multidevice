@@ -68,6 +68,14 @@ var hints = map[string]string{
 	"REMOTE_UNVERIFIED":       "Offline checks do not verify remote access.",
 	"CONVERSION_UNVERIFIED":   "No media conversion was attempted.",
 	"INVALID_ARGUMENTS":       "Check the command options with --help.",
+	"SERVER_AUTH_INVALID":     "Use one user:password in GOWA_CLI_AUTH or --local-auth with one APP_BASIC_AUTH account and a matching loopback port and base path.",
+	"SERVER_UNAVAILABLE":      "Check the running server and network connectivity.",
+	"HEALTH_PATH_MISSING":     "The proxy may not expose /health. Check the API result separately.",
+	"API_AUTH_FAILED":         "Check the Basic Auth account. Device checks require credentials.",
+	"API_INCOMPATIBLE":        "Check the server version, base path and proxy response.",
+	"DEVICE_SKIPPED":          "Use --device to check a specific slot.",
+	"DEVICE_NOT_FOUND":        "Check the slot name in the dashboard.",
+	"DEVICE_NOT_READY":        "Check the selected slot in the dashboard.",
 	"WORKDIR_UNAVAILABLE":     "Run the command from an accessible working directory.",
 }
 

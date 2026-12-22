@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -21,21 +23,78 @@ import (
 func init() {
 	doctor := &cobra.Command{
 		Use:   "doctor",
-		Short: "Check the local installation without starting the server",
+		Short: "Check the local installation or probe an explicit running server",
 		RunE:  runDoctor,
 	}
 	doctor.Flags().Bool("check-postgres", false, "Ping configured PostgreSQL stores (five seconds total)")
+	doctor.Flags().String("server", "", "Probe an HTTPS base URL or literal loopback HTTP URL using GOWA_CLI_AUTH (user:password)")
+	doctor.Flags().String("device", "", "Check a specific device slot on --server")
+	doctor.Flags().Bool("local-auth", false, "Use the single configured Basic Auth account on matching loopback --server")
+	doctor.Flags().Duration("timeout", 5*time.Second, "Total --server probe timeout (maximum 30s)")
 	configureReportCommand(doctor, "doctor", "offline")
 	rootCmd.AddCommand(doctor)
 }
 
 func runDoctor(cmd *cobra.Command, _ []string) error {
+	flags := cmd.Flags()
+	if flags.Changed("server") {
+		return runServerDoctor(cmd)
+	}
+	if flags.Changed("device") || flags.Changed("local-auth") || flags.Changed("timeout") {
+		return errors.New("server options require --server")
+	}
 	mode := "offline"
 	enabled, _ := cmd.Flags().GetBool("check-postgres")
 	if enabled {
 		mode = "postgres"
 	}
 	return writeReport(cmd, cli.NewReport("doctor", mode, "verify_server", localChecks(cmd.Context(), enabled)...))
+}
+
+func runServerDoctor(cmd *cobra.Command) error {
+	flags := cmd.Flags()
+	cmd.Annotations["reportMode"] = "server"
+	base, _ := flags.GetString("server")
+	id, _ := flags.GetString("device")
+	local, _ := flags.GetBool("local-auth")
+	timeout, _ := flags.GetDuration("timeout")
+	target := doctor.ServerTarget{BaseURL: base, DeviceID: id, Credential: os.Getenv("GOWA_CLI_AUTH")}
+	if flags.Changed("check-postgres") || flags.Changed("basic-auth") || (local && target.Credential != "") ||
+		timeout <= 0 || timeout > 30*time.Second || (flags.Changed("device") && id == "") || !target.Valid() {
+		return errors.New("unsupported server options")
+	}
+	if local {
+		target.Credential = localServerCredential(cmd, target)
+		if target.Credential == "" {
+			return writeReport(cmd, cli.NewReport("doctor", "server", "review_config", cli.Check{ID: "auth", Status: "fail", Code: "SERVER_AUTH_INVALID"}))
+		}
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	next := "none"
+	if id == "" {
+		next = "select_device"
+	}
+	return writeReport(cmd, cli.NewReport("doctor", "server", next, doctor.CheckServer(ctx, http.DefaultClient, target)...))
+}
+
+// Read just the settings needed to authorize a local credential. Unrelated
+// database, media and other server startup options must not block the probe.
+func localServerCredential(cmd *cobra.Command, target doctor.ServerTarget) string {
+	if readDoctorEnv() != nil {
+		return ""
+	}
+	port, base := config.AppPort, config.AppBasePath
+	if value := viper.GetString("app_port"); value != "" && !cmd.Flags().Changed("port") {
+		port = value
+	}
+	if value := viper.GetString("app_base_path"); value != "" && !cmd.Flags().Changed("base-path") {
+		base = value
+	}
+	if !target.MatchesLocal(port, base) {
+		return ""
+	}
+	return viper.GetString("app_basic_auth")
 }
 
 type postgresProbe func(context.Context, []doctor.Store) []cli.Check
@@ -83,7 +142,7 @@ func localChecks(ctx context.Context, checkPostgres bool) []cli.Check {
 	return append(checks, storageChecks(ctx, checkPostgres, doctor.CheckPostgres)...)
 }
 
-func loadDoctorSettings() error {
+func readDoctorEnv() error {
 	// Viper may treat an inaccessible file or directory as missing.
 	if info, err := os.Stat(".env"); err == nil && !info.Mode().IsRegular() {
 		return errors.New("expected a regular .env file")
@@ -98,6 +157,13 @@ func loadDoctorSettings() error {
 		if _, statErr := os.Lstat(".env"); !errors.Is(statErr, os.ErrNotExist) {
 			return err
 		}
+	}
+	return nil
+}
+
+func loadDoctorSettings() error {
+	if err := readDoctorEnv(); err != nil {
+		return err
 	}
 	if err := applyEnvSettings(); err != nil {
 		return err
