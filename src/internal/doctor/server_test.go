@@ -59,6 +59,7 @@ func TestDoctorDeviceStates(t *testing.T) {
 		{200, `"is_connected":true`, "API_INCOMPATIBLE"},
 		{200, `{"code":"SUCCESS","results":{"device_id":"other","is_connected":true,"is_logged_in":true}}`, "API_INCOMPATIBLE"},
 		{404, `{"code":"NOT_FOUND"}`, "DEVICE_NOT_FOUND"},
+		{404, `{"code":"NOT_FOUND"}` + strings.Repeat(" ", 65536), "API_INCOMPATIBLE"},
 		{404, "missing", "API_INCOMPATIBLE"},
 		{401, "", "API_AUTH_FAILED"},
 		{503, "", "SERVER_UNAVAILABLE"},
@@ -82,6 +83,25 @@ func TestDoctorDeviceStates(t *testing.T) {
 		server.Close()
 		require.Equal(t, tc.code, checks[2].Code)
 	}
+}
+
+func TestDoctorLargeHealth404(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, strings.Repeat("x", 65537))
+		case "/gowa/app/info":
+			fmt.Fprint(w, apiOK)
+		default:
+			t.Error("unexpected probe path")
+		}
+	}))
+	defer server.Close()
+	checks := CheckServer(t.Context(), server.Client(), ServerTarget{BaseURL: server.URL + "/gowa"})
+	require.Equal(t, "HEALTH_PATH_MISSING", checks[0].Code)
+	require.Equal(t, "warn", checks[0].Status)
+	require.Equal(t, "API_OK", checks[1].Code)
 }
 
 func TestDoctorProbeFailures(t *testing.T) {

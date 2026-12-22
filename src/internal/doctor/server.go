@@ -179,7 +179,12 @@ func probeGET(ctx context.Context, client *http.Client, endpoint, credential str
 		return 0, nil, "API_AUTH_FAILED"
 	case http.StatusServiceUnavailable:
 		return 0, nil, "SERVER_UNAVAILABLE"
-	case http.StatusOK, http.StatusNotFound:
+	case http.StatusNotFound:
+		// The proxy's root error page says nothing about the prefixed API.
+		if req.URL.Path == "/health" {
+			return res.StatusCode, nil, ""
+		}
+	case http.StatusOK:
 	default:
 		return 0, nil, "API_INCOMPATIBLE"
 	}
