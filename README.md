@@ -47,7 +47,7 @@ Not ready to sponsor? Reproducible bug reports, documentation improvements, and 
 
 ### Supported by
 
-Thanks to **Navicat** and **Unipile** for sponsoring this project!
+Thanks to **Navicat**, **Unipile**, and **Swiftproxy** for sponsoring this project!
 
 <table>
   <thead>
@@ -79,6 +79,17 @@ Thanks to **Navicat** and **Unipile** for sponsoring this project!
         Connect your users' WhatsApp accounts by QR code, then send and receive messages through one API.
         Unipile runs the sessions and infrastructure for you. LinkedIn, email and calendar also available. GDPR, SOC 2 Type II.
         <a href="https://www.unipile.com/communication-api/messaging-api/whatsapp-api/?utm_source=partner&utm_medium=referral&utm_campaign=gowa"><strong>Try it free for 7 days →</strong></a>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <a href="https://www.swiftproxy.net/?ref=aldinokemal">
+          <img src="gallery/swiftproxy.png" alt="Sponsored by Swiftproxy" width="240">
+        </a>
+      </td>
+      <td>
+        <strong>Swiftproxy</strong> offers premium 90M+ residential proxies across 220+ locations, ideal for reliable web access, automation, and global data collection. Free testing available, plus 10% off with code PROXY90.
+        <a href="https://www.swiftproxy.net/?ref=aldinokemal"><strong>Try&nbsp;now&nbsp;→</strong></a>
       </td>
     </tr>
   </tbody>
