@@ -181,8 +181,6 @@ func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeo
 		if participant.Error == 0 || req == nil || req.Code == "" || !req.Expiration.After(time.Now()) {
 			continue
 		}
-		addRequest := &domainGroup.ParticipantAddRequest{}
-		result[i].AddRequest = addRequest
 		if group == nil {
 			var err error
 			// The name and community type only label the invite; send it without them.
@@ -209,6 +207,12 @@ func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeo
 		if key := whatsapp.IdempotencyKeyFromContext(ctx); key != "" {
 			sendCtx = whatsapp.ContextWithIdempotencyKey(ctx, inviteIdempotencyKey(key, groupJID, participant.JID))
 		}
+		// The code can expire during the group and chat lookups.
+		if !req.Expiration.After(time.Now()) {
+			continue
+		}
+		addRequest := &domainGroup.ParticipantAddRequest{}
+		result[i].AddRequest = addRequest
 		resp, err := service.sender.wrapSendMessage(sendCtx, client, participant.JID, &waE2E.Message{GroupInviteMessage: invite}, caption)
 		if err != nil {
 			addRequest.InviteError = err.Error()

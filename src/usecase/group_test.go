@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
@@ -39,6 +40,30 @@ func TestInviteIdempotencyKeyIsStablePerGroupAndRecipient(t *testing.T) {
 	recipient := types.NewJID("200", types.DefaultUserServer)
 	require.Equal(t, inviteIdempotencyKey("k", group, recipient), inviteIdempotencyKey("k", group, recipient), "a retry must derive the same key")
 	require.NotEqual(t, inviteIdempotencyKey("k", group, recipient), inviteIdempotencyKey("k", other, recipient), "another group must send its own invite")
+}
+
+func TestSendAddInvitesSkipsCodeExpiringDuringLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := scopeContext(scopeDeviceA)
+		participants := []types.GroupParticipant{{
+			JID: scopeMember, Error: 403,
+			AddRequest: &types.GroupParticipantAddRequest{Code: "short", Expiration: time.Now().Add(time.Second)},
+		}}
+		svc := serviceGroup{
+			sender: &serviceSend{},
+			fetchGroupInfo: func(context.Context, *whatsmeow.Client, string) (*types.GroupInfo, error) {
+				time.Sleep(time.Second)
+				return &types.GroupInfo{}, nil
+			},
+		}
+		svc.sender.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+			t.Error("attempted to send an expired invite")
+			return whatsmeow.SendResponse{}, errors.New("expired")
+		}
+		rows := participantStatuses(participants, "add")
+		svc.sendAddInvites(ctx, whatsapp.ClientFromContext(ctx), scopeGroup, participants, rows, "")
+		require.Nil(t, rows[0].AddRequest)
+	})
 }
 
 func TestSendAddInvitesMessagesOnlyRefusedParticipants(t *testing.T) {
