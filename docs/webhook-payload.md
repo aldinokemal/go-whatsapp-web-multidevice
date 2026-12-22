@@ -1919,6 +1919,11 @@ Live locations can also include `caption`, `sequence_number` and `time_offset`.
 }
 ```
 
+### Group Invite Message
+
+A private group invite, such as the one `POST /group/participants` sends with `send_invite`, carries its
+caption in `body`. The invite code is absent from the standard payload. Enabling `WHATSAPP_WEBHOOK_INCLUDE_RAW` can expose it in `payload.raw`.
+
 ## Protocol Messages
 
 ### Message Deleted

@@ -31,6 +31,9 @@ type SendPacing struct {
 // Pacing serves both sendAndStore and automatic replies.
 var Pacing = NewSendPacing(time.Now)
 
+// ErrSendExpired means the message expired before SendMessage was called.
+var ErrSendExpired = errors.New("message expired before dispatch")
+
 func NewSendPacing(now func() time.Time) *SendPacing {
 	return &SendPacing{now: now, accounts: make(map[string]*pacedAccount)}
 }
@@ -314,7 +317,7 @@ func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 			account.pausedUntil = h.pacing.now().Add(PacingBreakerCooldown)
 		}
 	// SendMessage sets ID before group/LID lookup, then Chat and Sender before dispatch.
-	case err == whatsmeow.ErrNotLoggedIn || err == whatsmeow.ErrClientIsNil || err == whatsmeow.ErrRecipientADJID,
+	case err == ErrSendExpired, err == whatsmeow.ErrNotLoggedIn, err == whatsmeow.ErrClientIsNil, err == whatsmeow.ErrRecipientADJID,
 		resp.ID != "" && resp.Chat.IsEmpty() && resp.Sender.IsEmpty():
 		unsent = true
 	}

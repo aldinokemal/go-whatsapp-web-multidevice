@@ -24,7 +24,7 @@ func InitMcpGroup(groupService domainGroup.IGroupUsecase, resolver deviceResolve
 
 func (h *GroupHandler) AddGroupTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_group",
-		mcpg.WithDescription("Manage WhatsApp groups: create, join_with_link, info_from_link (preview without joining), leave, info, participants (paged roster), add/remove/promote/demote participants, invite_link, set_name, set_topic, set_settings (announce, locked, member_add_mode, join_approval), set_photo (from URL), remove_photo, join_requests (paged), manage_join_requests."),
+		mcpg.WithDescription("Manage WhatsApp groups: create, join_with_link, info_from_link (preview without joining), leave, info, participants (paged roster), add/remove/promote/demote participants, invite_link, set_name, set_topic, set_settings (announce, locked, member_add_mode, join_approval), set_photo (from URL), remove_photo, join_requests (paged), manage_join_requests. Use send_invite with add_participants to privately invite people when WhatsApp declines the add."),
 		mcpg.WithTitleAnnotation("Group Management"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -106,6 +106,7 @@ func (h *GroupHandler) handleGroup(ctx context.Context, request mcpg.CallToolReq
 		}[action]
 		result, err := h.groupService.ManageParticipant(ctx, domainGroup.ParticipantRequest{
 			GroupID: groupID, Participants: participants, Action: change,
+			SendInvite: request.GetBool("send_invite", false), InviteCaption: request.GetString("invite_caption", ""),
 		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil

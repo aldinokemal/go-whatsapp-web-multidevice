@@ -6,14 +6,18 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -23,12 +27,14 @@ import (
 type serviceGroup struct {
 	fetchGroupInfo    func(context.Context, *whatsmeow.Client, string) (*types.GroupInfo, error)
 	fetchJoinRequests func(context.Context, *whatsmeow.Client, string) ([]types.GroupParticipantRequest, error)
+	sender            *serviceSend
 }
 
-func NewGroupService() domainGroup.IGroupUsecase {
+func NewGroupService(send *serviceSend) domainGroup.IGroupUsecase {
 	return &serviceGroup{
 		fetchGroupInfo:    fetchGroupInfo,
 		fetchJoinRequests: fetchJoinRequests,
+		sender:            send,
 	}
 }
 
@@ -156,7 +162,70 @@ func (service serviceGroup) ManageParticipant(ctx context.Context, request domai
 		return result, err
 	}
 
-	return participantStatuses(participants, string(request.Action)), nil
+	result = participantStatuses(participants, string(request.Action))
+	if request.SendInvite {
+		service.sendAddInvites(ctx, client, groupJID, participants, result, request.InviteCaption)
+	}
+	return result, nil
+}
+
+const defaultGroupInviteCaption = "You have been invited to join this WhatsApp group."
+
+// sendAddInvites sends the private invite the official apps offer after an add
+// is refused, using the code WhatsApp returned for that participant.
+func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeow.Client, groupJID types.JID, participants []types.GroupParticipant, result []domainGroup.ParticipantStatus, caption string) {
+	caption = cmp.Or(caption, defaultGroupInviteCaption)
+	var group *types.GroupInfo
+	for i, participant := range participants {
+		req := participant.AddRequest
+		if participant.Error == 0 || req == nil || req.Code == "" || !req.Expiration.After(time.Now()) {
+			continue
+		}
+		if group == nil {
+			var err error
+			// The name and community type only label the invite; send it without them.
+			if group, err = service.fetchGroupInfo(ctx, client, groupJID.String()); group == nil {
+				logrus.Debugf("Sending invites for %s without the group name: %v", groupJID, err)
+				group = &types.GroupInfo{}
+			}
+		}
+		// The private chat timer can be stored under either participant alias.
+		phone := groupParticipantPhoneJID(ctx, client, participant)
+		base := domainSend.BaseRequest{Phone: cmp.Or(participant.LID, participant.JID).String()}
+		invite := &waE2E.GroupInviteMessage{
+			GroupJID:         proto.String(groupJID.String()),
+			InviteCode:       proto.String(req.Code),
+			InviteExpiration: proto.Int64(req.Expiration.Unix()),
+			GroupName:        proto.String(group.Name),
+			Caption:          proto.String(caption),
+			ContextInfo:      service.sender.sendContext(ctx, phone, base, nil),
+		}
+		if group.IsParent {
+			invite.GroupType = waE2E.GroupInviteMessage_PARENT.Enum()
+		}
+		sendCtx := ctx
+		if key := whatsapp.IdempotencyKeyFromContext(ctx); key != "" {
+			sendCtx = whatsapp.ContextWithIdempotencyKey(ctx, inviteIdempotencyKey(key, groupJID, participant.JID))
+		}
+		resp, err := service.sender.wrapSendMessage(sendCtx, client, participant.JID, &waE2E.Message{GroupInviteMessage: invite}, caption)
+		if err == whatsapp.ErrSendExpired {
+			continue
+		}
+		addRequest := &domainGroup.ParticipantAddRequest{}
+		result[i].AddRequest = addRequest
+		if err != nil {
+			addRequest.InviteError = err.Error()
+			continue
+		}
+		addRequest.InviteSent = true
+		addRequest.InviteMessageID = resp.ID
+	}
+}
+
+// inviteIdempotencyKey scopes a request key to one group and recipient: a
+// retry resends no invite, and the key can still invite someone to another group.
+func inviteIdempotencyKey(key string, group, recipient types.JID) string {
+	return key + "\x00group-invite\x00" + group.String() + "\x00" + recipient.String()
 }
 
 func fetchGroupInfo(ctx context.Context, client *whatsmeow.Client, groupID string) (*types.GroupInfo, error) {

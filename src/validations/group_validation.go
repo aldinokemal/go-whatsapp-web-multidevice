@@ -66,6 +66,8 @@ func ValidateParticipant(ctx context.Context, request domainGroup.ParticipantReq
 		validation.Field(&request.GroupID, validation.Required),
 		validation.Field(&request.Participants, validation.Required),
 		validation.Field(&request.Participants, validation.Each(validation.Required)),
+		validation.Field(&request.SendInvite, validation.When(request.Action != whatsmeow.ParticipantChangeAdd, validation.Empty.Error("is only supported when adding participants"))),
+		validation.Field(&request.InviteCaption, validation.When(!request.SendInvite, validation.Empty.Error("requires send_invite"))),
 	)
 
 	if err != nil {

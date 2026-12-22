@@ -92,15 +92,26 @@ func scopeToolFilter(ctx context.Context, tools []mcpg.Tool) []mcpg.Tool {
 	return visible
 }
 
+// argumentScope is a second scope an argument needs: a private group invite
+// is a message, so a manage-only token cannot send one.
+func argumentScope(request mcpg.CallToolRequest) string {
+	if request.Params.Name == "whatsapp_group" && request.GetString("action", "") == "add_participants" && request.GetBool("send_invite", false) {
+		return oauth.ScopeSend
+	}
+	return ""
+}
+
 // scopeMiddleware rejects a call whose action needs a scope the token lacks.
 func scopeMiddleware(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 		if grant, ok := oauth.MCPGrant(ctx); ok {
 			action := request.GetString("action", "")
-			if scope := requiredScope(request.Params.Name, action); !grant.Allows(scope) {
-				return mcpg.NewToolResultError(fmt.Sprintf(
-					"insufficient scope: %s %s requires %s; re-authorize this client with that permission",
-					request.Params.Name, action, scope)), nil
+			for _, scope := range []string{requiredScope(request.Params.Name, action), argumentScope(request)} {
+				if scope != "" && !grant.Allows(scope) {
+					return mcpg.NewToolResultError(fmt.Sprintf(
+						"insufficient scope: %s %s requires %s; re-authorize this client with that permission",
+						request.Params.Name, action, scope)), nil
+				}
 			}
 		}
 		return next(ctx, request)

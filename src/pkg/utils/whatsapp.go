@@ -252,6 +252,11 @@ func ExtractMessageTextFromProto(msg *waE2E.Message) string {
 		return doc.GetCaption()
 	}
 
+	// Check for a private group invite with caption
+	if invite := msg.GetGroupInviteMessage(); invite != nil && invite.GetCaption() != "" {
+		return invite.GetCaption()
+	}
+
 	// Check for business messages (template, interactive, buttons, list,
 	// product, order) and the button/list replies to them
 	if text := extractBusinessMessageText(msg); text != "" {
@@ -313,7 +318,7 @@ func ExtractPollCreationMessage(msg *waE2E.Message) (*waE2E.PollCreationMessage,
 	}
 }
 
-// ExtractMediaCaption extracts caption text from media messages (image, video, document, PTV).
+// ExtractMediaCaption extracts caption text from media messages (image, video, document, PTV) and group invites.
 func ExtractMediaCaption(msg *waE2E.Message) string {
 	if msg == nil {
 		return ""
@@ -330,7 +335,7 @@ func ExtractMediaCaption(msg *waE2E.Message) string {
 	if ptv := msg.GetPtvMessage(); ptv != nil {
 		return ptv.GetCaption()
 	}
-	return ""
+	return msg.GetGroupInviteMessage().GetCaption()
 }
 
 // ExtractMediaInfo extracts media information from a WhatsApp message

@@ -109,7 +109,7 @@ Each OAuth grant carries explicit permission scopes. GOWA advertises them in `sc
 | Scope | Allows |
 | --- | --- |
 | `whatsapp:read` | Read chats, messages, contacts, groups, channels, schedules, connection status, and download media |
-| `whatsapp:send` | Every `whatsapp_send` type (including scheduled sends), message reactions, poll votes and edits |
+| `whatsapp:send` | Every `whatsapp_send` type (including scheduled sends), message reactions, poll votes, edits and private group invitations (`add_participants` with `send_invite` also needs `whatsapp:manage`) |
 | `whatsapp:manage` | Chat settings (archive, pin, read, mute, disappearing timer, history requests), labels (create, edit, add to or remove from chats), message read/played/star/pin flags, group and channel management, push name, profile About, profile photo removal, presence subscription, and pausing, resuming, or cancelling schedules |
 | `whatsapp:delete` | Revoke or delete messages, leave groups, remove group members, delete labels |
 | `whatsapp:delete_chat` | Delete a conversation across the account’s linked devices and remove its local history |
