@@ -16,8 +16,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSetupPreview(t *testing.T) {
+func privateSetupDir(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(dir, 0700))
+	}
+	return dir
+}
+
+func TestSetupProjectPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses inherited ACLs")
+	}
+	for _, mode := range []os.FileMode{0755, 0750, 0700} {
+		t.Run(mode.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.Chmod(dir, mode))
+			for _, action := range []string{"--dry-run", "--apply"} {
+				out, stderr, rc := runCLI(t, dir, nil, "setup", "--json", action)
+				require.Empty(t, stderr)
+				info, err := os.Stat(dir)
+				require.NoError(t, err)
+				require.Equal(t, mode, info.Mode().Perm())
+				if mode != 0700 {
+					require.Equal(t, 1, rc)
+					require.Contains(t, out, "SETUP_CONFLICT")
+					require.Contains(t, out, "0700")
+					require.Empty(t, dirEntries(t, dir))
+				} else {
+					require.Zero(t, rc)
+					if action == "--apply" {
+						require.Equal(t, []string{".env"}, dirEntries(t, dir))
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSetupPreview(t *testing.T) {
+	dir := privateSetupDir(t)
 	for _, args := range [][]string{{"setup", "--json"}, {"init", "--json", "--dry-run", "--target=native", "--database=sqlite"}} {
 		out, stderr, rc := runCLI(t, dir, []string{"GOWA_SETUP_DB_URI=CANARY"}, args...)
 		require.Zero(t, rc)
@@ -45,7 +84,7 @@ const setupTestURI = "postgresql://user:CANARY%23@postgres:5432/gowa?sslmode=req
 func TestSetupReplay(t *testing.T) {
 	for _, db := range []string{"sqlite", "postgres"} {
 		t.Run(db, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := privateSetupDir(t)
 			env := []string{"GOWA_SETUP_DB_URI=" + setupTestURI}
 			args := []string{"init", "--json", "--apply", "--database", db}
 			out, e, rc := runCLI(t, dir, env, args...)
@@ -132,7 +171,7 @@ func TestSetupLoader(t *testing.T) {
 func TestSetupDestinationConflict(t *testing.T) {
 	for _, name := range []string{".env", ".env.yaml", "storages", "statics", "compose.yaml", "docker-compose.yml", "compose.gowa.yaml", ".gowa-setup-interrupted"} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := privateSetupDir(t)
 			path := filepath.Join(dir, name)
 			if name == "storages" || name == "statics" {
 				require.NoError(t, os.Mkdir(path, 0700))
@@ -155,7 +194,7 @@ func TestSetupDestinationConflict(t *testing.T) {
 }
 
 func TestSetupSensitiveInput(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateSetupDir(t)
 	for _, uri := range []string{"", "CANARY", "file:CANARY", "postgres://db:invalid/CANARY", setupTestURI + "\nAPP_PORT=2", setupTestURI + "$HOME", setupTestURI + "'", setupTestURI + "#fragment"} {
 		out, e, rc := runCLI(t, dir, []string{"GOWA_SETUP_DB_URI=" + uri}, "setup", "--json", "--database=postgres", "--apply")
 		require.Equal(t, 1, rc)

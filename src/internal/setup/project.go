@@ -75,7 +75,7 @@ func prepare(dir string, o Options, apply bool) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
+	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
 		return Plan{}, ErrConflict
 	}
 	if runtime.GOOS == "windows" {

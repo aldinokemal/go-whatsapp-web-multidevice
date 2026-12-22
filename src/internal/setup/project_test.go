@@ -11,12 +11,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func privateSetupDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(dir, 0700))
+	}
+	return dir
+}
+
 func TestSetupExistingPaths(t *testing.T) {
 	for _, key := range []string{"APP_HOST", "APP_PORT", "APP_BASIC_AUTH", "APP_STATICS_REQUIRE_AUTH", "WHATSAPP_WEBHOOK_SECRET", "DB_URI", "DB_KEYS_URI", "CHAT_STORAGE_URI", "MCP_OAUTH_DB_URI"} {
 		t.Setenv(key, "")
 	}
 	opts := Options{Target: "native", Database: "sqlite", Version: "v10.8.0"}
-	dir := t.TempDir()
+	dir := privateSetupDir(t)
 	_, err := Apply(dir, opts)
 	require.NoError(t, err)
 	path := filepath.Join(dir, ".env")
@@ -24,7 +33,7 @@ func TestSetupExistingPaths(t *testing.T) {
 	require.NoError(t, err)
 	for _, test := range []string{"interrupted", "edited secret", "unsafe permissions", "symlink", "volume symlink", "directory symlink"} {
 		t.Run(test, func(t *testing.T) {
-			dest := t.TempDir()
+			dest := privateSetupDir(t)
 			target := filepath.Join(dest, ".env")
 			data := bytes.Clone(original)
 			switch test {
@@ -38,16 +47,17 @@ func TestSetupExistingPaths(t *testing.T) {
 					data[i] = '0'
 				}
 			case "symlink", "volume symlink", "directory symlink":
+				link := target
 				if test == "volume symlink" {
 					require.NoError(t, os.WriteFile(target, data, 0600))
-					target = filepath.Join(dest, "storages")
+					link = filepath.Join(dest, "storages")
 				}
 				src := path
 				if test == "directory symlink" {
 					src = dir
 					dest = target
 				}
-				if err := os.Symlink(src, target); err != nil {
+				if err := os.Symlink(src, link); err != nil {
 					t.Skip("symlinks unavailable")
 				}
 			}
@@ -60,8 +70,19 @@ func TestSetupExistingPaths(t *testing.T) {
 					require.NoError(t, os.Chmod(target, 0644))
 				}
 			}
+			beforeInfo, err := os.Lstat(target)
+			require.NoError(t, err)
 			_, err = Apply(dest, opts)
 			require.ErrorIs(t, err, ErrConflict)
+			afterInfo, err := os.Lstat(target)
+			require.NoError(t, err)
+			require.Equal(t, beforeInfo.Mode(), afterInfo.Mode())
+			require.True(t, os.SameFile(beforeInfo, afterInfo))
+			if beforeInfo.Mode().IsRegular() {
+				after, err := os.ReadFile(target)
+				require.NoError(t, err)
+				require.True(t, bytes.Equal(data, after))
+			}
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
 			require.True(t, bytes.Equal(original, after))
@@ -70,7 +91,7 @@ func TestSetupExistingPaths(t *testing.T) {
 }
 
 func TestSetupCompetingWrite(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateSetupDir(t)
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()

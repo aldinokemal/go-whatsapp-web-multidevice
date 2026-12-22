@@ -40,7 +40,7 @@ var hints = map[string]string{
 	"SETUP_READY":             "Apply only in an empty, private working directory.",
 	"SETUP_CREATED":           "Retrieve the admin password and webhook key privately from .env.",
 	"UNCHANGED":               "The existing project matches. Keep credentials in .env private.",
-	"SETUP_CONFLICT":          "Review the existing project. Use an empty, private directory for a new installation.",
+	"SETUP_CONFLICT":          "Review the existing project. For a new installation, use an empty private directory with mode 0700 on Unix.",
 	"SETUP_PARTIAL":           "Inspect the project files before continuing. Preserve existing credentials.",
 	"SETUP_IO":                "Check directory access and filesystem support for hard links.",
 	"SETUP_INVALID":           "Check setup inputs and conflicting environment settings. PostgreSQL requires GOWA_SETUP_DB_URI.",
