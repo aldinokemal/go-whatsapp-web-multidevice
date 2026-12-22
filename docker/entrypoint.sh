@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 
+# Put the subcommand first to avoid modifying mounted data. For flags first,
+# use --entrypoint /app/whatsapp --user gowauser instead.
+case "$1" in
+	doctor|setup|init) exec su-exec gowauser /app/whatsapp "$@" ;;
+esac
+
 # Bind mounts are often root-owned on the host; the app runs as gowauser and SQLite
 # needs write access (DB + WAL). Fix ownership at start (requires container root).
 for d in /app/storages /app/statics /app/statics/qrcode /app/statics/senditems /app/statics/media; do

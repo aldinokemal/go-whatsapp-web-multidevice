@@ -146,7 +146,15 @@ func TestSetupLoader(t *testing.T) {
 		return
 	}
 	require.NoError(t, loadDoctorSettings())
-	require.Equal(t, "127.0.0.1", config.AppHost)
+	if os.Getenv("GOWA_SETUP_TEST_COMPOSE") == "1" {
+		require.Equal(t, "0.0.0.0", config.AppHost)
+		require.True(t, config.McpEnabled && config.McpOAuthEnabled)
+		require.True(t, config.McpOAuthIssuerURL == setupIssuer)
+		require.NoError(t, validateOAuthURLs())
+		require.True(t, len(config.WhatsappWebhook) == 1 && config.WhatsappWebhook[0] == setupReceiver)
+	} else {
+		require.Equal(t, "127.0.0.1", config.AppHost)
+	}
 	require.Equal(t, "3000", config.AppPort)
 	require.True(t, config.AppStaticsRequireAuth)
 	require.Len(t, config.AppBasicAuthCredential, 1)
@@ -219,4 +227,137 @@ func TestSetupSensitiveInput(t *testing.T) {
 	require.Zero(t, rc)
 	require.Empty(t, e)
 	require.Contains(t, out, "warning")
+}
+
+const (
+	setupReceiver = "http://n8n:5678/webhook-test/CANARY?x=1&y=%23"
+	setupIssuer   = "https://mcp.example.org:8443"
+)
+
+func TestSetupCompose(t *testing.T) {
+	dir := privateSetupDir(t)
+	args := []string{"setup", "--json", "--target=compose", "--integration=n8n", "--integration=mcp", "--database=postgres"}
+	env := []string{"GOWA_SETUP_DB_URI=" + setupTestURI, "GOWA_SETUP_WEBHOOK_URL=" + setupReceiver, "GOWA_SETUP_MCP_ISSUER=" + setupIssuer}
+	var original [][]byte
+	for _, action := range []string{"create", "created", "unchanged"} {
+		if action == "created" {
+			args = append(args, "--apply")
+		}
+		out, e, rc := runCLI(t, dir, env, args...)
+		require.Zero(t, rc)
+		require.Empty(t, e)
+		require.NotContains(t, out, "CANARY")
+		var report cli.Report
+		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		require.Equal(t, []cli.File{{Path: ".env", Action: action}, {Path: "compose.gowa.yaml", Action: action}}, report.Files)
+		if action == "create" {
+			require.Empty(t, dirEntries(t, dir))
+			continue
+		}
+		require.Equal(t, []string{".env", "compose.gowa.yaml"}, dirEntries(t, dir))
+		for i, f := range report.Files {
+			path := filepath.Join(dir, f.Path)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if action == "created" {
+				original = append(original, data)
+			} else {
+				require.True(t, bytes.Equal(original[i], data))
+			}
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+			}
+		}
+	}
+	require.True(t, string(original[1]) == `services:
+  gowa:
+    image: ghcr.io/aldinokemal/go-whatsapp-web-multidevice:`+config.AppVersion+`
+    env_file: .env
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./storages:/app/storages
+      - ./statics:/app/statics
+`)
+	helper := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSetupLoader$")
+	helper.Dir = dir
+	helper.Env = []string{"GOWA_SETUP_TEST_DB=postgres", "GOWA_SETUP_TEST_COMPOSE=1"}
+	require.NoError(t, helper.Run())
+	t.Run("compose loader", func(t *testing.T) {
+		if exec.CommandContext(t.Context(), "docker", "compose", "version").Run() != nil {
+			t.Skip("Docker Compose unavailable")
+		}
+		quiet := exec.CommandContext(t.Context(), "docker", "compose", "-f", "compose.gowa.yaml", "config", "--quiet")
+		quiet.Dir = dir
+		require.NoError(t, quiet.Run())
+		cmd := exec.CommandContext(t.Context(), "docker", "compose", "-f", "compose.gowa.yaml", "config", "--format", "json")
+		cmd.Dir = dir
+		data, err := cmd.Output()
+		require.NoError(t, err)
+		var project struct {
+			Services map[string]struct{ Environment map[string]string }
+		}
+		require.NoError(t, json.Unmarshal(data, &project))
+		got := project.Services["gowa"].Environment
+		require.True(t, len(got) == 10)
+		for line := range strings.Lines(string(original[0])) {
+			k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if ok {
+				require.True(t, got[k] == v)
+			}
+		}
+	})
+	path := filepath.Join(dir, "compose.gowa.yaml")
+	for _, modified := range [][]byte{append(original[1], '#'), nil} {
+		if modified == nil {
+			require.NoError(t, os.Remove(path))
+		} else {
+			require.NoError(t, os.WriteFile(path, modified, 0600))
+		}
+		out, _, rc := runCLI(t, dir, env, args...)
+		require.Equal(t, 1, rc)
+		require.Contains(t, out, "SETUP_CONFLICT")
+		after, err := os.ReadFile(filepath.Join(dir, ".env"))
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(original[0], after))
+	}
+}
+
+func TestSetupIntegrations(t *testing.T) {
+	dir := privateSetupDir(t)
+	for _, test := range []struct {
+		recipe, key string
+		invalid     []string
+	}{
+		{"mcp", "GOWA_SETUP_MCP_ISSUER", []string{"", "http://example.org", "https://CANARY@example.org", setupIssuer + "/path", setupIssuer + "?foo", setupIssuer + "#item", "https://:443", "https://example.org:80000"}},
+		{"n8n", "GOWA_SETUP_WEBHOOK_URL", []string{"", "ftp://n8n", "http://:80", setupReceiver + ",https://other", setupReceiver + "\nAPP_PORT=1", setupReceiver + "$HOME", setupReceiver + "'"}},
+	} {
+		for _, value := range test.invalid {
+			out, e, rc := runCLI(t, dir, []string{test.key + "=" + value}, "setup", "--json", "--apply", "--integration", test.recipe)
+			require.Equal(t, 1, rc)
+			require.Contains(t, out, test.key)
+			require.NotContains(t, out+e, "CANARY")
+			require.Empty(t, dirEntries(t, dir))
+		}
+	}
+	for _, recipe := range []string{"n8n", "mcp", "CANARY", "n8n,mcp"} {
+		out, e, rc := runCLI(t, dir, nil, "setup", "--json", "--apply", "--integration", recipe, "--integration", recipe)
+		require.Equal(t, 2, rc)
+		require.NotContains(t, out+e, "CANARY")
+		require.Empty(t, dirEntries(t, dir))
+	}
+	for _, host := range []string{"localhost", "127.0.0.2", "[::1]", "n8n"} {
+		out, _, rc := runCLI(t, dir, []string{"GOWA_SETUP_WEBHOOK_URL=http://" + host + ":5678/test"}, "setup", "--json", "--target=compose", "--integration=n8n")
+		require.Zero(t, rc)
+		require.Equal(t, host != "n8n", strings.Contains(out, "WEBHOOK_LOOPBACK"))
+	}
+	for _, override := range []string{"WHATSAPP_WEBHOOK", "MCP_ENABLED", "MCP_OAUTH_RESOURCE_URL", "APP_BASE_PATH"} {
+		out, e, rc := runCLI(t, dir, []string{"GOWA_SETUP_WEBHOOK_URL=" + setupReceiver, "GOWA_SETUP_MCP_ISSUER=" + setupIssuer, override + "=CANARY"}, "setup", "--json", "--apply", "--integration=n8n", "--integration=mcp")
+		require.Equal(t, 1, rc)
+		require.Contains(t, out, override)
+		require.NotContains(t, out+e, "CANARY")
+		require.Empty(t, dirEntries(t, dir))
+	}
 }

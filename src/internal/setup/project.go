@@ -11,9 +11,12 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net"
+	"net/url"
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,10 +38,11 @@ type Plan struct {
 }
 
 var (
-	ErrInput    = errors.New("invalid setup configuration")
-	ErrConflict = errors.New("existing project or conflicting file")
-	ErrPartial  = errors.New("incomplete publication")
-	ErrShadow   = errors.New("conflicting process environment")
+	ErrDuplicate = errors.New("duplicate integration")
+	ErrInput     = errors.New("invalid setup configuration")
+	ErrConflict  = errors.New("existing project or conflicting file")
+	ErrPartial   = errors.New("incomplete publication")
+	ErrShadow    = errors.New("conflicting process environment")
 )
 
 func Preview(dir string, opts Options) (Plan, error) { return prepare(dir, opts, false) }
@@ -54,8 +58,22 @@ func prepare(dir string, o Options, apply bool) (Plan, error) {
 		"WHATSAPP_WEBHOOK_SECRET":  "",
 		"DB_URI":                   "file:storages/whatsapp.db",
 	}
-	if o.Target != "native" || len(o.Integrations) > 0 {
+	contents := [][]byte{nil} // Fill .env only on first apply.
+	switch o.Target {
+	case "compose":
+		compose, err := renderCompose(o.Version)
+		if err != nil {
+			return Plan{}, err
+		}
+		settings["APP_HOST"] = "0.0.0.0"
+		plan.Files = append(plan.Files, cli.File{Path: "compose.gowa.yaml", Action: "create"})
+		contents = append(contents, compose)
+	case "native":
+	default:
 		return Plan{}, ErrInput
+	}
+	if err := plan.addIntegrations(o, settings); err != nil {
+		return Plan{}, err
 	}
 	switch o.Database {
 	case "postgres":
@@ -91,10 +109,13 @@ func prepare(dir string, o Options, apply bool) (Plan, error) {
 		return plan, err
 	}
 	if existing != nil {
-		if !restoreSecrets(existing[0], settings) || !bytes.Equal(existing[0], renderEnv(settings)) {
+		if !restoreSecrets(existing[0], settings) || !bytes.Equal(existing[0], renderEnv(settings)) ||
+			!slices.EqualFunc(existing[1:], contents[1:], bytes.Equal) {
 			return plan, ErrConflict
 		}
-		plan.Files[0].Action = "unchanged"
+		for i := range plan.Files {
+			plan.Files[i].Action = "unchanged"
+		}
 	}
 	if plan.checkEnvironment(settings, apply) {
 		return plan, ErrShadow
@@ -105,8 +126,56 @@ func prepare(dir string, o Options, apply bool) (Plan, error) {
 
 	settings["APP_BASIC_AUTH"] = "admin:" + secret()
 	settings["WHATSAPP_WEBHOOK_SECRET"] = secret()
-	err = publish(root, plan.Files, [][]byte{renderEnv(settings)})
+	contents[0] = renderEnv(settings)
+	err = publish(root, plan.Files, contents)
 	return plan, err
+}
+
+func (p *Plan) addIntegrations(o Options, settings map[string]string) error {
+	for i, name := range o.Integrations {
+		if slices.Contains(o.Integrations[:i], name) {
+			return ErrDuplicate
+		}
+	}
+	for _, name := range o.Integrations {
+		switch name {
+		case "n8n":
+			u, ok := integrationURL(o.WebhookURL)
+			if !ok || strings.Contains(o.WebhookURL, ",") {
+				return ErrInput
+			}
+			host := strings.TrimSuffix(u.Hostname(), ".")
+			if o.Target == "compose" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()) {
+				p.Checks = append(p.Checks, cli.Check{ID: "webhook", Status: "warn", Code: "WEBHOOK_LOOPBACK"})
+			}
+			settings["WHATSAPP_WEBHOOK"] = o.WebhookURL
+		case "mcp":
+			u, ok := integrationURL(o.Issuer)
+			if !ok || u.Scheme != "https" || u.RawQuery != "" || u.ForceQuery || (u.EscapedPath() != "" && u.EscapedPath() != "/") {
+				return ErrInput
+			}
+			settings["MCP_ENABLED"] = "true"
+			settings["MCP_OAUTH_ENABLED"] = "true"
+			settings["MCP_OAUTH_ISSUER_URL"] = o.Issuer
+		default:
+			return ErrInput
+		}
+	}
+	return nil
+}
+
+func integrationURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.HasSuffix(u.Host, ":") {
+		return nil, false
+	}
+	if u.Port() != "" {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return nil, false
+		}
+	}
+	return u, true
 }
 
 func (p *Plan) checkEnvironment(settings map[string]string, apply bool) bool {
@@ -114,6 +183,10 @@ func (p *Plan) checkEnvironment(settings map[string]string, apply bool) bool {
 	expected := maps.Clone(settings)
 	for _, key := range []string{"DB_KEYS_URI", "CHAT_STORAGE_URI", "MCP_OAUTH_DB_URI"} {
 		expected[key] = ""
+	}
+	if issuer := settings["MCP_OAUTH_ISSUER_URL"]; issuer != "" {
+		expected["MCP_OAUTH_RESOURCE_URL"] = strings.TrimSuffix(issuer, "/") + "/mcp"
+		expected["APP_BASE_PATH"] = ""
 	}
 	conflict := false
 	for _, key := range slices.Sorted(maps.Keys(expected)) {

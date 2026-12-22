@@ -18,7 +18,8 @@ func init() {
 		Short:   "Preview a new private project in the current directory",
 		RunE:    runSetup,
 	}
-	cmd.Flags().String("target", "native", "Deployment target (native)")
+	cmd.Flags().String("target", "native", "Deployment target (native or compose)")
+	cmd.Flags().StringArray("integration", nil, "Add n8n (GOWA_SETUP_WEBHOOK_URL) or mcp (GOWA_SETUP_MCP_ISSUER), repeat once per integration")
 	cmd.Flags().String("database", "sqlite", "Database (sqlite or postgres using GOWA_SETUP_DB_URI)")
 	cmd.Flags().Bool("dry-run", false, "Preview without creating files (default)")
 	cmd.Flags().Bool("apply", false, "Create new configuration files without starting the server")
@@ -34,10 +35,21 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 	apply, _ := flags.GetBool("apply")
 	inherited := false
 	cmd.InheritedFlags().VisitAll(func(f *pflag.Flag) { inherited = inherited || f.Changed })
-	if inherited || target != "native" || (database != "sqlite" && database != "postgres") {
+	if inherited || (target != "native" && target != "compose") || (database != "sqlite" && database != "postgres") {
 		return errors.New("unsupported setup options")
 	}
 	opts := setup.Options{Target: target, Database: database, Version: config.AppVersion}
+	opts.Integrations, _ = flags.GetStringArray("integration")
+	for _, name := range opts.Integrations {
+		switch name {
+		case "n8n":
+			opts.WebhookURL = os.Getenv("GOWA_SETUP_WEBHOOK_URL")
+		case "mcp":
+			opts.Issuer = os.Getenv("GOWA_SETUP_MCP_ISSUER")
+		default:
+			return errors.New("unsupported integration")
+		}
+	}
 	if database == "postgres" {
 		opts.DBURI = os.Getenv("GOWA_SETUP_DB_URI")
 	}
@@ -54,6 +66,8 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 			code, next = "UNCHANGED", "run_doctor"
 		}
 		check.Status, check.Code = "pass", code
+	case setup.ErrDuplicate:
+		return err
 	case setup.ErrConflict:
 		check.Code, check.Action = "SETUP_CONFLICT", "review_existing"
 		for i := range plan.Files {
