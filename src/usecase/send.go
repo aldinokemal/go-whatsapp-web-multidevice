@@ -1460,10 +1460,21 @@ func (service *serviceSend) SendLocation(ctx context.Context, request domainSend
 			DegreesLongitude: proto.Float64(utils.StrToFloat64(request.Longitude)),
 		},
 	}
+	if request.Name != "" {
+		msg.LocationMessage.Name = proto.String(request.Name)
+	}
+	if request.Address != "" {
+		msg.LocationMessage.Address = proto.String(request.Address)
+	}
 
 	msg.LocationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
-	content := "📍 " + request.Latitude + ", " + request.Longitude
+	content := utils.SentLocationPrefix + request.Latitude + ", " + request.Longitude
+	for _, detail := range []string{request.Name, request.Address} {
+		if text := strings.TrimSpace(detail); text != "" {
+			content += " — " + text
+		}
+	}
 
 	// Send WhatsApp Message Proto
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)

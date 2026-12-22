@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -1028,5 +1029,56 @@ func TestPreviewThumbnailErrorsKeepSignedURLPrivate(t *testing.T) {
 		_, err := buildLinkPreviewMessage(t.Context(), nil, scopeMember, "", req)
 		require.ErrorContains(t, err, reason)
 		require.NotContains(t, err.Error(), "private-value")
+	}
+}
+
+func TestSendLocationOptionalMetadata(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(f.repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	var sent *waE2E.Message
+	sends := 0
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sent, sends = msg, sends+1
+		return whatsmeow.SendResponse{ID: fmt.Sprintf("SENT-%d", sends), Timestamp: time.Now().Truncate(time.Second)}, nil
+	}
+	base := domainSend.BaseRequest{Phone: scopeMember.String(), Duration: new(86400)}
+	location := domainSend.LocationRequest{BaseRequest: base, Latitude: "-7.797068", Longitude: "110.370529"}
+	const coords = "📍 -7.797068, 110.370529"
+	const mapsURL = "https://maps.google.com/?q=-7.797068,110.370529"
+	for _, tt := range []struct{ name, address, content string }{
+		{"", "", coords},
+		{"Tugu", "", coords + " — Tugu"},
+		{"", "Jl. Jend. Sudirman", coords + " — Jl. Jend. Sudirman"},
+		{"Tugu", "Jl. Jend. Sudirman", coords + " — Tugu — Jl. Jend. Sudirman"},
+		{"  ", " Jl. Jend. Sudirman ", coords + " — Jl. Jend. Sudirman"},
+		{"Tugu", mapsURL, coords + " — Tugu — " + mapsURL},
+	} {
+		location.Name, location.Address = tt.name, tt.address
+		resp, err := service.SendLocation(ctx, location)
+		require.NoError(t, err)
+		service.Wait()
+		pin := sent.GetLocationMessage()
+		require.NotNil(t, pin)
+		require.Equal(t, tt.name != "", pin.Name != nil)
+		require.Equal(t, tt.address != "", pin.Address != nil)
+		require.Equal(t, tt.name, pin.GetName())
+		require.Equal(t, tt.address, pin.GetAddress())
+		require.EqualValues(t, -7.797068, pin.GetDegreesLatitude())
+		require.EqualValues(t, 86400, pin.GetContextInfo().GetExpiration())
+
+		stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, base.Phone, resp.MessageID)
+		require.NoError(t, err)
+		require.NotNil(t, stored)
+		require.Equal(t, tt.content, stored.Content)
+
+		forward := domainSend.ForwardRequest{Phone: base.Phone, MessageID: resp.MessageID}
+		scheduler := ScheduleService{repo: f.repo}
+		require.NoError(t, scheduler.validateScheduledForward(ctx, forward))
+		_, err = service.SendForward(ctx, forward)
+		require.NoError(t, err)
+		require.Equal(t, stored.Content, sent.GetExtendedTextMessage().GetText())
 	}
 }

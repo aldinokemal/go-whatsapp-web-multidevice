@@ -450,35 +450,23 @@ var forwardableMediaTypes = map[string]struct{}{
 	"sticker":    {},
 }
 
+// SentLocationPrefix marks the text summary stored by SendLocation.
+const SentLocationPrefix = "📍 "
+
 // IsForwardableStorageMessage reports whether a stored row can be forwarded by ID.
 func IsForwardableStorageMessage(message *domainChatStorage.Message) bool {
-	if message == nil {
+	if message == nil || message.MediaType != "" {
+		return IsForwardMediaMessage(message)
+	}
+	text := strings.TrimSpace(message.Content)
+	if text == "" || strings.HasPrefix(text, "Contact:") || strings.HasPrefix(text, "Contacts:") {
 		return false
 	}
-	if message.MediaType == "call" {
-		return false
+	if strings.Contains(text, "https://maps.google.com/?q=") {
+		// A sent pin can contain a Maps link in its name or address.
+		return message.IsFromMe && strings.HasPrefix(text, SentLocationPrefix)
 	}
-	if _, ok := forwardableMediaTypes[message.MediaType]; ok {
-		return true
-	}
-	if message.MediaType != "" {
-		return false
-	}
-	if strings.TrimSpace(message.Content) == "" {
-		return false
-	}
-	return !isUnsupportedTextForwardContent(message.Content)
-}
-
-func isUnsupportedTextForwardContent(content string) bool {
-	trimmed := strings.TrimSpace(content)
-	if strings.HasPrefix(trimmed, "Contact:") || strings.HasPrefix(trimmed, "Contacts:") {
-		return true
-	}
-	if strings.Contains(trimmed, "https://maps.google.com/?q=") {
-		return true
-	}
-	return false
+	return true
 }
 
 // IsForwardMediaMessage reports whether the stored row represents forwardable media (not plain text).
