@@ -123,14 +123,19 @@ func TestWebSocketForwardingWithoutHTTPDelivery(t *testing.T) {
 	require.Len(t, httpCalls, 1)
 	require.Equal(t, urls[0], (<-httpCalls).url)
 
-	// A replacement client must not receive delayed sends from the old one.
+	// A replacement client must not receive delayed events from the old one.
 	// Any leaked frame would arrive before the label events below.
+	inCtx := ContextWithDevice(t.Context(), owner.eventDevice(client))
 	owner.SetClient(mentionClient())
 	for _, hook := range []*OutgoingWebhook{unverified, verified} {
 		require.NoError(t, hook.ForwardSentMessage(outCtx, client, mentionPhone, msg, ack))
 	}
 	require.Len(t, httpCalls, 1)
 	require.Equal(t, urls[0], (<-httpCalls).url)
+	require.NoError(t, forwardMessageToWebhook(inCtx, client, interactiveTestEvent("delayed", msg)))
+	require.Equal(t, "delayed", recvWebhook(t, httpCalls).body["payload"].(map[string]any)["id"])
+	forwardDeviceEvent(inCtx, EventTypeDeviceConnected, owner, map[string]any{})
+	require.Equal(t, EventTypeDeviceConnected, recvWebhook(t, httpCalls).body["event"])
 
 	// A removal clears both aliases. The socket gets the first one, while
 	// HTTP must get the phone alias even if the ignored LID arrives first.

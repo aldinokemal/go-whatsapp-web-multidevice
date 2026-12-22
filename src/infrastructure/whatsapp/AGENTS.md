@@ -82,6 +82,7 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   just before `TriggerLoggedOut` clears the JID; delivery starts before the bounded
   websocket broadcast. Stream the finished body to subscribed sockets using
   the emitting slot before HTTP destination filtering, including when no URL is set.
+  Use `publishWebSocketEvent` to drop delayed frames after the slot replaces its client.
 - Webhook delivery: `forwardToWebhooks` delivers URLs in parallel on
   `webhookDeliveryBudget`, detached from the event handler's deadline; retry and
   header settings live in `config`. Global headers go only to global URLs, device

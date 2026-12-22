@@ -19,7 +19,6 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -125,7 +124,7 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	}
 	addWebhookDeviceID(payload)
 	if !opts.skipWebSocket {
-		websocket.PublishEvent(device.slotID, eventName, payload)
+		publishWebSocketEvent(ctx, device.slotID, eventName, payload)
 	}
 	if opts.outgoing != nil && opts.outgoing.policy == nil {
 		return nil
