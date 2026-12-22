@@ -1047,12 +1047,14 @@ func TestSendLocationOptionalMetadata(t *testing.T) {
 	base := domainSend.BaseRequest{Phone: scopeMember.String(), Duration: new(86400)}
 	location := domainSend.LocationRequest{BaseRequest: base, Latitude: "-7.797068", Longitude: "110.370529"}
 	const coords = "📍 -7.797068, 110.370529"
+	const mapsURL = "https://maps.google.com/?q=-7.797068,110.370529"
 	for _, tt := range []struct{ name, address, content string }{
 		{"", "", coords},
 		{"Tugu", "", coords + " — Tugu"},
 		{"", "Jl. Jend. Sudirman", coords + " — Jl. Jend. Sudirman"},
 		{"Tugu", "Jl. Jend. Sudirman", coords + " — Tugu — Jl. Jend. Sudirman"},
 		{"  ", " Jl. Jend. Sudirman ", coords + " — Jl. Jend. Sudirman"},
+		{"Tugu", mapsURL, coords + " — Tugu — " + mapsURL},
 	} {
 		location.Name, location.Address = tt.name, tt.address
 		resp, err := service.SendLocation(ctx, location)
@@ -1072,7 +1074,10 @@ func TestSendLocationOptionalMetadata(t *testing.T) {
 		require.NotNil(t, stored)
 		require.Equal(t, tt.content, stored.Content)
 
-		_, err = service.SendForward(ctx, domainSend.ForwardRequest{Phone: base.Phone, MessageID: resp.MessageID})
+		forward := domainSend.ForwardRequest{Phone: base.Phone, MessageID: resp.MessageID}
+		scheduler := ScheduleService{repo: f.repo}
+		require.NoError(t, scheduler.validateScheduledForward(ctx, forward))
+		_, err = service.SendForward(ctx, forward)
 		require.NoError(t, err)
 		require.Equal(t, stored.Content, sent.GetExtendedTextMessage().GetText())
 	}

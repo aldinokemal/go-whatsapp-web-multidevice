@@ -1448,8 +1448,7 @@ func (service *serviceSend) SendLocation(ctx context.Context, request domainSend
 
 	msg.LocationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
-	// Keep sent pins forwardable as text. Incoming Maps summaries cannot be forwarded by ID.
-	content := "📍 " + request.Latitude + ", " + request.Longitude
+	content := utils.SentLocationPrefix + request.Latitude + ", " + request.Longitude
 	for _, detail := range []string{request.Name, request.Address} {
 		if text := strings.TrimSpace(detail); text != "" {
 			content += " — " + text
