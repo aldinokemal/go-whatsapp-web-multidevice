@@ -190,10 +190,12 @@ Use the codes to decide how far the installation progressed. A skipped check pro
 | `SETUP_READY` | `apply_setup` after approval |
 | `SETUP_CREATED`, `UNCHANGED` | `run_doctor` |
 | `SETUP_CONFLICT` | `review_existing` and leave it untouched |
-| `SETUP_PARTIAL`, `STORE_PATH_UNREADABLE` | `inspect_files` without starting services |
+| `SETUP_PARTIAL`, `STORE_PATH_UNREADABLE`, `WORKDIR_UNAVAILABLE` | `inspect_files` without starting services |
 | `SETUP_IO`, `WEBHOOK_SIGNING_FAILED` | `stop` and preserve state |
 | `INVALID_ARGUMENTS` | `correct_arguments` using the installed help |
-| `CONFIG_INVALID`, `AUTH_REQUIRED`, `SETUP_INVALID`, `SERVER_AUTH_INVALID`, `POSTGRES_UNREACHABLE` | `review_config`. Name only affected keys and rerun after correction. |
+| `CONFIG_INVALID`, `AUTH_REQUIRED`, `SETUP_INVALID`, `SERVER_AUTH_INVALID`, `ENV_SHADOW` on failure | `review_config`. Name only affected keys and rerun after correction. |
+| `STORE_URI_INVALID`, `POSTGRES_NOT_CONFIGURED`, `POSTGRES_UNREACHABLE` | `review_config`. Verify the selected stores and connection settings. |
+| `OAUTH_URL_INVALID`, `WEBHOOK_URL_INVALID`, `MEDIA_CONFIG_INVALID`, `WEBHOOK_TEST_INVALID` | `review_config`. Check the affected integration privately. |
 | Offline or PostgreSQL checks passed | `verify_server`. Review warnings such as `SQLITE_RETAINED`, `UPLOADS_UNVERIFIED` or `TOOL_MISSING`. |
 | `HEALTH_OK` or `HEALTH_PATH_MISSING` | Check `API_OK` separately. A proxy may omit root health. |
 | `SERVER_UNAVAILABLE`, `API_AUTH_FAILED`, `API_INCOMPATIBLE` | `inspect_server`. Retry only transient startup failures with backoff for at most 30 seconds total. Stop immediately for auth or incompatible responses. |
