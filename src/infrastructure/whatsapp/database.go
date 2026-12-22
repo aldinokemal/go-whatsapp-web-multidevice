@@ -142,6 +142,26 @@ func ExistingSQLiteFileURI(uri string) (string, error) {
 	return uri + separator + "mode=rw", nil
 }
 
+// CheckSQLiteFile inspects the selected path without opening or creating it.
+// Missing files and memory stores are valid for a fresh installation.
+func CheckSQLiteFile(uri string) error {
+	target, err := sqliteSessionTarget(sqlite.FileURI(uri))
+	if err != nil || target.path == "" {
+		return err
+	}
+	info, err := os.Stat(target.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("SQLite path is not a regular file")
+	}
+	return nil
+}
+
 type sqliteTarget struct {
 	path   string
 	mode   string
@@ -186,7 +206,7 @@ func sqliteSessionTarget(uri string) (sqliteTarget, error) {
 		return sqliteTarget{}, err
 	}
 	if path == "" || path == "." || path == string(filepath.Separator) {
-		return sqliteTarget{skip: true}, nil
+		return sqliteTarget{path: path, skip: true}, nil
 	}
 	return sqliteTarget{path: path, mode: mode, create: create}, nil
 }

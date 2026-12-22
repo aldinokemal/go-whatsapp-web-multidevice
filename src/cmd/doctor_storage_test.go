@@ -10,6 +10,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/cli"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/doctor"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,6 +26,25 @@ func TestDoctorStorageSelection(t *testing.T) {
 		}
 		return result
 	}
+	t.Run("directory at default or override", func(t *testing.T) {
+		configureStorage(t, config.DBURI)
+		t.Cleanup(func() { config.McpOAuthDBURI = "" })
+		for _, path := range []string{"storages/chatstorage.db", "storages/oauth.db", "custom.db"} {
+			require.NoError(t, os.MkdirAll(path, 0700))
+		}
+		for _, overridden := range []bool{false, true} {
+			if overridden {
+				config.ChatStorageURI = "file:custom.db?mode=rw"
+				config.McpOAuthDBURI = "custom.db"
+			}
+			checks := check()
+			for _, role := range []string{"chat", "oauth"} {
+				assert.Equal(t, "sqlite", checks[role].Backend)
+				assert.Equal(t, "fail", checks[role].Status)
+				assert.Equal(t, "STORE_PATH_UNREADABLE", checks[role].Code)
+			}
+		}
+	})
 	for _, chat := range []bool{false, true} {
 		for _, oauth := range []bool{false, true} {
 			t.Run("defaults", func(t *testing.T) {
