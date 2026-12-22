@@ -17,6 +17,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -26,15 +27,14 @@ import (
 type serviceGroup struct {
 	fetchGroupInfo    func(context.Context, *whatsmeow.Client, string) (*types.GroupInfo, error)
 	fetchJoinRequests func(context.Context, *whatsmeow.Client, string) ([]types.GroupParticipantRequest, error)
-	// sendMessage is the send service's stored send, used for private invites.
-	sendMessage func(context.Context, *whatsmeow.Client, types.JID, *waE2E.Message, string, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+	sender            *serviceSend
 }
 
 func NewGroupService(send *serviceSend) domainGroup.IGroupUsecase {
 	return &serviceGroup{
 		fetchGroupInfo:    fetchGroupInfo,
 		fetchJoinRequests: fetchJoinRequests,
-		sendMessage:       send.wrapSendMessage,
+		sender:            send,
 	}
 }
 
@@ -191,12 +191,16 @@ func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeo
 				group = &types.GroupInfo{}
 			}
 		}
+		// The private chat timer can be stored under either participant alias.
+		phone := groupParticipantPhoneJID(ctx, client, participant)
+		base := domainSend.BaseRequest{Phone: cmp.Or(participant.LID, participant.JID).String()}
 		invite := &waE2E.GroupInviteMessage{
 			GroupJID:         proto.String(groupJID.String()),
 			InviteCode:       proto.String(req.Code),
 			InviteExpiration: proto.Int64(req.Expiration.Unix()),
 			GroupName:        proto.String(group.Name),
 			Caption:          proto.String(caption),
+			ContextInfo:      service.sender.sendContext(ctx, phone, base, nil),
 		}
 		if group.IsParent {
 			invite.GroupType = waE2E.GroupInviteMessage_PARENT.Enum()
@@ -205,7 +209,7 @@ func (service serviceGroup) sendAddInvites(ctx context.Context, client *whatsmeo
 		if key := whatsapp.IdempotencyKeyFromContext(ctx); key != "" {
 			sendCtx = whatsapp.ContextWithIdempotencyKey(ctx, inviteIdempotencyKey(key, groupJID, participant.JID))
 		}
-		resp, err := service.sendMessage(sendCtx, client, participant.JID, &waE2E.Message{GroupInviteMessage: invite}, caption)
+		resp, err := service.sender.wrapSendMessage(sendCtx, client, participant.JID, &waE2E.Message{GroupInviteMessage: invite}, caption)
 		if err != nil {
 			addRequest.InviteError = err.Error()
 			continue

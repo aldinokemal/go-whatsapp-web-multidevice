@@ -335,11 +335,7 @@ func ExtractMediaCaption(msg *waE2E.Message) string {
 	if ptv := msg.GetPtvMessage(); ptv != nil {
 		return ptv.GetCaption()
 	}
-	// A private group invite's caption is its only text.
-	if invite := msg.GetGroupInviteMessage(); invite != nil {
-		return invite.GetCaption()
-	}
-	return ""
+	return msg.GetGroupInviteMessage().GetCaption()
 }
 
 // ExtractMediaInfo extracts media information from a WhatsApp message

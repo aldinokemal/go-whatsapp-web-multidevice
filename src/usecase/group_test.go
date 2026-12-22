@@ -45,43 +45,53 @@ func TestSendAddInvitesMessagesOnlyRefusedParticipants(t *testing.T) {
 	groupJID := types.NewJID("120363", types.GroupServer)
 	added := types.NewJID("100", types.DefaultUserServer)
 	blocked := types.NewJID("200", types.HiddenUserServer)
+	blockedPhone := types.NewJID("201", types.DefaultUserServer)
 	failing := types.NewJID("300", types.DefaultUserServer)
+	failingLID := types.NewJID("301", types.HiddenUserServer)
 	expires := time.Now().Add(time.Hour)
 	participants := []types.GroupParticipant{
 		{JID: added},
 		{JID: added, Error: 409},
 		{JID: added, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Expiration: expires}},
 		{JID: added, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Code: "expired", Expiration: time.Unix(1, 0)}},
-		{JID: blocked, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Code: "code-200", Expiration: expires}},
-		{JID: failing, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Code: "code-300", Expiration: expires}},
+		{JID: blocked, PhoneNumber: blockedPhone, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Code: "code-200", Expiration: expires}},
+		{JID: failing, LID: failingLID, Error: 403, AddRequest: &types.GroupParticipantAddRequest{Code: "code-300", Expiration: expires}},
 	}
 	type sent struct {
-		to      types.JID
-		msg     *waE2E.GroupInviteMessage
-		content string
-		key     string
+		to  types.JID
+		msg *waE2E.GroupInviteMessage
+		key string
 	}
 	var sends []sent
+	f := newScopeFixture(t)
+	storeTimedChat(t, f, blockedPhone)
+	storeChatWithTimer(t, f, failingLID, 604800)
+	storeChatWithTimer(t, f, failing, 0)
+	send := NewSendService(f.repo)
+	send.sendMessage = func(_ *whatsmeow.Client, ctx context.Context, to types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sends = append(sends, sent{to, msg.GetGroupInviteMessage(), whatsapp.IdempotencyKeyFromContext(ctx)})
+		if to == failing {
+			return whatsmeow.SendResponse{}, errors.New("offline")
+		}
+		return whatsmeow.SendResponse{ID: "3EB0INVITE", Timestamp: time.Now()}, nil
+	}
 	infoReads := 0
 	svc := serviceGroup{
+		sender: send,
 		fetchGroupInfo: func(context.Context, *whatsmeow.Client, string) (*types.GroupInfo, error) {
 			infoReads++
 			return &types.GroupInfo{GroupName: types.GroupName{Name: "Family"}, GroupParent: types.GroupParent{IsParent: true}}, nil
-		},
-		sendMessage: func(ctx context.Context, _ *whatsmeow.Client, to types.JID, msg *waE2E.Message, content string, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
-			sends = append(sends, sent{to, msg.GetGroupInviteMessage(), content, whatsapp.IdempotencyKeyFromContext(ctx)})
-			if to == failing {
-				return whatsmeow.SendResponse{}, errors.New("offline")
-			}
-			return whatsmeow.SendResponse{ID: "3EB0INVITE"}, nil
 		},
 	}
 	rows := participantStatuses(participants, "add")
 	for _, row := range rows {
 		require.Nil(t, row.AddRequest)
 	}
-	ctx := whatsapp.ContextWithIdempotencyKey(t.Context(), "retry-1")
-	svc.sendAddInvites(ctx, nil, groupJID, participants, rows, "")
+	ctx := scopeContext(scopeDeviceA)
+	client := whatsapp.ClientFromContext(ctx)
+	key := client.GenerateMessageID()
+	svc.sendAddInvites(whatsapp.ContextWithIdempotencyKey(ctx, key), client, groupJID, participants, rows, "")
+	send.Wait()
 
 	require.Equal(t, 1, infoReads)
 	require.Len(t, sends, 2)
@@ -90,11 +100,16 @@ func TestSendAddInvitesMessagesOnlyRefusedParticipants(t *testing.T) {
 	require.Equal(t, groupJID.String(), invite.GetGroupJID())
 	require.Equal(t, "code-200", invite.GetInviteCode())
 	require.Equal(t, expires.Unix(), invite.GetInviteExpiration())
+	require.EqualValues(t, 86400, invite.GetContextInfo().GetExpiration())
+	require.EqualValues(t, 604800, sends[1].msg.GetContextInfo().GetExpiration())
 	require.Equal(t, "Family", invite.GetGroupName())
 	require.Equal(t, defaultGroupInviteCaption, invite.GetCaption())
 	require.Equal(t, waE2E.GroupInviteMessage_PARENT, invite.GetGroupType())
-	require.Equal(t, defaultGroupInviteCaption, sends[0].content)
-	require.Equal(t, inviteIdempotencyKey("retry-1", groupJID, blocked), sends[0].key)
+	stored, err := f.repo.GetMessageByIDAndDevice(scopeDeviceA, "3EB0INVITE")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, defaultGroupInviteCaption, stored.Content)
+	require.Equal(t, inviteIdempotencyKey(key, groupJID, blocked), sends[0].key)
 	require.NotEqual(t, sends[0].key, sends[1].key, "each invite needs its own idempotency key")
 
 	for _, row := range rows[:4] {
