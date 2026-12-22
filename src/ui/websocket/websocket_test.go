@@ -135,7 +135,7 @@ func TestHubDoesNotBlockWhenClientStopsReading(t *testing.T) {
 	healthy := &recordingConn{}
 	// The healthy queue holds both broadcasts, so only the stalled client can
 	// be dropped as slow.
-	subs := []*subscriber{newSubscriber(stalled), {conn: healthy, send: make(chan []byte, 2), done: make(chan struct{})}}
+	subs := []*subscriber{newSubscriber(stalled, nil), {conn: healthy, send: make(chan []byte, 2), done: make(chan struct{})}}
 	// Runs before the cleanup above: the writers read writeTimeout, so they
 	// must exit before it is restored.
 	t.Cleanup(func() {
@@ -313,5 +313,50 @@ func TestDeviceEventsAndInventoryStayOnTheirSocket(t *testing.T) {
 		} else {
 			require.Equal(t, []domainApp.DevicesResponse{{Device: check.id}}, reply.Result)
 		}
+	}
+}
+
+func TestWebhookEventsReachOnlySubscribedSocketsOfTheSlot(t *testing.T) {
+	endpoint := "ws://" + websocketTestServer(t, testDevices{}) + "/ws?device_id="
+	dial := func(query string) *websocket.Conn {
+		conn, resp, err := websocket.DefaultDialer.Dial(endpoint+query, nil)
+		require.NoError(t, err)
+		resp.Body.Close()
+		t.Cleanup(func() { conn.Close() })
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+		return conn
+	}
+	t.Cleanup(func() { waitForSockets(t, 0) })
+	messages, legacy, all, other := dial("a&events=presence,%20MESSAGE,"), dial("a"), dial("a&events=*"), dial("b&events=message")
+	waitForSockets(t, 4)
+
+	PublishEvent("", "message", nil)
+	for _, event := range []string{"message", "message.ack"} {
+		PublishEvent("a", event, map[string]any{"event": event})
+	}
+	broadcastMessage(BroadcastMessage{DeviceID: "a", Code: "LOGIN_SUCCESS"}, "")
+
+	// FETCH_DEVICES is answered after everything already queued on that socket.
+	for _, check := range []struct {
+		conn *websocket.Conn
+		want []string
+	}{
+		{messages, []string{"WEBHOOK_EVENT message", "LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{legacy, []string{"LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{all, []string{"WEBHOOK_EVENT message", "WEBHOOK_EVENT message.ack", "LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{other, []string{"LIST_DEVICES"}},
+	} {
+		require.NoError(t, check.conn.WriteJSON(BroadcastMessage{Code: "FETCH_DEVICES"}))
+		var got []string
+		for range check.want {
+			var msg BroadcastMessage
+			require.NoError(t, check.conn.ReadJSON(&msg))
+			if msg.Code == "WEBHOOK_EVENT" {
+				require.Equal(t, map[string]any{"event": msg.Message}, msg.Result)
+				msg.Code += " " + msg.Message
+			}
+			got = append(got, msg.Code)
+		}
+		require.Equal(t, check.want, got)
 	}
 }

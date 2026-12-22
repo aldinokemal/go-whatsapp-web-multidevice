@@ -151,6 +151,21 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 	}
 }
 
+// Delayed events can outlive their client. Keep the slot stable until the
+// frame is queued. PublishEvent leaves network writes to the subscribers.
+func publishWebSocketEvent(ctx context.Context, slotID, eventName string, body map[string]any) {
+	if emitter, _ := DeviceFromContext(ctx); emitter != nil && emitter.sendOwner != nil {
+		owner := emitter.sendOwner
+		client := emitter.GetClient()
+		owner.mu.RLock()
+		defer owner.mu.RUnlock()
+		if owner.client != client {
+			return
+		}
+	}
+	websocket.PublishEvent(slotID, eventName, body)
+}
+
 // forwardDeviceEvent sends a device event to the webhooks. The webhook config and session
 // id come from the emitting slot and are read before this returns, because a remote logout
 // clears its JID right after (keep-slot reset). Any lookup retry runs alongside delivery
@@ -166,6 +181,7 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 		body["device_jid"] = jid
 	}
 	repo, slotID := instance.GetChatStorage(), instance.ID()
+	publishWebSocketEvent(ctx, slotID, eventName, body)
 	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
 	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
 		return // no device or global webhook: connection events are frequent, skip the goroutine

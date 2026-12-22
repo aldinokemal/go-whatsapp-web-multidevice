@@ -317,8 +317,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   `"source": "api"`. Skip `is_from_me: true` in bots that reply to every message.
 - **Raw message in webhooks** — Set `--webhook-include-raw=true` or `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (default `false`)
   to add whatsmeow's message info and protojson message as `payload.raw` to message events. This setting applies to all
-  devices. Only enable it if you trust every receiving webhook with media keys, URLs and message secrets.
+  devices. Only enable it if you trust every receiving webhook and WebSocket subscriber with media keys, URLs and message secrets.
   See [Raw Message](./docs/webhook-payload.md#raw-message).
+- **Webhook events over WebSocket** — Connect to `/ws?device_id=<id>&events=message,message.ack` (or `events=*`) to
+  receive that device's webhook events without a webhook URL. See [WebSocket Events](./docs/webhook-payload.md#websocket-events).
 - **Webhook signatures** — Webhook requests include an HMAC-SHA-256 signature in the `X-Hub-Signature-256`
   header. Set a private key with `--webhook-secret` or `WHATSAPP_WEBHOOK_SECRET`. The old published
   default `secret` is not used. If no secret is configured, the process generates a random key and

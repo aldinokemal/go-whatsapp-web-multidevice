@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +28,7 @@ type wsConn interface {
 
 type subscriber struct {
 	deviceID string
+	events   []string // webhook event names requested with ?events=, "*" for all
 	conn     wsConn
 	send     chan []byte
 	mu       sync.Mutex
@@ -38,16 +41,23 @@ type subscriber struct {
 // queue disconnects that client instead of stalling the hub.
 var clientQueueSize = 16
 
+// eventQueueSize replaces it for sockets subscribed to webhook events, which
+// arrive far more often than device codes.
+const eventQueueSize = 256
+
 // writeTimeout is the deadline for a single client write. A client that
 // stops reading is disconnected when the deadline passes.
 var writeTimeout = 10 * time.Second
 
-func newSubscriber(conn wsConn) *subscriber {
+func newSubscriber(conn wsConn, events []string) *subscriber {
 	size := clientQueueSize
+	if len(events) > 0 {
+		size = eventQueueSize
+	}
 	if size < 1 {
 		size = 1
 	}
-	return &subscriber{conn: conn, send: make(chan []byte, size), done: make(chan struct{})}
+	return &subscriber{conn: conn, events: events, send: make(chan []byte, size), done: make(chan struct{})}
 }
 
 // trySend enqueues payload without blocking. A full or closed queue reports
@@ -149,25 +159,37 @@ func handleUnregister(sub *subscriber) {
 	logrus.Println("connection unregistered")
 }
 
-func broadcastMessage(message BroadcastMessage) {
+// PublishEvent serializes the shared webhook body before returning. Only
+// queue writes happen here. Each socket handles its own network writes.
+func PublishEvent(deviceID, event string, body map[string]any) {
+	if event == "" {
+		return
+	}
+	broadcastMessage(BroadcastMessage{DeviceID: deviceID, Code: "WEBHOOK_EVENT", Message: event, Result: body}, event)
+}
+
+func broadcastMessage(message BroadcastMessage, event string) {
 	// An absent device selection is never a wildcard, even for legacy clients.
 	if message.DeviceID == "" {
 		return
 	}
-	marshalMessage, err := json.Marshal(message)
-	if err != nil {
-		logrus.Println("marshal error:", err)
-		return
-	}
-
 	clientsMu.Lock()
-	subs := make([]*subscriber, 0, len(clients))
+	var subs []*subscriber
 	for sub := range clients {
-		if sub.deviceID == message.DeviceID {
+		if sub.deviceID == message.DeviceID && (event == "" || slices.Contains(sub.events, event) || slices.Contains(sub.events, "*")) {
 			subs = append(subs, sub)
 		}
 	}
 	clientsMu.Unlock()
+	if len(subs) == 0 {
+		return
+	}
+
+	marshalMessage, err := json.Marshal(message)
+	if err != nil {
+		logrus.Warnf("Failed to marshal websocket frame %s for device %s", message.Code, message.DeviceID)
+		return
+	}
 
 	for _, sub := range subs {
 		if sub.trySend(marshalMessage) {
@@ -188,7 +210,7 @@ func RunHub() {
 			handleUnregister(conn)
 
 		case message := <-Broadcast:
-			broadcastMessage(message)
+			broadcastMessage(message, "")
 		}
 	}
 }
@@ -229,7 +251,13 @@ func RegisterRoutes(app fiber.Router, service deviceReader) {
 			return c.SendStatus(fiber.StatusBadRequest)
 		}
 		return upgrade(c, func(conn *websocket.Conn) {
-			sub := newSubscriber(conn)
+			var events []string
+			for _, event := range strings.Split(conn.Query("events"), ",") {
+				if event = strings.ToLower(strings.TrimSpace(event)); event != "" {
+					events = append(events, event)
+				}
+			}
+			sub := newSubscriber(conn, events)
 			sub.deviceID = conn.Query("device_id")
 			defer func() {
 				sub.failSlow()
