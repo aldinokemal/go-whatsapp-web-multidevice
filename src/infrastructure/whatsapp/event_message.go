@@ -50,7 +50,9 @@ func isHDImageChild(msg *waE2E.Message) bool {
 func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) error {
 	webhookEvent := createWebhookEvent(ctx, client, evt, preparedPoll...)
 
-	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, nil, !isHDImageChild(utils.UnwrapMessage(evt.Message)))
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{
+		skipChatwoot: isHDImageChild(utils.UnwrapMessage(evt.Message)),
+	})
 }
 
 // ForwardSentMessage sends a message this device sent through the API to the
@@ -81,7 +83,7 @@ func (hook *OutgoingWebhook) ForwardSentMessage(ctx context.Context, client *wha
 	}
 	webhookEvent := createWebhookEvent(ctx, client, evt)
 	webhookEvent.Payload["source"] = "api"
-	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, hook, false)
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{outgoing: hook, skipChatwoot: true})
 }
 
 // body wraps the event in the webhook envelope; timestamp sits at the top level

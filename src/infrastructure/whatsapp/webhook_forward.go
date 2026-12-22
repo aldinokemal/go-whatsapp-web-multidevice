@@ -71,7 +71,7 @@ func getContactMutex(phone string) *sync.Mutex {
 // forwardPayloadToConfiguredWebhooks attempts to deliver the provided payload to every configured webhook URL.
 // It returns a policy lookup error or a delivery error when every attempted webhook fails.
 func forwardPayloadToConfiguredWebhooks(ctx context.Context, payload map[string]any, eventName string) error {
-	return forwardPayload(ctx, payload, eventName, nil, true)
+	return forwardPayload(ctx, payload, eventName, webhookOptions{})
 }
 
 // OutgoingWebhook binds a send to the slot's policy without retaining its
@@ -99,9 +99,15 @@ func PrepareOutgoingWebhook(ctx context.Context, sender *DeviceInstance) *Outgoi
 	return &policy
 }
 
+type webhookOptions struct {
+	outgoing      *OutgoingWebhook
+	skipChatwoot  bool
+	skipWebSocket bool
+}
+
 // API sends already have their own Chatwoot mirror and must still match
 // the policy captured before dispatch, even if a lookup needed a retry.
-func forwardPayload(ctx context.Context, payload map[string]any, eventName string, outgoing *OutgoingWebhook, mirrorToChatwoot bool) error {
+func forwardPayload(ctx context.Context, payload map[string]any, eventName string, opts webhookOptions) error {
 	deviceJID, _ := payload["device_jid"].(string)
 	// Capture the emitting identities once: logout or re-pairing may change them during backoff.
 	device := webhookDeviceIdentity{payloadID: deviceJID}
@@ -111,7 +117,7 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		inst.mu.RUnlock()
 	}
 	lookup := func(ctx context.Context, retry bool) (*domainChatStorage.DeviceWebhookConfig, error) {
-		if outgoing != nil && device.repo != nil {
+		if opts.outgoing != nil && device.repo != nil {
 			return slotWebhookConfig(ctx, device.repo, device.slotID, true)
 		}
 		return device.webhookConfig(ctx, retry)
@@ -125,10 +131,12 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		payload["device_id"] = device.slotID
 	}
 	addWebhookDeviceID(payload)
-	websocket.PublishEvent(device.slotID, eventName, payload)
+	if !opts.skipWebSocket {
+		websocket.PublishEvent(device.slotID, eventName, payload)
+	}
 	// Chatwoot has its own policy. An exact emitting slot is enough to route it
 	// even if the webhook registry lost the companion record.
-	if mirrorToChatwoot && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
+	if !opts.skipChatwoot && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
 		// The parent already holds a webhook slot. Use a separate pool so
 		// Chatwoot can finish after webhook delivery releases its context.
 		startChatwootForward(ctx, func(forwardCtx context.Context) {
@@ -154,9 +162,9 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 			return err
 		}
 	}
-	if outgoing != nil {
+	if opts.outgoing != nil {
 		current, err := webhookPolicy(webhookConfig)
-		if err != nil || current != *outgoing {
+		if err != nil || current != *opts.outgoing {
 			return errors.New("outgoing webhook skipped because the sending slot's policy changed")
 		}
 	}

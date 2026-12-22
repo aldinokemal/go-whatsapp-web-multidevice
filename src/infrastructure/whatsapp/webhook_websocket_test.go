@@ -13,7 +13,10 @@ import (
 	"github.com/fasthttp/websocket"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -52,7 +55,7 @@ func TestWebSocketForwardingWithoutHTTPDelivery(t *testing.T) {
 	defer ln.Close()
 	go ws.RunHub()
 	go app.Listener(ln)
-	conn, resp, err := websocket.DefaultDialer.Dial("ws://"+ln.Addr().String()+"/ws?device_id=sales&events=message,device.connected", nil)
+	conn, resp, err := websocket.DefaultDialer.Dial("ws://"+ln.Addr().String()+"/ws?device_id=sales&events=message,device.connected,label.association", nil)
 	require.NoError(t, err)
 	resp.Body.Close()
 	defer conn.Close()
@@ -90,6 +93,24 @@ func TestWebSocketForwardingWithoutHTTPDelivery(t *testing.T) {
 	require.Empty(t, read(EventTypeDeviceConnected))
 
 	config.WhatsappWebhook = urls
+	// A removal clears both aliases. The socket gets the first one, while
+	// HTTP must get the phone alias even if the ignored LID arrives first.
+	oldIgnore := config.WhatsappWebhookIgnoreJids
+	t.Cleanup(func() { config.WhatsappWebhookIgnoreJids = oldIgnore })
+	config.WhatsappWebhookIgnoreJids = []string{"@lid"}
+	for i, pair := range [][2]types.JID{{mentionLID, mentionPhone}, {mentionPhone, mentionLID}} {
+		for _, chat := range pair {
+			mutation := appstate.BuildLabelChat(chat, "7", false).Mutations[0]
+			mutation.Value.Timestamp = proto.Int64(130 + int64(i))
+			evt := &events.AppState{Index: mutation.Index, SyncActionValue: mutation.Value}
+			require.NoError(t, forwardLabelAppStateToWebhook(ctx, evt, slot.JID(), client))
+		}
+		_, fromLID := read(EventTypeLabelAssociation)["chat_lid"]
+		require.Equal(t, pair[0] == mentionLID, fromLID)
+		require.Len(t, httpCalls, 1)
+		require.NotContains(t, (<-httpCalls).body["payload"], "chat_lid")
+	}
+
 	config.WhatsappWebhookEvents = []string{EventTypeMessageAck}
 	send("filtered")
 	require.Empty(t, httpCalls)

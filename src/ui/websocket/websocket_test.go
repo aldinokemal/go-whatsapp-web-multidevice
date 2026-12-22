@@ -2,7 +2,6 @@ package websocket
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -350,14 +349,10 @@ func TestWebhookEventsReachOnlySubscribedSocketsOfTheSlot(t *testing.T) {
 		require.NoError(t, check.conn.WriteJSON(BroadcastMessage{Code: "FETCH_DEVICES"}))
 		var got []string
 		for range check.want {
-			var msg struct {
-				Code    string
-				Message string
-				Result  json.RawMessage
-			}
+			var msg BroadcastMessage
 			require.NoError(t, check.conn.ReadJSON(&msg))
 			if msg.Code == "WEBHOOK_EVENT" {
-				require.JSONEq(t, `{"event":"`+msg.Message+`"}`, string(msg.Result))
+				require.Equal(t, map[string]any{"event": msg.Message}, msg.Result)
 				msg.Code += " " + msg.Message
 			}
 			got = append(got, msg.Code)
