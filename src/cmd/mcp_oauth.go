@@ -69,8 +69,12 @@ func loadMcpOAuthEnvConfig() {
 	}
 }
 
+func mcpOAuthStorageOverride() string {
+	return strings.TrimSpace(config.McpOAuthDBURI)
+}
+
 func mcpOAuthStorageURI() (string, error) {
-	if uri := strings.TrimSpace(config.McpOAuthDBURI); uri != "" {
+	if uri := mcpOAuthStorageOverride(); uri != "" {
 		return uri, nil
 	}
 	return defaultStoreURI(mcpoauth.DefaultStorageURI)

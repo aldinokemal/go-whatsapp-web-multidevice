@@ -874,12 +874,19 @@ func initFlags() {
 
 const defaultChatStorageURI = "file:storages/chatstorage.db"
 
-func chatStorageURI() (string, error) {
+func chatStorageOverride() (string, error) {
 	if override := strings.Trim(config.ChatStorageURI, `"'`); override != "" {
 		if !whatsapp.IsPostgresURI(override) && !strings.HasPrefix(override, "file:") {
 			return "", fmt.Errorf("CHAT_STORAGE_URI must start with file:, postgres:// or postgresql://")
 		}
 		return override, nil
+	}
+	return "", nil
+}
+
+func chatStorageURI() (string, error) {
+	if uri, err := chatStorageOverride(); err != nil || uri != "" {
+		return uri, err
 	}
 	return defaultStoreURI(defaultChatStorageURI)
 }
@@ -888,18 +895,25 @@ func chatStorageURI() (string, error) {
 // store. Keep each existing SQLite file independently on an in-place upgrade.
 // A failed lookup must never be treated as permission to start with empty data.
 func defaultStoreURI(sqliteURI string) (string, error) {
+	uri, retained, err := resolveDefaultStore(sqliteURI)
+	if retained {
+		logrus.Infof("Keeping existing %s alongside PostgreSQL sessions", sqliteURI)
+	}
+	return uri, err
+}
+
+func resolveDefaultStore(sqliteURI string) (uri string, retained bool, err error) {
 	if !whatsapp.IsPostgresURI(config.DBURI) {
-		return sqliteURI, nil
+		return sqliteURI, false, nil
 	}
 	existing, err := whatsapp.ExistingSQLiteFileURI(sqliteURI)
 	if err != nil {
-		return "", fmt.Errorf("check previous storage %s: %w", sqliteURI, err)
+		return "", false, fmt.Errorf("check previous storage %s: %w", sqliteURI, err)
 	}
 	if existing != "" {
-		logrus.Infof("Keeping existing %s alongside PostgreSQL sessions", sqliteURI)
-		return sqliteURI, nil
+		return sqliteURI, true, nil
 	}
-	return config.DBURI, nil
+	return config.DBURI, false, nil
 }
 
 // A fresh database must not let startup cleanup remove another store's
