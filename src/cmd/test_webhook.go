@@ -43,6 +43,10 @@ func validTestReceiver(u *url.URL, raw string) bool {
 	return true
 }
 
+func testWebhookTransport() *http.Transport {
+	return &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true}
+}
+
 func runTestWebhook(cmd *cobra.Command, _ []string) error {
 	inherited := false
 	cmd.InheritedFlags().VisitAll(func(f *pflag.Flag) { inherited = inherited || f.Changed })
@@ -78,7 +82,7 @@ func runTestWebhook(cmd *cobra.Command, _ []string) error {
 		req.Header.Set("X-Webhook-Request-Id", uuid.NewString())
 		req.Header.Set("X-Webhook-Attempt", "1")
 		// One direct round trip ignores environment proxies and never follows redirects.
-		transport := &http.Transport{DisableKeepAlives: true}
+		transport := testWebhookTransport()
 		resp, err := transport.RoundTrip(req)
 		delivery = cli.Check{ID: "delivery", Status: "fail", Code: "WEBHOOK_UNREACHABLE", Action: "inspect_receiver"}
 		if err == nil {

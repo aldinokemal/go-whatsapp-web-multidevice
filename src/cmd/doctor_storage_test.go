@@ -138,6 +138,45 @@ func TestDoctorStorageSelection(t *testing.T) {
 	}
 }
 
+func TestDoctorSQLitePaths(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "store.db"), nil, 0600))
+	check := func(t *testing.T, uri string) {
+		t.Helper()
+		out, stderr, rc := runCLI(t, dir, []string{"APP_HOST=127.0.0.1", "DB_URI=" + uri}, "doctor", "--json")
+		require.Empty(t, stderr)
+		require.Equal(t, 1, rc)
+		require.Contains(t, out, "STORE_PATH_UNREADABLE")
+	}
+	for _, mode := range []string{"MEMORY", "bogus", "RW", "", "unknown&mode=rw"} {
+		t.Run("mode="+mode, func(t *testing.T) { check(t, "file:store.db?mode="+mode) })
+	}
+	t.Run("dangling symlink", func(t *testing.T) {
+		if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "storages")); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+		check(t, "file:storages/nested/store.db")
+		check(t, "file:storages/store.db")
+		require.NoDirExists(t, filepath.Join(dir, "missing"))
+	})
+}
+
+func TestDoctorPostgresTrace(t *testing.T) {
+	dir := t.TempDir()
+	env := []string{"APP_HOST=127.0.0.1", "PQGO_DEBUG=1", "DB_URI=postgres://operator:CANARY@127.0.0.1:1/db?connect_timeout=1"}
+	for _, args := range [][]string{{"doctor", "--json", "--check-postgres"}, {"doctor", "--check-postgres"}} {
+		out, stderr, rc := runCLI(t, dir, env, args...)
+		require.False(t, strings.Contains(out+stderr, "CANARY"), "sensitive probe output")
+		require.Equal(t, 1, rc)
+		require.Empty(t, stderr)
+		require.Contains(t, out, "POSTGRES_TRACE_ENABLED")
+	}
+	out, stderr, rc := runCLI(t, dir, env, "doctor", "--json")
+	require.Zero(t, rc)
+	require.Empty(t, stderr)
+	require.NotContains(t, out, "CANARY")
+}
+
 func TestDoctorPostgresOptIn(t *testing.T) {
 	configureStorage(t, "postgres://localhost/gowa")
 	calls := 0

@@ -28,6 +28,8 @@ func TestDoctorConfigParity(t *testing.T) {
 		{"statics", "APP_STATICS_REQUIRE_AUTH=true", nil, nil, "AUTH_REQUIRED"},
 		{"oauth", "MCP_ENABLED=true\nMCP_OAUTH_ENABLED=true\nAPP_BASIC_AUTH=u:CANARY\nMCP_OAUTH_ISSUER_URL=https://a.example\nMCP_OAUTH_RESOURCE_URL=https://b.example/mcp", nil, nil, "OAUTH_URL_INVALID"},
 		{"webhook", "WHATSAPP_WEBHOOK=CANARY", nil, nil, "WEBHOOK_URL_INVALID"},
+		{"webhook space", "WHATSAPP_WEBHOOK=http://one, http://two/CANARY", nil, nil, "WEBHOOK_URL_INVALID"},
+		{"docker webhook", "WHATSAPP_WEBHOOK=http://n8n:5678/hook,http://receiver", nil, nil, "CONFIG_OK"},
 		{"local incomplete", "APP_BASIC_AUTH=admin:", nil, nil, "AUTH_UNPROTECTED"},
 		{"insecure", "APP_HOST=0.0.0.0\nAPP_ALLOW_UNAUTHENTICATED=true", nil, nil, "AUTH_UNPROTECTED"},
 	} {
@@ -106,4 +108,13 @@ func TestDoctorConfigFile(t *testing.T) {
 	require.Equal(t, 1, rc)
 	require.Empty(t, stderr)
 	require.Contains(t, stdout, "CONFIG_INVALID")
+}
+
+func TestDoctorConfigFilePrecedence(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte("APP_TIMEZONE=invalid"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".env.yaml"), []byte("APP_HOST=127.0.0.1"), 0600))
+	out, e, rc := runCLI(t, dir, nil, "doctor", "--json")
+	require.Zero(t, rc, e)
+	require.Contains(t, out, "CONFIG_OK")
 }

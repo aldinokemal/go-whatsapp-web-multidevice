@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -40,6 +41,10 @@ func checkPostgres(ctx context.Context, stores []Store, ping func(context.Contex
 	}
 	if len(targets) == 0 {
 		return []cli.Check{{ID: "postgres", Status: "fail", Code: "POSTGRES_NOT_CONFIGURED"}}
+	}
+	// lib/pq prints the connection settings to stderr before dialing.
+	if os.Getenv("PQGO_DEBUG") == "1" {
+		return []cli.Check{{ID: "postgres", Status: "fail", Code: "POSTGRES_TRACE_ENABLED"}}
 	}
 	var checks []cli.Check
 	for _, target := range targets {

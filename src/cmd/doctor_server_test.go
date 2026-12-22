@@ -32,6 +32,7 @@ func TestDoctorServerContract(t *testing.T) {
 	dm := whatsapp.NewDeviceManager(&sqlstore.Container{}, nil, nil)
 	const slot = "Sales Team+100%CANARY"
 	require.NoError(t, dm.AddDevice(whatsapp.NewDeviceInstance(slot, nil, nil)))
+	require.NoError(t, dm.AddDevice(whatsapp.NewDeviceInstance("support/eu", nil, nil)))
 	session := usecase.NewAppService(dm, nil)
 	svc := services{dm: dm, Device: usecase.NewDeviceService(dm, session, nil)}
 	svc.App = session
@@ -67,6 +68,9 @@ func TestDoctorServerContract(t *testing.T) {
 		{nil, nil, 1, "API_AUTH_FAILED", "inspect_server"},
 		{[]string{"--local-auth"}, nil, 0, "DEVICE_SKIPPED", "select_device"},
 		{[]string{"--local-auth", "--port", u.Port(), "--base-path", "/gowa"}, []string{"APP_PORT=1", "APP_BASE_PATH=/wrong"}, 0, "DEVICE_SKIPPED", "select_device"},
+		{[]string{"--local-auth"}, []string{"APP_HOST=127.0.0.1", "APP_PORT=0" + u.Port()}, 0, "DEVICE_SKIPPED", "select_device"},
+		{[]string{"--local-auth", "--host", "127.0.0.1"}, []string{"APP_HOST=[::1]"}, 0, "DEVICE_SKIPPED", "select_device"},
+		{[]string{"--local-auth", "--device", "support/eu"}, nil, 1, "DEVICE_NOT_READY", "inspect_device"},
 	} {
 		args := append([]string{"doctor", "--json", "--server", server.URL + "/gowa/"}, tc.args...)
 		out, stderr, rc := runCLI(t, dir, tc.env, args...)
@@ -123,6 +127,9 @@ func TestDoctorAuthBoundary(t *testing.T) {
 		{[]string{"--server", base, "--local-auth"}, []string{"APP_BASIC_AUTH=admin:CANARY,other:CANARY"}, 1},
 		{[]string{"--server", base, "--local-auth"}, []string{"APP_BASIC_AUTH=admin:"}, 1},
 		{[]string{"--server", base, "--local-auth"}, []string{"APP_PORT=1"}, 1},
+		{[]string{"--server", base, "--local-auth"}, []string{"APP_HOST=[::1]"}, 1},
+		{[]string{"--server", base, "--local-auth"}, []string{"APP_HOST=127.0.0.2"}, 1},
+		{[]string{"--server", base, "--local-auth", "--host", "10.1.1.1"}, []string{"APP_HOST=127.0.0.1"}, 1},
 		{[]string{"--server", server.URL, "--local-auth"}, nil, 1},
 		{[]string{"--server", "https://example.invalid/gowa", "--local-auth"}, nil, 1},
 	} {

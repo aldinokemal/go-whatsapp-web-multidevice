@@ -19,7 +19,7 @@ import (
 const apiOK = `{"code":"SUCCESS","results":{"version":"v10.8.0"}}`
 
 func TestDoctorProbePaths(t *testing.T) {
-	for slot, path := range map[string]string{"Sales Team": "Sales%20Team", "A+B": "A%2BB", "AB%2B": "AB%252B"} {
+	for slot, path := range map[string]string{"Sales Team": "Sales%20Team", "A+B": "A%2BB", "AB%2B": "AB%252B", "support/eu": "support%2Feu"} {
 		var requests []string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests = append(requests, r.Method+" "+r.RequestURI)
@@ -176,11 +176,27 @@ func TestDoctorInvalidTarget(t *testing.T) {
 	for _, base := range []string{"", "//localhost", "http://localhost", "http://example.org", "https://user:CANARY@example.org", "https://example.org?", "https://example.org#", "https://example.org//api", "https://example.org/%2e%2e/", "https://example.org/p%2Fq", "https://example.org/%252e", "https://example.org/x/../y", "https://example.org:99999"} {
 		require.False(t, ServerTarget{BaseURL: base}.Valid(), base)
 	}
-	for _, slot := range []string{".", "..", "a/b", "a\\b", " ", "a\nb"} {
+	for _, slot := range []string{".", "..", "a/../b", "./b", "a//b", "a\\b", " ", "a\nb"} {
 		require.False(t, ServerTarget{BaseURL: "https://example.org", DeviceID: slot}.Valid())
 	}
-	require.True(t, ServerTarget{BaseURL: "http://[::1]/gowa"}.MatchesLocal("80", "/gowa"))
-	require.False(t, ServerTarget{BaseURL: "https://localhost/gowa"}.MatchesLocal("443", "/gowa"))
+	require.True(t, ServerTarget{BaseURL: "http://[::1]/gowa"}.MatchesLocal("[::1]", "80", "/gowa"))
+	require.False(t, ServerTarget{BaseURL: "https://localhost/gowa"}.MatchesLocal("localhost", "443", "/gowa"))
+}
+
+func TestMatchesLocalBind(t *testing.T) {
+	for _, tc := range []struct {
+		host, address string
+		match         bool
+	}{
+		{"127.0.0.1", "[::1]", false}, {"127.0.0.1", "127.0.0.2", false},
+		{"[::1]", "127.0.0.1", false}, {"0.0.0.0", "[::1]", false},
+		{"[::]", "[::1]", true}, {"0.0.0.0", "127.0.0.1", true},
+		{"127.0.0.1", "127.0.0.1", true}, {"localhost", "127.0.0.1", true},
+		{"app.internal", "127.0.0.1", false},
+	} {
+		target := ServerTarget{BaseURL: "http://" + tc.address + ":3000"}
+		require.Equal(t, tc.match, target.MatchesLocal(tc.host, "03000", ""), tc.host)
+	}
 }
 
 func TestDoctorLoopbackTLS(t *testing.T) {

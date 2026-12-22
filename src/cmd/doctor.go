@@ -13,7 +13,6 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/cli"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/doctor"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	mcpoauth "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/spf13/cobra"
@@ -29,7 +28,7 @@ func init() {
 	doctor.Flags().Bool("check-postgres", false, "Ping configured PostgreSQL stores (five seconds total)")
 	doctor.Flags().String("server", "", "Probe an HTTPS base URL or literal loopback HTTP URL using GOWA_CLI_AUTH (user:password)")
 	doctor.Flags().String("device", "", "Check a specific device slot on --server")
-	doctor.Flags().Bool("local-auth", false, "Use the single configured Basic Auth account on matching loopback --server")
+	doctor.Flags().Bool("local-auth", false, "Use local credentials only on a loopback --server matching the bind address, port and base path")
 	doctor.Flags().Duration("timeout", 5*time.Second, "Total --server probe timeout (maximum 30s)")
 	configureReportCommand(doctor, "doctor", "offline")
 	rootCmd.AddCommand(doctor)
@@ -84,14 +83,17 @@ func localServerCredential(cmd *cobra.Command, target doctor.ServerTarget) strin
 	if readDoctorEnv() != nil {
 		return ""
 	}
-	port, base := config.AppPort, config.AppBasePath
+	host, port, base := config.AppHost, config.AppPort, config.AppBasePath
+	if value := viper.GetString("app_host"); value != "" && !cmd.Flags().Changed("host") {
+		host = value
+	}
 	if value := viper.GetString("app_port"); value != "" && !cmd.Flags().Changed("port") {
 		port = value
 	}
 	if value := viper.GetString("app_base_path"); value != "" && !cmd.Flags().Changed("base-path") {
 		base = value
 	}
-	if !target.MatchesLocal(port, base) {
+	if !target.MatchesLocal(host, port, base) {
 		return ""
 	}
 	return viper.GetString("app_basic_auth")
@@ -128,7 +130,7 @@ func localChecks(ctx context.Context, checkPostgres bool) []cli.Check {
 		OAuthEnabled:     oauth,
 		OAuthValid:       oauth && validateOAuthURLs() == nil,
 		WebhookEnabled:   strings.Trim(webhook, ", \t\r\n") != "",
-		WebhookValid:     validations.ValidateWebhookURLs(webhook) == nil,
+		WebhookValid:     validGlobalWebhookURLs(config.WhatsappWebhook),
 		UnstableKey:      config.WebhookSecretUnusable(config.WhatsappWebhookSecret),
 		MediaValid:       mediaErr == nil,
 	}
@@ -142,21 +144,43 @@ func localChecks(ctx context.Context, checkPostgres bool) []cli.Check {
 	return append(checks, storageChecks(ctx, checkPostgres, doctor.CheckPostgres)...)
 }
 
-func readDoctorEnv() error {
-	// Viper may treat an inaccessible file or directory as missing.
-	if info, err := os.Stat(".env"); err == nil && !info.Mode().IsRegular() {
-		return errors.New("expected a regular .env file")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+func validGlobalWebhookURLs(urls []string) bool {
+	// Global delivery uses each configured entry verbatim, including spaces.
+	for _, raw := range urls {
+		if raw != strings.TrimSpace(raw) || validations.ValidateWebhookURLs(raw) != nil {
+			return false
+		}
 	}
-	if err := utils.LoadConfig("."); err != nil {
-		var missing viper.ConfigFileNotFoundError
-		if !errors.As(err, &missing) {
+	return true
+}
+
+func readDoctorEnv() error {
+	// Mirror Viper's extension-first search, then pin the file we inspected.
+	// Blindly calling ReadInConfig can block on a FIFO such as .env.yaml.
+	viper.AutomaticEnv()
+	viper.SetConfigType("env")
+	for i := 0; i <= len(viper.SupportedExts); i++ {
+		name := ".env"
+		if i < len(viper.SupportedExts) {
+			name += "." + viper.SupportedExts[i]
+		}
+		info, err := os.Stat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			if _, linkErr := os.Lstat(name); errors.Is(linkErr, os.ErrNotExist) {
+				continue
+			}
+		}
+		if err != nil {
 			return err
 		}
-		if _, statErr := os.Lstat(".env"); !errors.Is(statErr, os.ErrNotExist) {
-			return err
+		if info.IsDir() && name != ".env" {
+			continue
 		}
+		if !info.Mode().IsRegular() {
+			return errors.New("expected a regular configuration file")
+		}
+		viper.SetConfigFile(name)
+		return viper.ReadInConfig()
 	}
 	return nil
 }

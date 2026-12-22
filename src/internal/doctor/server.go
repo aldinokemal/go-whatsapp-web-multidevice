@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -50,14 +51,39 @@ func (t ServerTarget) Valid() bool {
 		return false
 	}
 	id := t.DeviceID
-	return id == "" || (strings.TrimSpace(id) != "" && id != "." && id != ".." && !strings.ContainsAny(id, `/\`) &&
-		utf8.ValidString(id) && strings.IndexFunc(id, unicode.IsControl) < 0)
+	if id == "" {
+		return true
+	}
+	// Slashes in registered aliases are escaped as part of a single segment.
+	// Do not allow a proxy decoding them to introduce a traversal segment.
+	for segment := range strings.SplitSeq(id, "/") {
+		if segment == "." || segment == ".." || segment == "" {
+			return false
+		}
+	}
+	return strings.TrimSpace(id) != "" && !strings.Contains(id, `\`) &&
+		utf8.ValidString(id) && strings.IndexFunc(id, unicode.IsControl) < 0
 }
 
-func (t ServerTarget) MatchesLocal(port, basePath string) bool {
+func (t ServerTarget) MatchesLocal(host, port, basePath string) bool {
 	u, err := url.Parse(t.BaseURL)
-	return err == nil && loopback(u) && targetPort(u) == port &&
-		strings.TrimSuffix(u.Path, "/") == strings.TrimSuffix(basePath, "/")
+	if err != nil || !loopback(u) || !validBind(host, port) || strings.TrimSuffix(u.Path, "/") != strings.TrimSuffix(basePath, "/") {
+		return false
+	}
+	want, _ := strconv.ParseUint(port, 10, 16)
+	got, portErr := strconv.ParseUint(targetPort(u), 10, 16)
+	if portErr != nil || got != want {
+		return false
+	}
+	ip, _ := netip.ParseAddr(u.Hostname())
+	if strings.EqualFold(host, "localhost") {
+		return ip == netip.MustParseAddr("127.0.0.1")
+	}
+	if host == "" {
+		return true
+	}
+	bind, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
+	return err == nil && (bind == ip || (bind.IsUnspecified() && bind.Is4() == ip.Is4()))
 }
 
 var serverVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)

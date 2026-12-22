@@ -49,6 +49,24 @@ func TestWebhookPreviewDoesNotSend(t *testing.T) {
 	require.Zero(t, calls.Load())
 }
 
+func TestWebhookProbeHTTP2(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	tr := testWebhookTransport()
+	require.Nil(t, tr.Proxy)
+	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, nil)
+	require.NoError(t, err)
+	res, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Equal(t, 2, res.ProtoMajor)
+}
+
 func TestWebhookSingleDelivery(t *testing.T) {
 	var calls atomic.Int32
 	var header http.Header

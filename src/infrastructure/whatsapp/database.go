@@ -145,13 +145,22 @@ func ExistingSQLiteFileURI(uri string) (string, error) {
 // CheckSQLiteFile inspects the selected path without opening or creating it.
 // A required file may be absent only if SQLite can create it on startup.
 func CheckSQLiteFile(uri string, required bool) error {
-	target, err := sqliteSessionTarget(sqlite.FileURI(uri))
+	target, err := parseSQLiteTarget(sqlite.FileURI(uri), true)
 	if err != nil || target.path == "" {
 		return err
 	}
 	info, err := os.Stat(target.path)
 	if errors.Is(err, fs.ErrNotExist) && (!required || target.create) {
-		return nil
+		// ENOENT can also mean a dangling symlink in a parent directory.
+		// Walk the missing suffix without creating any directories.
+		for name := target.path; ; name = filepath.Dir(name) {
+			if _, statErr := os.Lstat(name); statErr == nil {
+				_, statErr = os.Stat(name)
+				return statErr
+			} else if !errors.Is(statErr, fs.ErrNotExist) || filepath.Dir(name) == name {
+				return statErr
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -170,6 +179,10 @@ type sqliteTarget struct {
 }
 
 func sqliteSessionTarget(uri string) (sqliteTarget, error) {
+	return parseSQLiteTarget(uri, false)
+}
+
+func parseSQLiteTarget(uri string, checkMode bool) (sqliteTarget, error) {
 	raw, ok := strings.CutPrefix(uri, "file:")
 	if !ok {
 		return sqliteTarget{skip: true}, nil
@@ -185,6 +198,17 @@ func sqliteSessionTarget(uri string) (sqliteTarget, error) {
 			return sqliteTarget{}, fmt.Errorf("parse sqlite uri: %w", err)
 		}
 		if modes := q["mode"]; len(modes) != 0 {
+			// Keep existing startup parsing. Doctor also checks the original,
+			// case-sensitive options that the SQLite driver will receive.
+			if checkMode {
+				for _, value := range modes {
+					switch value {
+					case "ro", "rw", "rwc", "memory":
+					default:
+						return sqliteTarget{}, errors.New("invalid SQLite mode")
+					}
+				}
+			}
 			mode = strings.ToLower(modes[len(modes)-1])
 		}
 		if mode == "memory" {
