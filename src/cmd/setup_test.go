@@ -201,6 +201,38 @@ func TestSetupDestinationConflict(t *testing.T) {
 	}
 }
 
+func TestSetupInheritedWebhooks(t *testing.T) {
+	for _, tc := range []struct {
+		key, value  string
+		integration bool
+	}{
+		{"WHATSAPP_WEBHOOK", "https://old.example/CANARY", false},
+		{"WHATSAPP_WEBHOOK_HEADERS", "Authorization: Bearer CANARY", false},
+		{"WHATSAPP_WEBHOOK_HEADERS", "Authorization: Bearer CANARY", true},
+	} {
+		dir := privateSetupDir(t)
+		env := []string{tc.key + "=" + tc.value}
+		args := []string{"setup", "--json"}
+		if tc.integration {
+			args = append(args, "--integration=n8n")
+			env = append(env, "GOWA_SETUP_WEBHOOK_URL=http://n8n:5678/new")
+		}
+		for _, flag := range []string{"--dry-run", "--apply"} {
+			out, stderr, rc := runCLI(t, dir, env, append(args, flag)...)
+			require.NotContains(t, out+stderr, "CANARY")
+			require.Contains(t, out, "ENV_SHADOW")
+			require.Contains(t, out, tc.key)
+			if flag == "--apply" {
+				require.Equal(t, 1, rc)
+				require.Contains(t, out, "review_config")
+			} else {
+				require.Zero(t, rc)
+			}
+			require.Empty(t, dirEntries(t, dir))
+		}
+	}
+}
+
 func TestSetupSensitiveInput(t *testing.T) {
 	dir := privateSetupDir(t)
 	for _, uri := range []string{"", "CANARY", "file:CANARY", "postgres://db:invalid/CANARY", setupTestURI + "\nAPP_PORT=2", setupTestURI + "$HOME", setupTestURI + "'", setupTestURI + "#fragment"} {

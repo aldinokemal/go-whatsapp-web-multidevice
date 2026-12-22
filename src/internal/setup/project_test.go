@@ -21,6 +21,8 @@ func privateSetupDir(t *testing.T) string {
 }
 
 func TestSetupExistingPaths(t *testing.T) {
+	t.Setenv("WHATSAPP_WEBHOOK", "")
+	t.Setenv("WHATSAPP_WEBHOOK_HEADERS", "")
 	for _, key := range []string{"APP_HOST", "APP_PORT", "APP_BASIC_AUTH", "APP_STATICS_REQUIRE_AUTH", "WHATSAPP_WEBHOOK_SECRET", "DB_URI", "DB_KEYS_URI", "CHAT_STORAGE_URI", "MCP_OAUTH_DB_URI"} {
 		t.Setenv(key, "")
 	}

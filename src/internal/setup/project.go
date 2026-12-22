@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,17 +92,18 @@ func prepare(dir string, o Options, apply bool) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+	if !info.IsDir() {
 		return Plan{}, ErrConflict
-	}
-	if runtime.GOOS == "windows" {
-		plan.Checks = append(plan.Checks, cli.Check{ID: "permissions", Status: "warn", Code: "PRIVATE_DIRECTORY"})
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return Plan{}, err
 	}
 	defer root.Close()
+	if !privateDirectory(root, info) {
+		plan.Checks = append(plan.Checks, cli.Check{ID: "permissions", Status: "fail", Code: "PRIVATE_DIRECTORY", Action: "review_existing"})
+		return plan, ErrConflict
+	}
 	existing, err := inspect(root, plan.Files)
 	if err != nil {
 		return plan, err
@@ -179,8 +179,12 @@ func integrationURL(raw string) (*url.URL, bool) {
 }
 
 func (p *Plan) checkEnvironment(settings map[string]string, apply bool) bool {
-	// Extra storage overrides would silently split a new deployment across stores.
+	// An inherited receiver or its headers must not follow a new project.
 	expected := maps.Clone(settings)
+	if _, configured := expected["WHATSAPP_WEBHOOK"]; !configured {
+		expected["WHATSAPP_WEBHOOK"] = ""
+	}
+	expected["WHATSAPP_WEBHOOK_HEADERS"] = ""
 	for _, key := range []string{"DB_KEYS_URI", "CHAT_STORAGE_URI", "MCP_OAUTH_DB_URI"} {
 		expected[key] = ""
 	}
@@ -304,7 +308,7 @@ func readPrivate(root *os.Root, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxFileSize || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+	if !info.Mode().IsRegular() || info.Size() > maxFileSize {
 		return nil, ErrConflict
 	}
 	f, err := root.Open(name)
@@ -316,7 +320,7 @@ func readPrivate(root *os.Root, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(info, opened) {
+	if !os.SameFile(info, opened) || !privateFile(f, opened) {
 		return nil, ErrConflict
 	}
 	return io.ReadAll(io.LimitReader(f, maxFileSize+1))
@@ -338,9 +342,7 @@ func publish(root *os.Root, files []cli.File, contents [][]byte) (err error) {
 			}
 		}()
 		names[i] = name
-		if runtime.GOOS != "windows" {
-			e = f.Chmod(0600) // A restrictive umask may have cleared owner permissions.
-		}
+		e = secureStagingFile(f)
 		if e == nil {
 			_, e = f.Write(data)
 		}
