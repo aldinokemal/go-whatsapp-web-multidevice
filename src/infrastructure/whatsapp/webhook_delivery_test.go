@@ -83,6 +83,9 @@ func TestSubmitWebhookDeliveryHeaders(t *testing.T) {
 	if first.Get("X-Webhook-Attempt") != "1" || second.Get("X-Webhook-Attempt") != "2" {
 		t.Errorf("attempt headers = %q, %q", first.Get("X-Webhook-Attempt"), second.Get("X-Webhook-Attempt"))
 	}
+	if ts := first.Get("X-Webhook-Timestamp"); ts == "" || first.Get("X-Webhook-Signature-256") != "sha256="+hmacHex("global-secret", ts+"."+capture.bodies[0]) {
+		t.Error("missing or incorrect first attempt timestamp signature")
+	}
 	ts := second.Get("X-Webhook-Timestamp")
 	if want := "sha256=" + hmacHex("global-secret", ts+"."+capture.bodies[1]); second.Get("X-Webhook-Signature-256") != want {
 		t.Errorf("timestamp signature = %q, want %q", second.Get("X-Webhook-Signature-256"), want)

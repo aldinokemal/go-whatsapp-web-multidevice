@@ -83,16 +83,10 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 	}
 
 	secretKey := []byte(webhookSecret)
-	signature, err := utils.GetMessageDigestOrSignature(postBody, secretKey)
-	if err != nil {
-		return pkgError.WebhookError(fmt.Sprintf("error when create signature %v", err))
-	}
-
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Hub-Signature-256", fmt.Sprintf("sha256=%s", signature))
 	// The request id stays the same across retries so a receiver can drop a
 	// delivery it already processed.
 	req.Header.Set("X-Webhook-Request-Id", uuid.NewString())
@@ -108,7 +102,9 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 			return pkgError.WebhookError(fmt.Sprintf("error when rewind body %v", err))
 		}
 		req.Body = body
-		setWebhookTimestampSignature(req, postBody, secretKey, time.Now())
+		if err := SignWebhookRequest(req, postBody, secretKey, time.Now()); err != nil {
+			return pkgError.WebhookError(fmt.Sprintf("error when create signature %v", err))
+		}
 		req.Header.Set("X-Webhook-Attempt", strconv.Itoa(attempt+1))
 		metrics.Inc(metrics.WebhookAttempts)
 
@@ -146,17 +142,23 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 	return pkgError.WebhookError(fmt.Sprintf("error when submit webhook after %d attempts: %v", maxAttempts, lastErr))
 }
 
-// setWebhookTimestampSignature signs "<timestamp>.<body>" so a receiver can
+// SignWebhookRequest signs "<timestamp>.<body>" so a receiver can
 // reject a captured request replayed later: it checks the signature and that
 // X-Webhook-Timestamp is recent. X-Hub-Signature-256 covers the body alone.
-func setWebhookTimestampSignature(req *http.Request, body, secret []byte, now time.Time) {
-	timestamp := strconv.FormatInt(now.Unix(), 10)
+func SignWebhookRequest(req *http.Request, body, secret []byte, at time.Time) error {
+	digest, err := utils.GetMessageDigestOrSignature(body, secret)
+	if err != nil {
+		return err
+	}
+	timestamp := strconv.FormatInt(at.Unix(), 10)
 	signature, err := utils.GetMessageDigestOrSignature(append([]byte(timestamp+"."), body...), secret)
 	if err != nil {
-		return
+		return err
 	}
+	req.Header.Set("X-Hub-Signature-256", "sha256="+digest)
 	req.Header.Set("X-Webhook-Timestamp", timestamp)
 	req.Header.Set("X-Webhook-Signature-256", "sha256="+signature)
+	return nil
 }
 
 // effectiveWebhookInsecureSkipVerify chooses the TLS bypass for one delivery.

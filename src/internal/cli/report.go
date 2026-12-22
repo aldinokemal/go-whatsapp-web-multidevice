@@ -37,6 +37,12 @@ type File struct {
 }
 
 var hints = map[string]string{
+	"WEBHOOK_TEST_INVALID":    "Set GOWA_TEST_WEBHOOK_URL to one HTTP(S) URL without user info or fragments and GOWA_TEST_WEBHOOK_SECRET to a private test key.",
+	"WEBHOOK_HTTP":            "Plain HTTP exposes the signed request. Use HTTPS outside an isolated test network.",
+	"WEBHOOK_PREVIEW":         "No request sent. Use --send only with an isolated receiver.",
+	"WEBHOOK_ACCEPTED":        "The receiver returned HTTP 2xx. Verify processing separately.",
+	"WEBHOOK_REJECTED":        "Inspect the receiver's HTTP status and signature checks.",
+	"WEBHOOK_UNREACHABLE":     "Check the receiver before retrying. A timeout can occur after processing.",
 	"SETUP_READY":             "Apply only in an empty, private working directory.",
 	"SETUP_CREATED":           "Retrieve the admin password and webhook key privately from .env.",
 	"UNCHANGED":               "The existing project matches. Keep credentials in .env private.",
