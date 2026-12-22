@@ -343,6 +343,455 @@ func TestProcessConversationMessagesUnwrapsHistoryMessages(t *testing.T) {
 	}
 }
 
+func TestProcessConversationMessagesPersistsEmbeddedGroupReactions(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	defer func() { log = originalLog }()
+
+	own := types.JID{User: "628111111111", Device: 4, Server: types.DefaultUserServer}
+	client := clientWithID(own)
+	deviceID := own.ToNonAD().String()
+	groupJID := "120363000000000001@g.us"
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, client, nil))
+
+	msgTS := time.Date(2026, time.December, 22, 9, 51, 0, 0, time.UTC)
+	reactTS1 := time.Date(2026, time.December, 22, 10, 15, 30, 500_000_000, time.UTC)
+	syncType := waHistorySync.HistorySync_INITIAL_BOOTSTRAP
+	data := &waHistorySync.HistorySync{
+		SyncType: &syncType,
+		Conversations: []*waHistorySync.Conversation{{
+			ID:   proto.String(groupJID),
+			Name: proto.String("Party Group"),
+			Messages: []*waHistorySync.HistorySyncMsg{{
+				Message: &waWeb.WebMessageInfo{
+					Key: &waCommon.MessageKey{
+						RemoteJID: proto.String(groupJID),
+						FromMe:    proto.Bool(true),
+						ID:        proto.String("invite-msg-1"),
+					},
+					Message:          &waE2E.Message{Conversation: proto.String("Who is coming?")},
+					MessageTimestamp: proto.Uint64(uint64(msgTS.Unix())),
+					Reactions: []*waWeb.Reaction{
+						{
+							Key: &waCommon.MessageKey{
+								RemoteJID:   proto.String(groupJID),
+								FromMe:      proto.Bool(false),
+								ID:          proto.String("rx-1"),
+								Participant: proto.String("628222222222:7@s.whatsapp.net"),
+							},
+							Text:              proto.String("\U0001f44d"),
+							SenderTimestampMS: proto.Int64(reactTS1.UnixMilli()),
+						},
+						{
+							// Own reaction without SenderTimestampMS falls back to message timestamp
+							Key: &waCommon.MessageKey{
+								RemoteJID: proto.String(groupJID),
+								FromMe:    proto.Bool(true),
+								ID:        proto.String("rx-2"),
+							},
+							Text: proto.String("\U0001f389"),
+						},
+						{
+							// Missing participant in a group chat must be skipped without aborting valid entries
+							Key: &waCommon.MessageKey{
+								RemoteJID: proto.String(groupJID),
+								FromMe:    proto.Bool(false),
+								ID:        proto.String("rx-invalid"),
+							},
+							Text: proto.String("\u2764\ufe0f"),
+						},
+						nil,
+					},
+				},
+			}},
+		}},
+	}
+
+	require.NoError(t, processConversationMessages(ctx, data, repo, client))
+
+	msgs, err := repo.GetMessages(&domainChatStorage.MessageFilter{
+		DeviceID: deviceID,
+		ChatJID:  groupJID,
+		Limit:    10,
+	})
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	require.Len(t, msgs[0].Reactions, 2)
+
+	byReactor := make(map[string]domainChatStorage.Reaction, len(msgs[0].Reactions))
+	for _, r := range msgs[0].Reactions {
+		byReactor[r.ReactorJID] = r
+	}
+
+	peerRx, ok := byReactor["628222222222@s.whatsapp.net"]
+	require.True(t, ok, "expected peer reaction normalized to bare JID")
+	assert.Equal(t, "\U0001f44d", peerRx.Emoji)
+	assert.False(t, peerRx.IsFromMe)
+	assert.True(t, peerRx.Timestamp.Equal(reactTS1))
+
+	ownRx, ok := byReactor[own.ToNonAD().String()]
+	require.True(t, ok, "expected own reaction resolved to bare own JID")
+	assert.Equal(t, "\U0001f389", ownRx.Emoji)
+	assert.True(t, ownRx.IsFromMe)
+	assert.True(t, ownRx.Timestamp.Equal(msgTS))
+}
+
+func TestProcessConversationMessagesPersistsEmbeddedDirectChatReactionsAndRemovals(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	defer func() { log = originalLog }()
+
+	own := types.JID{User: "628111111111", Device: 2, Server: types.DefaultUserServer}
+	client := clientWithID(own)
+	deviceID := own.ToNonAD().String()
+	peerJID := "628333333333@s.whatsapp.net"
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, client, nil))
+
+	// Pre-store an older own reaction that should be deleted when synced with empty emoji text.
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID:   deviceID,
+		ChatJID:    peerJID,
+		MessageID:  "dm-msg-1",
+		ReactorJID: own.ToNonAD().String(),
+		Emoji:      "\U0001f44d",
+		IsFromMe:   true,
+		Timestamp:  time.Date(2026, time.December, 22, 8, 0, 0, 0, time.UTC),
+	}))
+
+	msgTS := time.Date(2026, time.December, 22, 8, 0, 0, 0, time.UTC)
+	reactTS := time.Date(2026, time.December, 22, 8, 5, 0, 0, time.UTC)
+	syncType := waHistorySync.HistorySync_RECENT
+	data := &waHistorySync.HistorySync{
+		SyncType: &syncType,
+		Conversations: []*waHistorySync.Conversation{{
+			ID: proto.String(peerJID),
+			Messages: []*waHistorySync.HistorySyncMsg{{
+				Message: &waWeb.WebMessageInfo{
+					Key: &waCommon.MessageKey{
+						RemoteJID: proto.String(peerJID),
+						FromMe:    proto.Bool(true),
+						ID:        proto.String("dm-msg-1"),
+					},
+					Message: &waE2E.Message{
+						EphemeralMessage: &waE2E.FutureProofMessage{
+							Message: &waE2E.Message{Conversation: proto.String("See you at 8!")},
+						},
+					},
+					MessageTimestamp: proto.Uint64(uint64(msgTS.Unix())),
+					Reactions: []*waWeb.Reaction{
+						{
+							// 1:1 peer reaction omits Participant -> resolves to chat JID
+							Key: &waCommon.MessageKey{
+								RemoteJID: proto.String(peerJID),
+								FromMe:    proto.Bool(false),
+								ID:        proto.String("dm-rx-1"),
+							},
+							Text:              proto.String("\u2764\ufe0f"),
+							SenderTimestampMS: proto.Int64(reactTS.UnixMilli()),
+						},
+						{
+							// Empty emoji removes previously stored reaction
+							Key: &waCommon.MessageKey{
+								RemoteJID: proto.String(peerJID),
+								FromMe:    proto.Bool(true),
+								ID:        proto.String("dm-rx-2"),
+							},
+							Text:              proto.String(""),
+							SenderTimestampMS: proto.Int64(reactTS.UnixMilli()),
+						},
+					},
+				},
+			}},
+		}},
+	}
+
+	require.NoError(t, processConversationMessages(ctx, data, repo, client))
+
+	msgs, err := repo.GetMessages(&domainChatStorage.MessageFilter{
+		DeviceID: deviceID,
+		ChatJID:  peerJID,
+		Limit:    10,
+	})
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	require.Len(t, msgs[0].Reactions, 1)
+	assert.Equal(t, peerJID, msgs[0].Reactions[0].ReactorJID)
+	assert.Equal(t, "\u2764\ufe0f", msgs[0].Reactions[0].Emoji)
+	assert.False(t, msgs[0].Reactions[0].IsFromMe)
+	assert.True(t, msgs[0].Reactions[0].Timestamp.Equal(reactTS))
+}
+
+func TestProcessConversationMessagesPersistsWrappedReactionEvent(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	defer func() { log = originalLog }()
+
+	deviceID := "device-a@s.whatsapp.net"
+	chatJID := "628123456789@s.whatsapp.net"
+	repo := &historyReactionRepoSpy{}
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, nil, nil))
+	syncType := waHistorySync.HistorySync_RECENT
+	reactionTimestamp := uint64(time.Date(2026, time.May, 16, 8, 2, 0, 0, time.UTC).Unix())
+	data := &waHistorySync.HistorySync{
+		SyncType: &syncType,
+		Conversations: []*waHistorySync.Conversation{{
+			ID: proto.String(chatJID),
+			Messages: []*waHistorySync.HistorySyncMsg{{
+				Message: &waWeb.WebMessageInfo{
+					Key: &waCommon.MessageKey{
+						RemoteJID: proto.String(chatJID),
+						FromMe:    proto.Bool(false),
+						ID:        proto.String("wrapped-reaction-1"),
+					},
+					Message: &waE2E.Message{
+						EphemeralMessage: &waE2E.FutureProofMessage{
+							Message: &waE2E.Message{
+								ReactionMessage: &waE2E.ReactionMessage{
+									Key: &waCommon.MessageKey{
+										RemoteJID: proto.String(chatJID),
+										FromMe:    proto.Bool(false),
+										ID:        proto.String("msg-ephemeral-1"),
+									},
+									Text: proto.String("\U0001f525"),
+								},
+							},
+						},
+					},
+					MessageTimestamp: &reactionTimestamp,
+				},
+			}},
+		}},
+	}
+
+	require.NoError(t, processConversationMessages(ctx, data, repo, nil))
+	assert.Equal(t, 1, repo.createReactionCalls)
+	require.NotNil(t, repo.lastReaction)
+	assert.Equal(t, "msg-ephemeral-1", repo.lastReaction.MessageID)
+	assert.Equal(t, "\U0001f525", repo.lastReaction.Emoji)
+}
+
+func TestProcessConversationMessagesDoesNotOverwriteNewerReactions(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	defer func() { log = originalLog }()
+
+	own := types.JID{User: "628111111111", Device: 1, Server: types.DefaultUserServer}
+	client := clientWithID(own)
+	deviceID := own.ToNonAD().String()
+	groupJID := "120363000000000002@g.us"
+	peer1 := "628222222222@s.whatsapp.net"
+	peer2 := "628333333333@s.whatsapp.net"
+	peer3 := "628444444444@s.whatsapp.net"
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, client, nil))
+
+	olderTS := time.Date(2026, time.December, 22, 10, 0, 0, 0, time.UTC)
+	newerTS := time.Date(2026, time.December, 22, 12, 0, 0, 0, time.UTC)
+
+	// Pre-populate newer live reactions for peer1 and peer2.
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID: deviceID, ChatJID: groupJID, MessageID: "msg-conflict-1",
+		ReactorJID: peer1, Emoji: "\u2764\ufe0f", Timestamp: newerTS,
+	}))
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID: deviceID, ChatJID: groupJID, MessageID: "msg-conflict-1",
+		ReactorJID: peer2, Emoji: "\U0001f525", Timestamp: newerTS,
+	}))
+
+	syncType := waHistorySync.HistorySync_ON_DEMAND
+	data := &waHistorySync.HistorySync{
+		SyncType: &syncType,
+		Conversations: []*waHistorySync.Conversation{{
+			ID:   proto.String(groupJID),
+			Name: proto.String("Conflict Group"),
+			Messages: []*waHistorySync.HistorySyncMsg{
+				{
+					Message: &waWeb.WebMessageInfo{
+						Key:              &waCommon.MessageKey{RemoteJID: proto.String(groupJID), FromMe: proto.Bool(true), ID: proto.String("msg-conflict-1")},
+						Message:          &waE2E.Message{Conversation: proto.String("Original message")},
+						MessageTimestamp: proto.Uint64(uint64(olderTS.Unix())),
+						Reactions: []*waWeb.Reaction{
+							{
+								// Older embedded upsert must NOT overwrite peer1's newer live ❤️
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-old-1"), Participant: proto.String(peer1)},
+								Text:              proto.String("\U0001f44d"),
+								SenderTimestampMS: proto.Int64(olderTS.UnixMilli()),
+							},
+							{
+								// Older embedded removal must NOT delete peer2's newer live 🔥
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-old-2"), Participant: proto.String(peer2)},
+								Text:              proto.String(""),
+								SenderTimestampMS: proto.Int64(olderTS.UnixMilli()),
+							},
+							{
+								// Older embedded 👍 for peer3 is superseded by a newer standalone removal in the same sync
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-old-3"), Participant: proto.String(peer3)},
+								Text:              proto.String("\U0001f44d"),
+								SenderTimestampMS: proto.Int64(olderTS.UnixMilli()),
+							},
+						},
+					},
+				},
+				{
+					// Standalone removal at newerTS for peer3 in the same sync
+					Message: &waWeb.WebMessageInfo{
+						Key: &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-standalone-remove"), Participant: proto.String(peer3)},
+						Message: &waE2E.Message{
+							ReactionMessage: &waE2E.ReactionMessage{
+								Key:  &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("msg-conflict-1")},
+								Text: proto.String(""),
+							},
+						},
+						MessageTimestamp: proto.Uint64(uint64(newerTS.Unix())),
+					},
+				},
+			},
+		}},
+	}
+
+	require.NoError(t, processConversationMessages(ctx, data, repo, client))
+
+	msgs, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: deviceID, ChatJID: groupJID, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+
+	byReactor := make(map[string]domainChatStorage.Reaction, len(msgs[0].Reactions))
+	for _, r := range msgs[0].Reactions {
+		byReactor[r.ReactorJID] = r
+	}
+
+	assert.Equal(t, "\u2764\ufe0f", byReactor[peer1].Emoji, "newer live reaction must not be overwritten by older embedded reaction")
+	assert.Equal(t, "\U0001f525", byReactor[peer2].Emoji, "newer live reaction must not be deleted by older embedded removal")
+	_, hasPeer3 := byReactor[peer3]
+	assert.False(t, hasPeer3, "newer standalone removal in same sync must suppress older embedded reaction")
+}
+
+func TestProcessConversationMessagesResolvesHistorySyncLIDAndRejectsInvalidReactors(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	defer func() { log = originalLog }()
+
+	own := types.JID{User: "628111111111", Device: 1, Server: types.DefaultUserServer}
+	client := clientWithID(own)
+	deviceID := own.ToNonAD().String()
+	groupJID := "120363000000000003@g.us"
+	dmJID := "628555555555@s.whatsapp.net"
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, client, nil))
+
+	msgTS := time.Date(2026, time.December, 22, 11, 0, 0, 0, time.UTC)
+
+	// Existing reaction on dm-1 that must NOT be wiped by an incomplete protobuf entry.
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID: deviceID, ChatJID: dmJID, MessageID: "dm-incomplete-1",
+		ReactorJID: dmJID, Emoji: "\u2764\ufe0f", Timestamp: msgTS,
+	}))
+
+	syncType := waHistorySync.HistorySync_INITIAL_BOOTSTRAP
+	data := &waHistorySync.HistorySync{
+		SyncType: &syncType,
+		PhoneNumberToLidMappings: []*waHistorySync.PhoneNumberToLIDMapping{
+			{
+				LidJID: proto.String("9988776655@lid"),
+				PnJID:  proto.String("628666666666@s.whatsapp.net"),
+			},
+		},
+		Conversations: []*waHistorySync.Conversation{
+			{
+				ID:   proto.String(groupJID),
+				Name: proto.String("LID Group"),
+				Messages: []*waHistorySync.HistorySyncMsg{{
+					Message: &waWeb.WebMessageInfo{
+						Key:              &waCommon.MessageKey{RemoteJID: proto.String(groupJID), FromMe: proto.Bool(true), ID: proto.String("lid-msg-1")},
+						Message:          &waE2E.Message{Conversation: proto.String("Hello group")},
+						MessageTimestamp: proto.Uint64(uint64(msgTS.Unix())),
+						Reactions: []*waWeb.Reaction{
+							{
+								// @lid participant resolved via HistorySync.PhoneNumberToLidMappings
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-lid"), Participant: proto.String("9988776655:2@lid")},
+								Text:              proto.String("\U0001f44d"),
+								SenderTimestampMS: proto.Int64(msgTS.Add(time.Minute).UnixMilli()),
+							},
+							{
+								// Unparseable / userless "garbage" JID must be rejected
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-garbage"), Participant: proto.String("garbage")},
+								Text:              proto.String("\U0001f600"),
+								SenderTimestampMS: proto.Int64(msgTS.Add(time.Minute).UnixMilli()),
+							},
+							{
+								// Group JID as explicit participant must be rejected
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-group-sender"), Participant: proto.String(groupJID)},
+								Text:              proto.String("\U0001f600"),
+								SenderTimestampMS: proto.Int64(msgTS.Add(time.Minute).UnixMilli()),
+							},
+						},
+					},
+				}},
+			},
+			{
+				ID: proto.String(dmJID),
+				Messages: []*waHistorySync.HistorySyncMsg{{
+					Message: &waWeb.WebMessageInfo{
+						Key:              &waCommon.MessageKey{RemoteJID: proto.String(dmJID), FromMe: proto.Bool(true), ID: proto.String("dm-incomplete-1")},
+						Message:          &waE2E.Message{Conversation: proto.String("Hi")},
+						MessageTimestamp: proto.Uint64(uint64(msgTS.Unix())),
+						Reactions: []*waWeb.Reaction{
+							{
+								// Empty key + nil Text must NOT delete the peer's existing ❤️
+								Key: &waCommon.MessageKey{},
+							},
+							{
+								// Valid key with nil Text (unset, not explicit "") must NOT delete existing ❤️
+								Key: &waCommon.MessageKey{RemoteJID: proto.String(dmJID), ID: proto.String("rx-nil-text")},
+							},
+						},
+					},
+				}},
+			},
+			{
+				// Non-private chat (newsletter) without participant must not store newsletter JID as reactor
+				ID: proto.String("120363000000000099@newsletter"),
+				Messages: []*waHistorySync.HistorySyncMsg{{
+					Message: &waWeb.WebMessageInfo{
+						Key:              &waCommon.MessageKey{RemoteJID: proto.String("120363000000000099@newsletter"), FromMe: proto.Bool(false), ID: proto.String("nl-msg-1")},
+						Message:          &waE2E.Message{Conversation: proto.String("Newsletter post")},
+						MessageTimestamp: proto.Uint64(uint64(msgTS.Unix())),
+						Reactions: []*waWeb.Reaction{
+							{
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String("120363000000000099@newsletter"), ID: proto.String("rx-nl")},
+								Text:              proto.String("\U0001f44d"),
+								SenderTimestampMS: proto.Int64(msgTS.Add(time.Minute).UnixMilli()),
+							},
+						},
+					},
+				}},
+			},
+		},
+	}
+
+	require.NoError(t, processConversationMessages(ctx, data, repo, client))
+
+	groupMsgs, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: deviceID, ChatJID: groupJID, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, groupMsgs, 1)
+	require.Len(t, groupMsgs[0].Reactions, 1)
+	assert.Equal(t, "628666666666@s.whatsapp.net", groupMsgs[0].Reactions[0].ReactorJID)
+	assert.Equal(t, "\U0001f44d", groupMsgs[0].Reactions[0].Emoji)
+
+	dmMsgs, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: deviceID, ChatJID: dmJID, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, dmMsgs, 1)
+	require.Len(t, dmMsgs[0].Reactions, 1)
+	assert.Equal(t, "\u2764\ufe0f", dmMsgs[0].Reactions[0].Emoji, "incomplete protobuf entry must not delete existing reaction")
+
+	nlMsgs, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: deviceID, ChatJID: "120363000000000099@newsletter", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, nlMsgs, 1)
+	assert.Empty(t, nlMsgs[0].Reactions, "newsletter JID must not be stored as a reactor")
+}
+
 type historyMessageBatchRepoSpy struct {
 	domainChatStorage.IChatStorageRepository
 	storeMessagesBatchCalls int
@@ -376,6 +825,10 @@ func (r *historyReactionRepoSpy) StoreReaction(evt *domainChatStorage.Reaction) 
 	r.createReactionCalls++
 	r.lastReaction = evt
 	return nil
+}
+
+func (r *historyReactionRepoSpy) GetReaction(context.Context, *domainChatStorage.Reaction) (*domainChatStorage.Reaction, error) {
+	return nil, nil
 }
 
 func (r *historyReactionRepoSpy) GetChatByDevice(string, string) (*domainChatStorage.Chat, error) {
