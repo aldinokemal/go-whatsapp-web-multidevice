@@ -5,11 +5,13 @@ image=${1:?usage: sh docker/cli-smoke.sh LOCAL_IMAGE}
 docker image inspect "$image" >/dev/null
 umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/gowa-cli.XXXXXXXX")
-fixture=
+storages=
+statics=
 server=
 cleanup() {
 	if [ -n "$server" ]; then docker rm -f "$server" >/dev/null; fi
-	if [ -n "$fixture" ]; then docker rm -v "$fixture" >/dev/null; fi
+	if [ -n "$storages" ]; then docker volume rm "$storages" >/dev/null; fi
+	if [ -n "$statics" ]; then docker volume rm "$statics" >/dev/null; fi
 	rm -rf "$work"
 }
 trap cleanup EXIT
@@ -53,31 +55,40 @@ echo "$report" | grep -q '"code":"UNCHANGED"'
 [ "$before" = "$(cksum .env compose.gowa.yaml)" ]
 docker compose -f compose.gowa.yaml config --quiet
 
-# Anonymous volumes keep ownership tests inside Docker even on macOS.
-fixture=$(docker create --pull=never --network none -v /app/storages -v /app/statics \
-	--entrypoint sh "$image" -ec '
+# Explicit mounts work on engines that ignore --volumes-from. Docker allocates
+# fresh volume names so host ownership emulation cannot hide container chowns.
+storages=$(docker volume create)
+statics=$(docker volume create)
+with_volumes() {
+	access=$1
+	shift
+	docker run --pull=never --network none -v "$storages:/app/storages:$access" \
+		-v "$statics:/app/statics:$access" "$@"
+}
+with_volumes rw --rm --entrypoint sh "$image" -ec '
 	for d in /app/storages /app/statics; do
 		echo untouched > "$d/sentinel"
 		chmod 0640 "$d/sentinel"
-	done')
-docker start -a "$fixture"
-[ "$(docker inspect -f '{{.State.ExitCode}}' "$fixture")" = 0 ]
+	done'
 snapshot() {
-	run --volumes-from "$fixture:ro" --entrypoint sh "$image" -ec '
-		find /app/storages /app/statics -exec stat -c "%n %u %g %a" {} \; | sort
-		cksum /app/storages/sentinel /app/statics/sentinel'
+	with_volumes ro --rm --entrypoint sh "$image" -ec '
+		for d in /app/storages /app/statics; do
+			[ "$(ls -A "$d")" = sentinel ]
+			stat -c "%n %u %g %a" "$d" "$d/sentinel"
+			cksum "$d/sentinel"
+		done'
 }
 
 echo "Checking Doctor on read-only and writable volumes"
 before=$(snapshot)
 for mode in ro rw; do
-	report=$(run --env-file .env --volumes-from "$fixture:$mode" "$image" doctor --json)
+	report=$(with_volumes "$mode" --rm --env-file .env "$image" doctor --json)
 	echo "$report" | grep -q '"next_action":"verify_server"'
 	[ "$before" = "$(snapshot)" ]
 done
 
 echo "Checking default REST startup and ownership repair"
-server=$(docker run --pull=never -d --network none --volumes-from "$fixture:rw" \
+server=$(with_volumes rw -d \
 	--env-file .env -e APP_UI_ENABLED=false -e APP_UI_AUTO_UPDATE=false "$image")
 tries=0
 until docker exec --user gowauser "$server" wget -q -T 1 -O /dev/null http://127.0.0.1:3000/health; do
