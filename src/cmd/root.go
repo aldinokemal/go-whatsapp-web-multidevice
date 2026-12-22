@@ -1063,19 +1063,33 @@ func renderReport(cmd *cobra.Command, report cli.Report, jsonMode bool) int {
 	return cli.ExitCode(report)
 }
 
-// Flag parsing may have stopped before reaching --json.
-func usageJSON(args []string) bool {
+// Prefer the parsed setting. After a parse failure, recover a later --json
+// on a best-effort basis, skipping values consumed by known flags.
+func usageJSON(cmd *cobra.Command, args []string) bool {
+	flags := cmd.Flags()
+	if flags.Changed("json") {
+		enabled, _ := flags.GetBool("json")
+		return enabled
+	}
 	enabled := false
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--" {
 			break
 		}
 		if arg == "--json" {
 			enabled = true
-		}
-		if value, ok := strings.CutPrefix(arg, "--json="); ok {
+		} else if value, ok := strings.CutPrefix(arg, "--json="); ok {
 			b, err := strconv.ParseBool(value)
 			enabled = err != nil || b
+		} else if name, ok := strings.CutPrefix(arg, "--"); ok {
+			if flag := flags.Lookup(name); flag != nil && flag.NoOptDefVal == "" {
+				i++
+			}
+		} else if len(arg) == 2 && arg[0] == '-' {
+			if flag := flags.ShorthandLookup(arg[1:]); flag != nil && flag.NoOptDefVal == "" {
+				i++
+			}
 		}
 	}
 	return enabled
@@ -1095,7 +1109,7 @@ func Execute() {
 			ID: "arguments", Status: "fail", Code: "INVALID_ARGUMENTS", Action: "correct_arguments",
 		})
 		report.Status = "usage_error"
-		os.Exit(renderReport(cmd, report, usageJSON(os.Args[1:])))
+		os.Exit(renderReport(cmd, report, usageJSON(cmd, os.Args[1:])))
 	}
 	os.Exit(1)
 }

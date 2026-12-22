@@ -62,6 +62,7 @@ func TestDoctorUsage(t *testing.T) {
 	dir := t.TempDir()
 	for _, args := range [][]string{{"--bad=CANARY", "--json"},
 		{"--json", "--bad=CANARY"},
+		{"--json", "--host", "--json=false", "--bad=CANARY"},
 		{"--debug=CANARY", "--json"},
 		{"--json=CANARY"},
 		{"CANARY", "--json"}} {
@@ -91,4 +92,15 @@ func TestReportWriteFailure(t *testing.T) {
 	cmd.SetOut(w)
 	require.Equal(t, reportExit(3), writeReport(cmd, cli.Report{Status: "failed"}))
 	require.Equal(t, 1, w.calls)
+}
+
+func TestDoctorUsageJSONAsValue(t *testing.T) {
+	for _, flag := range []string{"--host", "-H"} {
+		out, e, rc := runCLI(t, t.TempDir(), nil, "doctor", "--bad=CANARY", flag, "--json")
+		require.Equal(t, 2, rc)
+		require.Empty(t, e)
+		require.NotContains(t, out, "CANARY")
+		require.False(t, json.Valid([]byte(out)))
+		require.Contains(t, out, "INVALID_ARGUMENTS")
+	}
 }

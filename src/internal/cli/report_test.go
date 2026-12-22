@@ -37,7 +37,14 @@ func TestReport(t *testing.T) {
 		if machine {
 			require.Equal(t, 1, bytes.Count(b.Bytes(), []byte("\n")))
 			require.True(t, json.Valid(b.Bytes()))
-			require.NotContains(t, b.String(), `"Action"`)
+			var wire struct {
+				Checks []map[string]any `json:"checks"`
+			}
+			require.NoError(t, json.Unmarshal(b.Bytes(), &wire))
+			for _, check := range wire.Checks {
+				require.NotContains(t, check, "Action")
+				require.NotContains(t, check, "action")
+			}
 			var decoded Report
 			require.NoError(t, json.Unmarshal(append([]byte(`{"future":true,`), b.Bytes()[1:]...), &decoded))
 			require.Equal(t, "first", decoded.Checks[0].ID)
