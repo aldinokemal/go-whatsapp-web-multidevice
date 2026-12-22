@@ -1038,24 +1038,36 @@ func TestSendLocationOptionalMetadata(t *testing.T) {
 	service := NewSendService(f.repo)
 	t.Cleanup(service.Wait)
 	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
-	var sent *waE2E.Message
+	var sent *waE2E.LocationMessage
 	sends := 0
 	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
-		sent, sends = msg, sends+1
-		return whatsmeow.SendResponse{ID: "SENT-" + fmt.Sprint(sends), Timestamp: time.Now().Truncate(time.Second)}, nil
+		sent, sends = msg.GetLocationMessage(), sends+1
+		return whatsmeow.SendResponse{ID: fmt.Sprintf("SENT-%d", sends), Timestamp: time.Now().Truncate(time.Second)}, nil
 	}
 	base := domainSend.BaseRequest{Phone: scopeMember.String(), Duration: new(86400)}
-
 	location := domainSend.LocationRequest{BaseRequest: base, Latitude: "-7.797068", Longitude: "110.370529"}
-	_, err := service.SendLocation(ctx, location)
-	require.NoError(t, err)
-	require.Nil(t, sent.GetLocationMessage().Name)
-	require.Nil(t, sent.GetLocationMessage().Address)
-	location.Name, location.Address = "Tugu", "Jl. Jend. Sudirman"
-	_, err = service.SendLocation(ctx, location)
-	require.NoError(t, err)
-	require.Equal(t, "Tugu", sent.GetLocationMessage().GetName())
-	require.Equal(t, "Jl. Jend. Sudirman", sent.GetLocationMessage().GetAddress())
-	require.EqualValues(t, -7.797068, sent.GetLocationMessage().GetDegreesLatitude())
-	require.EqualValues(t, 86400, sent.GetLocationMessage().GetContextInfo().GetExpiration())
+	const link = "https://maps.google.com/?q=-7.797068,110.370529"
+	for _, tt := range []struct{ name, address, content string }{
+		{"", "", "📍 -7.797068, 110.370529"},
+		{"Tugu", "", "Tugu — " + link},
+		{"", "Jl. Jend. Sudirman", "Jl. Jend. Sudirman — " + link},
+		{"Tugu", "Jl. Jend. Sudirman", "Tugu — Jl. Jend. Sudirman — " + link},
+	} {
+		location.Name, location.Address = tt.name, tt.address
+		resp, err := service.SendLocation(ctx, location)
+		require.NoError(t, err)
+		service.Wait()
+		require.NotNil(t, sent)
+		require.Equal(t, tt.name != "", sent.Name != nil)
+		require.Equal(t, tt.address != "", sent.Address != nil)
+		require.Equal(t, tt.name, sent.GetName())
+		require.Equal(t, tt.address, sent.GetAddress())
+		require.EqualValues(t, -7.797068, sent.GetDegreesLatitude())
+		require.EqualValues(t, 86400, sent.GetContextInfo().GetExpiration())
+
+		stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, base.Phone, resp.MessageID)
+		require.NoError(t, err)
+		require.NotNil(t, stored)
+		require.Equal(t, tt.content, stored.Content)
+	}
 }

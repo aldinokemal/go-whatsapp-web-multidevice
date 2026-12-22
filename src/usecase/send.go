@@ -1449,6 +1449,9 @@ func (service *serviceSend) SendLocation(ctx context.Context, request domainSend
 	msg.LocationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
 	content := "📍 " + request.Latitude + ", " + request.Longitude
+	if request.Name != "" || request.Address != "" {
+		content = utils.ExtractMessageTextFromProto(msg)
+	}
 
 	// Send WhatsApp Message Proto
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)
