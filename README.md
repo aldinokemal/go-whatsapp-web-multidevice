@@ -579,6 +579,9 @@ Run `./whatsapp --help` to see all command-line flags.
 
 ## How to use
 
+For releases that list `setup` and `doctor` in `whatsapp --help`, see the
+[CLI installation and diagnostic guide](docs/cli.md). Existing installations can skip setup.
+
 ### Basic
 
 1. Clone the repository: `git clone https://github.com/aldinokemal/go-whatsapp-web-multidevice`.

@@ -568,3 +568,9 @@ func assertOAuthError(t *testing.T, resp *http.Response, want string) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
 	assert.Equal(t, want, payload["error"])
 }
+
+func TestValidatePublicURLs(t *testing.T) {
+	require.NoError(t, ValidatePublicURLs(testIssuer, testIssuer+"/mcp"))
+	require.Error(t, ValidatePublicURLs(testIssuer, "https://other.example/mcp"))
+	require.Error(t, ValidatePublicURLs("http://example.com", "http://example.com/mcp"))
+}

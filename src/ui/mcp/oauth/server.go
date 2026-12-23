@@ -72,20 +72,34 @@ type tokenRequest struct {
 	Resource     string `form:"resource"`
 }
 
+// ValidatePublicURLs checks the public OAuth endpoints without opening a store.
+func ValidatePublicURLs(issuer, resource string) error {
+	_, _, err := publicURLs(issuer, resource)
+	return err
+}
+
+func publicURLs(issuerURL, resourceURL string) (*url.URL, *url.URL, error) {
+	issuer, err := normalizePublicURL(issuerURL, "issuer")
+	if err != nil {
+		return nil, nil, err
+	}
+	resource, err := normalizePublicURL(resourceURL, "resource")
+	if err != nil {
+		return nil, nil, err
+	}
+	if issuer.Scheme != resource.Scheme || !strings.EqualFold(issuer.Host, resource.Host) {
+		return nil, nil, errors.New("MCP OAuth issuer and resource must use the same public origin")
+	}
+	return issuer, resource, nil
+}
+
 func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 	if validateCredential == nil {
 		return nil, errors.New("MCP OAuth requires a credential validator")
 	}
-	issuer, err := normalizePublicURL(cfg.IssuerURL, "issuer")
+	issuer, resource, err := publicURLs(cfg.IssuerURL, cfg.ResourceURL)
 	if err != nil {
 		return nil, err
-	}
-	resource, err := normalizePublicURL(cfg.ResourceURL, "resource")
-	if err != nil {
-		return nil, err
-	}
-	if issuer.Scheme != resource.Scheme || !strings.EqualFold(issuer.Host, resource.Host) {
-		return nil, errors.New("MCP OAuth issuer and resource must use the same public origin")
 	}
 	store, err := openStore(storageURIOrDefault(cfg.StorageURI))
 	if err != nil {

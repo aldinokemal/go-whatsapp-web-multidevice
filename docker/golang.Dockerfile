@@ -44,7 +44,8 @@ WORKDIR /app
 COPY --from=builder /app/whatsapp /app/whatsapp
 COPY --from=builder /bundle/ /opt/gowa-voip/
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh && chown -R gowauser:gowa /app
+RUN ln -s /app/whatsapp /usr/local/bin/gowa && \
+	chmod +x /entrypoint.sh && chown -R gowauser:gowa /app
 
 # Root only for entrypoint (ownership fix on volumes); process becomes gowauser.
 USER root
