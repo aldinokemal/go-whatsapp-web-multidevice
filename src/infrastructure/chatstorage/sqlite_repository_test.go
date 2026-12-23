@@ -388,6 +388,106 @@ func TestSQLiteRepositoryStoresUpdatesRemovesAndHydratesReactions(t *testing.T) 
 	}
 }
 
+func TestSQLiteRepositoryStoreHistoryReactionPrecedenceAndTombstone(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	ctx := context.Background()
+	deviceID := "device-a@s.whatsapp.net"
+	chatJID := "628123456789@s.whatsapp.net"
+	otherChatJID := "628987654321@s.whatsapp.net"
+	reactorJID := "628111111111@s.whatsapp.net"
+	base := time.Date(2026, time.May, 16, 10, 0, 0, 0, time.UTC)
+
+	seedChatMessage(t, repo, deviceID, chatJID, "msg-1", "hello", base)
+
+	// Live removal at 12:00 stores a tombstone that is invisible to readers.
+	if err := repo.StoreReaction(&domainChatStorage.Reaction{
+		MessageID:  "msg-1",
+		ChatJID:    chatJID,
+		DeviceID:   deviceID,
+		ReactorJID: reactorJID,
+		Emoji:      "",
+		Timestamp:  base.Add(2 * time.Hour),
+	}); err != nil {
+		t.Fatalf("store removal tombstone: %v", err)
+	}
+	if got, err := repo.GetReaction(ctx, &domainChatStorage.Reaction{
+		MessageID: "msg-1", ChatJID: chatJID, DeviceID: deviceID, ReactorJID: reactorJID,
+	}); err != nil || got != nil {
+		t.Fatalf("expected nil reaction for tombstone, got %+v, err=%v", got, err)
+	}
+
+	// Older historical reaction at 10:00 must not resurrect the removed reaction.
+	if err := repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
+		MessageID:  "msg-1",
+		ChatJID:    chatJID,
+		DeviceID:   deviceID,
+		ReactorJID: reactorJID,
+		Emoji:      "\U0001f44d",
+		Timestamp:  base,
+	}); err != nil {
+		t.Fatalf("store older history reaction: %v", err)
+	}
+	if got := len(getMessagesForTest(t, repo, deviceID, chatJID)[0].Reactions); got != 0 {
+		t.Fatalf("expected tombstone to block older history reaction, got %d reactions", got)
+	}
+
+	// Newer historical reaction at 13:00 replaces the tombstone.
+	if err := repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
+		MessageID:  "msg-1",
+		ChatJID:    chatJID,
+		DeviceID:   deviceID,
+		ReactorJID: reactorJID,
+		Emoji:      "\u2764\ufe0f",
+		Timestamp:  base.Add(3 * time.Hour),
+	}); err != nil {
+		t.Fatalf("store newer history reaction: %v", err)
+	}
+
+	// Older historical removal at 11:00 must not delete the 13:00 reaction.
+	if err := repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
+		MessageID:  "msg-1",
+		ChatJID:    chatJID,
+		DeviceID:   deviceID,
+		ReactorJID: reactorJID,
+		Emoji:      "",
+		Timestamp:  base.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("store older history removal: %v", err)
+	}
+
+	// Cross-chat removal must not clobber the reaction in chatJID.
+	if err := repo.StoreReaction(&domainChatStorage.Reaction{
+		MessageID:  "msg-1",
+		ChatJID:    otherChatJID,
+		DeviceID:   deviceID,
+		ReactorJID: reactorJID,
+		Emoji:      "",
+		Timestamp:  base.Add(4 * time.Hour),
+	}); err != nil {
+		t.Fatalf("cross-chat live removal: %v", err)
+	}
+	if err := repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
+		MessageID:  "msg-1",
+		ChatJID:    otherChatJID,
+		DeviceID:   deviceID,
+		ReactorJID: reactorJID,
+		Emoji:      "",
+		Timestamp:  base.Add(4 * time.Hour),
+	}); err != nil {
+		t.Fatalf("cross-chat history removal: %v", err)
+	}
+
+	got, err := repo.GetReaction(ctx, &domainChatStorage.Reaction{
+		MessageID: "msg-1", ChatJID: chatJID, DeviceID: deviceID, ReactorJID: reactorJID,
+	})
+	if err != nil {
+		t.Fatalf("get reaction: %v", err)
+	}
+	if got == nil || got.Emoji != "\u2764\ufe0f" {
+		t.Fatalf("expected heart reaction to survive older and cross-chat removals, got %+v", got)
+	}
+}
+
 func TestSQLiteRepositoryDeletesReactionsWithMessagesAndDevices(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	deviceID := "device-a@s.whatsapp.net"

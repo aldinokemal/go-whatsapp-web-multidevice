@@ -792,6 +792,133 @@ func TestProcessConversationMessagesResolvesHistorySyncLIDAndRejectsInvalidReact
 	assert.Empty(t, nlMsgs[0].Reactions, "newsletter JID must not be stored as a reactor")
 }
 
+func TestProcessConversationMessagesPreservesRemovalTombstoneAcrossSyncsAndMilliseconds(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	defer func() { log = originalLog }()
+
+	own := types.JID{User: "628111111111", Device: 1, Server: types.DefaultUserServer}
+	client := clientWithID(own)
+	deviceID := own.ToNonAD().String()
+	groupJID := "120363000000000004@g.us"
+	peer1 := "628777777777@s.whatsapp.net"
+	peer2 := "628888888888@s.whatsapp.net"
+	peer3 := "628999999999@s.whatsapp.net"
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, client, nil))
+
+	baseTS := time.Date(2026, time.December, 22, 10, 0, 0, 0, time.UTC)
+	laterRemovalTS := time.Date(2026, time.December, 22, 12, 0, 0, 0, time.UTC)
+	evenLaterAddTS := time.Date(2026, time.December, 22, 13, 0, 0, 0, time.UTC)
+
+	// 1. Live reaction added then removed at 12:00 -> retains removal tombstone.
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID: deviceID, ChatJID: groupJID, MessageID: "msg-tombstone-1",
+		ReactorJID: peer1, Emoji: "\U0001f44d", Timestamp: baseTS,
+	}))
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID: deviceID, ChatJID: groupJID, MessageID: "msg-tombstone-1",
+		ReactorJID: peer1, Emoji: "", Timestamp: laterRemovalTS,
+	}))
+	// Existing reaction for peer3 that must not be wiped by a nil-Text standalone ReactionMessage.
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID: deviceID, ChatJID: groupJID, MessageID: "msg-tombstone-1",
+		ReactorJID: peer3, Emoji: "\u2764\ufe0f", Timestamp: baseTS,
+	}))
+
+	// 2. Subsequent ON_DEMAND sync brings:
+	//    - stale embedded 👍 for peer1 from 10:00 (must stay removed due to 12:00 tombstone)
+	//    - same-second conflict for peer2: embedded 👍 at 10:00:00.500 vs standalone removal at 10:00:00.900 (removal must win)
+	//    - legacy @c.us mapping in PhoneNumberToLidMappings for peer2's LID
+	//    - malformed standalone ReactionMessage with nil Text for peer3 (must not delete ❤️)
+	syncType := waHistorySync.HistorySync_ON_DEMAND
+	data := &waHistorySync.HistorySync{
+		SyncType: &syncType,
+		PhoneNumberToLidMappings: []*waHistorySync.PhoneNumberToLIDMapping{
+			{
+				LidJID: proto.String("4455667788@lid"),
+				PnJID:  proto.String("628888888888@c.us"),
+			},
+		},
+		Conversations: []*waHistorySync.Conversation{{
+			ID:   proto.String(groupJID),
+			Name: proto.String("Tombstone Group"),
+			Messages: []*waHistorySync.HistorySyncMsg{
+				{
+					Message: &waWeb.WebMessageInfo{
+						Key:              &waCommon.MessageKey{RemoteJID: proto.String(groupJID), FromMe: proto.Bool(true), ID: proto.String("msg-tombstone-1")},
+						Message:          &waE2E.Message{Conversation: proto.String("Event")},
+						MessageTimestamp: proto.Uint64(uint64(baseTS.Unix())),
+						Reactions: []*waWeb.Reaction{
+							{
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-stale-1"), Participant: proto.String(peer1)},
+								Text:              proto.String("\U0001f44d"),
+								SenderTimestampMS: proto.Int64(baseTS.UnixMilli()),
+							},
+							{
+								// Embedded addition at 10:00:00.500 using @lid mapped to @c.us
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-ms-add"), Participant: proto.String("4455667788@lid")},
+								Text:              proto.String("\U0001f525"),
+								SenderTimestampMS: proto.Int64(baseTS.Add(500 * time.Millisecond).UnixMilli()),
+							},
+						},
+					},
+				},
+				{
+					// Standalone removal at 10:00:00.900 (same second, later ms via SenderTimestampMS)
+					Message: &waWeb.WebMessageInfo{
+						Key: &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-ms-remove"), Participant: proto.String("4455667788@lid")},
+						Message: &waE2E.Message{
+							ReactionMessage: &waE2E.ReactionMessage{
+								Key:               &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("msg-tombstone-1")},
+								Text:              proto.String(""),
+								SenderTimestampMS: proto.Int64(baseTS.Add(900 * time.Millisecond).UnixMilli()),
+							},
+						},
+						MessageTimestamp: proto.Uint64(uint64(baseTS.Unix())),
+					},
+				},
+				{
+					// Malformed standalone ReactionMessage with nil Text must be ignored
+					Message: &waWeb.WebMessageInfo{
+						Key: &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("rx-nil-standalone"), Participant: proto.String(peer3)},
+						Message: &waE2E.Message{
+							ReactionMessage: &waE2E.ReactionMessage{
+								Key: &waCommon.MessageKey{RemoteJID: proto.String(groupJID), ID: proto.String("msg-tombstone-1")},
+							},
+						},
+						MessageTimestamp: proto.Uint64(uint64(laterRemovalTS.Unix())),
+					},
+				},
+			},
+		}},
+	}
+
+	require.NoError(t, processConversationMessages(ctx, data, repo, client))
+
+	msgs, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: deviceID, ChatJID: groupJID, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	require.Len(t, msgs[0].Reactions, 1, "only peer3's ❤️ should remain; peer1 tombstone and peer2 ms-removal must stay removed")
+	assert.Equal(t, peer3, msgs[0].Reactions[0].ReactorJID)
+	assert.Equal(t, "\u2764\ufe0f", msgs[0].Reactions[0].Emoji)
+
+	// 3. A genuinely newer reaction at 13:00 after the 12:00 tombstone must succeed.
+	require.NoError(t, repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
+		DeviceID: deviceID, ChatJID: groupJID, MessageID: "msg-tombstone-1",
+		ReactorJID: peer1, Emoji: "\U0001f389", Timestamp: evenLaterAddTS,
+	}))
+	msgs, err = repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: deviceID, ChatJID: groupJID, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, msgs[0].Reactions, 2)
+	// Confirm peer2's resolved key is canonical @s.whatsapp.net (not @c.us or @lid) by verifying no reaction exists for peer2.
+	gotPeer2, err := repo.GetReaction(ctx, &domainChatStorage.Reaction{
+		DeviceID: deviceID, ChatJID: groupJID, MessageID: "msg-tombstone-1", ReactorJID: peer2,
+	})
+	require.NoError(t, err)
+	assert.Nil(t, gotPeer2)
+}
+
 type historyMessageBatchRepoSpy struct {
 	domainChatStorage.IChatStorageRepository
 	storeMessagesBatchCalls int
@@ -825,6 +952,10 @@ func (r *historyReactionRepoSpy) StoreReaction(evt *domainChatStorage.Reaction) 
 	r.createReactionCalls++
 	r.lastReaction = evt
 	return nil
+}
+
+func (r *historyReactionRepoSpy) StoreHistoryReaction(_ context.Context, evt *domainChatStorage.Reaction) error {
+	return r.StoreReaction(evt)
 }
 
 func (r *historyReactionRepoSpy) GetReaction(context.Context, *domainChatStorage.Reaction) (*domainChatStorage.Reaction, error) {

@@ -119,6 +119,10 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			timestamp := time.Unix(int64(msg.GetMessageTimestamp()), 0)
 
 			if reaction := utils.UnwrapMessage(msg.GetMessage()).GetReactionMessage(); reaction != nil {
+				if reaction.Text == nil {
+					log.Warnf("Skipping reaction %s with unset text", sanitizeLogText(messageID))
+					continue
+				}
 				if senderJID.IsEmpty() {
 					log.Warnf("Skipping reaction %s with invalid sender %q", sanitizeLogText(messageID), sender)
 					continue
@@ -126,9 +130,13 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
 					reactorJID := normalizeHistoryJID(ctx, senderJID, client, lidToPN).ToNonAD()
+					reactionTS := timestamp
+					if tsMS := reaction.GetSenderTimestampMS(); tsMS > 0 {
+						reactionTS = time.UnixMilli(tsMS)
+					}
 					rec := &domainChatStorage.Reaction{
 						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: reactorJID.String(),
-						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: timestamp,
+						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: reactionTS,
 					}
 					recordLatestHistoryReaction(standaloneReactions, &standaloneOrder, rec)
 				}
@@ -159,7 +167,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 		for _, key := range standaloneOrder {
 			rec := standaloneReactions[key]
-			if err := storeHistoryReactionIfNewer(ctx, chatStorageRepo, rec); err != nil {
+			if err := chatStorageRepo.StoreHistoryReaction(ctx, rec); err != nil {
 				log.Warnf("Failed to store history reaction on %s for chat %s: %v", sanitizeLogText(rec.MessageID), sanitizeLogText(chatJID), err)
 			}
 		}
@@ -193,7 +201,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				if standalone, ok := standaloneReactions[key]; ok && !rec.Timestamp.After(standalone.Timestamp) {
 					continue
 				}
-				if err := storeHistoryReactionIfNewer(ctx, chatStorageRepo, rec); err != nil {
+				if err := chatStorageRepo.StoreHistoryReaction(ctx, rec); err != nil {
 					log.Warnf("Failed to store embedded history reaction on %s for chat %s: %v", sanitizeLogText(rec.MessageID), sanitizeLogText(chatJID), err)
 				}
 			}
@@ -221,18 +229,6 @@ func recordLatestHistoryReaction(dst map[historyReactionKey]*domainChatStorage.R
 	}
 }
 
-// storeHistoryReactionIfNewer avoids letting an older historical reaction or
-// removal overwrite a strictly newer reaction already stored in the database.
-func storeHistoryReactionIfNewer(ctx context.Context, repo domainChatStorage.IChatStorageRepository, reaction *domainChatStorage.Reaction) error {
-	existing, err := repo.GetReaction(ctx, reaction)
-	if err != nil {
-		log.Warnf("Failed to check existing reaction on %s for chat %s: %v", sanitizeLogText(reaction.MessageID), sanitizeLogText(reaction.ChatJID), err)
-	} else if existing != nil && existing.Timestamp.After(reaction.Timestamp) {
-		return nil
-	}
-	return repo.StoreReaction(reaction)
-}
-
 // historySyncLIDMap extracts @lid -> @s.whatsapp.net mappings shipped inside
 // the HistorySync payload itself, covering the window where whatsmeow's async
 // LID persistence has not finished writing them to its store yet.
@@ -250,6 +246,9 @@ func historySyncLIDMap(data *waHistorySync.HistorySync) map[string]types.JID {
 		pnJID, errP := types.ParseJID(m.GetPnJID())
 		if errL != nil || errP != nil || lidJID.User == "" || pnJID.User == "" {
 			continue
+		}
+		if pnJID.Server == types.LegacyUserServer {
+			pnJID.Server = types.DefaultUserServer
 		}
 		if lidJID.Server == types.HiddenUserServer && pnJID.Server == types.DefaultUserServer {
 			out[lidJID.ToNonAD().String()] = pnJID.ToNonAD()
@@ -336,7 +335,13 @@ func historyReactionSender(ctx context.Context, client *whatsmeow.Client, chat t
 		return chat.ToNonAD(), false
 	}
 	sender, err := types.ParseJID(participant)
-	if err != nil || !isValidHistoryReactorJID(sender) {
+	if err != nil {
+		return types.EmptyJID, false
+	}
+	if sender.Server == types.LegacyUserServer {
+		sender.Server = types.DefaultUserServer
+	}
+	if !isValidHistoryReactorJID(sender) {
 		return types.EmptyJID, false
 	}
 	return normalizeHistoryJID(ctx, sender, client, lidToPN).ToNonAD(), false

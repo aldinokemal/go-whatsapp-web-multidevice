@@ -261,6 +261,8 @@ func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.T
 }
 
 // StoreReaction creates, updates, or removes a message reaction.
+// Removals (empty Emoji) retain an empty-emoji tombstone with reaction_timestamp
+// so later history syncs cannot resurrect an older reaction.
 func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) error {
 	if reaction == nil {
 		return nil
@@ -268,19 +270,33 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 	if reaction.MessageID == "" || reaction.ChatJID == "" || reaction.DeviceID == "" || reaction.ReactorJID == "" {
 		return fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
 	}
-	if reaction.Emoji == "" {
-		_, err := r.bind(`
-			DELETE FROM message_reactions
-			WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ?
-		`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.ReactorJID, reaction.DeviceID)
-		return err
-	}
 
 	now := time.Now()
 	if reaction.CreatedAt.IsZero() {
 		reaction.CreatedAt = now
 	}
 	reaction.UpdatedAt = now
+
+	if reaction.Emoji == "" {
+		ts := reaction.Timestamp
+		if ts.IsZero() {
+			ts = now
+		}
+		_, err := r.bind(`
+			INSERT INTO message_reactions (
+				message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
+				reaction_timestamp, created_at, updated_at
+			) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)
+			ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
+				emoji = '',
+				is_from_me = excluded.is_from_me,
+				reaction_timestamp = excluded.reaction_timestamp,
+				updated_at = excluded.updated_at
+			WHERE message_reactions.chat_jid = excluded.chat_jid
+		`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
+			reaction.IsFromMe, ts, reaction.CreatedAt, reaction.UpdatedAt)
+		return err
+	}
 
 	_, err := r.bind(`
 		INSERT INTO message_reactions (
@@ -293,6 +309,85 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
 		reaction.Emoji, reaction.IsFromMe, reaction.Timestamp, reaction.CreatedAt, reaction.UpdatedAt)
 	return err
+}
+
+// StoreHistoryReaction atomically persists a historical reaction (or removal
+// tombstone) only when no strictly newer reaction or removal exists for the
+// same (message_id, reactor_jid, device_id) key.
+func (r *SQLRepository) StoreHistoryReaction(ctx context.Context, reaction *domainChatStorage.Reaction) error {
+	if reaction == nil {
+		return nil
+	}
+	if reaction.MessageID == "" || reaction.ChatJID == "" || reaction.DeviceID == "" || reaction.ReactorJID == "" {
+		return fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
+	}
+
+	now := time.Now()
+	if reaction.CreatedAt.IsZero() {
+		reaction.CreatedAt = now
+	}
+	reaction.UpdatedAt = now
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin history reaction transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Start with a write so SQLite acquires its write lock immediately and
+	// avoids read-to-write upgrade SQLITE_BUSY errors.
+	res, err := r.bind(`
+		INSERT INTO message_reactions (
+			message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
+			reaction_timestamp, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(message_id, reactor_jid, device_id) DO NOTHING
+	`).exec(tx, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
+		reaction.Emoji, reaction.IsFromMe, reaction.Timestamp, reaction.CreatedAt, reaction.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if inserted > 0 {
+		return tx.Commit()
+	}
+
+	// Conflicting row exists; lock and read its chat and timestamp atomically.
+	var storedChat string
+	var storedTS time.Time
+	err = r.bind(`
+		UPDATE message_reactions
+		SET updated_at = ?
+		WHERE message_id = ? AND reactor_jid = ? AND device_id = ?
+		RETURNING chat_jid, ` + r.timeProjection("reaction_timestamp") + `
+	`).row(tx, reaction.UpdatedAt, reaction.MessageID, reaction.ReactorJID, reaction.DeviceID).Scan(&storedChat, scanTime(&storedTS))
+	if err == sql.ErrNoRows {
+		// Row was deleted concurrently (e.g. message/device deletion); do not recreate it.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to check existing reaction: %w", err)
+	}
+
+	if reaction.Emoji == "" && storedChat != reaction.ChatJID {
+		return nil
+	}
+	if storedTS.After(reaction.Timestamp) {
+		return nil
+	}
+
+	if _, err := r.bind(`
+		UPDATE message_reactions
+		SET chat_jid = ?, emoji = ?, is_from_me = ?, reaction_timestamp = ?, updated_at = ?
+		WHERE message_id = ? AND reactor_jid = ? AND device_id = ?
+	`).exec(tx, reaction.ChatJID, reaction.Emoji, reaction.IsFromMe, reaction.Timestamp, reaction.UpdatedAt,
+		reaction.MessageID, reaction.ReactorJID, reaction.DeviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (sqlTemplate, []any, error) {
@@ -412,7 +507,7 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			return err
 		}
 		query := r.selectReactions() + `
-			WHERE device_id = ? AND chat_jid = ? AND message_id IN (` + r.jsonArrayValues() + `)
+			WHERE device_id = ? AND chat_jid = ? AND emoji != '' AND message_id IN (` + r.jsonArrayValues() + `)
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
 
