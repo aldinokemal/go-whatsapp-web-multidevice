@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,6 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/cli"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/doctor"
 	mcpoauth "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -119,7 +119,6 @@ func localChecks(ctx context.Context, checkPostgres bool) []cli.Check {
 	allowed := parseErr == nil && unauthenticatedBindAllowed(config.AppHost, complete, config.AppAllowUnauthenticated) &&
 		(complete || (!config.AppStaticsRequireAuth && !oauth))
 	_, mediaErr := configuredMediaStore()
-	webhook := strings.Join(config.WhatsappWebhook, ",")
 	s := doctor.Settings{
 		Host:             config.AppHost,
 		Port:             config.AppPort,
@@ -129,7 +128,7 @@ func localChecks(ctx context.Context, checkPostgres bool) []cli.Check {
 		ProtectedStatics: config.AppStaticsRequireAuth,
 		OAuthEnabled:     oauth,
 		OAuthValid:       oauth && validateOAuthURLs() == nil,
-		WebhookEnabled:   strings.Trim(webhook, ", \t\r\n") != "",
+		WebhookEnabled:   len(config.WhatsappWebhook) != 0,
 		WebhookValid:     validGlobalWebhookURLs(config.WhatsappWebhook),
 		UnstableKey:      config.WebhookSecretUnusable(config.WhatsappWebhookSecret),
 		MediaValid:       mediaErr == nil,
@@ -145,9 +144,11 @@ func localChecks(ctx context.Context, checkPostgres bool) []cli.Check {
 }
 
 func validGlobalWebhookURLs(urls []string) bool {
-	// Global delivery uses each configured entry verbatim, including spaces.
+	// Flags and environment loading already split the list. A quoted CSV
+	// field can contain a literal comma that belongs to the URL.
 	for _, raw := range urls {
-		if raw != strings.TrimSpace(raw) || validations.ValidateWebhookURLs(raw) != nil {
+		u, err := url.Parse(raw)
+		if raw != strings.TrimSpace(raw) || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 			return false
 		}
 	}

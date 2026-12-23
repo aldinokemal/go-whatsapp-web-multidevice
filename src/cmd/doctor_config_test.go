@@ -29,6 +29,11 @@ func TestDoctorConfigParity(t *testing.T) {
 		{"oauth", "MCP_ENABLED=true\nMCP_OAUTH_ENABLED=true\nAPP_BASIC_AUTH=u:CANARY\nMCP_OAUTH_ISSUER_URL=https://a.example\nMCP_OAUTH_RESOURCE_URL=https://b.example/mcp", nil, nil, "OAUTH_URL_INVALID"},
 		{"webhook", "WHATSAPP_WEBHOOK=CANARY", nil, nil, "WEBHOOK_URL_INVALID"},
 		{"webhook space", "WHATSAPP_WEBHOOK=http://one, http://two/CANARY", nil, nil, "WEBHOOK_URL_INVALID"},
+		{"quoted webhook comma", "", nil, []string{`--webhook="https://one.example/hook?events=CANARY,receipt"`}, "WEBHOOK_URL_OK"},
+		{"unquoted webhook comma", "", nil, []string{"--webhook=https://one.example/hook?events=CANARY,receipt"}, "WEBHOOK_URL_INVALID"},
+		{"empty webhook entry", "WHATSAPP_WEBHOOK=https://one.example,", nil, nil, "WEBHOOK_URL_INVALID"},
+		{"empty webhook list entries", "WHATSAPP_WEBHOOK=,", nil, nil, "WEBHOOK_URL_INVALID"},
+		{"webhook with no host", "WHATSAPP_WEBHOOK=http://:8080/hook", nil, nil, "WEBHOOK_URL_INVALID"},
 		{"docker webhook", "WHATSAPP_WEBHOOK=http://n8n:5678/hook,http://receiver", nil, nil, "CONFIG_OK"},
 		{"local incomplete", "APP_BASIC_AUTH=admin:", nil, nil, "AUTH_UNPROTECTED"},
 		{"insecure", "APP_HOST=0.0.0.0\nAPP_ALLOW_UNAUTHENTICATED=true", nil, nil, "AUTH_UNPROTECTED"},
@@ -42,7 +47,7 @@ func TestDoctorConfigParity(t *testing.T) {
 			var report cli.Report
 			require.NoError(t, json.Unmarshal([]byte(stdout), &report))
 			require.Contains(t, stdout, tc.code)
-			if tc.code == "CONFIG_OK" || tc.code == "AUTH_UNPROTECTED" {
+			if tc.code == "CONFIG_OK" || tc.code == "AUTH_UNPROTECTED" || tc.code == "WEBHOOK_URL_OK" {
 				require.Zero(t, rc)
 			} else {
 				require.Equal(t, 1, rc)
