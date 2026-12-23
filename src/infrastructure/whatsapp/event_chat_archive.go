@@ -10,19 +10,21 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// handleArchiveEvent forwards the change as chat.archive and stores the archive
-// state. The webhook is sent even when the chat is not in chat storage: the
-// receiver may know the chat even if this device has not stored it yet.
+// handleArchiveEvent stores the archive state and forwards the change as
+// chat.archive. The webhook is sent even when the chat is not in chat storage:
+// the receiver may know the chat even if this device has not stored it yet.
+//
+// The local update runs first so a full webhook pool cannot delay it. Delivery
+// shares the message webhook pool, which bounds concurrency and lets
+// DisconnectAll wait for it.
 func handleArchiveEvent(ctx context.Context, evt *events.Archive, deviceID string, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
-	go func(e *events.Archive, c *whatsmeow.Client) {
-		webhookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if err := forwardChatArchiveToWebhook(webhookCtx, e, deviceID, c); err != nil {
+	handleArchive(ctx, evt, chatStorageRepo, client)
+
+	startMessageTask(ctx, messageWebhookSlots, 30*time.Second, func(webhookCtx context.Context) {
+		if err := forwardChatArchiveToWebhook(webhookCtx, evt, deviceID, client); err != nil {
 			logrus.Errorf("Failed to forward chat archive event to webhook: %v", err)
 		}
-	}(evt, client)
-
-	handleArchive(ctx, evt, chatStorageRepo, client)
+	})
 }
 
 func forwardChatArchiveToWebhook(ctx context.Context, evt *events.Archive, deviceID string, client *whatsmeow.Client) error {
@@ -69,8 +71,11 @@ func buildChatArchivePayload(ctx context.Context, evt *events.Archive, client *w
 const chatArchiveTimeLayout = "2006-01-02T15:04:05.000Z07:00"
 
 // chatArchiveTimestamp is when the change was made on the device, in UTC.
+// whatsmeow builds the event time with time.UnixMilli, so a mutation without a
+// timestamp arrives as the Unix epoch rather than the zero time; both fall back
+// to now.
 func chatArchiveTimestamp(evt *events.Archive) string {
-	if evt != nil && !evt.Timestamp.IsZero() {
+	if evt != nil && evt.Timestamp.UnixMilli() > 0 {
 		return evt.Timestamp.UTC().Format(chatArchiveTimeLayout)
 	}
 

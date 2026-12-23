@@ -98,16 +98,24 @@ func TestChatArchiveTimestamp(t *testing.T) {
 		}
 	})
 
-	t.Run("zero timestamp falls back to now", func(t *testing.T) {
-		before := time.Now().UTC().Truncate(time.Second)
-		parsed, err := time.Parse(time.RFC3339, chatArchiveTimestamp(&events.Archive{}))
-		if err != nil {
-			t.Fatalf("expected RFC3339 timestamp: %v", err)
-		}
-		if parsed.Before(before) {
-			t.Fatalf("expected fallback timestamp >= %v, got %v", before, parsed)
-		}
-	})
+	for _, tt := range []struct {
+		name string
+		at   time.Time
+	}{
+		{name: "zero timestamp falls back to now", at: time.Time{}},
+		{name: "epoch from a missing WhatsApp timestamp falls back to now", at: time.UnixMilli(0)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := time.Now().UTC().Truncate(time.Second)
+			parsed, err := time.Parse(time.RFC3339, chatArchiveTimestamp(&events.Archive{Timestamp: tt.at}))
+			if err != nil {
+				t.Fatalf("expected RFC3339 timestamp: %v", err)
+			}
+			if parsed.Before(before) {
+				t.Fatalf("expected fallback timestamp >= %v, got %v", before, parsed)
+			}
+		})
+	}
 }
 
 type archiveRepoSpy struct {
@@ -167,6 +175,19 @@ func TestHandleArchiveEvent_ForwardsWhenChatNotStored(t *testing.T) {
 
 			handleArchiveEvent(context.Background(), evt, "5511999999999@s.whatsapp.net", repo, client)
 
+			// DisconnectAll drains incomingMessageTasks, so the delivery must
+			// have finished once that wait group is released.
+			drained := make(chan struct{})
+			go func() {
+				incomingMessageTasks.Wait()
+				close(drained)
+			}()
+			select {
+			case <-drained:
+			case <-time.After(2 * time.Second):
+				t.Fatal("chat.archive delivery did not finish within the shutdown drain")
+			}
+
 			select {
 			case body := <-sent:
 				if repo.storeChatCalls != 0 {
@@ -182,8 +203,8 @@ func TestHandleArchiveEvent_ForwardsWhenChatNotStored(t *testing.T) {
 				})
 				example, _ := json.MarshalIndent(body, "", "  ")
 				t.Logf("chat.archive webhook body:\n%s", example)
-			case <-time.After(2 * time.Second):
-				t.Fatal("chat.archive was not forwarded for a chat missing from chat storage")
+			default:
+				t.Fatal("chat.archive was not delivered inside the tracked webhook pool")
 			}
 		})
 	}
