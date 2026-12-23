@@ -205,13 +205,19 @@ func validSQLiteModes(modes []string) bool {
 	return true
 }
 
-func parseSQLiteTarget(uri string, checkMode bool) (sqliteTarget, error) {
+func parseSQLiteTarget(uri string, validateURI bool) (sqliteTarget, error) {
 	raw, ok := strings.CutPrefix(uri, "file:")
 	if !ok {
 		return sqliteTarget{skip: true}, nil
 	}
 	// SQLite stops reading the URI at '#', even when a query follows it.
 	raw, _, _ = strings.Cut(raw, "#")
+	if authority, ok := strings.CutPrefix(raw, "//"); validateURI && ok {
+		host, _, _ := strings.Cut(authority, "/")
+		if host != "" && host != "localhost" {
+			return sqliteTarget{}, errors.New("invalid SQLite URI authority")
+		}
+	}
 	base, query, _ := strings.Cut(raw, "?")
 	create := true
 	var mode string
@@ -220,10 +226,20 @@ func parseSQLiteTarget(uri string, checkMode bool) (sqliteTarget, error) {
 		if err != nil {
 			return sqliteTarget{}, fmt.Errorf("parse sqlite uri: %w", err)
 		}
-		if modes := q["mode"]; len(modes) != 0 {
-			if checkMode && !validSQLiteModes(modes) {
+		if validateURI {
+			if !validSQLiteModes(q["mode"]) {
 				return sqliteTarget{}, errors.New("invalid SQLite mode sequence")
 			}
+			for _, cache := range q["cache"] {
+				if cache != "private" && cache != "shared" {
+					return sqliteTarget{}, errors.New("invalid SQLite cache mode")
+				}
+			}
+			if !sqlite.ValidVFS(q["vfs"]) {
+				return sqliteTarget{}, errors.New("unavailable SQLite VFS")
+			}
+		}
+		if modes := q["mode"]; len(modes) != 0 {
 			mode = strings.ToLower(modes[len(modes)-1])
 		}
 		if mode == "memory" {

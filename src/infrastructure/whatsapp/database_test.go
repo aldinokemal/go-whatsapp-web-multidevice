@@ -43,6 +43,48 @@ func TestCheckSQLiteFileModeSequence(t *testing.T) {
 	}
 }
 
+func TestCheckSQLiteFileURIOptions(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "store.db")
+	require.NoError(t, os.WriteFile(filename, nil, 0600))
+	path := filepath.ToSlash(filename)
+	if runtime.GOOS == "windows" {
+		path = "/" + path
+	}
+	uri := (&url.URL{Scheme: "file", Path: path}).String()
+	native := "unix"
+	if runtime.GOOS == "windows" {
+		native = "win32"
+	}
+	for name, tc := range map[string]struct {
+		uri   string
+		valid bool
+	}{
+		"empty authority":    {uri + "?mode=rw", true},
+		"localhost":          {strings.Replace(uri, "file://", "file://localhost", 1) + "?mode=rw", true},
+		"remote authority":   {strings.Replace(uri, "file://", "file://backup", 1) + "?mode=rw", false},
+		"remote memory":      {"file://backup/temp?mode=memory", false},
+		"unknown vfs":        {uri + "?vfs=bogus", false},
+		"empty vfs":          {uri + "?vfs=", false},
+		"unknown memory vfs": {"file:tmp?mode=memory&vfs=bogus", false},
+		"native vfs":         {uri + "?vfs=" + native, true},
+		"repeated vfs":       {uri + "?vfs=" + native + "&vfs=" + native, true},
+		// The CGO driver uses the final VFS. Modernc rejects conflicting names.
+		"conflicting vfs": {uri + "?vfs=bogus&vfs=" + native, sqlite.DriverName == "sqlite3"},
+		"invalid cache":   {uri + "?cache=bogus", false},
+		"valid cache":     {uri + "?cache=shared", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := sql.Open(sqlite.DriverName, tc.uri)
+			require.NoError(t, err)
+			defer db.Close()
+			err = db.PingContext(t.Context())
+			require.Equal(t, tc.valid, err == nil, "driver %s: %v", sqlite.DriverName, err)
+			require.Equal(t, tc.valid, CheckSQLiteFile(tc.uri, true) == nil, "Doctor must match the driver")
+		})
+	}
+}
+
 func TestInitDatabaseDoesNotDiscloseCredentials(t *testing.T) {
 	for _, scheme := range []string{"mysql", "postgres", "postgresql"} {
 		_, err := initDatabase(t.Context(), nil, scheme+"://user:secret@host:bad-port/db")

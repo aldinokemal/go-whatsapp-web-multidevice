@@ -151,6 +151,9 @@ func TestDoctorSQLitePaths(t *testing.T) {
 	for _, mode := range []string{"MEMORY", "bogus", "RW", "", "unknown&mode=rw", "ro&mode=rwc"} {
 		t.Run("mode="+mode, func(t *testing.T) { check(t, "file:store.db?mode="+mode) })
 	}
+	check(t, "file://backup/store.db?mode=memory")
+	check(t, "file:store.db?vfs=bogus")
+	check(t, "file:store.db?cache=bogus")
 	t.Run("dangling symlink", func(t *testing.T) {
 		if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "storages")); err != nil {
 			t.Skip("symlinks unavailable")
