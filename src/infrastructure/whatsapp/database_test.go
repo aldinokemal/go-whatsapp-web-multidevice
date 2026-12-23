@@ -70,9 +70,13 @@ func TestCheckSQLiteFileURIOptions(t *testing.T) {
 		"native vfs":         {uri + "?vfs=" + native, true},
 		"repeated vfs":       {uri + "?vfs=" + native + "&vfs=" + native, true},
 		// The CGO driver uses the final VFS. Modernc rejects conflicting names.
-		"conflicting vfs": {uri + "?vfs=bogus&vfs=" + native, sqlite.DriverName == "sqlite3"},
-		"invalid cache":   {uri + "?cache=bogus", false},
-		"valid cache":     {uri + "?cache=shared", true},
+		"conflicting vfs":                {uri + "?vfs=bogus&vfs=" + native, sqlite.DriverName == "sqlite3"},
+		"invalid cache":                  {uri + "?cache=bogus", false},
+		"valid cache":                    {uri + "?cache=shared", true},
+		"private cache":                  {uri + "?cache=private", true},
+		"terminated cache value":         {uri + "?cache=shared%00ignored", true},
+		"invalid terminated cache value": {uri + "?cache=bogus%00shared", false},
+		"invalid later cache":            {uri + "?cache=shared%00ignored&cache=bogus", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, err := sql.Open(sqlite.DriverName, tc.uri)

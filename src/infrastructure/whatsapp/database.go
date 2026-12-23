@@ -231,6 +231,8 @@ func parseSQLiteTarget(uri string, validateURI bool) (sqliteTarget, error) {
 				return sqliteTarget{}, errors.New("invalid SQLite mode sequence")
 			}
 			for _, cache := range q["cache"] {
+				// sqlite3ParseUri discards the rest of this value after %00.
+				cache, _, _ = strings.Cut(cache, "\x00")
 				if cache != "private" && cache != "shared" {
 					return sqliteTarget{}, errors.New("invalid SQLite cache mode")
 				}
