@@ -14,6 +14,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCheckSQLiteFileModeSequence(t *testing.T) {
+	t.Chdir(t.TempDir())
+	// Use an existing file so a missing database cannot mask a mode error.
+	require.NoError(t, os.WriteFile("store.db", nil, 0600))
+	for _, tc := range []struct {
+		modes string
+		valid bool
+	}{
+		{"ro&mode=rwc", false},
+		{"rw&mode=rwc", false},
+		{"rwc&mode=ro", true},
+		{"rwc&mode=rw&mode=ro", true},
+		{"rwc&mode=ro&mode=rw", false},
+		{"rw&mode=rw", true},
+		{"ro&mode=memory", true},
+		{"memory&mode=rwc", true},
+	} {
+		t.Run(tc.modes, func(t *testing.T) {
+			uri := "file:store.db?mode=" + tc.modes
+			db, err := sql.Open(sqlite.DriverName, uri)
+			require.NoError(t, err)
+			defer db.Close()
+			err = db.PingContext(t.Context())
+			require.Equal(t, tc.valid, err == nil, "driver %s: %v", sqlite.DriverName, err)
+			require.Equal(t, tc.valid, CheckSQLiteFile(uri, true) == nil, "Doctor must match the driver")
+		})
+	}
+}
+
 func TestInitDatabaseDoesNotDiscloseCredentials(t *testing.T) {
 	for _, scheme := range []string{"mysql", "postgres", "postgresql"} {
 		_, err := initDatabase(t.Context(), nil, scheme+"://user:secret@host:bad-port/db")

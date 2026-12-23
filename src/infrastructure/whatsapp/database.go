@@ -182,6 +182,29 @@ func sqliteSessionTarget(uri string) (sqliteTarget, error) {
 	return parseSQLiteTarget(uri, false)
 }
 
+// sqlite3ParseUri applies mode options in order. Disk access may only
+// narrow. Switching to memory is always allowed and resets that limit.
+func validSQLiteModes(modes []string) bool {
+	previous := "rwc"
+	for _, mode := range modes {
+		switch mode {
+		case "ro", "memory":
+		case "rw":
+			if previous == "ro" {
+				return false
+			}
+		case "rwc":
+			if previous == "ro" || previous == "rw" {
+				return false
+			}
+		default:
+			return false
+		}
+		previous = mode
+	}
+	return true
+}
+
 func parseSQLiteTarget(uri string, checkMode bool) (sqliteTarget, error) {
 	raw, ok := strings.CutPrefix(uri, "file:")
 	if !ok {
@@ -198,16 +221,8 @@ func parseSQLiteTarget(uri string, checkMode bool) (sqliteTarget, error) {
 			return sqliteTarget{}, fmt.Errorf("parse sqlite uri: %w", err)
 		}
 		if modes := q["mode"]; len(modes) != 0 {
-			// Keep existing startup parsing. Doctor also checks the original,
-			// case-sensitive options that the SQLite driver will receive.
-			if checkMode {
-				for _, value := range modes {
-					switch value {
-					case "ro", "rw", "rwc", "memory":
-					default:
-						return sqliteTarget{}, errors.New("invalid SQLite mode")
-					}
-				}
+			if checkMode && !validSQLiteModes(modes) {
+				return sqliteTarget{}, errors.New("invalid SQLite mode sequence")
 			}
 			mode = strings.ToLower(modes[len(modes)-1])
 		}

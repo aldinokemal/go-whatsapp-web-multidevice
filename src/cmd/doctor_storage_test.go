@@ -148,7 +148,7 @@ func TestDoctorSQLitePaths(t *testing.T) {
 		require.Equal(t, 1, rc)
 		require.Contains(t, out, "STORE_PATH_UNREADABLE")
 	}
-	for _, mode := range []string{"MEMORY", "bogus", "RW", "", "unknown&mode=rw"} {
+	for _, mode := range []string{"MEMORY", "bogus", "RW", "", "unknown&mode=rw", "ro&mode=rwc"} {
 		t.Run("mode="+mode, func(t *testing.T) { check(t, "file:store.db?mode="+mode) })
 	}
 	t.Run("dangling symlink", func(t *testing.T) {
