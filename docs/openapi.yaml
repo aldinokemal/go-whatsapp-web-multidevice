@@ -508,7 +508,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
         '409':
-          $ref: '#/components/responses/DeviceNotReady'
+          description: The server could not connect to WhatsApp to start pairing (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -635,7 +639,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
         '409':
-          $ref: '#/components/responses/DeviceNotReady'
+          description: The device has no paired session to reconnect (DEVICE_NOT_READY). Pair it first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -6997,7 +7005,7 @@ paths:
 components:
   responses:
     DeviceNotReady:
-      description: The selected device is disconnected or not paired (DEVICE_NOT_READY).
+      description: The selected device is not ready for this request, usually because it is disconnected or not paired (DEVICE_NOT_READY).
       content:
         application/json:
           schema:
