@@ -16,6 +16,7 @@ const (
 	EventTypeGroupJoined            = "group.joined"
 	EventTypeLabelEdit              = "label.edit"
 	EventTypeLabelAssociation       = "label.association"
+	EventTypeChatArchive            = "chat.archive"
 	EventTypeNewsletterJoined       = "newsletter.joined"
 	EventTypeNewsletterLeft         = "newsletter.left"
 	EventTypeNewsletterMessage      = "newsletter.message"

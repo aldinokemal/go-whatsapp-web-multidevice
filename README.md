@@ -372,6 +372,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   | `group.joined`       | You were added to a group                     |
   | `label.edit`         | WhatsApp label metadata changed               |
   | `label.association`  | Label applied to or removed from a chat       |
+  | `chat.archive`       | Chat archived or unarchived on a linked device |
   | `newsletter.joined`  | You subscribed to a newsletter/channel        |
   | `newsletter.left`    | You unsubscribed from a newsletter            |
   | `newsletter.message` | Live counter updates from an active `/newsletter/live-updates` subscription |
