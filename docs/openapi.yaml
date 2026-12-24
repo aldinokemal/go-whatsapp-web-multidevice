@@ -747,7 +747,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
         '409':
-          $ref: '#/components/responses/DeviceNotReady'
+          description: No passkey request is pending, or the device is disconnected (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -778,7 +782,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
         '409':
-          $ref: '#/components/responses/DeviceNotReady'
+          description: No passkey confirmation is pending, or the device is disconnected (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -4152,7 +4160,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
         '409':
-          $ref: '#/components/responses/DeviceNotReady'
+          description: The device is disconnected or not paired (DEVICE_NOT_READY), or the call can no longer be rejected (CALL_STATE_CONFLICT).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error (call already ended, not connected, etc.)
           content:
