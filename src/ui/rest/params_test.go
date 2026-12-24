@@ -59,12 +59,18 @@ func TestBindingErrorsReturnJSON(t *testing.T) {
 	InitRestSend(app, nil)
 	InitRestDevice(app, nil)
 	InitRestNewsletter(app, nil)
+	InitRestChat(app, nil)
+	InitRestGroup(app, nil)
 	for _, tc := range []struct{ method, path, contentType, payload, message string }{
 		{"POST", "/send/message", fiber.MIMEApplicationJSON, "{", "Invalid request body"},
 		{"POST", "/send/message", fiber.MIMEApplicationForm, "duration=oops", "Invalid request body"},
 		{"POST", "/send/message", "text/plain", "text", "Invalid request body"},
 		{"POST", "/devices/test/passkey/response", fiber.MIMEApplicationJSON, "{", "Invalid WebAuthn assertion payload"},
 		{"GET", "/newsletter/directory?limit=oops", "", "", "Invalid request query"},
+		{"POST", "/chat/1@g.us/pin", fiber.MIMEApplicationJSON, "{", "Invalid request body"},
+		{"POST", "/labels", fiber.MIMEApplicationJSON, "{", "Invalid request body"},
+		{"POST", "/devices/test/proxy/check", fiber.MIMEApplicationJSON, "{", "Invalid request body"},
+		{"GET", "/group/participants", "", "", "Group ID cannot be empty"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.payload))
 		req.Header.Set("Content-Type", tc.contentType)
@@ -74,7 +80,7 @@ func TestBindingErrorsReturnJSON(t *testing.T) {
 		var body utils.ResponseData
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 		resp.Body.Close()
-		require.Equal(t, "INVALID_REQUEST", body.Code)
+		require.Equal(t, "VALIDATION_ERROR", body.Code)
 		require.Equal(t, tc.message, body.Message)
 	}
 }

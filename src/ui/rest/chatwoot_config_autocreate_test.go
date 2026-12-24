@@ -207,8 +207,8 @@ func TestChatwootConfigAutoCreateRefusals(t *testing.T) {
 		status, want      int
 		code              string
 	}{
-		{"blank secret", `,"webhook_secret":" "`, autoCreateWebhookBase, 0, 400, "INVALID_REQUEST"},
-		{"negative id", `,"inbox_id":-1`, autoCreateWebhookBase, 0, 400, "INVALID_REQUEST"},
+		{"blank secret", `,"webhook_secret":" "`, autoCreateWebhookBase, 0, 400, "VALIDATION_ERROR"},
+		{"negative id", `,"inbox_id":-1`, autoCreateWebhookBase, 0, 400, "VALIDATION_ERROR"},
 		{"missing webhook", "", "", 0, 400, "WEBHOOK_URL_REQUIRED"},
 		{"missing host", "", "https:///chatwoot/webhook", 0, 400, "WEBHOOK_URL_REQUIRED"},
 		{"invalid scheme", "", "ftp://gowa.example/hook", 0, 400, "WEBHOOK_URL_REQUIRED"},
@@ -263,7 +263,7 @@ func TestChatwootConfigAutoCreateRejectsDotSegments(t *testing.T) {
 		cfg := &domain.ChatwootDeviceConfig{DeviceID: id, ChatwootURL: cw.url}
 		_, refusal := provisionDeviceInbox(cfg, chatwootConfigRequest{AutoCreate: true}, "")
 		require.NotNil(t, refusal)
-		require.Equal(t, "INVALID_REQUEST", refusal.Code)
+		require.Equal(t, "VALIDATION_ERROR", refusal.Code)
 	}
 	require.Empty(t, cw.methods)
 }

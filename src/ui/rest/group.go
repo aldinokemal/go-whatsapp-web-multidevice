@@ -119,11 +119,7 @@ func (controller *Group) CreateGroup(c fiber.Ctx) error {
 func (controller *Group) ListParticipants(c fiber.Ctx) error {
 	groupID := strings.TrimSpace(c.Query("group_id"))
 	if groupID == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "INVALID_GROUP_ID",
-			Message: "Group ID cannot be empty",
-		})
+		return utils.ResponseError(c, "Group ID cannot be empty")
 	}
 	utils.SanitizePhone(&groupID)
 
@@ -146,11 +142,7 @@ func (controller *Group) ListParticipants(c fiber.Ctx) error {
 func (controller *Group) ExportParticipants(c fiber.Ctx) error {
 	groupID := strings.TrimSpace(c.Query("group_id"))
 	if groupID == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "INVALID_GROUP_ID",
-			Message: "Group ID cannot be empty",
-		})
+		return utils.ResponseError(c, "Group ID cannot be empty")
 	}
 	utils.SanitizePhone(&groupID)
 
@@ -234,11 +226,7 @@ func (controller *Group) DemoteParticipants(c fiber.Ctx) error {
 func (controller *Group) ListParticipantRequests(c fiber.Ctx) error {
 	groupID := strings.TrimSpace(c.Query("group_id"))
 	if groupID == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "INVALID_GROUP_ID",
-			Message: "Group ID cannot be empty",
-		})
+		return utils.ResponseError(c, "Group ID cannot be empty")
 	}
 	utils.SanitizePhone(&groupID)
 

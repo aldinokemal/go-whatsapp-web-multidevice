@@ -78,12 +78,7 @@ func (controller *Chat) GetChatMessages(c fiber.Ctx) error {
 	// Parse path parameter
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "invalid chat_jid path parameter: " + err.Error(),
-			Results: nil,
-		})
+		return utils.ResponseError(c, "invalid chat_jid path parameter: "+err.Error())
 	}
 	request.ChatJID = chatJID
 
@@ -126,22 +121,12 @@ func (controller *Chat) PinChat(c fiber.Ctx) error {
 	// Parse path parameter
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "invalid chat_jid path parameter: " + err.Error(),
-			Results: nil,
-		})
+		return utils.ResponseError(c, "invalid chat_jid path parameter: "+err.Error())
 	}
 
 	// Parse JSON body
 	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "Invalid request body",
-			Results: nil,
-		})
+		return utils.ResponseError(c, "Invalid request body")
 	}
 	request.ChatJID = chatJID
 
@@ -162,22 +147,12 @@ func (controller *Chat) SetDisappearingTimer(c fiber.Ctx) error {
 	// Parse path parameter
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "invalid chat_jid path parameter: " + err.Error(),
-			Results: nil,
-		})
+		return utils.ResponseError(c, "invalid chat_jid path parameter: "+err.Error())
 	}
 
 	// Parse JSON body
 	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "Invalid request body",
-			Results: nil,
-		})
+		return utils.ResponseError(c, "Invalid request body")
 	}
 	request.ChatJID = chatJID
 
@@ -198,22 +173,12 @@ func (controller *Chat) ArchiveChat(c fiber.Ctx) error {
 	// Parse path parameter
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "invalid chat_jid path parameter: " + err.Error(),
-			Results: nil,
-		})
+		return utils.ResponseError(c, "invalid chat_jid path parameter: "+err.Error())
 	}
 
 	// Parse JSON body
 	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "Invalid request body",
-			Results: nil,
-		})
+		return utils.ResponseError(c, "Invalid request body")
 	}
 	request.ChatJID = chatJID
 
@@ -234,22 +199,12 @@ func (controller *Chat) MarkChatAsRead(c fiber.Ctx) error {
 	// Parse path parameter
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "invalid chat_jid path parameter: " + err.Error(),
-			Results: nil,
-		})
+		return utils.ResponseError(c, "invalid chat_jid path parameter: "+err.Error())
 	}
 
 	// Parse JSON body
 	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "Invalid request body",
-			Results: nil,
-		})
+		return utils.ResponseError(c, "Invalid request body")
 	}
 	// Route JID is authoritative; a body chat_jid must never override it.
 	request.ChatJID = chatJID
@@ -265,17 +220,13 @@ func (controller *Chat) MarkChatAsRead(c fiber.Ctx) error {
 	})
 }
 
-func chatBadRequest(c fiber.Ctx, message string) error {
-	return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Code: "BAD_REQUEST", Message: message})
-}
-
 func (controller *Chat) MuteChat(c fiber.Ctx) error {
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return chatBadRequest(c, "invalid chat_jid path parameter: "+err.Error())
+		return utils.ResponseError(c, "invalid chat_jid path parameter: "+err.Error())
 	}
 	if !c.Is("json") {
-		return chatBadRequest(c, "Content-Type must be application/json")
+		return utils.ResponseError(c, "Content-Type must be application/json")
 	}
 	// Omission keeps the default zero. Explicit JSON null clears the pointer.
 	body := struct {
@@ -283,10 +234,10 @@ func (controller *Chat) MuteChat(c fiber.Ctx) error {
 		DurationSeconds *int64 `json:"duration_seconds"`
 	}{DurationSeconds: new(int64)}
 	if err := c.Bind().JSON(&body); err != nil {
-		return chatBadRequest(c, "Invalid request body")
+		return utils.ResponseError(c, "Invalid request body")
 	}
 	if body.DurationSeconds == nil {
-		return chatBadRequest(c, "duration_seconds cannot be null; omit it or send 0 to mute always")
+		return utils.ResponseError(c, "duration_seconds cannot be null; omit it or send 0 to mute always")
 	}
 
 	response, err := controller.Service.MuteChat(c.Context(), domainChat.MuteChatRequest{
@@ -310,12 +261,7 @@ func (controller *Chat) RequestChatHistory(c fiber.Ctx) error {
 	// Parse path parameter
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "invalid chat_jid path parameter: " + err.Error(),
-			Results: nil,
-		})
+		return utils.ResponseError(c, "invalid chat_jid path parameter: "+err.Error())
 	}
 	// Parse JSON body (optional — count defaults when the body is empty).
 	// Fiber v3.4.0's Bind().Body() picks a binder from Content-Type and
@@ -323,12 +269,7 @@ func (controller *Chat) RequestChatHistory(c fiber.Ctx) error {
 	// Content-Type is set, so binding is skipped for an empty body.
 	if len(c.Body()) > 0 {
 		if err := c.Bind().Body(&request); err != nil {
-			return c.Status(400).JSON(utils.ResponseData{
-				Status:  400,
-				Code:    "BAD_REQUEST",
-				Message: "Invalid request body",
-				Results: nil,
-			})
+			return utils.ResponseError(c, "Invalid request body")
 		}
 	}
 	// Route JID is authoritative; a body chat_jid must never override it.
