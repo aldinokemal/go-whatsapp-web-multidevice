@@ -2533,7 +2533,8 @@ Each event arrives as a text frame:
 ```
 
 `result` is the webhook body, built once for both transports. A socket receives only the events of its exact
-`device_id`, and only those it listed. Names are case-insensitive. Without `events` the socket keeps receiving only
+`device_id`, and only those it listed. Names are case-insensitive and unknown names are ignored. Send one
+comma-separated `events` parameter. Without `events` the socket keeps receiving only
 the existing device codes. Webhook URLs, `WHATSAPP_WEBHOOK_EVENTS`, device `webhook_events` and
 `WHATSAPP_WEBHOOK_IGNORE_JIDS` do not filter websocket delivery. Events that occur while the socket is disconnected are
 not replayed, and a socket that falls behind is disconnected. Browsers authenticate with the `authorization` query

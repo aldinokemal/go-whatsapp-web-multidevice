@@ -135,6 +135,10 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 ## Breaking Changes
 
+### v10.9.0
+
+- **Error codes** — Generic invalid requests now always return `VALIDATION_ERROR`. Update clients that check for `BAD_REQUEST`, `INVALID_REQUEST` or `INVALID_GROUP_ID`. The HTTP 400 status and the messages stay the same, and specific codes such as `INVALID_JID` are unchanged.
+
 ### v10.8.0
 
 - **PostgreSQL rollback** — Back up chat storage before upgrading, even with pacing disabled. GOWA v10.7.0 rejects the [new schema](docs/migrasi-v10.md#send-pacing).

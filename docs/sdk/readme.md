@@ -1,14 +1,31 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. GOWA v10.8.0 uses OpenAPI 10.8.0. The packages ship separately.
+compatible SDK. GOWA v10.9.0 uses OpenAPI 10.9.0. The packages ship separately.
 Until a package is available, generate it from the [server contract](../openapi.yaml).
 
-| SDK | Install once published for OpenAPI 10.8.0 |
+| SDK | Install once published for OpenAPI 10.9.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.8.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.8.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.8.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.9.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.9.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.9.0` |
+
+## Group invitations and error codes in v10.9.0
+
+When adding participants, set `send_invite` to true to message an invitation to people WhatsApp refuses to add.
+Read each result's `add_request` for the outcome. In Go, set a retry key with `.IdempotencyKey("key")`.
+
+In Node.js and PHP, `addParticipantToGroup` takes the key before the request body.
+Published packages also accept the old order. Clients generated directly from OpenAPI need the new one.
+
+| SDK | Up to v10.8.0 | v10.9.0 |
+| --- | --- | --- |
+| Node.js | `(deviceId, body, options)` | `(deviceId, key, body, options)` |
+| PHP | `($deviceId, $body, $contentType)` | `($deviceId, $key, $body, $contentType)` |
+
+`SendLocationRequest` accepts an optional `name` and `address`.
+
+If you check `code` on HTTP 400, replace `BAD_REQUEST`, `INVALID_REQUEST` and `INVALID_GROUP_ID` with `VALIDATION_ERROR`.
 
 ## Send limits in v10.8.0
 

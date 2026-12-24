@@ -120,6 +120,8 @@ First apply creates a private `.env` with independent random values for the `adm
 
 Replaying the same inputs in an unchanged generated project returns `UNCHANGED`. Preserve existing files on conflict, edits or partial creation. Inspect them privately before trying a new directory. Setup never starts services, adopts an existing installation or sends a webhook.
 
+Setup does not upgrade a generated Compose project. A different version returns `SETUP_CONFLICT`. To upgrade, [back up the stores](#existing-installations), change the image tag in `compose.gowa.yaml`, then pull and restart the service.
+
 Use a clean environment for setup and startup. Clear any stale `WHATSAPP_WEBHOOK` and `WHATSAPP_WEBHOOK_HEADERS` settings. An inherited destination or authorization header can otherwise affect a new project. Preview reports `ENV_SHADOW` by key only. Apply refuses conflicting settings.
 
 ## Existing installations
