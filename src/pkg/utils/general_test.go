@@ -707,6 +707,25 @@ func (suite *UtilsTestSuite) TestDownloadVideoFromURL() {
 	assert.Contains(suite.T(), err.Error(), "too many redirects")
 }
 
+// WhatsApp sends business hours as minutes after midnight: "540" is 09:00.
+func (suite *UtilsTestSuite) TestFormatBusinessHourTime() {
+	for _, tt := range []struct {
+		value any
+		want  string
+	}{
+		{"0", "00:00"},
+		{"540", "09:00"},
+		{"1050", "17:30"},
+		{"1080", "18:00"},
+		{"1439", "23:59"},
+		{"1440", "24:00"},
+		{480, "08:00"},
+		{"", ""},
+	} {
+		assert.Equal(suite.T(), tt.want, utils.FormatBusinessHourTime(tt.value), "%v", tt.value)
+	}
+}
+
 func TestUtilsTestSuite(t *testing.T) {
 	suite.Run(t, new(UtilsTestSuite))
 }

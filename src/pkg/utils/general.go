@@ -462,7 +462,7 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 	return name, nil
 }
 
-// FormatBusinessHourTime converts numeric time format (e.g., 600, 1200) to HH:MM format (e.g., "06:00", "12:00")
+// FormatBusinessHourTime converts minutes after midnight, as WhatsApp sends business hours (e.g., 540, 1080), to HH:MM format (e.g., "09:00", "18:00")
 func FormatBusinessHourTime(timeValue any) string {
 	var timeInt int
 
@@ -490,8 +490,8 @@ func FormatBusinessHourTime(timeValue any) string {
 	}
 
 	// Extract hours and minutes
-	hours := timeInt / 100
-	minutes := timeInt % 100
+	hours := timeInt / 60
+	minutes := timeInt % 60
 
 	return fmt.Sprintf("%02d:%02d", hours, minutes)
 }
