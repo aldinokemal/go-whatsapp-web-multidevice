@@ -1683,8 +1683,8 @@ func (service *serviceSend) SendPresence(ctx context.Context, request domainSend
 	}
 
 	client := whatsapp.ClientFromContext(ctx)
-	if client == nil {
-		return response, pkgError.ErrWaCLI
+	if err := utils.CheckLogin(client); err != nil {
+		return response, err
 	}
 
 	err = client.SendPresence(ctx, types.Presence(request.Type))

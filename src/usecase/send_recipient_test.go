@@ -5,6 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -124,6 +127,16 @@ func TestChatPresenceRecipient(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestSendPresenceReportsDisconnectedDevice(t *testing.T) {
+	account := types.NewJID("62812", types.DefaultUserServer)
+	client := whatsmeow.NewClient(&store.Device{ID: &account, PushName: "GOWA"}, nil)
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("test", client, nil))
+
+	_, err := (&serviceSend{}).SendPresence(ctx, domainSend.PresenceRequest{Type: "available"})
+
+	require.ErrorIs(t, err, pkgError.ErrNotConnected)
 }
 
 func TestKeepMentionAfterLookupError(t *testing.T) {
