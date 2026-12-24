@@ -165,7 +165,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 - **Lists** — List endpoints return `{data, pagination: {limit, offset, total}}`. Chats, chat messages, schedules, and call logs return 25 items by default. Lists that v9 returned whole (groups, participants, contacts, blocklist, followed channels, devices, Chatwoot configs) still return every item unless `limit` is set. See the [v10 migration guide](docs/migrasi-v10.md).
 - **WebSocket** — Select the pairing slot with `/ws?device_id=<id>` before login. Each socket receives events for its selected device only. Without a selection it receives no device events. `FETCH_DEVICES` replies to that socket with at most the selected slot. Use `GET /devices` for the full inventory.
-- **MCP OAuth** — Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:delete_chat`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices).
+- **MCP OAuth** — Tokens carry permissions (`whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat`, `whatsapp:session`) and an optional device allow-list. Grants from before v10 are revoked, so OAuth clients authorize again. Revoke grants before downgrading to v9, which ignores them. See [MCP OAuth](./docs/mcp-oauth.md#permissions-and-devices).
 - **Webhooks** — `group.info` reports every group setting change, not only the name; read `changes` before `name`. New `device.paired`, `device.connected`, `device.disconnected`, `call.accept`, `call.reject`, and `call.terminate` events reach webhooks whose event list is empty (all events). Device `webhook_url` values must be `http` or `https` URLs and may list several, comma-separated. Webhook URLs are delivered in parallel, and retries follow `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` instead of stopping after 30 seconds.
 - **Device API** — `/devices/:device_id/...` is the only device lifecycle API. `GET /app/login`, `/app/login-with-code`, `/app/logout`, `/app/reconnect`, `/app/status`, and `/app/devices` are removed: use `GET /devices/:device_id/login`, `POST /devices/:device_id/login/code` with JSON `{"phone":"628912344551"}`, `POST /devices/:device_id/logout`, `POST /devices/:device_id/reconnect`, `GET /devices/:device_id/status`, and `GET /devices`. Passkey pairing moves from `/app/passkey` to `/devices/:device_id/passkey`. `/app` keeps only server routes (`/app/info`, `/app/metrics`).
 - **Response shapes** — `GET /group/info` returns snake_case fields (`jid`, `name`, `owner_jid`, `is_locked`, `participant_count`, `admin_count`, ...) instead of whatsmeow's PascalCase struct, the same in REST and MCP, and no longer embeds the member roster (use `/group/participants`). `GET /user/info` device entries use `user`, `agent`, `device`, `server`, `ad`. Every webhook carries `timestamp` at the top level, including `message` events.
@@ -675,12 +675,13 @@ operation:
 | `whatsapp_group`   | `create`, `join_with_link`, `info_from_link`, `leave`, `info`, `participants`, `add_participants`, `remove_participants`, `promote`, `demote`, `invite_link`, `set_name`, `set_topic`, `set_settings`, `set_photo`, `remove_photo`, `join_requests`, `manage_join_requests` |
 | `whatsapp_app`     | `status`, `login_qr`, `login_code`, `logout`, `reconnect`                                                                                                     |
 | `whatsapp_newsletter` | `follow`, `unfollow`, `create`, `mute`, `unmute`, `info`, `directory`, `messages`, `message_updates`, `live_updates_subscribe`, `live_updates_unsubscribe`, `live_updates_list`        |
-| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
+| `whatsapp_user`    | `info`, `check`, `business_profile`, `avatar`, `subscribe_presence`, `set_push_name`, `set_about`, `remove_avatar`, `my_privacy`, `set_privacy`, `my_groups`, `my_newsletters`, `my_contacts_detailed` |
 
 [GOWA v10.5.0](docs/migrasi-v10.md#account-and-messaging-updates) adds actions to existing tools.
 For example, call `whatsapp_message` with `{"action":"poll_vote","phone":"120363025246125486@g.us","message_id":"POLL-1","options":["Sushi"]}`.
 Supply the original poll ID. An explicit empty array withdraws the vote.
 To let an MCP OAuth client delete a chat through `whatsapp_chat`, authorize it with the separate `whatsapp:delete_chat` scope.
+To let it change privacy settings through `whatsapp_user` `set_privacy`, authorize it with the separate `whatsapp:privacy` scope.
 
 For `whatsapp_message` actions `pin` and `unpin`, supply the chat’s `phone` and the original
 `message_id` stored for the selected device. `pin` accepts an optional `duration` in seconds
@@ -988,6 +989,7 @@ You may also fork or modify the source code.
 | ✅       | List My Groups*                        | GET    | /user/my/groups                     |
 | ✅       | List My Newsletters                    | GET    | /user/my/newsletters                |
 | ✅       | Get My Privacy Settings                | GET    | /user/my/privacy                    |
+| ✅       | Change My Privacy Setting              | POST   | /user/my/privacy                    |
 | ✅       | List My Contacts                       | GET    | /user/my/contacts                   |
 | ✅       | List My Contacts (detailed names)      | GET    | /user/my/contacts/detailed          |
 | ✅       | Check WhatsApp User                    | GET    | /user/check                         |

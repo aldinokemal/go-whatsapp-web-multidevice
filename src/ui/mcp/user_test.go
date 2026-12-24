@@ -21,6 +21,7 @@ type stubUserToolService struct {
 	contactsPage    pagination.Request
 	newslettersPage pagination.Request
 	pushName        string
+	privacy         domainUser.ChangePrivacySettingRequest
 	ret             any // response the last call returned
 	err             error
 }
@@ -36,6 +37,13 @@ func (s *stubUserToolService) Info(_ context.Context, r domainUser.InfoRequest) 
 func (s *stubUserToolService) IsOnWhatsApp(_ context.Context, r domainUser.CheckRequest) (domainUser.CheckResponse, error) {
 	s.record("check", r.Phone)
 	r2 := domainUser.CheckResponse{IsOnWhatsApp: true}
+	s.ret = r2
+	return r2, s.err
+}
+func (s *stubUserToolService) ChangePrivacySetting(_ context.Context, r domainUser.ChangePrivacySettingRequest) (domainUser.MyPrivacySettingResponse, error) {
+	s.record("set_privacy", "")
+	s.privacy = r
+	r2 := domainUser.MyPrivacySettingResponse{LastSeen: r.Value}
 	s.ret = r2
 	return r2, s.err
 }
@@ -199,10 +207,20 @@ func TestHandleUserDispatch(t *testing.T) {
 		assert.Contains(t, resultText(t, res), "Aldo")
 	})
 
+	t.Run("set_privacy", func(t *testing.T) {
+		svc := &stubUserToolService{}
+		res, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": "set_privacy", "setting": "last_seen", "value": "contacts"}))
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		assert.Equal(t, domainUser.ChangePrivacySettingRequest{Setting: "last_seen", Value: "contacts"}, svc.privacy)
+		assert.Equal(t, svc.ret, res.StructuredContent)
+	})
+
 	t.Run("usecase errors surface", func(t *testing.T) {
 		for _, args := range []map[string]any{
 			{"action": "info", "phone": "628"},
 			{"action": "set_push_name", "push_name": "x"},
+			{"action": "set_privacy", "setting": "online", "value": "all"},
 			{"action": "remove_avatar"},
 			{"action": "my_groups"},
 			{"action": "my_contacts_detailed"},

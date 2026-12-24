@@ -56,7 +56,7 @@ var toolScopes = map[string]map[string]string{
 		"info": oauth.ScopeRead, "check": oauth.ScopeRead, "business_profile": oauth.ScopeRead, "avatar": oauth.ScopeRead,
 		"my_privacy": oauth.ScopeRead, "my_groups": oauth.ScopeRead, "my_newsletters": oauth.ScopeRead, "my_contacts_detailed": oauth.ScopeRead,
 		"subscribe_presence": oauth.ScopeManage, "set_push_name": oauth.ScopeManage, "set_about": oauth.ScopeManage,
-		"remove_avatar": oauth.ScopeManage,
+		"remove_avatar": oauth.ScopeManage, "set_privacy": oauth.ScopePrivacy,
 	},
 }
 

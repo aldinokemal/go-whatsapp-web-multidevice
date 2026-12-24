@@ -377,7 +377,33 @@ func privacySettingsResponse(settings *types.PrivacySettings) domainUser.MyPriva
 		Status:       string(settings.Status),
 		Profile:      string(settings.Profile),
 		ReadReceipts: string(settings.ReadReceipts),
+		Online:       string(settings.Online),
+		CallAdd:      string(settings.CallAdd),
+		Messages:     string(settings.Messages),
+		Defense:      string(settings.Defense),
+		Stickers:     string(settings.Stickers),
 	}
+}
+
+func (service serviceUser) ChangePrivacySetting(ctx context.Context, request domainUser.ChangePrivacySettingRequest) (response domainUser.MyPrivacySettingResponse, err error) {
+	if err = validations.ValidateChangePrivacySetting(ctx, request); err != nil {
+		return response, err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if err = utils.CheckLogin(client); err != nil {
+		return response, err
+	}
+	// whatsmeow caches the value past this request, and a form body's strings alias fiber's reused buffer.
+	value := types.PrivacySetting(strings.Clone(request.Value))
+	if _, err = client.SetPrivacySetting(ctx, validations.PrivacySettings[request.Setting].Type, value); err != nil {
+		return response, err
+	}
+	// SetPrivacySetting leaves messages, defense and stickers stale in its result and cache, so read every setting back.
+	settings, err := client.TryFetchPrivacySettings(ctx, true)
+	if err != nil {
+		return response, fmt.Errorf("privacy setting changed, but reading the settings back failed: %w", err)
+	}
+	return privacySettingsResponse(settings), nil
 }
 
 func (service serviceUser) ChangeAvatar(ctx context.Context, request domainUser.ChangeAvatarRequest) (err error) {

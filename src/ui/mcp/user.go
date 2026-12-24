@@ -37,7 +37,7 @@ func InitMcpUser(userService userToolService, resolver deviceResolver) *UserHand
 
 func (h *UserHandler) AddUserTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_user",
-		mcpg.WithDescription("Look up WhatsApp users and this account: info, check (is the number on WhatsApp), business_profile, avatar, subscribe_presence, set_about (update profile About), set_push_name (change this account's display name), remove_avatar (delete this account's profile photo), my_privacy, my_groups (group summaries with optional participants), my_newsletters, my_contacts_detailed."),
+		mcpg.WithDescription("Look up WhatsApp users and this account: info, check (is the number on WhatsApp), business_profile, avatar, subscribe_presence, set_about (update profile About), set_push_name (change this account's display name), remove_avatar (delete this account's profile photo), my_privacy, set_privacy (change one privacy setting), my_groups (group summaries with optional participants), my_newsletters, my_contacts_detailed."),
 		mcpg.WithTitleAnnotation("User and Account"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(true),
@@ -97,6 +97,11 @@ func (h *UserHandler) handleUser(ctx context.Context, request mcpg.CallToolReque
 		return mcpg.NewToolResultText(fmt.Sprintf("Push name changed to %q", pushName)), nil
 	case "my_privacy":
 		resp, err = h.userService.MyPrivacySetting(ctx)
+	case "set_privacy":
+		resp, err = h.userService.ChangePrivacySetting(ctx, domainUser.ChangePrivacySettingRequest{
+			Setting: request.GetString("setting", ""),
+			Value:   request.GetString("value", ""),
+		})
 	case "my_groups":
 		resp, err = h.userService.MyListGroups(ctx, domainUser.MyListGroupsRequest{
 			Search:       request.GetString("search", ""),

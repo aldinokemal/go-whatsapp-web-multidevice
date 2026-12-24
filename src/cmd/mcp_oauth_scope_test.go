@@ -109,6 +109,15 @@ func TestMcpOAuthScopesLimitTools(t *testing.T) {
 	assert.Contains(t, addCall(false), "device identification required", "a plain add needs only manage")
 	token = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:manage", "whatsapp:send"}, "all_devices": {"1"}}, "whatsapp:send whatsapp:manage")
 	assert.Contains(t, addCall(true), "device identification required", "both permissions allow the call")
+
+	// Grants issued before whatsapp:privacy existed carry manage; they must not gain privacy changes.
+	const setPrivacy = `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"whatsapp_user","arguments":{"action":"set_privacy","setting":"last_seen","value":"none"}}}`
+	privacyText := func() string {
+		return call(bearer, setPrivacy)["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	}
+	assert.Contains(t, privacyText(), "insufficient scope: whatsapp_user set_privacy requires whatsapp:privacy")
+	token = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:privacy"}, "all_devices": {"1"}}, "whatsapp:privacy")
+	assert.Contains(t, privacyText(), "device identification required", "only the explicit grant reaches the user handler")
 }
 
 // A token limited to one device cannot act on another, whether chosen by device_id or X-Device-Id.

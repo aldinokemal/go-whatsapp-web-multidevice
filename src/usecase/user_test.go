@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -19,17 +20,29 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
 )
 
-func TestPrivacySettingsResponse(t *testing.T) {
-	got := privacySettingsResponse(&types.PrivacySettings{
-		LastSeen: types.PrivacySettingContacts,
-		Online:   types.PrivacySettingMatchLastSeen,
-	})
-	require.Equal(t, "contacts", got.LastSeen)
+// Each setting name must reach the whatsmeow category that fills the response field of the same name.
+func TestPrivacySettingNamesMatchResponseFields(t *testing.T) {
+	want := map[string]string{}
+	var categories []waBinary.Node
+	for name, setting := range validations.PrivacySettings {
+		want[name] = name
+		categories = append(categories, waBinary.Node{Tag: "category", Attrs: waBinary.Attrs{"name": string(setting.Type), "value": name}})
+	}
+	var settings types.PrivacySettings
+	(&whatsmeow.Client{}).DangerousInternals().ParsePrivacySettings(&waBinary.Node{Content: categories}, &settings)
+
+	body, err := json.Marshal(privacySettingsResponse(&settings))
+	require.NoError(t, err)
+	got := map[string]string{}
+	require.NoError(t, json.Unmarshal(body, &got))
+	require.Equal(t, want, got)
 }
 
 func TestIsOnWhatsAppRejectsInvalidPhoneBeforeLookup(t *testing.T) {
@@ -95,6 +108,10 @@ func TestAccountActionsReturnDeviceErrors(t *testing.T) {
 		"remove avatar": func(ctx context.Context) error {
 			return NewUserService(nil).RemoveAvatar(ctx)
 		},
+		"privacy": func(ctx context.Context) error {
+			_, err := NewUserService(nil).ChangePrivacySetting(ctx, domainUser.ChangePrivacySettingRequest{Setting: "last_seen", Value: "contacts"})
+			return err
+		},
 		"create channel": func(ctx context.Context) error {
 			_, err := NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: "News"})
 			return err
@@ -121,7 +138,9 @@ func TestProfileChangesRejectMissingInputsBeforeLogin(t *testing.T) {
 	var invalid pkgError.ValidationError
 	require.ErrorAs(t, service.ChangeAvatar(ctx, domainUser.ChangeAvatarRequest{}), &invalid)
 	require.ErrorAs(t, service.ChangePushName(ctx, domainUser.ChangePushNameRequest{PushName: " \t "}), &invalid)
-	_, err := NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: " \t ", Description: "Daily"})
+	_, err := service.ChangePrivacySetting(ctx, domainUser.ChangePrivacySettingRequest{Setting: "read_receipts", Value: "contacts"})
+	require.ErrorAs(t, err, &invalid)
+	_, err = NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: " \t ", Description: "Daily"})
 	require.ErrorAs(t, err, &invalid)
 	require.ErrorAs(t, NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: "123456789@g.us"}, true), &invalid)
 	require.ErrorAs(t, NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{}, false), &invalid)

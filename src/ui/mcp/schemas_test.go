@@ -273,6 +273,8 @@ func TestSchemas(t *testing.T) {
 		{"user set_push_name missing name", userSchema, `{"action":"set_push_name"}`, true},
 		{"user set_push_name empty name", userSchema, `{"action":"set_push_name","push_name":""}`, true},
 		{"user my_privacy ok", userSchema, `{"action":"my_privacy"}`, false},
+		{"user set_privacy ok", userSchema, `{"action":"set_privacy","setting":"last_seen","value":"contacts"}`, false},
+		{"user set_privacy missing value", userSchema, `{"action":"set_privacy","setting":"last_seen"}`, true},
 		{"user my_groups ok", userSchema, `{"action":"my_groups"}`, false},
 		{"user my_groups paged", userSchema, `{"action":"my_groups","limit":100,"offset":12}`, false},
 		{"user my_groups zero limit returns all", userSchema, `{"action":"my_groups","limit":0}`, false},

@@ -22,6 +22,7 @@ func InitRestUser(app fiber.Router, service domainUser.IUserUsecase) User {
 	app.Post("/user/about", rest.ChangeAbout)
 	app.Post("/user/pushname", rest.UserChangePushName)
 	app.Get("/user/my/privacy", rest.UserMyPrivacySetting)
+	app.Post("/user/my/privacy", rest.UserChangePrivacySetting)
 	app.Get("/user/my/groups", rest.UserMyListGroups)
 	app.Get("/user/my/newsletters", rest.UserMyListNewsletter)
 	app.Get("/user/my/contacts", rest.UserMyListContacts)
@@ -126,6 +127,21 @@ func (controller *User) UserMyPrivacySetting(c fiber.Ctx) error {
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Success get privacy",
+		Results: response,
+	})
+}
+
+func (controller *User) UserChangePrivacySetting(c fiber.Ctx) error {
+	var request domainUser.ChangePrivacySettingRequest
+	utils.PanicIfNeeded(c.Bind().Body(&request))
+
+	response, err := controller.Service.ChangePrivacySetting(c.Context(), request)
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Success change privacy",
 		Results: response,
 	})
 }

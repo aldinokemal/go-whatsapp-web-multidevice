@@ -237,6 +237,9 @@ paths:
                       delete_chat:
                         type: boolean
                         description: Supports deleting a chat and its local history.
+                      privacy_update:
+                        type: boolean
+                        description: Supports changing privacy settings with POST /user/my/privacy.
                       status_styling:
                         type: boolean
                         description: Supports colors and fonts for text statuses.
@@ -1407,6 +1410,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserPrivacyResponse'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    post:
+      operationId: userChangePrivacy
+      tags:
+        - user
+      summary: Change a privacy setting
+      description: |
+        Change one privacy setting of the selected account and return all of them, read back
+        from WhatsApp. This endpoint sends no contact list with `contact_blacklist` or
+        `contact_allowlist`; manage those lists on the phone.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - setting
+                - value
+              properties:
+                setting:
+                  type: string
+                  enum: [group_add, last_seen, status, profile, read_receipts, online, call_add, messages, defense, stickers]
+                  description: Field of the privacy settings response to change.
+                  example: last_seen
+                value:
+                  type: string
+                  enum: [all, contacts, contact_allowlist, contact_blacklist, match_last_seen, known, none, on_standard, 'off']
+                  description: |
+                    Allowed values per setting: group_add, last_seen, status and profile accept
+                    all, contacts, contact_blacklist or none; read_receipts all or none; online
+                    all or match_last_seen; call_add all or known; messages all or contacts;
+                    defense on_standard or off; stickers contacts, contact_allowlist or none.
+                  example: contacts
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPrivacyResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
         '409':
           $ref: '#/components/responses/DeviceNotReady'
         '500':
@@ -7701,6 +7760,21 @@ components:
             read_receipts:
               type: string
               example: all
+            online:
+              type: string
+              example: all
+            call_add:
+              type: string
+              example: all
+            messages:
+              type: string
+              example: all
+            defense:
+              type: string
+              example: 'off'
+            stickers:
+              type: string
+              example: contacts
     PollVoteResponse:
       type: object
       properties:
