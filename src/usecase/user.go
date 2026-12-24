@@ -515,6 +515,10 @@ func (service serviceUser) LID(ctx context.Context, request domainUser.LIDReques
 }
 
 func lookupLID(ctx context.Context, lids store.LIDStore, lookup recipientLookup, jid types.JID) (response domainUser.LIDResponse, err error) {
+	// registeredRecipient ignores store errors to keep sends going; here they could end as a false 404.
+	if _, err = counterpartJID(ctx, lids, jid); err != nil {
+		return response, err
+	}
 	jid, err = registeredRecipient(ctx, lids, lookup, jid)
 	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
 		return response, pkgError.ErrLIDNotFound

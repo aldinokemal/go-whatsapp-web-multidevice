@@ -105,6 +105,7 @@ func TestLookupLID(t *testing.T) {
 		{name: "a failed lookup is reported", jid: typed, lookup: &fakeRecipientLookup{err: lookupErr}, wantErr: lookupErr, wantCalls: 1},
 		{name: "a stored LID mapping", jid: lid, lids: stored, lookup: &fakeRecipientLookup{}, want: found},
 		{name: "a LID resolves only from the store", jid: lid, lookup: &fakeRecipientLookup{}, wantErr: pkgError.ErrLIDNotFound},
+		{name: "a store error stops a phone lookup", jid: typed, lids: mappedLIDs{err: lookupErr}, lookup: &fakeRecipientLookup{userInfo: map[types.JID]types.UserInfo{}}, wantErr: lookupErr},
 		{name: "a store error is reported", jid: lid, lids: mappedLIDs{err: lookupErr}, lookup: &fakeRecipientLookup{}, wantErr: lookupErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
