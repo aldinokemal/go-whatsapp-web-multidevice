@@ -4166,7 +4166,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorConflict'
         '500':
-          description: Internal Server Error (call already ended, not connected, etc.)
+          description: Internal Server Error
           content:
             application/json:
               schema:
@@ -6988,7 +6988,7 @@ paths:
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
-          description: Device, media upload, or WhatsApp send failure
+          description: Media upload or WhatsApp send failure
           content:
             application/json:
               schema:
