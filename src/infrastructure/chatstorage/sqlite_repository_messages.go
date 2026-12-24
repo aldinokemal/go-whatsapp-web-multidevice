@@ -276,26 +276,9 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 		reaction.CreatedAt = now
 	}
 	reaction.UpdatedAt = now
-
-	if reaction.Emoji == "" {
-		ts := reaction.Timestamp
-		if ts.IsZero() {
-			ts = now
-		}
-		_, err := r.bind(`
-			INSERT INTO message_reactions (
-				message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
-				reaction_timestamp, created_at, updated_at
-			) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)
-			ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
-				emoji = '',
-				is_from_me = excluded.is_from_me,
-				reaction_timestamp = excluded.reaction_timestamp,
-				updated_at = excluded.updated_at
-			WHERE message_reactions.chat_jid = excluded.chat_jid
-		`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
-			reaction.IsFromMe, ts, reaction.CreatedAt, reaction.UpdatedAt)
-		return err
+	ts := reaction.Timestamp
+	if reaction.Emoji == "" && ts.IsZero() {
+		ts = now
 	}
 
 	_, err := r.bind(`
@@ -306,8 +289,9 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 		ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
 			chat_jid = excluded.chat_jid, emoji = excluded.emoji, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
+		WHERE excluded.emoji != '' OR message_reactions.chat_jid = excluded.chat_jid
 	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
-		reaction.Emoji, reaction.IsFromMe, reaction.Timestamp, reaction.CreatedAt, reaction.UpdatedAt)
+		reaction.Emoji, reaction.IsFromMe, ts, reaction.CreatedAt, reaction.UpdatedAt)
 	return err
 }
 

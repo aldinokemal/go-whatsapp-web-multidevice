@@ -95,10 +95,8 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 		// Collect messages and reactions for batch processing
 		var messageBatch []*domainChatStorage.Message
-		standaloneReactions := make(map[historyReactionKey]*domainChatStorage.Reaction)
-		var standaloneOrder []historyReactionKey
-		embeddedReactions := make(map[historyReactionKey]*domainChatStorage.Reaction)
-		var embeddedOrder []historyReactionKey
+		var standaloneReactions []*domainChatStorage.Reaction
+		var embeddedReactions []*domainChatStorage.Reaction
 		var latestTimestamp time.Time
 
 		for _, histMsg := range messages {
@@ -119,10 +117,6 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			timestamp := time.Unix(int64(msg.GetMessageTimestamp()), 0)
 
 			if reaction := utils.UnwrapMessage(msg.GetMessage()).GetReactionMessage(); reaction != nil {
-				if reaction.Text == nil {
-					log.Warnf("Skipping reaction %s with unset text", sanitizeLogText(messageID))
-					continue
-				}
 				if senderJID.IsEmpty() {
 					log.Warnf("Skipping reaction %s with invalid sender %q", sanitizeLogText(messageID), sender)
 					continue
@@ -134,11 +128,10 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 					if tsMS := reaction.GetSenderTimestampMS(); tsMS > 0 {
 						reactionTS = time.UnixMilli(tsMS)
 					}
-					rec := &domainChatStorage.Reaction{
+					standaloneReactions = append(standaloneReactions, &domainChatStorage.Reaction{
 						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: reactorJID.String(),
 						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: reactionTS,
-					}
-					recordLatestHistoryReaction(standaloneReactions, &standaloneOrder, rec)
+					})
 				}
 				if timestamp.After(latestTimestamp) {
 					latestTimestamp = timestamp
@@ -159,14 +152,12 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 			messageBatch = append(messageBatch, message)
 			if rawReactions := msg.GetReactions(); len(rawReactions) > 0 {
-				for _, rec := range historyEmbeddedReactions(ctx, client, deviceID, jid, messageID, timestamp, rawReactions, lidToPN) {
-					recordLatestHistoryReaction(embeddedReactions, &embeddedOrder, rec)
-				}
+				embeddedReactions = append(embeddedReactions, historyEmbeddedReactions(ctx, client, deviceID, jid, messageID, timestamp, rawReactions, lidToPN)...)
 			}
 		}
 
-		for _, key := range standaloneOrder {
-			rec := standaloneReactions[key]
+		// Ties go to the last write, so standalone events win over embedded snapshots.
+		for _, rec := range append(embeddedReactions, standaloneReactions...) {
 			if err := chatStorageRepo.StoreHistoryReaction(ctx, rec); err != nil {
 				log.Warnf("Failed to store history reaction on %s for chat %s: %v", sanitizeLogText(rec.MessageID), sanitizeLogText(chatJID), err)
 			}
@@ -195,38 +186,10 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			log.Warnf("Failed to store messages batch for chat %s: %v", chatJID, err)
 		} else {
 			log.Debugf("Stored %d messages for chat %s", len(messageBatch), chatJID)
-			for _, key := range embeddedOrder {
-				rec := embeddedReactions[key]
-				// A newer or equal standalone reaction/removal in the same sync wins over an older embedded snapshot.
-				if standalone, ok := standaloneReactions[key]; ok && !rec.Timestamp.After(standalone.Timestamp) {
-					continue
-				}
-				if err := chatStorageRepo.StoreHistoryReaction(ctx, rec); err != nil {
-					log.Warnf("Failed to store embedded history reaction on %s for chat %s: %v", sanitizeLogText(rec.MessageID), sanitizeLogText(chatJID), err)
-				}
-			}
 		}
 	}
 
 	return nil
-}
-
-type historyReactionKey struct {
-	messageID  string
-	reactorJID string
-}
-
-func recordLatestHistoryReaction(dst map[historyReactionKey]*domainChatStorage.Reaction, order *[]historyReactionKey, rec *domainChatStorage.Reaction) {
-	key := historyReactionKey{messageID: rec.MessageID, reactorJID: rec.ReactorJID}
-	existing, exists := dst[key]
-	if !exists {
-		*order = append(*order, key)
-		dst[key] = rec
-		return
-	}
-	if !rec.Timestamp.Before(existing.Timestamp) {
-		dst[key] = rec
-	}
 }
 
 // historySyncLIDMap extracts @lid -> @s.whatsapp.net mappings shipped inside
@@ -287,7 +250,7 @@ func historyEmbeddedReactions(
 	chatJID := chat.String()
 	reactions := make([]*domainChatStorage.Reaction, 0, len(rawReactions))
 	for _, raw := range rawReactions {
-		if raw == nil || raw.Text == nil {
+		if raw == nil {
 			continue
 		}
 		key := raw.GetKey()
