@@ -394,9 +394,7 @@ func (service serviceUser) ChangePrivacySetting(ctx context.Context, request dom
 	if err = utils.CheckLogin(client); err != nil {
 		return response, err
 	}
-	// whatsmeow caches the value past this request, and a form body's strings alias fiber's reused buffer.
-	value := types.PrivacySetting(strings.Clone(request.Value))
-	if _, err = client.SetPrivacySetting(ctx, validations.PrivacySettings[request.Setting].Type, value); err != nil {
+	if _, err = client.SetPrivacySetting(ctx, validations.PrivacySettings[request.Setting].Type, types.PrivacySetting(request.Value)); err != nil {
 		return response, err
 	}
 	// SetPrivacySetting leaves messages, defense and stickers stale in its result and cache, so read every setting back.

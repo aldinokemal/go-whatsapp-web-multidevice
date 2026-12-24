@@ -206,7 +206,7 @@ func TestUserChangePrivacySettingReadsJSONAndForm(t *testing.T) {
 	} {
 		t.Run(contentType, func(t *testing.T) {
 			service := &privacyServiceStub{}
-			app := fiber.New(fiber.Config{Immutable: true}) // the stub keeps the request past the handler
+			app := fiber.New()
 			InitRestUser(app, service)
 			req := httptest.NewRequest(http.MethodPost, "/user/my/privacy", strings.NewReader(body))
 			req.Header.Set("Content-Type", contentType)
