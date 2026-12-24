@@ -17,7 +17,7 @@ func (controller *Chat) ListLabels(c fiber.Ctx) error {
 func (controller *Chat) CreateLabel(c fiber.Ctx) error {
 	var request domainChat.CreateLabelRequest
 	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{Status: 400, Code: "BAD_REQUEST", Message: "Invalid request body"})
+		return utils.ResponseError(c, "Invalid request body")
 	}
 	response, err := controller.Service.CreateLabel(c.Context(), request)
 	utils.PanicIfNeeded(err)
@@ -27,7 +27,7 @@ func (controller *Chat) CreateLabel(c fiber.Ctx) error {
 func (controller *Chat) UpdateLabel(c fiber.Ctx) error {
 	var request domainChat.UpdateLabelRequest
 	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{Status: 400, Code: "BAD_REQUEST", Message: "Invalid request body"})
+		return utils.ResponseError(c, "Invalid request body")
 	}
 	request.LabelID = strings.Clone(c.Params("label_id"))
 	response, err := controller.Service.UpdateLabel(c.Context(), request)
@@ -43,11 +43,11 @@ func (controller *Chat) DeleteLabel(c fiber.Ctx) error {
 func (controller *Chat) LabelChat(c fiber.Ctx) error {
 	chatJID, err := chatJIDParam(c)
 	if err != nil {
-		return c.Status(400).JSON(utils.ResponseData{Status: 400, Code: "BAD_REQUEST", Message: "invalid chat_jid path parameter: " + err.Error()})
+		return utils.ResponseError(c, "invalid chat_jid path parameter: "+err.Error())
 	}
 	var request domainChat.LabelChatRequest
 	if err := c.Bind().Body(&request); err != nil {
-		return c.Status(400).JSON(utils.ResponseData{Status: 400, Code: "BAD_REQUEST", Message: "Invalid request body"})
+		return utils.ResponseError(c, "Invalid request body")
 	}
 	// Route JID is authoritative; a body chat_jid must never override it.
 	request.ChatJID = chatJID

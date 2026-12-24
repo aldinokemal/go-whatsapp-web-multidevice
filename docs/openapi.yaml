@@ -6689,7 +6689,7 @@ paths:
                   results:
                     $ref: '#/components/schemas/ChatwootDeviceConfig'
         '400':
-          description: Invalid request (INVALID_REQUEST), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
+          description: Invalid request (VALIDATION_ERROR), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
           content:
             application/json:
               schema:
@@ -8361,8 +8361,8 @@ components:
       properties:
         code:
           type: string
-          example: 400
-          description: 'HTTP Status Code'
+          example: VALIDATION_ERROR
+          description: 'Error code'
         message:
           type: string
           example: field cannot be blank
