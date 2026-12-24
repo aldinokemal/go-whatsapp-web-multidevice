@@ -156,3 +156,12 @@ func TestValidateChangePrivacySetting(t *testing.T) {
 		assert.Error(t, ValidateChangePrivacySetting(context.Background(), domainUser.ChangePrivacySettingRequest{Setting: setting, Value: "all"}), setting)
 	}
 }
+
+func TestValidateLIDLookup(t *testing.T) {
+	for _, phone := range []string{"628123456789", "+628123456789", "628123456789@s.whatsapp.net", "123456789012345@lid"} {
+		assert.NoError(t, ValidateLIDLookup(context.Background(), domainUser.LIDRequest{Phone: phone}), phone)
+	}
+	for _, phone := range []string{"", "0812345", "1234567890123456", "123@g.us", "123@newsletter", "abc@lid", "123:4@lid", "status@broadcast"} {
+		assert.Error(t, ValidateLIDLookup(context.Background(), domainUser.LIDRequest{Phone: phone}), phone)
+	}
+}

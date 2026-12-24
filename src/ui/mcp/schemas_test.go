@@ -265,6 +265,8 @@ func TestSchemas(t *testing.T) {
 		{"user info missing phone", userSchema, `{"action":"info"}`, true},
 		{"user check ok", userSchema, `{"action":"check","phone":"628"}`, false},
 		{"user check missing phone", userSchema, `{"action":"check"}`, true},
+		{"user lid ok", userSchema, `{"action":"lid","phone":"123456789012345@lid"}`, false},
+		{"user lid missing phone", userSchema, `{"action":"lid"}`, true},
 		{"user business_profile missing phone", userSchema, `{"action":"business_profile"}`, true},
 		{"user avatar ok", userSchema, `{"action":"avatar","phone":"628","is_preview":true,"is_community":false}`, false},
 		{"user avatar missing phone", userSchema, `{"action":"avatar"}`, true},

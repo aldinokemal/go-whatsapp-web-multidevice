@@ -220,3 +220,26 @@ func TestUserChangePrivacySettingReadsJSONAndForm(t *testing.T) {
 		})
 	}
 }
+
+type lidServiceStub struct {
+	domainUser.IUserUsecase
+	phone string
+}
+
+func (s *lidServiceStub) LID(_ context.Context, request domainUser.LIDRequest) (domainUser.LIDResponse, error) {
+	s.phone = request.Phone
+	return domainUser.LIDResponse{LID: "123456789012345@lid", PN: "628123456789@s.whatsapp.net"}, nil
+}
+
+func TestUserLIDPassesTheContactThrough(t *testing.T) {
+	service := &lidServiceStub{}
+	app := fiber.New()
+	InitRestUser(app, service)
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/user/lid?phone=123456789012345@lid", nil))
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	assert.Equal(t, "123456789012345@lid", service.phone)
+	assert.Contains(t, string(body), `"results":{"lid":"123456789012345@lid","pn":"628123456789@s.whatsapp.net"}`)
+}

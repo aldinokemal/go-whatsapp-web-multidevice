@@ -251,13 +251,13 @@ const userSchema = `{
   "type": "object",
   "required": ["action"],
   "properties": {
-    "action": {"type": "string", "enum": ["info","check","business_profile","avatar","subscribe_presence","set_about","set_push_name","remove_avatar","my_privacy","set_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. remove_avatar deletes this account's profile photo. set_privacy changes one setting and returns all of them. my_* reads this account's own data."},
+    "action": {"type": "string", "enum": ["info","check","lid","business_profile","avatar","subscribe_presence","set_about","set_push_name","remove_avatar","my_privacy","set_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. lid returns a contact's LID and phone JID, using the spelling WhatsApp registered; a LID resolves only when this server's session store already holds the pair. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. remove_avatar deletes this account's profile photo. set_privacy changes one setting and returns all of them. my_* reads this account's own data."},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "participants": {"type": "boolean", "default": false, "description": "my_groups: include members of each returned group without display_name. Use limit to bound the number of groups."},
     "search": {"type": "string", "description": "my_groups: match a substring of the group name or JID (case-insensitive)"},
     "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "my_groups/my_newsletters/my_contacts_detailed: rows per page; omit or 0 returns all"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "my_groups/my_newsletters/my_contacts_detailed: rows to skip"},
-    "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. avatar also accepts a group JID."},
+    "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. lid also accepts a LID such as 123456789012345@lid. avatar also accepts a group JID."},
     "is_preview": {"type": "boolean", "description": "avatar: return the low-resolution preview (default false)"},
     "is_community": {"type": "boolean", "description": "avatar: phone is a community group JID (default false)"},
     "about": {"type": "string", "minLength": 1, "maxLength": 139, "description": "set_about: profile About text"},
@@ -266,7 +266,7 @@ const userSchema = `{
     "value": {"type": "string", "enum": ["all","contacts","contact_allowlist","contact_blacklist","match_last_seen","known","none","on_standard","off"], "description": "set_privacy: group_add/last_seen/status/profile accept all, contacts, contact_blacklist or none; read_receipts all or none; online all or match_last_seen; call_add all or known; messages all or contacts; defense on_standard or off; stickers contacts, contact_allowlist or none"}
   },
   "allOf": [
-    {"if": {"properties": {"action": {"enum": ["info","check","business_profile","avatar","subscribe_presence"]}}}, "then": {"required": ["phone"]}},
+    {"if": {"properties": {"action": {"enum": ["info","check","lid","business_profile","avatar","subscribe_presence"]}}}, "then": {"required": ["phone"]}},
     {"if": {"properties": {"action": {"const": "set_about"}}}, "then": {"required": ["about"]}},
     {"if": {"properties": {"action": {"const": "set_privacy"}}}, "then": {"required": ["setting", "value"]}},
     {"if": {"properties": {"action": {"const": "set_push_name"}}}, "then": {"required": ["push_name"]}}
