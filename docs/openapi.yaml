@@ -1773,6 +1773,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+  /user/lid:
+    get:
+      operationId: userLid
+      tags:
+        - user
+      summary: Look up a contact's LID and phone number
+      description: |
+        Return the LID and phone JID of a contact. A phone number missing from this server's
+        session store is looked up on WhatsApp like a send recipient. WhatsApp answers with the
+        spelling the account registered (Brazil's ninth digit, Mexico's 521 or 52), which is
+        returned as `pn`, and the lookup stores the pair. WhatsApp offers no lookup by LID, so a
+        LID resolves only when this server's session store already holds its phone number.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: phone
+          in: query
+          required: true
+          schema:
+            type: string
+          example: '628912344551'
+          description: International phone number, phone JID or LID (e.g. 123456789012345@lid). Send a leading plus as %2B.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserLIDResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: No LID and phone number pair is known for this contact
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
   /user/business-profile:
     get:
       operationId: userBusinessProfile
@@ -9278,6 +9326,24 @@ components:
             is_on_whatsapp:
               type: boolean
               example: true
+    UserLIDResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Success get LID
+        results:
+          type: object
+          properties:
+            lid:
+              type: string
+              example: '123456789012345@lid'
+            pn:
+              type: string
+              example: '628912344551@s.whatsapp.net'
     BusinessProfileResponse:
       type: object
       properties:

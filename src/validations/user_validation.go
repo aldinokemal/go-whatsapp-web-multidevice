@@ -131,6 +131,18 @@ func ValidateChangePrivacySetting(ctx context.Context, request domainUser.Change
 	return nil
 }
 
+func ValidateLIDLookup(ctx context.Context, request domainUser.LIDRequest) error {
+	err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Phone, validation.Required, validation.Match(blockContact).Error("must be an international phone number, phone JID or contact LID")),
+	)
+
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	return nil
+}
+
 func ValidateBusinessProfile(ctx context.Context, request domainUser.BusinessProfileRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),

@@ -47,6 +47,12 @@ func (s *stubUserToolService) ChangePrivacySetting(_ context.Context, r domainUs
 	s.ret = r2
 	return r2, s.err
 }
+func (s *stubUserToolService) LID(_ context.Context, r domainUser.LIDRequest) (domainUser.LIDResponse, error) {
+	s.record("lid", r.Phone)
+	r2 := domainUser.LIDResponse{LID: "123@lid", PN: r.Phone}
+	s.ret = r2
+	return r2, s.err
+}
 func (s *stubUserToolService) BusinessProfile(_ context.Context, r domainUser.BusinessProfileRequest) (domainUser.BusinessProfileResponse, error) {
 	s.record("business_profile", r.Phone)
 	r2 := domainUser.BusinessProfileResponse{JID: r.Phone, Email: "biz@example.com"}
@@ -112,7 +118,7 @@ func (s *stubUserToolService) MyListContactsDetailed(_ context.Context, page pag
 
 func TestHandleUserDispatch(t *testing.T) {
 	t.Run("phone actions get a sanitized phone and a structured result", func(t *testing.T) {
-		for _, action := range []string{"info", "business_profile", "avatar", "subscribe_presence"} {
+		for _, action := range []string{"info", "lid", "business_profile", "avatar", "subscribe_presence"} {
 			svc := &stubUserToolService{}
 			res, err := InitMcpUser(svc, &stubResolver{}).handleUser(deviceCtx(), callReq(map[string]any{"action": action, "phone": " 628123 "}))
 			require.NoError(t, err)

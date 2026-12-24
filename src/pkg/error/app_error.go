@@ -116,4 +116,5 @@ var (
 	ErrBlastNotFound         = notFoundError("blast not found")
 	ErrScheduledSendNotFound = notFoundError("scheduled send not found")
 	ErrLabelNotFound         = notFoundError("label not found")
+	ErrLIDNotFound           = notFoundError("no LID and phone number pair is known for this contact")
 )

@@ -127,6 +127,16 @@ type CheckResponse struct {
 	IsOnWhatsApp bool `json:"is_on_whatsapp"`
 }
 
+// LIDRequest accepts a phone number, phone JID or LID.
+type LIDRequest struct {
+	Phone string `json:"phone" query:"phone"`
+}
+
+type LIDResponse struct {
+	LID string `json:"lid"`
+	PN  string `json:"pn"`
+}
+
 type SubscribePresenceRequest struct {
 	Phone string `json:"phone" query:"phone"`
 }
