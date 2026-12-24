@@ -35,6 +35,7 @@ var scopeLabels = map[string]struct{ title, description string }{
 	ScopeRead:       {"Read messages", "View chats, contacts, groups, channels and schedules. Download media."},
 	ScopeSend:       {"Send messages", "Schedule, edit and react to messages. Vote in polls."},
 	ScopeManage:     {"Manage WhatsApp", "Update chats, groups, channels, your profile and schedules."},
+	ScopePrivacy:    {"Change privacy", "Change any WhatsApp privacy setting, such as who can see your last seen, message or call you, or add you to groups."},
 	ScopeDelete:     {"Delete messages", "Revoke messages, leave groups, remove group members and delete labels."},
 	ScopeDeleteChat: {"Delete chats", "Remove entire chats from this account’s linked devices and erase their local history."},
 	ScopeSession:    {"Control sessions", "Log in, log out and reconnect devices."},
@@ -112,12 +113,12 @@ func (s *Server) renderAuthorize(c fiber.Ctx, status int, req authorizationReque
 
 // scopeOptions pre-selects the requested permissions, or all of them when the
 // client asked for none we know (MCP clients default to scopes_supported).
-// Delete and session control are never pre-selected: the user ticks them.
+// Privacy, delete and session control are never pre-selected: the user ticks them.
 func scopeOptions(requested string) []scopeOption {
 	asked := ParseScope(requested)
 	options := make([]scopeOption, len(SupportedScopes))
 	for i, scope := range SupportedScopes {
-		risky := scope == ScopeDelete || scope == ScopeDeleteChat || scope == ScopeSession
+		risky := scope == ScopePrivacy || scope == ScopeDelete || scope == ScopeDeleteChat || scope == ScopeSession
 		checked := !risky && (len(asked.Scopes) == 0 || asked.Allows(scope))
 		label := scopeLabels[scope]
 		options[i] = scopeOption{Value: scope, Label: label.title, Description: label.description, Checked: checked}

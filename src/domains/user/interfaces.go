@@ -34,6 +34,7 @@ type IUserListing interface {
 // IUserPrivacy handles user privacy operations
 type IUserPrivacy interface {
 	MyPrivacySetting(ctx context.Context) (response MyPrivacySettingResponse, err error)
+	ChangePrivacySetting(ctx context.Context, request ChangePrivacySettingRequest) (response MyPrivacySettingResponse, err error)
 }
 
 // IUserBlocklist handles the account's WhatsApp block list

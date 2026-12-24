@@ -55,6 +55,17 @@ type MyPrivacySettingResponse struct {
 	Status       string `json:"status"`
 	Profile      string `json:"profile"`
 	ReadReceipts string `json:"read_receipts"`
+	Online       string `json:"online"`
+	CallAdd      string `json:"call_add"`
+	Messages     string `json:"messages"`
+	Defense      string `json:"defense"`
+	Stickers     string `json:"stickers"`
+}
+
+// ChangePrivacySettingRequest names a MyPrivacySettingResponse field and its new value.
+type ChangePrivacySettingRequest struct {
+	Setting string `json:"setting" form:"setting"`
+	Value   string `json:"value" form:"value"`
 }
 
 type MyListGroupsRequest struct {

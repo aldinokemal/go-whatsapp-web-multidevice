@@ -3,11 +3,13 @@ package validations
 import (
 	"context"
 	"mime/multipart"
+	"slices"
 	"testing"
 
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateProfileChanges(t *testing.T) {
@@ -120,5 +122,37 @@ func TestValidateBusinessProfile(t *testing.T) {
 			err := ValidateBusinessProfile(context.Background(), tt.args.request)
 			assert.Equal(t, tt.err, err)
 		})
+	}
+}
+
+func TestValidateChangePrivacySetting(t *testing.T) {
+	accepted := map[string][]string{
+		"group_add":     {"all", "contacts", "contact_blacklist", "none"},
+		"last_seen":     {"all", "contacts", "contact_blacklist", "none"},
+		"status":        {"all", "contacts", "contact_blacklist", "none"},
+		"profile":       {"all", "contacts", "contact_blacklist", "none"},
+		"read_receipts": {"all", "none"},
+		"online":        {"all", "match_last_seen"},
+		"call_add":      {"all", "known"},
+		"messages":      {"all", "contacts"},
+		"defense":       {"on_standard", "off"},
+		"stickers":      {"contacts", "contact_allowlist", "none"},
+	}
+	values := []string{"all", "contacts", "contact_allowlist", "contact_blacklist", "match_last_seen", "known", "none", "on_standard", "off", "ALL", ""}
+	require.Len(t, PrivacySettings, len(accepted))
+	for setting, valid := range accepted {
+		for _, value := range values {
+			err := ValidateChangePrivacySetting(context.Background(), domainUser.ChangePrivacySettingRequest{Setting: setting, Value: value})
+			if slices.Contains(valid, value) {
+				assert.NoError(t, err, "%s=%s", setting, value)
+			} else {
+				assert.Error(t, err, "%s=%s", setting, value)
+			}
+		}
+	}
+	assert.Equal(t, pkgError.ValidationError("value: must be one of [all none]."),
+		ValidateChangePrivacySetting(context.Background(), domainUser.ChangePrivacySettingRequest{Setting: "read_receipts", Value: "contacts"}))
+	for _, setting := range []string{"", "groupadd", "last", "readreceipts", "Last_Seen"} {
+		assert.Error(t, ValidateChangePrivacySetting(context.Background(), domainUser.ChangePrivacySettingRequest{Setting: setting, Value: "all"}), setting)
 	}
 }

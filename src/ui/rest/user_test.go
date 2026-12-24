@@ -188,3 +188,35 @@ func TestUserRemoveAvatarUsesSelectedDevice(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Same(t, device, service.device)
 }
+
+type privacyServiceStub struct {
+	domainUser.IUserUsecase
+	request domainUser.ChangePrivacySettingRequest
+}
+
+func (s *privacyServiceStub) ChangePrivacySetting(_ context.Context, request domainUser.ChangePrivacySettingRequest) (domainUser.MyPrivacySettingResponse, error) {
+	s.request = request
+	return domainUser.MyPrivacySettingResponse{Online: "match_last_seen"}, nil
+}
+
+func TestUserChangePrivacySettingReadsJSONAndForm(t *testing.T) {
+	for contentType, body := range map[string]string{
+		"application/json":                  `{"setting":"online","value":"match_last_seen"}`,
+		"application/x-www-form-urlencoded": "setting=online&value=match_last_seen",
+	} {
+		t.Run(contentType, func(t *testing.T) {
+			service := &privacyServiceStub{}
+			app := fiber.New(fiber.Config{Immutable: true}) // the stub keeps the request past the handler
+			InitRestUser(app, service)
+			req := httptest.NewRequest(http.MethodPost, "/user/my/privacy", strings.NewReader(body))
+			req.Header.Set("Content-Type", contentType)
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			response, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(response))
+			assert.Equal(t, domainUser.ChangePrivacySettingRequest{Setting: "online", Value: "match_last_seen"}, service.request)
+			assert.Contains(t, string(response), `"online":"match_last_seen"`)
+		})
+	}
+}
