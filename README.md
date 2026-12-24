@@ -29,7 +29,7 @@
 2. Pair your phone with a QR or pairing code.
 3. Send real messages from the Playground, then try webhooks, MCP and the GOWA dashboard.
 
-Free apps run for eight hours and are then deleted with their data. They require a GitHub account more than one year old. You may wait in a queue when Labs is full.
+Free apps run for eight hours and are then deleted with their data. You may wait in a queue when Labs is full.
 
 Just looking around? The [Playground](https://labs.gowaoss.dev) simulates API requests with virtual contacts. It needs no sign-in or phone.
 
