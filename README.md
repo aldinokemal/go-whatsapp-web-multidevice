@@ -1152,3 +1152,4 @@ export CGO_CFLAGS_ALLOW="-Xpreprocessor"
 - This project is unofficial and not affiliated with WhatsApp.
 - Use the official WhatsApp Business Platform when you require a supported, production-grade integration.
 - This project follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
+- The Go gopher in the GOWA logo was designed by [Renée French](https://reneefrench.blogspot.com/) and is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
