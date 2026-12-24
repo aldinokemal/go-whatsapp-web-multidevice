@@ -19,15 +19,21 @@
 
 [More in GOWA v10…](https://gowaoss.dev/blogs/gowa-v10) · [Benchmark (GOWA vs WAHA vs Evolution API)](https://gowaoss.dev/blogs/gowa-vs-waha-vs-evolution-api)
 
-## Upgrading to GOWA v10
+## Try GOWA live in GOWA Labs
 
-GOWA v10 changes device routes, list responses, webhook identities, and MCP permissions.
-Read the [migration guide](docs/migrasi-v10.md) before upgrading. If you pin the dashboard,
-install [gowa-ui v1.14.0](https://github.com/aldinokemal/gowa-ui/releases/tag/v1.14.0) or later first.
+[![GOWA Labs: try GOWA live in your browser](gallery/gowa-labs.webp)](https://labs.gowaoss.dev)
 
-**We will continue updating WhatsApp protocol definitions (proto) for GOWA v9 for several months after v10.0.0 ships.**
-If you need more time to migrate, pin a specific v9 release instead of using `latest`.
-Watch the [releases](https://github.com/aldinokemal/go-whatsapp-web-multidevice/releases) for v9 proto updates and update your pin when they ship.
+[GOWA Labs](https://labs.gowaoss.dev) runs a real GOWA server for you, so you can try the setup before installing anything.
+
+1. Open [My apps](https://labs.gowaoss.dev/?view=apps), sign in with GitHub and create your app.
+2. Pair your phone with a QR or pairing code.
+3. Send real messages from the Playground, then try webhooks, MCP and the GOWA dashboard.
+
+Free apps run for eight hours and are then deleted with their data. They require a GitHub account more than one year old. You may wait in a queue when Labs is full.
+
+Just looking around? The [Playground](https://labs.gowaoss.dev) simulates API requests with virtual contacts. It needs no sign-in or phone.
+
+**[Open GOWA Labs →](https://labs.gowaoss.dev)**
 
 ## Support GOWA
 
