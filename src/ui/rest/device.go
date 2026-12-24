@@ -298,11 +298,7 @@ func (handler *Device) SetDeviceProxy(c fiber.Ctx) error {
 		ProxyURL *string `json:"proxy_url"`
 	}
 	if err := c.Bind().Body(&req); err != nil || req.ProxyURL == nil {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "BAD_REQUEST",
-			Message: "proxy_url is required; send an empty string to use the global proxy",
-		})
+		return utils.ResponseError(c, "proxy_url is required; send an empty string to use the global proxy")
 	}
 	settings, err := handler.Service.SetDeviceProxy(c.Context(), pathDeviceID(c), *req.ProxyURL)
 	utils.PanicIfNeeded(err)
@@ -317,7 +313,7 @@ func (handler *Device) CheckDeviceProxy(c fiber.Ctx) error {
 	}
 	if len(c.Body()) > 0 {
 		if err := c.Bind().Body(&req); err != nil {
-			return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: 400, Code: "BAD_REQUEST", Message: "Invalid request body"})
+			return utils.ResponseError(c, "Invalid request body")
 		}
 	}
 	result, err := handler.Service.CheckDeviceProxy(c.Context(), pathDeviceID(c), req.ProxyURL)
