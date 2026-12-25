@@ -57,9 +57,8 @@ func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatSt
 			updated_at = excluded.updated_at,
 			archived = excluded.archived
 	`
-	_, err := r.bind(upsertChat).execContext(ctx, r.db, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
+	return r.bind(upsertChat).execCached(ctx, r, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
 		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp)
-	return err
 }
 
 // UpdateGroupSubject updates only the name and timestamp of an existing group row.

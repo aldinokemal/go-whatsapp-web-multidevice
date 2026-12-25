@@ -15,6 +15,7 @@ type SQLiteRepository = SQLRepository
 type SQLRepository struct {
 	outgoingRevisions sync.Map // account JID -> *atomic.Uint64 for active pacing readers
 	db                *sql.DB
+	statements        sync.Map // SQL text -> *sql.Stmt, closed with db
 	postgres          bool
 	removeBlastAsset  func(id, assetJSON string)
 	blastPauseMu      sync.Mutex
