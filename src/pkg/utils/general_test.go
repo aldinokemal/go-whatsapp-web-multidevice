@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -308,9 +307,8 @@ func (suite *UtilsTestSuite) TestDownloadImageFromURL() {
 func (suite *UtilsTestSuite) TestDownloadFileFromURLSizesItsBuffer() {
 	suite.allowLoopbackFetch()
 	contents := bytes.Repeat([]byte("x"), 5<<20)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", strconv.Itoa(len(contents)))
-		w.Write(contents)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "report.pdf", time.Time{}, bytes.NewReader(contents))
 	}))
 	defer server.Close()
 
