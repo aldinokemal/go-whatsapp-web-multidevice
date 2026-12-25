@@ -57,5 +57,7 @@ func (m *DeviceManager) DisconnectAll() {
 		}
 	}
 	wg.Wait()
+	// Pending Chatwoot status retries would start new message tasks.
+	cancelChatwootStatusRetries()
 	incomingMessageTasks.Wait()
 }

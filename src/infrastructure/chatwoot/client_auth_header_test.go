@@ -53,6 +53,9 @@ var authHeaderCases = map[string]func(t *testing.T, c *Client){
 	"DeleteMessage": func(t *testing.T, c *Client) {
 		_ = c.DeleteMessage(5, 9)
 	},
+	"UpdateMessageStatus": func(t *testing.T, c *Client) {
+		_ = c.UpdateMessageStatus(5, 9, "delivered")
+	},
 	"UpdateLastSeen": func(t *testing.T, c *Client) {
 		c.InboxIdentifier = "api-inbox-token"
 		_ = c.UpdateLastSeen(5, "628123456789@s.whatsapp.net")
