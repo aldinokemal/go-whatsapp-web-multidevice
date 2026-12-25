@@ -58,11 +58,11 @@ func qrPayload(item whatsmeow.QRChannelItem, sequence int64, now time.Time) map[
 	return payload
 }
 
-// loginQRSequence orders device.qr events. It starts from the clock so that a
-// restart never lowers it.
-var loginQRSequence atomic.Int64
+// loginSequence orders device.qr and device.paired events. It starts from the clock so
+// that a restart does not lower it, unless the clock was set back.
+var loginSequence atomic.Int64
 
-func init() { loginQRSequence.Store(time.Now().UnixMilli()) }
+func init() { loginSequence.Store(time.Now().UnixMilli()) }
 
 // ForwardLoginQR reports one QR channel item of client's login as device.qr, unless
 // another login or a logout has replaced client: whatsmeow leaves unread items in the
@@ -73,9 +73,16 @@ func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, client *whats
 		return
 	}
 	ctx = ContextWithDevice(ctx, device)
-	body := publishDeviceEvent(ctx, EventTypeDeviceQR, device, qrPayload(item, loginQRSequence.Add(1), time.Now()))
+	body := publishDeviceEvent(ctx, EventTypeDeviceQR, device, qrPayload(item, loginSequence.Add(1), time.Now()))
 	// Waiting for the webhook config lookup would age the next code in the channel.
 	go deliverDeviceEvent(ctx, EventTypeDeviceQR, device, body)
+}
+
+// qrLoginReplaced reports whether body is a device.qr event of a login that its slot has replaced.
+func qrLoginReplaced(ctx context.Context, body map[string]any) bool {
+	emitter, _ := DeviceFromContext(ctx)
+	return body["event"] == EventTypeDeviceQR && emitter != nil && emitter.sendOwner != nil &&
+		emitter.sendOwner.GetClient() != emitter.GetClient()
 }
 
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
@@ -241,8 +248,8 @@ func deliverDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 				return
 			}
 		}
-		if owner := instance.sendOwner; eventName == EventTypeDeviceQR && owner != nil && owner.GetClient() != instance.GetClient() {
-			return // the login was replaced, possibly during the lookup
+		if qrLoginReplaced(ctx, body) {
+			return // possibly during the lookup
 		}
 		if err := forwardPayloadWithWebhookConfig(webhookCtx, body, eventName, webhookConfig); err != nil {
 			logrus.Errorf("Failed to forward %s event to webhook: %v", eventName, err)

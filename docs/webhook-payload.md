@@ -1497,9 +1497,8 @@ returns, and for the states that end or interrupt it:
 
 A successful scan is sent as `device.paired`. No final status is sent when a new login or a logout replaces the login,
 or when its three-minute limit passes, so stop showing a code at `expires_at`. Webhooks can arrive late or out of
-order: ignore an expired code, any `device.qr` with a lower `sequence` than the last one you handled for that device,
-and, after `device.paired`, any `device.qr` with the same or an earlier `timestamp`. Pairing codes
-(`POST /devices/{device_id}/login/code`) have no event.
+order: ignore an expired code, and any `device.qr` with a lower `sequence` than the last `device.qr` or
+`device.paired` you handled for that device. Pairing codes (`POST /devices/{device_id}/login/code`) have no event.
 
 **Treat `qr_code` as a secret.** Until it expires, anyone who scans it links their own account to this device slot.
 Webhooks receive `device.qr` only when an event list names it. A WebSocket with `events=*` receives it too.
@@ -1539,10 +1538,10 @@ Webhooks receive `device.qr` only when an event list names it. A WebSocket with 
 | `payload.reason`             | string   | Disconnected: `connection_lost`, `stream_replaced`, `connect_failure` or `client_outdated`                          |
 | `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
 | `payload.status`             | string   | QR: `code` for a new QR code, otherwise the state from the table above                                              |
-| `payload.sequence`           | number   | QR: rises with every `device.qr` event, also after a restart; a higher number is a newer event                      |
+| `payload.sequence`           | number   | QR and paired: a higher number is a newer event, also after a restart unless the server clock was set back          |
 | `payload.qr_code`            | string   | QR: the text to render as a QR code; only with `code`                                                               |
 | `payload.expires_in_seconds` | number   | QR: seconds until the next code replaces this one; only with `code`                                                 |
-| `payload.expires_at`         | string   | QR: RFC3339 time computed from `expires_in_seconds`; only with `code`                                               |
+| `payload.expires_at`         | string   | QR: approximate RFC3339 end time, computed from `expires_in_seconds` when GOWA reads the code; only with `code`     |
 
 ## Media Messages
 

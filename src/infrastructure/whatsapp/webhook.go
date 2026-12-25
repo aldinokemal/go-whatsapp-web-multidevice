@@ -95,6 +95,9 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 	var lastErr error
 
 	for attempt := range maxAttempts {
+		if qrLoginReplaced(ctx, payload) {
+			return pkgError.WebhookError("the login was replaced")
+		}
 		// Rewind the body for each attempt. GetBody returns a fresh reader while
 		// leaving ContentLength intact, unlike assigning req.Body directly.
 		body, err := req.GetBody()
