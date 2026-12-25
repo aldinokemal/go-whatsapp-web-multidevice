@@ -272,9 +272,10 @@ call endpoint returns it. The object is absent while the state is `idle`.
 }
 ```
 
-`end_reason` appears once the call has ended. The first cause wins. If a
-worker command times out before GOWA receives a reason, GOWA records
-`worker_failed` and closes the call. Late replies cannot change that result.
+`end_reason` appears once the call has ended. The first cause wins. A worker
+timeout reports `worker_failed` only if GOWA has no earlier cause. A local
+hangup, rejection, call expiry or browser disconnect keeps its own reason
+even if the worker times out during cleanup. Late replies cannot change it.
 Treat a value you do not know like `unknown`, since later versions can add more.
 
 | `end_reason` | Meaning |

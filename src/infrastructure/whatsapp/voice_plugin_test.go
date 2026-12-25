@@ -66,30 +66,56 @@ func TestPluginEndAtControlTimeout(t *testing.T) {
 		self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
 		wa := whatsmeow.NewClient(&store.Device{LID: self}, nil)
 		end := wire.Message{Op: "ended", ID: "A", Reason: wire.ReasonRelayRefused, Code: "452", Stats: &wire.Stats{RelayPort: 3480}}
-		for _, before := range []bool{true, false} {
+		const deadline = 5 * time.Second
+		for _, delay := range []time.Duration{deadline - time.Nanosecond, deadline, deadline + time.Nanosecond} {
 			c := newPluginCall(wa, "A", peer, peer, peer)
 			p := newFakeProcess()
 			c.proc = p
 			var published domainCall.CallDetails
 			c.OnEnd(func() { published = c.Details() })
 			go c.read(p)
-			if before {
-				time.AfterFunc(4*time.Second, func() { p.events <- end })
-			}
+			timer := time.AfterFunc(delay, func() { p.events <- end })
 			require.Error(t, c.Answer())
 			synctest.Wait()
-			if before {
-				require.Equal(t, wire.ReasonRelayRefused, published.EndReason)
+			timer.Stop()
+			// At the deadline either side may win, but its whole result wins.
+			if published.EndReason == wire.ReasonRelayRefused {
+				require.LessOrEqual(t, delay, deadline)
 				require.Equal(t, "452", published.EndCode)
 				require.NotNil(t, published.Media)
 				require.Equal(t, 3480, published.Media.RelayPort)
 			} else {
+				require.GreaterOrEqual(t, delay, deadline)
 				require.Equal(t, endWorkerFailed, published.EndReason)
+				require.Empty(t, published.EndCode)
 				require.Nil(t, published.Media)
 				c.record(end) // a frame that already passed the reader's cancellation check
 				c.record(wire.Message{Op: "pong", Stats: end.Stats})
 			}
 			require.Equal(t, published, c.Details())
+		}
+	})
+}
+
+func TestVoiceControlTimeoutKeepsFirstCause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+		wa := whatsmeow.NewClient(&store.Device{LID: self}, nil)
+		for action, want := range map[string]string{"answer": endWorkerFailed, "reject": endLocalReject, "hangup": endLocalHangup} {
+			c := newPluginCall(wa, "A", peer, peer, peer)
+			c.proc = newFakeProcess() // no command reply
+			v := &VoiceCalls{direct: true}
+			v.incoming(c, peer.String())
+			if action == "hangup" {
+				v.accepted(v.current, false)
+			}
+			_, err := v.control(domainCall.AnswerCallRequest{CallID: c.id}, action)
+			require.Error(t, err)
+			require.Equal(t, endWorkerFailed, c.Details().EndReason)
+			status, err := v.StatusDetails()
+			require.NoError(t, err)
+			require.Equal(t, "ended", status.State)
+			require.Equal(t, &domainCall.CallDetails{EndReason: want}, status.Details, action)
 		}
 	})
 }
