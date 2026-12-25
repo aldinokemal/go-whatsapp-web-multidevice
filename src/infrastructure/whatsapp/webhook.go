@@ -189,6 +189,9 @@ var (
 func newWebhookTransport(skipVerify bool) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: skipVerify}
+	// Deliveries usually share one host, up to 64 at a time. The default of 2
+	// idle connections closes the rest after every burst.
+	transport.MaxIdleConnsPerHost = 64
 	return transport
 }
 
