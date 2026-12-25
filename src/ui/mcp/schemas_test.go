@@ -95,6 +95,7 @@ func TestSchemas(t *testing.T) {
 		{"send presence missing value", sendSchema, `{"type":"presence"}`, true},
 		{"send presence bad value", sendSchema, `{"type":"presence","presence":"busy"}`, true},
 		{"send chat_presence ok", sendSchema, `{"type":"chat_presence","phone":"628","action":"start"}`, false},
+		{"send chat_presence recording", sendSchema, `{"type":"chat_presence","phone":"628","action":"recording"}`, false},
 		{"send chat_presence missing action", sendSchema, `{"type":"chat_presence","phone":"628"}`, true},
 		{"send chat_presence bad action", sendSchema, `{"type":"chat_presence","phone":"628","action":"record"}`, true},
 		{"send chat_presence missing phone", sendSchema, `{"type":"chat_presence","action":"start"}`, true},

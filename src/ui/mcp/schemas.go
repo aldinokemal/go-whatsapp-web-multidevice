@@ -48,7 +48,7 @@ const sendSchema = `{
     "link": {"type": "string", "description": "type=link: the URL to send"},
     "message_id": {"type": "string", "description": "type=forward: source message ID from chat storage"},
     "duration": {"type": "integer", "enum": [0, 86400, 604800, 7776000], "description": "Disappearing timer seconds for the sent message (0, 86400, 604800, 7776000); all types except interactive, chat_presence and presence"},
-    "action": {"type": "string", "enum": ["start", "stop"], "description": "type=chat_presence: start or stop the typing indicator in the chat with phone"},
+    "action": {"type": "string", "enum": ["start", "recording", "stop"], "description": "type=chat_presence: show typing (start) or recording audio (recording) in the chat with phone, or clear either one (stop)"},
     "presence": {"type": "string", "enum": ["available", "unavailable"], "description": "type=presence: set this account online (available) or offline (unavailable)"},
     "force_reupload": {"type": "boolean", "description": "type=forward: re-upload media instead of reusing references (default false)"},
     "body": {"type": "string", "description": "type=interactive: message body text (max 4096 bytes)"},

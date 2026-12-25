@@ -2675,7 +2675,7 @@ paths:
       tags:
         - send
       summary: Send chat presence (typing indicator)
-      description: Send typing indicator to start or stop showing that you are composing a message. Presence cannot be scheduled; schedule fields (scheduled_at, timezone, recurrence, ...) are rejected with 400.
+      description: Show that you are typing (`start`) or recording audio (`recording`), or clear either indicator (`stop`). Presence cannot be scheduled; schedule fields (scheduled_at, timezone, recurrence, ...) are rejected with 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -2695,9 +2695,9 @@ paths:
                     the known LID if available and otherwise sends to the phone JID.
                 action:
                   type: string
-                  enum: [start, stop]
+                  enum: [start, recording, stop]
                   example: 'start'
-                  description: Action to perform - "start" to begin typing indicator, "stop" to end typing indicator
+                  description: Action to perform - "start" shows typing, "recording" shows recording audio, "stop" clears either one
               required:
                 - phone
                 - action

@@ -1025,6 +1025,14 @@ func TestValidateSendChatPresence(t *testing.T) {
 			err: nil,
 		},
 		{
+			name: "should success with recording action",
+			args: args{request: domainSend.ChatPresenceRequest{
+				Phone:  "1728937129312@s.whatsapp.net",
+				Action: "recording",
+			}},
+			err: nil,
+		},
+		{
 			name: "should error with empty phone",
 			args: args{request: domainSend.ChatPresenceRequest{
 				Phone:  "",
