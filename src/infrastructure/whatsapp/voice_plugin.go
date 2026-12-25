@@ -15,6 +15,13 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
+// voiceProcess is the running worker of one call, a *voip.Process.
+type voiceProcess interface {
+	Send(wire.Message) error
+	Events() <-chan wire.Message
+	Close()
+}
+
 // pluginCall is bound to the exact client captured at admission. No worker
 // command can select another client, start a second call or access its store.
 type pluginCall struct {
@@ -32,7 +39,7 @@ type pluginCall struct {
 	command   sync.Mutex
 	reply     chan struct{}
 	mu        sync.Mutex
-	proc      *voip.Process
+	proc      voiceProcess
 	request   string
 	seen      bool
 	sent      map[string]bool
@@ -206,7 +213,20 @@ func (c *pluginCall) offerAccepted() {
 	}
 }
 
+// sender renames a device that signals under its phone number to the LID the
+// worker knows it by. Dismissing its siblings and the media keys depend on it.
+// An offer that itself came from the phone number keeps that address.
+// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/src/voip/direct_ingress.rs#L486-L499
+func (c *pluginCall) sender(from types.JID) types.JID {
+	if c.peer.Server == types.HiddenUserServer && c.from.Server == types.HiddenUserServer &&
+		from.Server == types.DefaultUserServer && from.ToNonAD() == c.alias.ToNonAD() {
+		from.User, from.Server = c.peer.User, c.peer.Server
+	}
+	return from
+}
+
 func (c *pluginCall) event(from types.JID, n *b.Node) {
+	from = c.sender(from)
 	c.mu.Lock()
 	if c.contains(from) && !slices.Contains(c.targets, from) && len(c.targets) < 64 {
 		c.targets = append(c.targets, from)
@@ -222,7 +242,7 @@ func (c *pluginCall) event(from types.JID, n *b.Node) {
 	}
 }
 
-func (c *pluginCall) read(p *voip.Process) {
+func (c *pluginCall) read(p voiceProcess) {
 	defer c.Abort()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()

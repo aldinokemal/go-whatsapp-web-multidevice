@@ -15,6 +15,52 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
+// fakeProcess stands in for a worker and keeps what the host sent to it.
+type fakeProcess struct {
+	sent   chan wire.Message
+	events chan wire.Message
+}
+
+func (p *fakeProcess) Send(m wire.Message) error   { p.sent <- m; return nil }
+func (p *fakeProcess) Events() <-chan wire.Message { return p.events }
+func (p *fakeProcess) Close()                      {}
+
+func newFakeProcess() *fakeProcess {
+	return &fakeProcess{sent: make(chan wire.Message, 32), events: make(chan wire.Message, 32)}
+}
+
+func TestVoiceSenderUsesCallAddressing(t *testing.T) {
+	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+	phone := types.NewJID("15550000002", types.DefaultUserServer)
+	device := func(jid types.JID, id uint16) types.JID { jid.Device = id; return jid }
+	forward := func(c *pluginCall, tag string, from types.JID) *fakeProcess {
+		t.Cleanup(c.Abort)
+		p := newFakeProcess()
+		c.proc, c.alias = p, phone
+		v := &VoiceCalls{direct: true, current: &voiceSession{call: c}}
+		v.forward(types.BasicCallMeta{From: from, CallID: "A"}, &b.Node{Tag: tag})
+		return p
+	}
+	wa := whatsmeow.NewClient(&store.Device{LID: self}, nil)
+	for _, tag := range []string{"accept", "preaccept", "reject", "terminate", "relaylatency", "transport"} {
+		for _, from := range []types.JID{device(phone, 3), device(peer, 3)} {
+			c := newPluginCall(wa, "A", peer, peer, self)
+			p := forward(c, tag, from)
+			require.Equal(t, "2:3@lid", (<-p.sent).From, tag)
+			// The worker answers the address it was given.
+			_, err := c.wrapSignal(device(peer, 3), &wire.Part{Tag: "transport"})
+			require.NoError(t, err)
+			_, err = c.wrapSignal(device(peer, 4), &wire.Part{Tag: "transport"})
+			require.Error(t, err)
+		}
+	}
+	// A caller that rang us under the phone number keeps that address.
+	incoming := newPluginCall(wa, "A", peer, phone, peer)
+	require.Equal(t, device(phone, 3).String(), (<-forward(incoming, "transport", device(phone, 3)).sent).From)
+	other := newPluginCall(wa, "A", peer, peer, self)
+	require.Empty(t, forward(other, "accept", types.NewJID("15550000009", types.DefaultUserServer)).sent)
+}
+
 func TestPluginCallBoundaries(t *testing.T) {
 	self := types.NewJID("1", "lid")
 	peer := types.NewJID("2", "lid")

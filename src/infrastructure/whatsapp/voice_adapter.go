@@ -56,7 +56,7 @@ func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 		key := make([]byte, 32)
 		rand.Read(key)
 		c := newPluginCall(wa, strings.ToUpper(hex.EncodeToString(id[:])), peer, peer, wa.Store.GetLID())
-		c.alias = jid
+		c.alias = NormalizeJIDFromLID(ctx, jid, wa)
 		c.issueToken = func() {
 			di := wa.DangerousInternals()
 			if now := time.Now(); privacyTokenDue(di.GetTCTokenSenderTS(peer), now) {
