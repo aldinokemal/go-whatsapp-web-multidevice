@@ -177,7 +177,8 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: src/go.mod
-          cache-dependency-path: src/go.sum
+          # A cache saved on a tag cannot be read by the next tag, and main has no macOS job.
+          cache: false
 
       - name: Install GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
