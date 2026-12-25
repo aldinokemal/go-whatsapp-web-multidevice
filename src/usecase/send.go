@@ -2104,7 +2104,7 @@ func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.C
 		return whatsmeow.UploadResponse{}, &mediaUploadError{cause: err}
 	}
 	if last != nil {
-		*last = blastUpload{kind: mediaType, sum: sum, at: time.Now(), resp: uploaded}
+		last.kind, last.sum, last.at, last.resp = mediaType, sum, time.Now(), uploaded
 	}
 	return uploaded, nil
 }

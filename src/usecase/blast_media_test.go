@@ -160,8 +160,12 @@ func TestBlastUploadsSharedAttachmentOnce(t *testing.T) {
 	require.Equal(t, []string{"Hi Person 1", "Hi Person 2", "Hi Person 3"}, captions)
 	require.Equal(t, []string{"/media/1", "/media/1", "/media/1"}, paths)
 
-	send("second", "other bytes")
+	// Another blast has its own stored asset, so even equal bytes upload again.
+	send("second", "same bytes")
 	require.Equal(t, []string{"/media/2", "/media/2", "/media/2"}, paths[3:])
+
+	send("third", "other bytes")
+	require.Equal(t, []string{"/media/3", "/media/3", "/media/3"}, paths[6:])
 }
 
 func TestBlastStorageFailureOmitsPrivatePaths(t *testing.T) {
