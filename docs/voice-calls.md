@@ -38,11 +38,12 @@ activation service, license key or required telemetry.
 On native installations the loader checks its verified cache for the pinned
 v0.2.0 first. If that version is missing, it requests the files from
 [gowa-voip-releases](https://github.com/aldinokemal/gowa-voip-releases/releases).
-If the download fails or the new worker does not start, the loader uses the
-previous working version, such as v0.1.0, and logs a warning with both
-versions. It tries the download again on the next restart. Voice is not
-available while the download runs, for at most 45 seconds. A download
-failure leaves the other GOWA services available.
+A previous working version, such as v0.1.0, serves calls until the new worker
+is installed, without a restart. If the download fails or the new worker does
+not start, the loader keeps the previous version and logs a warning with both
+versions. It tries the download again on the next restart. Without a previous
+version, voice is not available while the download runs, for at most 45 seconds.
+A download failure leaves the other GOWA services available.
 
 For offline installations set `WHATSAPP_VOIP_PLUGIN_PATH` or
 `--voip-plugin-path` to the native executable. Keep the matching `.json`

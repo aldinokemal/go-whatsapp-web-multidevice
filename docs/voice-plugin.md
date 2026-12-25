@@ -40,8 +40,8 @@ The executable limit is 32 MiB. The manifest limit is 4 KiB. The installer
 allows 45 seconds for locking and download. It probes the candidate before
 promoting its staged directory in `storages/voip/{os}-{arch}/{version}`.
 After a cache miss the loader downloads the pinned version. The last known
-working version is used only when that download, its verification or its
-probe fails, and a failed attempt leaves that version in place. There is no
+working version serves new calls until the pinned one is promoted. It stays in
+use when the download, its verification or its probe fails. There is no
 latest-version polling.
 A signed local override accepts another compatible version and uses no download.
 To replace a cached version deliberately, use a new signed path and restart.

@@ -16,10 +16,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip/wire"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,7 +38,7 @@ func TestMain(m *testing.M) {
 				version = string(v)
 			}
 		}
-		wire.Write(os.Stdout, wire.Message{Op: "hello", Version: version, Protocol: wire.Protocol})
+		wire.Write(os.Stdout, wire.Message{Op: "hello", Version: version, Protocol: wire.Protocol, Video: version == pinnedVersion})
 		for {
 			msg, err := wire.Read(os.Stdin)
 			if err != nil {
@@ -106,9 +109,9 @@ func TestCacheIntegrityAndCompatibility(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(l.root, name), data, 0600))
 	}
 	ctx := t.Context()
-	_, v, err := l.install(ctx)
+	_, info, err := l.install(ctx)
 	require.NoError(t, err)
-	require.Equal(t, pinnedVersion, v)
+	require.Equal(t, pinnedVersion, info.Version)
 	require.NoError(t, os.WriteFile(path, []byte("corrupt"), 0600))
 	_, _, err = l.install(ctx)
 	require.ErrorIs(t, err, errInvalid)
@@ -157,9 +160,9 @@ func TestConcurrentInstallAndOfflineRestart(t *testing.T) {
 	wg.Wait()
 	require.EqualValues(t, 3, requests.Load())
 	srv.Close()
-	path, v, err := l.install(t.Context())
+	path, info, err := l.install(t.Context())
 	require.NoError(t, err)
-	p, _, err := l.run(t.Context(), path, v)
+	p, _, err := l.run(t.Context(), path, info.Version)
 	require.NoError(t, err)
 	require.NoError(t, p.Send(wire.Message{Op: "crash"}))
 	<-p.done
@@ -216,9 +219,9 @@ func TestPinnedVersionReplacesPrevious(t *testing.T) {
 	previous := cachePrevious(t, l, priv, files[assetName()])
 	srv := serve(t, l, files)
 	for range 2 {
-		path, v, err := l.install(t.Context())
+		path, info, err := l.install(t.Context())
 		require.NoError(t, err)
-		require.Equal(t, pinnedVersion, v)
+		require.Equal(t, pinnedVersion, info.Version)
 		require.Equal(t, filepath.Join(l.root, pinnedVersion, assetName()), path)
 		srv.Close() // the restart uses the cache
 	}
@@ -276,6 +279,61 @@ func TestPreviousVersionWhenPinnedFails(t *testing.T) {
 			require.NoDirExists(t, filepath.Join(l.root, pinnedVersion))
 		})
 	}
+}
+
+// A slow or blocked download must not take voice away from an install that has it.
+func TestPreviousVersionServesDuringDownload(t *testing.T) {
+	l, priv, files := fixture(t)
+	previous := cachePrevious(t, l, priv, files[assetName()])
+	started, resume := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-resume
+		_, _ = w.Write(files[strings.TrimPrefix(r.URL.Path, "/v"+pinnedVersion+"/")])
+	}))
+	t.Cleanup(srv.Close)
+	l.base = srv.URL
+	state := func() (Info, string) {
+		l.mu.RLock()
+		defer l.mu.RUnlock()
+		return l.info, l.path
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); l.prepare(t.Context()) }()
+	<-started
+	info, path := state()
+	assert.Equal(t, Info{Enabled: true, Available: true, State: "available", Version: "0.0.9"}, info)
+	assert.Equal(t, previous, path)
+	close(resume)
+	for range 2 { // the other two files
+		<-started
+	}
+	<-done
+	info, path = state()
+	require.Equal(t, Info{Video: true, Enabled: true, Available: true, State: "available", Version: pinnedVersion}, info)
+	require.Equal(t, filepath.Join(l.root, pinnedVersion, assetName()), path)
+}
+
+// The pinned version can replace an older one between its crash and its probe.
+func TestCrashOfReplacedVersion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		current = loader{root: t.TempDir(), ctx: t.Context()}
+		t.Cleanup(func() { current = loader{} })
+		pinned := Info{Video: true, Enabled: true, Available: true, State: "available", Version: pinnedVersion}
+		for _, replaced := range []bool{true, false} {
+			current.set(Info{Enabled: true, Available: true, State: "available", Version: "0.0.9"}, "missing")
+			Crashed()
+			if replaced {
+				current.set(pinned, "pinned")
+			}
+			time.Sleep(6 * time.Second)
+			if replaced {
+				require.Equal(t, pinned, Status(true))
+			} else {
+				require.Equal(t, "failed", Status(true).State)
+			}
+		}
+	})
 }
 
 func TestVideoDoesNotDisruptVoice(t *testing.T) {

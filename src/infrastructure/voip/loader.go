@@ -84,17 +84,24 @@ func Start(ctx context.Context, storage, override string) {
 	go current.prepare(ctx)
 }
 
-func (l *loader) set(state, path, version string) {
+func (l *loader) set(info Info, path string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.info = Info{Enabled: true, State: state, Version: version, Available: state == "available", Video: state == "available" && l.info.Video}
-	l.path = path
+	l.info, l.path = info, path
 }
 
 func (l *loader) prepare(ctx context.Context) {
-	path, version, err := l.install(ctx)
+	path, info, err := l.install(ctx)
 	if err == nil {
-		l.set("available", path, version)
+		l.set(info, path)
+		return
+	}
+	// Leave an older version that install put in use as it is, crashed or not.
+	l.mu.RLock()
+	previous := l.info.Version
+	l.mu.RUnlock()
+	if previous != "" {
+		logrus.Warnf("Voice plugin v%s could not be installed (%v), using the previously installed v%s", pinnedVersion, err, previous)
 		return
 	}
 	state := "unavailable"
@@ -105,7 +112,7 @@ func (l *loader) prepare(ctx context.Context) {
 		state = "failed"
 	}
 	logrus.Warn("Voice plugin " + state)
-	l.set(state, "", "")
+	l.set(Info{Enabled: true, State: state}, "")
 }
 
 func Open(ctx context.Context) (*Process, error) {
@@ -147,6 +154,9 @@ func Crashed() {
 		_, err := current.probe(ctx, path, v)
 		current.mu.Lock()
 		defer current.mu.Unlock()
+		if current.path != path {
+			return // the pinned version replaced this one in the meantime
+		}
 		if err == nil {
 			current.info.State = "available"
 		} else {
@@ -255,56 +265,50 @@ func (l *loader) run(ctx context.Context, path, version string) (*Process, strin
 	return p, m.Version, nil
 }
 
-func (l *loader) probe(ctx context.Context, path, version string) (string, error) {
+func (l *loader) probe(ctx context.Context, path, version string) (Info, error) {
 	p, v, err := l.run(ctx, path, version)
 	if err != nil {
-		return "", err
+		return Info{}, err
 	}
 	p.Close()
 	<-p.done
-	l.mu.Lock()
-	l.info.Video = p.SupportsVideo()
-	l.mu.Unlock()
-	return v, nil
+	return Info{Enabled: true, Available: true, State: "available", Version: v, Video: p.SupportsVideo()}, nil
 }
 
-func (l *loader) cached(ctx context.Context, version string) (string, string, error) {
+func (l *loader) cached(ctx context.Context, version string) (string, Info, error) {
 	path := filepath.Join(l.root, version, assetName())
-	v, err := l.probe(ctx, path, version)
-	return path, v, err
+	info, err := l.probe(ctx, path, version)
+	return path, info, err
 }
 
-func (l *loader) install(ctx context.Context) (string, string, error) {
+func (l *loader) install(ctx context.Context) (string, Info, error) {
 	if err := os.MkdirAll(l.root, 0700); err != nil {
-		return "", "", err
+		return "", Info{}, err
 	}
 	if l.override != "" {
-		v, err := l.probe(ctx, l.override, "")
-		return l.override, v, err
+		info, err := l.probe(ctx, l.override, "")
+		return l.override, info, err
 	}
-	if path, v, err := l.cached(ctx, pinnedVersion); err == nil {
-		return path, v, nil
+	if path, info, err := l.cached(ctx, pinnedVersion); err == nil {
+		return path, info, nil
 	}
-	path, v, err := l.installPinned(ctx)
-	if err == nil {
-		return path, v, nil
-	}
-	if prev, e := readFile(filepath.Join(l.root, "last-good"), 64); e == nil && versionRE.Match(prev) && string(prev) != pinnedVersion {
-		if path, v, e := l.cached(ctx, string(prev)); e == nil {
-			logrus.Warnf("Voice plugin v%s could not be installed (%v), using the previously installed v%s", pinnedVersion, err, v)
-			return path, v, nil
+	// A working older version keeps serving calls until the pinned one is ready.
+	inUse, usedPath := Info{Enabled: true, State: "downloading"}, ""
+	if prev, err := readFile(filepath.Join(l.root, "last-good"), 64); err == nil && versionRE.Match(prev) && string(prev) != pinnedVersion {
+		if path, info, err := l.cached(ctx, string(prev)); err == nil {
+			inUse, usedPath = info, path
 		}
 	}
-	return "", "", err
+	l.set(inUse, usedPath)
+	return l.installPinned(ctx)
 }
 
-func (l *loader) installPinned(ctx context.Context) (string, string, error) {
+func (l *loader) installPinned(ctx context.Context) (string, Info, error) {
 	switch runtime.GOOS + "/" + runtime.GOARCH {
 	case "linux/amd64", "linux/arm64", "linux/arm", "darwin/amd64", "darwin/arm64", "windows/amd64":
 	default:
-		return "", "", errProtocol
+		return "", Info{}, errProtocol
 	}
-	l.set("downloading", "", "")
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	lock := filepath.Join(l.root, ".install")
@@ -314,45 +318,45 @@ func (l *loader) installPinned(ctx context.Context) (string, string, error) {
 			break
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return "", "", err
+			return "", Info{}, err
 		}
 		if st, e := os.Stat(lock); e == nil && time.Since(st.ModTime()) > 2*time.Minute {
 			_ = os.Remove(lock)
 		}
 		select {
 		case <-ctx.Done():
-			return "", "", ctx.Err()
+			return "", Info{}, ctx.Err()
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
 	defer os.Remove(lock)
-	if path, v, err := l.cached(ctx, pinnedVersion); err == nil {
-		return path, v, nil
+	if path, info, err := l.cached(ctx, pinnedVersion); err == nil {
+		return path, info, nil
 	}
 	stage, err := os.MkdirTemp(l.root, ".stage-")
 	if err != nil {
-		return "", "", err
+		return "", Info{}, err
 	}
 	defer os.RemoveAll(stage)
 	asset := assetName()
 	if err := l.fetch(ctx, stage, "", false); err != nil {
-		return "", "", err
+		return "", Info{}, err
 	}
-	v, err := l.probe(ctx, filepath.Join(stage, asset), pinnedVersion)
+	info, err := l.probe(ctx, filepath.Join(stage, asset), pinnedVersion)
 	if err != nil {
-		return "", "", err
+		return "", Info{}, err
 	}
-	dest := filepath.Join(l.root, v)
+	dest := filepath.Join(l.root, info.Version)
 	// Move an invalid prior installation aside only after verifying its replacement.
 	var prior string
 	if _, e := os.Lstat(dest); e == nil {
 		prior, err = os.MkdirTemp(l.root, ".old-")
 		if err != nil {
-			return "", "", err
+			return "", Info{}, err
 		}
 		if err = os.Rename(dest, filepath.Join(prior, "bad")); err != nil {
 			_ = os.Remove(prior)
-			return "", "", err
+			return "", Info{}, err
 		}
 	}
 	if err = os.Rename(stage, dest); err != nil {
@@ -360,17 +364,17 @@ func (l *loader) installPinned(ctx context.Context) (string, string, error) {
 			_ = os.Rename(filepath.Join(prior, "bad"), dest)
 			_ = os.Remove(prior)
 		}
-		return "", "", err
+		return "", Info{}, err
 	}
 	if prior != "" {
 		_ = os.RemoveAll(prior)
 	}
 	tmp := filepath.Join(l.root, filepath.Base(stage)+".version")
-	if os.WriteFile(tmp, []byte(v), 0600) == nil {
+	if os.WriteFile(tmp, []byte(info.Version), 0600) == nil {
 		_ = os.Rename(tmp, filepath.Join(l.root, "last-good"))
 		_ = os.Remove(tmp)
 	}
-	return filepath.Join(dest, asset), v, nil
+	return filepath.Join(dest, asset), info, nil
 }
 
 // fetch stages only the current platform's signed assets. A Docker build
