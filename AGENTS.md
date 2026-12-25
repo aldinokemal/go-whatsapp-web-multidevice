@@ -127,7 +127,7 @@ and any unverified behavior.
 Go commands share one machine with other agents and the user's own servers:
 
 - Run one full suite, `-race` run or image build at a time. Reviewers of the same
-  commit and build tags reuse its result instead of starting their own.
+  source tree and build tags reuse its result instead of starting their own.
 - Omit `-count=1`. Go reruns a cached test when its code, files or environment change.
   Add it only for a flaky test, one that depends on a database or network service,
   or after installing a tool that a test skips without, such as `ffmpeg`.
