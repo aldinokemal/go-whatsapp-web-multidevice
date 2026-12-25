@@ -916,7 +916,11 @@ func generatePDFThumbnail(pdfBytes []byte) []byte {
 		return nil
 	}
 
-	// pdftoppm is pinned to the approved pixel size. A missing or failed
+	// Four times the thumbnail box keeps it sharp without rendering, compressing
+	// and decoding a full 150 DPI page.
+	pxW, pxH = utils.FitBoxSize(pxW, pxH, 4*utils.ThumbnailMaxWidth, 4*utils.ThumbnailMaxHeight)
+
+	// pdftoppm is pinned to an approved pixel size. A missing or failed
 	// pdfinfo measurement never reaches this command.
 	pdftoppmOut := filepath.Join(dir, "page")
 	tempPNG := pdftoppmOut + ".png"

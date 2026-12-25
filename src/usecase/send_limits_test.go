@@ -176,8 +176,8 @@ func TestGeneratePDFThumbnailAttemptsRenderForLetterPage(t *testing.T) {
 	require.Contains(t, rendered, "-cropbox")
 	require.Contains(t, rendered, "-scale-to-x")
 	require.Contains(t, rendered, "-scale-to-y")
-	require.Contains(t, rendered, "1275")
-	require.Contains(t, rendered, "1650")
+	require.Contains(t, rendered, "400")
+	require.Contains(t, rendered, "517")
 	require.NotContains(t, rendered, "-r")
 }
 
