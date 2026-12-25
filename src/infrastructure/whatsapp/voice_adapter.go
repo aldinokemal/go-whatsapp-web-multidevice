@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-var errVoiceScope = errors.New("invalid voice call scope")
+var (
+	errVoiceScope   = errors.New("invalid voice call scope")
+	errNoCallDevice = errors.New("no callee device can receive the call key")
+)
 
 func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 	v := &VoiceCalls{ready: voip.Available, videoReady: voip.VideoAvailable}
@@ -44,8 +48,8 @@ func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 			return nil, err
 		}
 		devices, err := wa.GetUserDevices(ctx, []types.JID{peer})
-		if err != nil || len(devices) == 0 {
-			return nil, errVoiceScope
+		if err != nil {
+			return nil, err
 		}
 		var id [16]byte
 		rand.Read(id[:])
@@ -274,23 +278,39 @@ func callPart(n *b.Node) wire.Part {
 	return p
 }
 
+// seal encrypts the call key for every device that can receive it. c.devices
+// keeps the full rung set: the server also rings a device we could not encrypt
+// for, so the worker still has to dismiss it.
+// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/src/voip/facade.rs#L2395-L2402
 func (c *pluginCall) seal(ctx context.Context, wa *whatsmeow.Client, key []byte) error {
+	// Clients never establish Signal sessions with hosted (Cloud API) companions.
+	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/src/voip/facade.rs#L1759-L1764
+	c.devices = slices.DeleteFunc(c.devices, func(dev types.JID) bool {
+		return dev.Device == 99 || dev.Server == types.HostedServer || dev.Server == types.HostedLIDServer
+	})
 	var dest []b.Node
 	var identity bool
 	for _, dev := range c.devices {
 		ciphertext, typ, need, err := encryptCallKeyForDevice(ctx, wa, dev, key)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
-			return err
+			logrus.Warn("Skipped a callee device without a usable Signal session")
+			continue
 		}
 		identity = identity || need
 		enc := b.Node{Tag: "enc", Attrs: b.Attrs{"v": "2", "type": typ, "count": "0"}, Content: ciphertext}
-		if len(c.devices) == 1 {
-			c.envelope = enc
-		} else {
-			dest = append(dest, b.Node{Tag: "to", Attrs: b.Attrs{"jid": dev}, Content: []b.Node{enc}})
-		}
+		dest = append(dest, b.Node{Tag: "to", Attrs: b.Attrs{"jid": dev}, Content: []b.Node{enc}})
 	}
-	if len(dest) > 0 {
+	switch {
+	case len(dest) == 0:
+		return errNoCallDevice
+	case len(c.devices) == 1:
+		c.envelope = dest[0].GetChildren()[0]
+	default:
+		// A single surviving key must stay addressed to its own device.
+		// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/wacore/src/stanza/call.rs#L872-L886
 		c.envelope = b.Node{Tag: "destination", Content: dest}
 	}
 	if identity {
