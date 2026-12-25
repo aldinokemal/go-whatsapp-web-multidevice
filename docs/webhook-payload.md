@@ -1213,6 +1213,12 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | `payload.remote_platform` | string   | Platform of the caller (e.g., `"android"`, `"ios"`)        |
 | `payload.remote_version`  | string   | WhatsApp version of the caller                             |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)               |
+| `payload.is_call_ended`   | boolean  | Present and true when the call was already over when the offer arrived, for example a call missed while the device was offline |
+| `payload.terminate_reason` | string  | With `is_call_ended` only: WhatsApp's reason, passed through unchanged, when it sends one |
+
+An offer with `is_call_ended` is a record of a past call. It cannot be answered or rejected, and
+`WHATSAPP_AUTO_REJECT_CALL` skips it, so `auto_rejected` is `false`. A `terminate_reason` of `accepted_elsewhere` or
+`rejected_elsewhere` means another linked device of this account handled the call.
 
 ### Call Accept, Reject, and Terminate
 
@@ -1326,7 +1332,7 @@ const axios = require('axios');
 app.post('/webhook', async (req, res) => {
   const { event, payload, device_id } = req.body;
 
-  if (event === 'call.offer' && !payload.auto_rejected) {
+  if (event === 'call.offer' && !payload.auto_rejected && !payload.is_call_ended) {
     // Apply your custom logic here
     const shouldReject = checkBusinessHours() || isBlacklisted(payload.from);
 
@@ -1357,7 +1363,7 @@ app.post('/webhook', async (req, res) => {
 - **Timing:** The call must still be ringing. Rejection will fail if the call has already ended or been answered.
 - **Device-scoped:** The `X-Device-Id` header is required and must match the device that received the call.
 - **Error handling:** If the call has already ended, the API will return an error. Handle this gracefully in your application.
-- **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
+- **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all ringing calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
 
 **Webhook Integration Pattern:**
 
