@@ -2,8 +2,11 @@ name: Go checks
 
 on:
   pull_request:
+    paths-ignore: ['**/*.md', 'docs/**', 'gallery/**']
   push:
     branches: [main, v10]
+    paths-ignore: ['**/*.md', 'docs/**', 'gallery/**']
+  # Releases always run every check, whatever changed.
   workflow_call:
 
 permissions:
