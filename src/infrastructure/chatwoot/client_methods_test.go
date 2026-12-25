@@ -1110,14 +1110,14 @@ func TestCreateMessageAttachmentFormIsReplayedAndRemoved(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "clip.mp4")
 	require.NoError(t, os.WriteFile(path, []byte("VIDEO"), 0o600))
 
-	requests := 0
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
+		first := requests.Add(1) == 1
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		assert.EqualValues(t, len(body), r.ContentLength)
 		assert.Contains(t, string(body), "VIDEO")
-		if requests == 1 {
+		if first {
 			http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
 			return
 		}
@@ -1128,7 +1128,7 @@ func TestCreateMessageAttachmentFormIsReplayedAndRemoved(t *testing.T) {
 	id, err := newTestClient(t, server.URL).CreateMessage(5, "", "incoming", []MessageAttachment{{Path: path}}, MessageOptions{})
 	require.NoError(t, err)
 	require.Equal(t, 9, id)
-	require.Equal(t, 2, requests)
+	require.EqualValues(t, 2, requests.Load())
 	left, err := os.ReadDir(staging)
 	require.NoError(t, err)
 	require.Empty(t, left)
