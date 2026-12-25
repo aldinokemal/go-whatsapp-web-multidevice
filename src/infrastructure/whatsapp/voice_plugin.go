@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -47,9 +48,9 @@ type pluginCall struct {
 	proc      voiceProcess
 	request   string
 	seen      bool
-	sent      map[string]bool
+	sent      map[string]string // stanza ID to action, for ACKs that omit the type
 	targets   []types.JID
-	accepted  bool
+	accepted  bool // peer acceptance or a confirmed local answer
 	end       func()
 	accept    func()
 	sink      voiceSink
@@ -66,7 +67,7 @@ func newPluginCall(wa *whatsmeow.Client, id string, peer, from, creator types.JI
 	ctx, cancel := context.WithCancel(context.Background())
 	return &pluginCall{id: id, self: wa.Store.GetLID(), peer: peer, from: from, creator: creator,
 		nextID: wa.GenerateMessageID, send: wa.DangerousInternals().SendNode, ctx: ctx, cancel: cancel,
-		reply: make(chan struct{}, 1), sent: make(map[string]bool)}
+		reply: make(chan struct{}, 1), sent: make(map[string]string)}
 }
 
 func (c *pluginCall) ID() string { return c.id }
@@ -136,7 +137,7 @@ func (c *pluginCall) fail() {
 func (c *pluginCall) ended(m wire.Message) {
 	c.record(m.Stats)
 	c.mu.Lock()
-	cause, causeCode, answered := c.cause, c.causeCode, c.sink != nil
+	cause, causeCode, answered := c.cause, c.causeCode, c.accepted
 	c.mu.Unlock()
 	reason, code := m.Reason, m.Code
 	switch reason {
@@ -174,7 +175,7 @@ func (c *pluginCall) finalEvent(n *b.Node) (reason, code string) {
 	case "terminate":
 		return wire.ReasonPeerEnded, a.OptionalString("reason")
 	case "offer": // Ended offers only stop an incoming call that is still ringing.
-		if c.creator != c.self && c.sink == nil {
+		if c.creator != c.self && !c.accepted {
 			return wire.ReasonPeerEnded, a.OptionalString("terminate_reason")
 		}
 	case "reject":
@@ -298,10 +299,12 @@ func (c *pluginCall) contains(j types.JID) bool {
 	return !j.IsEmpty() && (bare == c.peer.ToNonAD() || bare == c.from.ToNonAD() || bare == c.alias.ToNonAD())
 }
 
-func (c *pluginCall) matchesACK(id string, n *b.Node) bool {
+func (c *pluginCall) forwardACK(n b.Node) {
+	id := n.AttrGetter().OptionalString("id")
 	c.mu.Lock()
-	known := id != "" && c.sent[id]
+	tag := c.sent[id]
 	c.mu.Unlock()
+	known := tag != ""
 	// A matching stanza ID cannot override an explicit ID for another call.
 	var consistent func(*b.Node) bool
 	consistent = func(node *b.Node) bool {
@@ -318,7 +321,15 @@ func (c *pluginCall) matchesACK(id string, n *b.Node) bool {
 		}
 		return true
 	}
-	return consistent(n) && known
+	if !consistent(&n) || !known {
+		return
+	}
+	if tag != "" && n.AttrGetter().OptionalString("type") == "" {
+		// The original node still goes to whatsmeow.
+		n.Attrs = maps.Clone(n.Attrs)
+		n.Attrs["type"] = tag
+	}
+	c.event(types.EmptyJID, &n)
 }
 
 // sender renames a device that signals under its phone number to the LID the
@@ -398,6 +409,10 @@ func (c *pluginCall) read(p voiceProcess) {
 			case "ok":
 				c.mu.Lock()
 				seen := c.seen && c.request != ""
+				if seen && c.request == "answer" {
+					// An "ended" can follow before the caller attaches audio.
+					c.accepted = true
+				}
 				c.request = ""
 				c.mu.Unlock()
 				if !seen {
@@ -526,7 +541,7 @@ func (c *pluginCall) wrapSignal(to types.JID, part *wire.Part) (*b.Node, error) 
 	if len(c.sent) >= 128 {
 		clear(c.sent)
 	}
-	c.sent[id] = true
+	c.sent[id] = tag
 	node := b.Node{Tag: "call", Attrs: b.Attrs{"id": id, "to": to}, Content: []b.Node{child}}
 	return &node, nil
 }

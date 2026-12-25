@@ -41,7 +41,7 @@ type immediateEndProcess struct {
 func (p immediateEndProcess) Send(m wire.Message) error {
 	p.events <- wire.Message{Op: "signal", ID: m.ID, To: "2@lid", Part: &wire.Part{Tag: "accept"}}
 	p.events <- wire.Message{Op: "ok", ID: m.ID}
-	p.events <- wire.Message{Op: "ended", ID: m.ID, Reason: wire.ReasonRelayTimeout}
+	p.events <- wire.Message{Op: "ended", ID: m.ID} // v0.2.0 omits the reason
 	p.call.read(p)
 	return nil
 }
@@ -54,7 +54,7 @@ func TestPluginAnswerConfirmedBeforeImmediateEnd(t *testing.T) {
 		c.proc = immediateEndProcess{newFakeProcess(), c}
 		c.send = func(context.Context, b.Node) error { return nil }
 		require.NoError(t, c.Answer())
-		require.Equal(t, wire.ReasonRelayTimeout, c.Details().EndReason)
+		require.Equal(t, wire.ReasonMediaLost, c.Details().EndReason)
 	}
 }
 
@@ -95,7 +95,7 @@ func TestVoiceOfferACKScope(t *testing.T) {
 	c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, self)
 	t.Cleanup(c.Abort)
 	p := newFakeProcess()
-	c.proc, c.sent["offer-id"] = p, true
+	c.proc, c.sent["offer-id"] = p, "offer"
 	v := &VoiceCalls{direct: true, current: &voiceSession{call: c}}
 	ack := &b.Node{Tag: "ack", Attrs: b.Attrs{"id": "offer-id", "type": "offer", "error": "463", "call-id": "B"}}
 	v.rawCall(ack)
@@ -104,10 +104,25 @@ func TestVoiceOfferACKScope(t *testing.T) {
 	v.rawCall(ack)
 	require.Empty(t, p.sent)
 
+	// A transport failure is not a refused offer, even when it names this call.
+	transport, err := c.wrapSignal(peer, &wire.Part{Tag: "transport"})
+	require.NoError(t, err)
+	untyped := &b.Node{Tag: "ack", Attrs: b.Attrs{"id": transport.Attrs["id"], "error": "500"},
+		Content: []b.Node{{Tag: "error", Attrs: b.Attrs{"call-id": "A"}}}}
+	v.rawCall(untyped)
+	require.Len(t, p.sent, 1)
+	require.Equal(t, "transport", (<-p.sent).Part.Attrs["type"])
+	require.NotContains(t, untyped.Attrs, "type")
+	require.Empty(t, c.cause)
+
 	ack.Content = nil
+	delete(ack.Attrs, "type")
 	v.rawCall(ack)
 	require.Len(t, p.sent, 1)
-	require.Equal(t, []wire.Part{{Tag: "error", Attrs: map[string]string{"call-id": "A"}}}, (<-p.sent).Part.Children)
+	part := (<-p.sent).Part
+	require.Equal(t, "offer", part.Attrs["type"])
+	require.Equal(t, []wire.Part{{Tag: "error", Attrs: map[string]string{"call-id": "A"}}}, part.Children)
+	require.Equal(t, wire.ReasonServerError, c.cause)
 	require.Nil(t, ack.Content, "leave the original whatsmeow node alone")
 
 	ack.Attrs["error"] = "0"
@@ -144,7 +159,8 @@ func TestPluginCallEndReasons(t *testing.T) {
 		"forbidden signal": {worker: []wire.Message{{Op: "signal", ID: "A", To: "3@lid", Part: &wire.Part{Tag: "terminate"}}}, reason: "worker_failed"},
 		"send failure":     {worker: []wire.Message{{Op: "signal", ID: "A", To: "2@lid", Part: &wire.Part{Tag: "terminate"}}}, reason: "signaling_failed"},
 		// Worker v0.2.0 ends a call without a reason.
-		"old worker, peer ended": {event: node("terminate", b.Attrs{"reason": "timeout"}), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "peer_ended", code: "timeout"},
+		"old worker, ended before audio attached": {worker: []wire.Message{{Op: "accepted", ID: "A"}, {Op: "ended", ID: "A"}}, reason: "media_lost"},
+		"old worker, peer ended":                  {event: node("terminate", b.Attrs{"reason": "timeout"}), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "peer_ended", code: "timeout"},
 		"old worker, answered elsewhere": {incoming: true, event: node("offer", b.Attrs{"terminate_reason": "accepted_elsewhere"}),
 			worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "peer_ended", code: "accepted_elsewhere"},
 		"old worker, declined":         {event: node("reject", nil), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "declined"},
@@ -163,9 +179,7 @@ func TestPluginCallEndReasons(t *testing.T) {
 			c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, creator)
 			p := newFakeProcess()
 			c.proc = p
-			if tc.answered {
-				c.Receive(func([]float32) {})
-			}
+			c.accepted = tc.answered
 			if tc.event != nil {
 				c.event(peer, tc.event)
 			}
@@ -311,7 +325,7 @@ func TestSignedVoiceWorker(t *testing.T) {
 	// workers should finish immediately instead of waiting for a timeout.
 	refused, sent := start(false)
 	v := &VoiceCalls{direct: true, current: &voiceSession{call: refused}}
-	v.rawCall(&b.Node{Tag: "ack", Attrs: b.Attrs{"id": (<-sent).Attrs["id"], "type": "offer", "error": "463"}})
+	v.rawCall(&b.Node{Tag: "ack", Attrs: b.Attrs{"id": (<-sent).Attrs["id"], "error": "463"}})
 	require.Eventually(t, refused.Ended, time.Second, 10*time.Millisecond)
 	require.Equal(t, wire.ReasonServerError, refused.Details().EndReason)
 	require.Equal(t, "463", refused.Details().EndCode)

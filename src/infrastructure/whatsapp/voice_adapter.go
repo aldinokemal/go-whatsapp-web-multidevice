@@ -151,15 +151,9 @@ func (v *VoiceCalls) rawCall(n *b.Node) {
 		}
 		return
 	}
-	c := v.worker()
-	if c == nil {
-		return
+	if c := v.worker(); c != nil {
+		c.forwardACK(*n)
 	}
-	id := n.AttrGetter().OptionalString("id")
-	if !c.matchesACK(id, n) {
-		return
-	}
-	c.event(types.EmptyJID, n)
 }
 
 func (v *VoiceCalls) worker() *pluginCall {
