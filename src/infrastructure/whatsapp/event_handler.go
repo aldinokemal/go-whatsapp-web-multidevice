@@ -134,7 +134,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.CallAccept:
 		handleCallState(ctx, EventTypeCallAccept, evt.BasicCallMeta, callAcceptExtra(evt), device.JID(), client)
 	case *events.CallReject:
-		handleCallState(ctx, EventTypeCallReject, evt.BasicCallMeta, nil, device.JID(), client)
+		handleCallState(ctx, EventTypeCallReject, evt.BasicCallMeta, callRejectExtra(evt), device.JID(), client)
 	case *events.CallTerminate:
 		handleCallState(ctx, EventTypeCallTerminate, evt.BasicCallMeta, callTerminateExtra(evt), device.JID(), client)
 	}

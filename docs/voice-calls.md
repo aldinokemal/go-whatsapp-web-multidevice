@@ -35,13 +35,14 @@ or fork can use the same binary as long as it implements the
 [public contract](voice-plugin.md). There is no account registration,
 activation service, license key or required telemetry.
 
-On native installations the loader checks its verified cache first. If it
-finds a previous working version such as v0.1.0, voice remains available
-without a download. To enable video in that case, install the signed v0.2.0
-bundle using the override below and restart. With no compatible cache,
-the loader requests the pinned v0.2.0 files from
+On native installations the loader checks its verified cache for the pinned
+v0.2.0 first. If that version is missing, it requests the files from
 [gowa-voip-releases](https://github.com/aldinokemal/gowa-voip-releases/releases).
-A download failure leaves the other GOWA services available.
+If the download fails or the new worker does not start, the loader uses the
+previous working version, such as v0.1.0, and logs a warning with both
+versions. It tries the download again on the next restart. Voice is not
+available while the download runs, for at most 45 seconds. A download
+failure leaves the other GOWA services available.
 
 For offline installations set `WHATSAPP_VOIP_PLUGIN_PATH` or
 `--voip-plugin-path` to the native executable. Keep the matching `.json`

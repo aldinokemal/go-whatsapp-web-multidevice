@@ -39,8 +39,10 @@ Never install untrusted code, even for a local override.
 The executable limit is 32 MiB. The manifest limit is 4 KiB. The installer
 allows 45 seconds for locking and download. It probes the candidate before
 promoting its staged directory in `storages/voip/{os}-{arch}/{version}`.
-After a cache miss the loader also checks the last known working version
-before making an online request. There is no latest-version polling.
+After a cache miss the loader downloads the pinned version. The last known
+working version is used only when that download, its verification or its
+probe fails, and a failed attempt leaves that version in place. There is no
+latest-version polling.
 A signed local override accepts another compatible version and uses no download.
 To replace a cached version deliberately, use a new signed path and restart.
 

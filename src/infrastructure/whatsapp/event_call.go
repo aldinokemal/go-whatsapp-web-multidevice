@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -20,9 +22,9 @@ import (
 func handleCallOffer(ctx context.Context, evt *events.CallOffer, chatStorageRepo domainChatStorage.IChatStorageRepository, deviceID string, client *whatsmeow.Client) {
 	logrus.Infof("Incoming call from %s (CallID: %s)", evt.CallCreator.String(), evt.CallID)
 
-	// Auto-reject call if configured
+	// Auto-reject call if configured, unless it is already over
 	autoRejected := false
-	if config.WhatsappAutoRejectCall {
+	if ended, _ := endedCallOffer(evt.Data); !ended && config.WhatsappAutoRejectCall {
 		rejectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 
@@ -56,6 +58,22 @@ func handleCallOffer(ctx context.Context, evt *events.CallOffer, chatStorageRepo
 	}(evt, client, autoRejected)
 }
 
+// endedCallOffer reports whether WhatsApp delivered the offer as the record of a call
+// that is already over, by the same test as VoiceCalls.offer, and the reason if any.
+// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/wacore/src/stanza/call.rs#L135-L154
+func endedCallOffer(offer *waBinary.Node) (ended bool, reason string) {
+	if offer == nil {
+		return false, ""
+	}
+	attrs := offer.AttrGetter()
+	reason = attrs.OptionalString("terminate_reason")
+	ended = reason != "" || attrs.OptionalString("is_call_ended") == "1"
+	if hint, ok := offer.GetOptionalChildByTag("terminate_hint"); ended && ok {
+		reason = cmp.Or(hint.AttrGetter().OptionalString("terminate_reason"), reason)
+	}
+	return ended, reason
+}
+
 // createCallOfferPayload creates a webhook payload for incoming call events
 func createCallOfferPayload(ctx context.Context, evt *events.CallOffer, deviceID string, client *whatsmeow.Client, autoRejected bool) map[string]any {
 	body := make(map[string]any)
@@ -74,6 +92,12 @@ func createCallOfferPayload(ctx context.Context, evt *events.CallOffer, deviceID
 	if evt.Data != nil {
 		if _, video := evt.Data.GetOptionalChildByTag("video"); video {
 			payload["video"] = true
+		}
+	}
+	if ended, reason := endedCallOffer(evt.Data); ended {
+		payload["is_call_ended"] = true
+		if reason != "" {
+			payload["terminate_reason"] = reason
 		}
 	}
 
@@ -110,6 +134,8 @@ func forwardCallOfferToWebhook(ctx context.Context, evt *events.CallOffer, devic
 // createCallStatePayload creates the webhook body for a call accept, reject, or
 // terminate. "from" is the caller, matching call.offer; "by" is who acted, which is
 // this account when the call was answered or declined on another linked device.
+// "by_device" is that party's linked device. The primary phone is device 0, which
+// whatsmeow cannot tell apart from a JID without a device, so it is left out.
 func createCallStatePayload(ctx context.Context, eventName string, meta types.BasicCallMeta, deviceID string, client *whatsmeow.Client) map[string]any {
 	payload := map[string]any{"call_id": meta.CallID}
 	if meta.CallCreator.Server == types.HiddenUserServer {
@@ -118,6 +144,9 @@ func createCallStatePayload(ctx context.Context, eventName string, meta types.Ba
 	payload["from"] = NormalizeJIDFromLID(ctx, meta.CallCreator, client).ToNonAD().String()
 	if !meta.From.IsEmpty() {
 		payload["by"] = NormalizeJIDFromLID(ctx, meta.From, client).ToNonAD().String()
+		if meta.From.Device != 0 {
+			payload["by_device"] = meta.From.Device
+		}
 	}
 	if !meta.GroupJID.IsEmpty() {
 		payload["group_jid"] = meta.GroupJID.ToNonAD().String()
@@ -160,6 +189,19 @@ func callAcceptExtra(evt *events.CallAccept) map[string]any {
 		extra["remote_version"] = evt.RemoteVersion
 	}
 	return extra
+}
+
+// callRejectExtra reads the reason from the node because whatsmeow's event has no
+// field for it. A declined call carries none.
+func callRejectExtra(evt *events.CallReject) map[string]any {
+	if evt.Data == nil {
+		return nil
+	}
+	reason := evt.Data.AttrGetter().OptionalString("reason")
+	if reason == "" {
+		return nil
+	}
+	return map[string]any{"reason": reason}
 }
 
 func callTerminateExtra(evt *events.CallTerminate) map[string]any {
