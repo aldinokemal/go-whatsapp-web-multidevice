@@ -102,8 +102,8 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	first := make(chan whatsmeow.QRChannelItem, 1)
 	go func() {
 		defer qrCancel()
-		drainLoginQR(qrCtx, ch, first, func(item whatsmeow.QRChannelItem, sequence int) {
-			whatsapp.ForwardLoginQR(qrCtx, instance, item, sequence)
+		drainLoginQR(qrCtx, ch, first, func(item whatsmeow.QRChannelItem) {
+			whatsapp.ForwardLoginQR(qrCtx, instance, client, item)
 		})
 	}()
 
@@ -145,9 +145,9 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 // drainLoginQR hands the first code to the login request and reports every code
 // and QR state until whatsmeow finishes pairing or the detached login window
 // expires. Success is device.paired, and passkey prompts have their own websocket codes.
-func drainLoginQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem, report func(whatsmeow.QRChannelItem, int)) {
+func drainLoginQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem, report func(whatsmeow.QRChannelItem)) {
 	defer close(first)
-	codes := 0
+	sent := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -160,11 +160,12 @@ func drainLoginQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, fi
 			case whatsmeow.QRChannelSuccess.Event, whatsmeow.QRChannelEventPasskeyRequest, whatsmeow.QRChannelEventPasskeyResponse:
 				continue
 			case whatsmeow.QRChannelEventCode:
-				if codes++; codes == 1 {
+				if !sent {
 					first <- item
+					sent = true
 				}
 			}
-			report(item, codes)
+			report(item)
 		}
 	}
 }

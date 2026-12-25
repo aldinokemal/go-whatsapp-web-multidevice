@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -47,7 +48,7 @@ func reconnectsByItself(client *whatsmeow.Client) bool {
 }
 
 // qrPayload uses whatsmeow's QR channel event names as the status.
-func qrPayload(item whatsmeow.QRChannelItem, sequence int, now time.Time) map[string]any {
+func qrPayload(item whatsmeow.QRChannelItem, sequence int64, now time.Time) map[string]any {
 	payload := map[string]any{"status": item.Event, "sequence": sequence}
 	if item.Event == whatsmeow.QRChannelEventCode {
 		payload["qr_code"] = item.Code
@@ -57,10 +58,19 @@ func qrPayload(item whatsmeow.QRChannelItem, sequence int, now time.Time) map[st
 	return payload
 }
 
-// ForwardLoginQR reports one QR channel item of a login as device.qr. sequence
-// counts the codes shown so far. The code is a pairing secret: never log it.
-func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, item whatsmeow.QRChannelItem, sequence int) {
-	forwardDeviceEvent(ctx, EventTypeDeviceQR, instance, qrPayload(item, sequence, time.Now()))
+// loginQRSequence orders device.qr events that share a one-second timestamp.
+var loginQRSequence atomic.Int64
+
+// ForwardLoginQR reports one QR channel item of client's login as device.qr, unless
+// another login or a logout has replaced client: whatsmeow leaves unread items in the
+// channel after Disconnect. The code is a pairing secret: never log it.
+func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, client *whatsmeow.Client, item whatsmeow.QRChannelItem) {
+	device := instance.eventDevice(client)
+	if device == nil {
+		return
+	}
+	payload := qrPayload(item, loginQRSequence.Add(1), time.Now())
+	forwardDeviceEvent(ContextWithDevice(ctx, device), EventTypeDeviceQR, device, payload)
 }
 
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
@@ -170,17 +180,19 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 
 // Delayed events can outlive their client. Keep the slot stable until the
 // frame is queued. PublishEvent leaves network writes to the subscribers.
-func publishWebSocketEvent(ctx context.Context, slotID, eventName string, body map[string]any) {
+// It returns false if the slot has replaced the emitting client.
+func publishWebSocketEvent(ctx context.Context, slotID, eventName string, body map[string]any) bool {
 	if emitter, _ := DeviceFromContext(ctx); emitter != nil && emitter.sendOwner != nil {
 		owner := emitter.sendOwner
 		client := emitter.GetClient()
 		owner.mu.RLock()
 		defer owner.mu.RUnlock()
 		if owner.client != client {
-			return
+			return false
 		}
 	}
 	websocket.PublishEvent(slotID, eventName, body)
+	return true
 }
 
 // forwardDeviceEvent sends a device event to the webhooks. The webhook config and session
@@ -194,11 +206,15 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 		"timestamp": time.Now().Format(time.RFC3339),
 		"device_id": instance.ID(),
 	}
-	if jid := instance.JID(); jid != "" {
+	// Identity leaves out a previous account's JID while the slot waits for a new pairing.
+	if jid, _, _ := instance.Identity(); jid != "" {
 		body["device_jid"] = jid
 	}
 	repo, slotID := instance.GetChatStorage(), instance.ID()
-	publishWebSocketEvent(ctx, slotID, eventName, body)
+	// A replaced login's code is useless, and arriving late it would look current.
+	if !publishWebSocketEvent(ctx, slotID, eventName, body) && eventName == EventTypeDeviceQR {
+		return
+	}
 	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
 	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
 		return // no device or global webhook: connection events are frequent, skip the goroutine

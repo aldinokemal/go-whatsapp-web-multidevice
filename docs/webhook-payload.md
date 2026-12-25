@@ -1491,14 +1491,15 @@ returns, and for the states that end or interrupt it:
 | `code`                            | A new QR code to show                                                                    |
 | `timeout`                         | The codes ran out without a scan, or the server closed the connection; the login ended   |
 | `error`                           | Pairing failed after a scan, or a passkey step failed                                    |
-| `err-unexpected-state`            | A connect, connect failure, logout or ban arrived during the login; the login ended      |
+| `err-unexpected-state`            | A connect, connect failure or ban arrived during the login; the login ended              |
 | `err-client-outdated`             | WhatsApp rejected this GOWA version; the login ended                                     |
 | `err-scanned-without-multidevice` | A phone without multi-device support scanned the code; new codes still follow            |
 
 A successful scan is sent as `device.paired`. No final status is sent when a new login or a logout replaces the login,
 or when its three-minute limit passes, so stop showing a code at `expires_at`. Webhooks can arrive late or out of
-order: ignore an expired code, and any `device.qr` whose `timestamp` is older than the last one you handled for that
-device. Pairing codes (`POST /devices/{device_id}/login/code`) have no event.
+order: ignore an expired code, and any `device.qr` older than the last one you handled for that device. Compare
+`timestamp` first, then `sequence` when the timestamps are equal. Pairing codes
+(`POST /devices/{device_id}/login/code`) have no event.
 
 **Treat `qr_code` as a secret.** Until it expires, anyone who scans it links their own account to this device slot.
 Webhooks receive `device.qr` only when an event list names it. A WebSocket with `events=*` receives it too.
@@ -1510,7 +1511,7 @@ Webhooks receive `device.qr` only when an event list names it. A WebSocket with 
   "timestamp": "2026-12-25T09:00:00Z",
   "payload": {
     "status": "code",
-    "sequence": 1,
+    "sequence": 7,
     "qr_code": "https://wa.me/settings/linked_devices#2@AbCdEf...",
     "expires_in_seconds": 60,
     "expires_at": "2026-12-25T09:01:00Z"
@@ -1538,7 +1539,7 @@ Webhooks receive `device.qr` only when an event list names it. A WebSocket with 
 | `payload.reason`             | string   | Disconnected: `connection_lost`, `stream_replaced`, `connect_failure` or `client_outdated`                          |
 | `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
 | `payload.status`             | string   | QR: `code` for a new QR code, otherwise the state from the table above                                              |
-| `payload.sequence`           | number   | QR: number of this code within the login, starting at 1; for other states, how many codes were sent                 |
+| `payload.sequence`           | number   | QR: rises with every `device.qr` event until GOWA restarts; orders events with the same `timestamp`                 |
 | `payload.qr_code`            | string   | QR: the text to render as a QR code; only with `code`                                                               |
 | `payload.expires_in_seconds` | number   | QR: seconds until the next code replaces this one; only with `code`                                                 |
 | `payload.expires_at`         | string   | QR: RFC3339 time computed from `expires_in_seconds`; only with `code`                                               |

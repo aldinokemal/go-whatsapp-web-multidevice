@@ -166,8 +166,8 @@ func TestLoginQRReturnsTheFirstCodeAndReportsEveryState(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		drainLoginQR(t.Context(), events, first, func(item whatsmeow.QRChannelItem, sequence int) {
-			reported = append(reported, fmt.Sprintf("%s %s %d", item.Event, item.Code, sequence))
+		drainLoginQR(t.Context(), events, first, func(item whatsmeow.QRChannelItem) {
+			reported = append(reported, item.Event+" "+item.Code)
 		})
 	}()
 	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyRequest}
@@ -183,5 +183,5 @@ func TestLoginQRReturnsTheFirstCodeAndReportsEveryState(t *testing.T) {
 	_, ok := <-first
 	require.False(t, ok)
 	<-done
-	require.Equal(t, []string{"code first 1", "code second 2", "err-scanned-without-multidevice  2", "timeout  2"}, reported)
+	require.Equal(t, []string{"code first", "code second", "err-scanned-without-multidevice ", "timeout "}, reported)
 }
