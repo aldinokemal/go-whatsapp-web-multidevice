@@ -171,11 +171,14 @@ func TestPluginCallBoundaries(t *testing.T) {
 	}
 	p := callPart(&b.Node{Tag: "offer", Attrs: b.Attrs{"caller_pn": "private"}, Content: []b.Node{
 		{Tag: "privacy", Content: []byte("private")}, {Tag: "device-identity"}, {Tag: "enc"},
-		{Tag: "relay", Content: []b.Node{{Tag: "token", Content: []byte("relay")}}},
+		{Tag: "net", Attrs: b.Attrs{"medium": "2", "protocol": "0"}},
+		{Tag: "relay", Content: []b.Node{{Tag: "token", Content: []byte("relay")}, {Tag: "te2", Attrs: b.Attrs{"protocol": "1"}}}},
 	}})
 	require.Empty(t, p.Attrs)
 	require.Len(t, p.Children, 1)
 	require.Equal(t, []byte("relay"), p.Children[0].Children[0].Data)
+	// The worker dials UDP only, so it has to recognize a TCP relay entry.
+	require.Equal(t, map[string]string{"protocol": "1"}, p.Children[0].Children[1].Attrs)
 	require.False(t, observeCalls(nil, func(*b.Node) {}))
 }
 

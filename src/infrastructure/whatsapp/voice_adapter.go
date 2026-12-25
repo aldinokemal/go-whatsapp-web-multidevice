@@ -256,7 +256,7 @@ func callPart(n *b.Node) wire.Part {
 		}
 		return p
 	}
-	for _, k := range []string{"type", "reason", "error", "call-id", "is_call_ended", "terminate_reason", "id", "jid", "pid", "peer_pid", "relay_id", "relay_name", "token_id", "xtoken_id", "auth_token_id", "is_fna", "c2r_rtt", "xlatency", "latency", "ver"} {
+	for _, k := range []string{"type", "reason", "error", "call-id", "is_call_ended", "terminate_reason", "id", "jid", "pid", "peer_pid", "relay_id", "relay_name", "token_id", "xtoken_id", "auth_token_id", "is_fna", "protocol", "c2r_rtt", "xlatency", "latency", "ver"} {
 		switch a := n.Attrs[k].(type) {
 		case string:
 			p.Attrs[k] = a
