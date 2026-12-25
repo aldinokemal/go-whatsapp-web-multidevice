@@ -146,10 +146,11 @@ type blastAttempt struct {
 // blastUpload is the last attachment a slot uploaded. Recipients share it, as
 // forwards of one message already do. Only one delivery per slot runs at a time.
 type blastUpload struct {
-	kind whatsmeow.MediaType
-	sum  [sha256.Size]byte
-	at   time.Time
-	resp whatsmeow.UploadResponse
+	owner string // account and stored asset, so a purge or new pairing never reuses it
+	kind  whatsmeow.MediaType
+	sum   [sha256.Size]byte
+	at    time.Time
+	resp  whatsmeow.UploadResponse
 }
 
 func offlineBeforeSend(err error) bool {
@@ -164,8 +165,12 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 	worker := whatsapp.ContextForQueuedSend(context.WithoutCancel(parent), sender)
 	ctx, cancel := context.WithTimeout(worker, 2*time.Minute)
 	defer cancel()
-	upload, _ := s.uploads.LoadOrStore(slot, &blastUpload{})
-	attempt := &blastAttempt{repo: s.repo, id: b.ID, upload: upload.(*blastUpload)}
+	saved, _ := s.uploads.LoadOrStore(slot, &blastUpload{})
+	upload := saved.(*blastUpload)
+	if owner := b.Account + "\n" + b.AssetJSON; upload.owner != owner {
+		*upload = blastUpload{owner: owner}
+	}
+	attempt := &blastAttempt{repo: s.repo, id: b.ID, upload: upload}
 	ctx = context.WithValue(whatsapp.ContextWithSendMessageID(ctx, row.MessageID), blastAttemptKey{}, attempt)
 	var err error
 	if parent.Err() != nil || slot.GetClient() != sender.GetClient() || !s.online(sender.GetClient()) {
