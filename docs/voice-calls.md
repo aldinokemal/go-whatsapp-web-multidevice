@@ -304,8 +304,9 @@ letters, digits, dots, dashes and underscores of it.
 during a call and once more when the call ends. Worker v0.2.0 and earlier send no
 counters, so `media` is absent. They send no end reason either, so GOWA infers
 one from the last call event and never reports `relay_refused`, `relay_timeout`
-or `unsupported_media`. A disconnect or logout clears the details together with
-the last call.
+or `unsupported_media`. The details of the last call stay readable while the
+worker is unavailable, for example after a crash. A disconnect or logout clears
+them together with the last call.
 
 The server log has one `Voice call ended` line per call with the call ID, reason,
 code and counters. A call that could not be placed logs its cause as

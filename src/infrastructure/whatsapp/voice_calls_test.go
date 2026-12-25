@@ -437,3 +437,30 @@ func TestVoiceLogsFinishedAndFailedCalls(t *testing.T) {
 		"media": "{RelayPort:0 Codec: PacketsSent:7 PacketsReceived:0 AuthFailures:0 UnknownPayloads:0 LateAudio:0 DecodeFailures:0}",
 	}}, lines("Voice call ended"))
 }
+
+// The reason matters most right after a crash, while the worker is unavailable.
+func TestVoiceDetailsOutliveTheWorker(t *testing.T) {
+	ready := true
+	v := &VoiceCalls{direct: true, ready: func() bool { return ready }}
+	_, err := v.StatusDetails()
+	require.NoError(t, err)
+	call := &fakeVoiceCall{id: "A", details: domainCall.CallDetails{EndReason: "worker_failed"}}
+	v.incoming(call, "15550000001@s.whatsapp.net")
+	ready = false
+	call.Abort()
+
+	status, err := v.StatusDetails()
+	require.NoError(t, err)
+	require.Equal(t, "ended", status.State)
+	require.Equal(t, "worker_failed", status.Details.EndReason)
+	_, err = v.Status()
+	require.Error(t, err, "the default status is unchanged")
+
+	v.setDirect(false)
+	_, err = v.StatusDetails()
+	require.Error(t, err)
+	v.setDirect(true)
+	v.Disconnect()
+	_, err = v.StatusDetails()
+	require.Error(t, err)
+}

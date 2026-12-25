@@ -132,11 +132,15 @@ func (v *VoiceCalls) Status() (domainCall.CallStatus, error) {
 	return v.statusLocked()
 }
 
-// StatusDetails also explains how the call ended and what its media did.
+// StatusDetails also explains how the call ended and what its media did. The
+// last call stays readable without a worker, since a crash may have ended it.
 func (v *VoiceCalls) StatusDetails() (domainCall.CallStatus, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	status, err := v.statusLocked()
+	if v.current == nil && v.last.CallID != "" && v.direct && !v.closed {
+		status, err = v.last, nil
+	}
 	if err != nil || status.State == "idle" {
 		return status, err
 	}
