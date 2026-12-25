@@ -1226,8 +1226,8 @@ After the offer, WhatsApp reports what happened to the call. `call.accept` means
 was declined, and `call.terminate` that it ended, including a call nobody answered. When the call was answered or
 declined on another linked device of this account, `by` is this account's JID.
 
-A `call.reject` without a `reason` means the call was declined. With a `reason` such as `busy`, only the device in
-`by_device` could not take the call, and the other devices may still ring.
+A `call.reject` with the `reason` `busy` or `enc` means that only the device that sent it could not take the call, and
+the other devices may still ring. Without a `reason`, the call was declined.
 
 ```json
 {

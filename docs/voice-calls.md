@@ -130,7 +130,8 @@ under the same base path. Keep the call tokens out of URLs, logs and storage.
    webhook may include `payload.video: true` even for an unsupported offer.
    Check `GET /call/status` on the ringing device. The answer's `video` flag
    must match `results.video` exactly. An omitted flag means `false`. Decline
-   an unsupported video offer with `POST /call/reject`.
+   an unsupported video offer with `POST /call/reject`, unless
+   `payload.is_call_ended` is true.
 2. After getting user permission, send one of the following JSON bodies
    with `X-Device-Id`. Leave `test_tone` off.
 
@@ -175,6 +176,7 @@ Use the same `X-Device-Id` and credentials throughout. Send JSON bodies with
 For an outgoing call, take `results.call_id` from the start response. For an
 incoming call, match `payload.call_id` from `call.offer` to the ringing call in
 `/call/status`. Use the webhook's `payload.from` as `caller_jid` when declining.
+Skip an offer with `payload.is_call_ended: true`, because that call is already over.
 GOWA never auto-answers. Automatic retries of `/call/start` can place another
 call after the previous call ends. Check the device status first.
 
@@ -292,7 +294,8 @@ value you do not know like `unknown`, since later versions can add more.
 | `unknown` | The call ended without a known cause. |
 
 `end_code` is WhatsApp's own reason or error code, when there is one. For
-`peer_ended` it can be `timeout` or `accepted_elsewhere`. GOWA keeps up to 64
+`peer_ended` it can be `timeout`, `accepted_elsewhere` or `rejected_elsewhere`,
+as in the [call webhooks](webhook-payload.md#call-events). GOWA keeps up to 64
 letters, digits, dots, dashes and underscores of it.
 
 `media` holds counters from the worker. It updates about every ten seconds

@@ -4248,9 +4248,10 @@ paths:
         based on your application logic (e.g., time-of-day rules, caller whitelists, agent availability).
 
         The call must still be ringing — rejection will fail if the call has already ended or been answered.
+        Skip a `call.offer` with `payload.is_call_ended`, because that call is already over.
 
         This is complementary to the auto-reject feature (`WHATSAPP_AUTO_REJECT_CALL=true`) which rejects
-        all incoming calls globally. Use this API for fine-grained control.
+        all ringing calls globally. Use this API for fine-grained control.
 
         **Required fields from webhook:**
         - `caller_jid`: Use `payload.from` from the `call.offer` webhook event
