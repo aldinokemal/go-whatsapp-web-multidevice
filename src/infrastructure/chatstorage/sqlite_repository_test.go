@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -763,5 +764,17 @@ func TestSQLiteRepositoryGetMessagesComparesTimeBoundsInUTC(t *testing.T) {
 	}
 	if want := []string{"1130", "0900"}; !slices.Equal(got, want) {
 		t.Fatalf("message IDs = %v, want %v", got, want)
+	}
+}
+
+func TestMessageByIDSeeksThePrimaryKey(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	var id, parent, unused int
+	var plan string
+	if err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageByIDSQL()).row(repo.db, "id", "device").Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "sqlite_autoindex_messages_1 (id=?)") {
+		t.Fatalf("message lookup plan = %q, want a primary key seek", plan)
 	}
 }
