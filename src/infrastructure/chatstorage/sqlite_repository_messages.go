@@ -142,7 +142,11 @@ func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatSt
 	if message.Poll != nil {
 		return r.storeMessages(ctx, []*domainChatStorage.Message{message}, preserveEdits)
 	}
-	_, err := r.messageUpsertSQL(1, preserveEdits).execContext(ctx, r.db, messageArgs(message, time.Now())...)
+	stmt, err := r.prepared(ctx, r.messageUpsertSQL(1, preserveEdits))
+	if err != nil {
+		return err
+	}
+	_, err = stmt.ExecContext(ctx, messageArgs(message, time.Now())...)
 	return err
 }
 

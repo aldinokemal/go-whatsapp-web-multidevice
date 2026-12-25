@@ -57,7 +57,11 @@ func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatSt
 			updated_at = excluded.updated_at,
 			archived = excluded.archived
 	`
-	_, err := r.bind(upsertChat).execContext(ctx, r.db, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
+	stmt, err := r.prepared(ctx, r.bind(upsertChat))
+	if err != nil {
+		return err
+	}
+	_, err = stmt.ExecContext(ctx, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
 		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp)
 	return err
 }
@@ -104,7 +108,11 @@ func (r *SQLRepository) GetChatByDevice(deviceID, jid string) (*domainChatStorag
 func (r *SQLRepository) GetChatByDeviceContext(ctx context.Context, deviceID, jid string) (*domainChatStorage.Chat, error) {
 	query := r.chatProjection() + " WHERE c.jid = ? AND c.device_id = ?"
 
-	chat, err := r.scanChat(r.bind(query).rowContext(ctx, r.db, jid, deviceID))
+	stmt, err := r.prepared(ctx, r.bind(query))
+	if err != nil {
+		return nil, err
+	}
+	chat, err := r.scanChat(stmt.QueryRowContext(ctx, jid, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

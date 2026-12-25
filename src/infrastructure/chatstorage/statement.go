@@ -58,6 +58,23 @@ func (s statement) queryContext(ctx context.Context, db sqlRunner, args ...any) 
 	return db.QueryContext(ctx, s.text, args...)
 }
 
+// prepared keeps a statement that runs for every message, so it is parsed once
+// per connection. Use it only for SQL whose text does not vary with its input.
+func (r *SQLRepository) prepared(ctx context.Context, s statement) (*sql.Stmt, error) {
+	if stmt, ok := r.statements.Load(s.text); ok {
+		return stmt.(*sql.Stmt), nil
+	}
+	stmt, err := r.db.PrepareContext(ctx, s.text)
+	if err != nil {
+		return nil, err
+	}
+	if kept, raced := r.statements.LoadOrStore(s.text, stmt); raced {
+		_ = stmt.Close()
+		return kept.(*sql.Stmt), nil
+	}
+	return stmt, nil
+}
+
 func (s statement) prepare(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {
 	return tx.PrepareContext(ctx, s.text)
 }
