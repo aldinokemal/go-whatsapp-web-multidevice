@@ -452,6 +452,10 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 	if limit < math.MaxInt64 {
 		limit++
 	}
+	if buf, ok := dst.(*bytes.Buffer); ok && resp.ContentLength > 0 {
+		// The spare bytes let ReadFrom see EOF without doubling the buffer.
+		buf.Grow(int(resp.ContentLength) + bytes.MinRead)
+	}
 	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return "", err
