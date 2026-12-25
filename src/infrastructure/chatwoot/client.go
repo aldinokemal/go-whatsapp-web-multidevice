@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1177,7 +1178,16 @@ func escapeChatwootPathSegment(s string) string {
 }
 
 func (c *Client) createMessageWithAttachments(ctx context.Context, endpoint, content, messageType string, attachments []MessageAttachment, opt MessageOptions) (int, error) {
-	body := &bytes.Buffer{}
+	// Stage the form on disk: a video can be hundreds of megabytes, and the
+	// request still needs a Content-Length and a body that can be sent again.
+	body, err := os.CreateTemp("", "chatwoot-upload-*")
+	if err != nil {
+		return 0, fmt.Errorf("stage attachment form: %w", err)
+	}
+	defer func() {
+		_ = body.Close()
+		_ = os.Remove(body.Name())
+	}()
 	writer := multipart.NewWriter(body)
 
 	if err := writer.WriteField("content", content); err != nil {
@@ -1272,11 +1282,20 @@ func (c *Client) createMessageWithAttachments(ctx context.Context, endpoint, con
 	if err := writer.Close(); err != nil {
 		return 0, fmt.Errorf("close multipart writer: %w", err)
 	}
+	size, err := body.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, fmt.Errorf("stage attachment form: %w", err)
+	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	getBody := func() (io.ReadCloser, error) {
+		return io.NopCloser(io.NewSectionReader(body, 0, size)), nil
+	}
+	reader, _ := getBody()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, reader)
 	if err != nil {
 		return 0, err
 	}
+	req.ContentLength, req.GetBody = size, getBody
 
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	return c.postMessage(req, "create message with attachments")
