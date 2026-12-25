@@ -1126,22 +1126,33 @@ func generateDefaultWaveform() []byte {
 	return waveform
 }
 
+// preparedVideo stays on disk so an upload never holds the whole file in memory.
 type preparedVideo struct {
-	data      []byte
+	directory string // private; the caller removes it after the upload
+	path      string
+	mimeType  string
 	thumbnail []byte
 	metadata  videoMetadata
 }
 
-// prepareVideoForSend owns the source, extracted frames and transcode output
-// until their bytes have been read, including partial files from failed commands.
-func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (*preparedVideo, error) {
+func (v *preparedVideo) cleanup() { removeVideoDirectory(v.directory) }
+
+func removeVideoDirectory(directory string) {
+	if err := os.RemoveAll(directory); err != nil {
+		logrus.Warnf("Failed to clean up video working directory %s: %v", directory, err)
+	}
+}
+
+// prepareVideoForSend removes the source, extracted frames and transcode output
+// on failure, including partial files. On success the caller must call cleanup.
+func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (prepared *preparedVideo, err error) {
 	directory, err := os.MkdirTemp("", "gowa-video-*")
 	if err != nil {
 		return nil, fmt.Errorf("create video working directory: %w", err)
 	}
 	defer func() {
-		if err := os.RemoveAll(directory); err != nil {
-			logrus.Warnf("Failed to clean up video working directory %s: %v", directory, err)
+		if prepared == nil {
+			removeVideoDirectory(directory)
 		}
 	}()
 	oriVideoPath := filepath.Join(directory, "source")
@@ -1200,11 +1211,18 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 		return nil, err
 	}
 	defer root.Close()
-	video, err := root.ReadFile(filepath.Base(videoPath))
+	video, err := root.Open(filepath.Base(videoPath))
 	if err != nil {
 		return nil, err
 	}
-	return &preparedVideo{data: video, thumbnail: thumbnail, metadata: getVideoMetadata(ctx, videoPath)}, nil
+	defer video.Close()
+	// Type detection never looks past the first 512 bytes.
+	header, err := io.ReadAll(io.LimitReader(video, 512))
+	if err != nil {
+		return nil, err
+	}
+	return &preparedVideo{directory: directory, path: videoPath, mimeType: resolveVideoMIME(header),
+		thumbnail: thumbnail, metadata: getVideoMetadata(ctx, videoPath)}, nil
 }
 
 func resolveVideoMIME(data []byte) string {
@@ -1250,14 +1268,15 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	if err != nil {
 		return response, err
 	}
-	uploaded, err := service.uploadMedia(ctx, client, whatsmeow.MediaVideo, video.data, dataWaRecipient)
+	defer video.cleanup()
+	uploaded, err := service.uploadMediaFile(ctx, client, whatsmeow.MediaVideo, video.path, dataWaRecipient)
 	if err != nil {
 		return response, err
 	}
 
 	msg := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
 		URL:           proto.String(uploaded.URL),
-		Mimetype:      proto.String(resolveVideoMIME(video.data)),
+		Mimetype:      proto.String(video.mimeType),
 		Caption:       proto.String(request.Caption),
 		FileLength:    proto.Uint64(uploaded.FileLength),
 		FileSHA256:    uploaded.FileSHA256,
@@ -2105,6 +2124,40 @@ func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.C
 	}
 	if last != nil {
 		last.kind, last.sum, last.resp = mediaType, sum, uploaded
+	}
+	return uploaded, nil
+}
+
+// uploadMediaFile streams a private file and encrypts it in place, so the caller
+// must own the file and not read it afterwards.
+func (service *serviceSend) uploadMediaFile(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, path string, recipient types.JID) (uploaded whatsmeow.UploadResponse, err error) {
+	// Reopen the staged file without following a symlink outside its directory.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return whatsmeow.UploadResponse{}, err
+	}
+	defer root.Close()
+	name := filepath.Base(path)
+	// A blast finds its earlier upload by content and sends one file at a time.
+	if ctx.Value(blastAttemptKey{}) != nil || service.uploadMediaFn != nil {
+		media, err := root.ReadFile(name)
+		if err != nil {
+			return whatsmeow.UploadResponse{}, err
+		}
+		return service.uploadMedia(ctx, client, mediaType, media, recipient)
+	}
+	file, err := root.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		return whatsmeow.UploadResponse{}, err
+	}
+	defer file.Close()
+	if recipient.Server == types.NewsletterServer {
+		uploaded, err = client.UploadNewsletterReader(ctx, file, mediaType)
+	} else {
+		uploaded, err = client.UploadReader(ctx, file, file, mediaType)
+	}
+	if err != nil {
+		return whatsmeow.UploadResponse{}, &mediaUploadError{cause: err}
 	}
 	return uploaded, nil
 }
