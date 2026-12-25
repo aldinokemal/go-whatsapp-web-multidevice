@@ -240,6 +240,9 @@ paths:
                       privacy_update:
                         type: boolean
                         description: Supports changing privacy settings with POST /user/my/privacy.
+                      video_note:
+                        type: boolean
+                        description: Supports `as_note` on POST /send/video.
                       status_styling:
                         type: boolean
                         description: Supports colors and fonts for text statuses.
@@ -2315,6 +2318,10 @@ paths:
                   type: boolean
                   example: false
                   description: Display video as GIF (looping, silent, autoplay)
+                as_note:
+                  type: boolean
+                  example: false
+                  description: Send as a round video note. Cannot be combined with `caption`, `view_once` or `gif_playback`, or sent to a channel or `status@broadcast`. Check `video_note` in `/app/info` first; older servers ignore this field and send a regular video.
                 duration:
                   type: integer
                   example: 86400

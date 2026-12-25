@@ -20,6 +20,7 @@ import (
 type sendFileStubUsecase struct {
 	domainSend.ISendUsecase
 	receivedRequest domainSend.FileRequest
+	receivedVideo   domainSend.VideoRequest
 	called          bool
 }
 
@@ -27,6 +28,32 @@ func (s *sendFileStubUsecase) SendFile(_ context.Context, request domainSend.Fil
 	s.called = true
 	s.receivedRequest = request
 	return domainSend.GenericResponse{Status: "ok"}, nil
+}
+
+func (s *sendFileStubUsecase) SendVideo(_ context.Context, request domainSend.VideoRequest) (domainSend.GenericResponse, error) {
+	s.receivedVideo = request
+	return domainSend.GenericResponse{Status: "ok"}, nil
+}
+
+// The same field reaches the usecase from both body types that /send/video accepts.
+func TestSendVideoBindsAsNote(t *testing.T) {
+	for contentType, body := range map[string]string{
+		"application/json":                  `{"phone":"628123456789","video_url":"https://example.com/a.mp4","as_note":true}`,
+		"application/x-www-form-urlencoded": "phone=628123456789&video_url=https://example.com/a.mp4&as_note=true",
+	} {
+		stub := &sendFileStubUsecase{}
+		app := fiber.New()
+		app.Post("/send/video", (&Send{Service: stub}).SendVideo)
+		req := httptest.NewRequest(http.MethodPost, "/send/video", strings.NewReader(body))
+		req.Header.Set("Content-Type", contentType)
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("%s: response %v, error %v", contentType, resp, err)
+		}
+		if !stub.receivedVideo.AsNote {
+			t.Fatalf("%s: as_note did not reach the usecase", contentType)
+		}
+	}
 }
 
 func newSendFileTestApp(stub *sendFileStubUsecase) *fiber.App {

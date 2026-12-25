@@ -136,6 +136,7 @@ func AppInfo(c fiber.Ctx) error {
 			"login_code_body":             true,
 			"labels":                      true,
 			"privacy_update":              true,
+			"video_note":                  true,
 			"ws_events":                   true,
 			"voip":                        voice,
 			"voice_calls":                 voice.Available,

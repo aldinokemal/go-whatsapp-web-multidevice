@@ -249,6 +249,7 @@ func TestAppInfo(t *testing.T) {
 		assert.Equal(t, true, payload.Results["newsletter_management"])
 		assert.Equal(t, true, payload.Results["labels"])
 		assert.Equal(t, true, payload.Results["privacy_update"])
+		assert.Equal(t, true, payload.Results["video_note"])
 		assert.Equal(t, true, payload.Results["ws_events"])
 		assert.EqualValues(t, config.WhatsappSettingMaxFileSize, payload.Results["max_file_size"])
 		assert.EqualValues(t, config.WhatsappSettingMaxVideoSize, payload.Results["max_video_size"])

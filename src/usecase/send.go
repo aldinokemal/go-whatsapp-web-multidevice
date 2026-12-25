@@ -1280,6 +1280,9 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	info := service.sendContext(ctx, dataWaRecipient, request.BaseRequest, request.ReplyMessageID)
 	info.MentionedJID = service.resolveMentions(ctx, request.Caption, request.Mentions, dataWaRecipient)
 	msg.VideoMessage.ContextInfo = withAllowReshare(info, request.AllowReshare)
+	if request.AsNote {
+		msg = &waE2E.Message{PtvMessage: msg.VideoMessage}
+	}
 
 	caption := "🎥 Video"
 	if request.Caption != "" {
