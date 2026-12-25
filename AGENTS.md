@@ -132,6 +132,9 @@ Go commands share one machine with other agents and the user's own servers:
   Add it only for a flaky test, one that depends on a database or network service,
   or after installing a tool that a test skips without, such as `ffmpeg`.
 - Repeat or mutate with `-run` on the affected package, not alongside a full suite.
+- Export `GOFLAGS="-trimpath -p=2"`. Without `-trimpath`, Go recompiles every GOWA
+  package for each checkout path. Each extra `-p` slot can run another linker of
+  about 650 MB.
 - Use the default `GOCACHE`. A private one starts cold and can reach gigabytes, so
   delete it when the task ends.
 
