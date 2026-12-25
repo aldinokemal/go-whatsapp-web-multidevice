@@ -24,6 +24,9 @@ workflows:
         - '1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2'
         - 'docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550'
         - 'docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069'
+    '.github/workflows/windows-setup.yml':
+        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+        - 'actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5'
 dependencies:
     '1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8':
         ref: 'v5.0.2'

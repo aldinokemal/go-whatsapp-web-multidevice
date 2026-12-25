@@ -10,19 +10,10 @@ permissions:
   contents: read
 
 jobs:
+  # Pull requests and branch pushes run windows-setup.yml through its own path filter.
   setup-windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: src/go.mod
-          cache-dependency-path: src/go.sum
-      - name: Verify setup permissions with native Windows ACLs
-        working-directory: src
-        run: go test -tags purego ./internal/setup -run '^TestWindowsProjectACL$' -count=1
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/windows-setup.yml
 
   check:
     runs-on: ubuntu-latest

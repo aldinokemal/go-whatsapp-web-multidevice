@@ -1,0 +1,31 @@
+name: Windows setup check
+
+on:
+  pull_request:
+    paths:
+      - 'src/internal/setup/**'
+      - 'src/**/*_windows*.go'
+      - 'src/go.mod'
+      - 'src/go.sum'
+      - '.github/workflows/windows-setup.yml'
+  push:
+    branches: [main, v10]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  setup-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+      - name: Verify setup permissions with native Windows ACLs
+        working-directory: src
+        run: go test -tags purego ./internal/setup -run '^TestWindowsProjectACL$' -count=1
