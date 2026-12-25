@@ -160,18 +160,17 @@ func TestLiveUpdatesRenewDeviceRenewsImmediately(t *testing.T) {
 func TestLiveUpdatesRenewsBeforeExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		manager := newNewsletterLiveUpdatesManager()
-		client := newFakeLiveUpdatesClient(liveUpdatesMinRenewDelay)
-		start := time.Now()
-		manager.now = func() time.Time { return start }
+		client := newFakeLiveUpdatesClient(10 * time.Second)
 
-		_, err := manager.subscribe(context.Background(), "device-a", testNewsletterJID, sourceOf(client))
+		grant, err := manager.subscribe(t.Context(), "device-a", testNewsletterJID, sourceOf(client))
 		require.NoError(t, err)
 		defer manager.stopDevice("device-a")
 		waitCall(t, client)
 
 		select {
 		case <-client.called:
-		case <-time.After(liveUpdatesMinRenewDelay + 3*time.Second):
+			require.Equal(t, 8*time.Second, time.Since(grant.RenewedAt))
+		case <-time.After(grant.Duration):
 			t.Fatal("expected the subscription to be renewed before it expires")
 		}
 	})
