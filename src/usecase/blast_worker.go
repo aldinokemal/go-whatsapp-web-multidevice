@@ -27,6 +27,7 @@ func (s *BlastService) Start(ctx context.Context) (<-chan struct{}, error) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer s.uploads.Clear()
 		defer s.writes.Wait()
 		// Backstop for scheduled starts, restarts and reconnects.
 		tick := time.NewTicker(time.Second)
@@ -53,7 +54,19 @@ func (s *BlastService) notify() {
 }
 
 func (s *BlastService) runDue(ctx context.Context) {
-	jobs, err := s.repo.DueBlasts(s.now())
+	// A paused blast may never be claimed again. Discard its keys on expiry,
+	// purge or re-pairing, even if the due scan has no work for that slot.
+	now := s.now()
+	s.uploads.Range(func(key, value any) bool {
+		slot, upload := key.(*whatsapp.DeviceInstance), value.(*blastUpload)
+		current, _ := s.manager.GetDevice(slot.ID())
+		account, _, _ := slot.Identity() // JID alone may be an unpaired registry hint.
+		if current != slot || account != upload.account || !now.Before(upload.expires) {
+			s.uploads.CompareAndDelete(slot, upload)
+		}
+		return true
+	})
+	jobs, err := s.repo.DueBlasts(now)
 	if err != nil {
 		logrus.WithError(err).Error("failed to check due blasts")
 		return
@@ -146,11 +159,14 @@ type blastAttempt struct {
 // blastUpload is the last attachment a slot uploaded. Recipients share it, as
 // forwards of one message already do. Only one delivery per slot runs at a time.
 type blastUpload struct {
-	owner string // account and stored asset, so a purge or new pairing never reuses it
-	kind  whatsmeow.MediaType
-	sum   [sha256.Size]byte
-	at    time.Time
-	resp  whatsmeow.UploadResponse
+	// These fields are immutable while the worker checks for stale entries.
+	account string
+	asset   string
+	expires time.Time
+
+	kind whatsmeow.MediaType
+	sum  [sha256.Size]byte
+	resp whatsmeow.UploadResponse
 }
 
 func offlineBeforeSend(err error) bool {
@@ -165,12 +181,17 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 	worker := whatsapp.ContextForQueuedSend(context.WithoutCancel(parent), sender)
 	ctx, cancel := context.WithTimeout(worker, 2*time.Minute)
 	defer cancel()
-	saved, _ := s.uploads.LoadOrStore(slot, &blastUpload{})
-	upload := saved.(*blastUpload)
-	if owner := b.Account + "\n" + b.AssetJSON; upload.owner != owner {
-		*upload = blastUpload{owner: owner}
+	attempt := &blastAttempt{repo: s.repo, id: b.ID}
+	if b.AssetJSON != "" {
+		saved, _ := s.uploads.Load(slot)
+		upload, _ := saved.(*blastUpload)
+		now := s.now()
+		if upload == nil || upload.account != b.Account || upload.asset != b.AssetJSON || !now.Before(upload.expires) {
+			upload = &blastUpload{account: b.Account, asset: b.AssetJSON, expires: now.Add(24 * time.Hour)}
+			s.uploads.Store(slot, upload)
+		}
+		attempt.upload = upload
 	}
-	attempt := &blastAttempt{repo: s.repo, id: b.ID, upload: upload}
 	ctx = context.WithValue(whatsapp.ContextWithSendMessageID(ctx, row.MessageID), blastAttemptKey{}, attempt)
 	var err error
 	if parent.Err() != nil || slot.GetClient() != sender.GetClient() || !s.online(sender.GetClient()) {
@@ -254,7 +275,7 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 	if b.AssetJSON != "" {
 		job, err := s.repo.GetBlast(b.DeviceID, b.ID)
 		if err == nil && (job == nil || job.Status == "completed" || job.Status == "cancelled") {
-			s.removeAsset(b.ID, b.AssetJSON)
+			s.removeAsset(slot, b.ID, b.AssetJSON)
 		}
 	}
 }
