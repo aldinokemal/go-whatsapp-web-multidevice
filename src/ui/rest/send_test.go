@@ -35,11 +35,19 @@ func (s *sendFileStubUsecase) SendVideo(_ context.Context, request domainSend.Vi
 	return domainSend.GenericResponse{Status: "ok"}, nil
 }
 
-// The same field reaches the usecase from both body types that /send/video accepts.
 func TestSendVideoBindsAsNote(t *testing.T) {
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	_ = writer.WriteField("phone", "628123456789")
+	_ = writer.WriteField("as_note", "true")
+	if _, err := writer.CreateFormFile("video", "note.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+
 	for contentType, body := range map[string]string{
-		"application/json":                  `{"phone":"628123456789","video_url":"https://example.com/a.mp4","as_note":true}`,
-		"application/x-www-form-urlencoded": "phone=628123456789&video_url=https://example.com/a.mp4&as_note=true",
+		"application/json":           `{"phone":"628123456789","video_url":"https://example.com/a.mp4","as_note":true}`,
+		writer.FormDataContentType(): form.String(),
 	} {
 		stub := &sendFileStubUsecase{}
 		app := fiber.New()
