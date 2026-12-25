@@ -13,6 +13,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/dustin/go-humanize"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-ozzo/ozzo-validation/v4/is"
@@ -316,6 +317,16 @@ func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) err
 
 	if err := validateVideoSource(request.Video, request.VideoURL); err != nil {
 		return err
+	}
+
+	if request.AsNote {
+		if request.Caption != "" || request.ViewOnce || request.GifPlayback {
+			return pkgError.ValidationError("as_note cannot be combined with caption, view_once or gif_playback")
+		}
+		// whatsmeow has no media type for a PtvMessage yet, so channels and statuses stay out.
+		if to := utils.FormatJID(strings.TrimSpace(request.Phone)); to.Server == types.NewsletterServer || to == types.StatusBroadcastJID {
+			return pkgError.ValidationError("as_note is not supported for channels or status")
+		}
 	}
 
 	if err := validateDuration(request.Duration); err != nil {

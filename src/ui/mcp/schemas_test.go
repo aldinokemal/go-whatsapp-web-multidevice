@@ -51,6 +51,8 @@ func TestSchemas(t *testing.T) {
 		{"send image ok", sendSchema, `{"type":"image","phone":"628","image_url":"http://x/a.png","caption":"c"}`, false},
 		{"send image missing url", sendSchema, `{"type":"image","phone":"628"}`, true},
 		{"send video ok", sendSchema, `{"type":"video","phone":"628","video_url":"http://x/a.mp4"}`, false},
+		{"send video note", sendSchema, `{"type":"video","phone":"628","video_url":"http://x/a.mp4","as_note":true}`, false},
+		{"send video note bad flag", sendSchema, `{"type":"video","phone":"628","video_url":"http://x/a.mp4","as_note":"yes"}`, true},
 		{"send video missing url", sendSchema, `{"type":"video","phone":"628"}`, true},
 		{"send audio ok", sendSchema, `{"type":"audio","phone":"628","audio_url":"http://x/a.ogg","ptt":true}`, false},
 		{"send audio missing url", sendSchema, `{"type":"audio","phone":"628"}`, true},

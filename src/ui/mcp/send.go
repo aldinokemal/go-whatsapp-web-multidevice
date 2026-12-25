@@ -132,6 +132,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			Mentions:       request.GetStringSlice("mentions", nil),
 			ViewOnce:       request.GetBool("view_once", false),
 			GifPlayback:    request.GetBool("gif_playback", false),
+			AsNote:         request.GetBool("as_note", false),
 			Compress:       request.GetBool("compress", false),
 			HD:             request.GetBool("hd", false),
 			AllowReshare:   request.GetBool("allow_reshare", false),

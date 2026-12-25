@@ -1082,3 +1082,38 @@ func TestSendLocationOptionalMetadata(t *testing.T) {
 		require.Equal(t, stored.Content, sent.GetExtendedTextMessage().GetText())
 	}
 }
+
+func TestSendVideoNote(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(f.repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
+		return whatsmeow.UploadResponse{URL: "https://mmg.example/v", DirectPath: "/v", FileLength: 4}, nil
+	}
+	var sent *waE2E.Message
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sent = msg
+		return whatsmeow.SendResponse{ID: "NOTE", Timestamp: time.Now().Truncate(time.Second)}, nil
+	}
+	upload, cleanup, err := utils.NewMultipartFile("video", "note.avi", "video/avi", bytes.NewReader(testAVI(t)))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	base := domainSend.BaseRequest{Phone: scopeMember.String(), Duration: new(86400)}
+	_, err = service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: upload, AsNote: true})
+	require.NoError(t, err)
+	require.Nil(t, sent.VideoMessage)
+	note := sent.GetPtvMessage()
+	require.NotNil(t, note)
+	require.Equal(t, "/v", note.GetDirectPath())
+	require.NotEmpty(t, note.GetJPEGThumbnail())
+	require.EqualValues(t, 86400, note.GetContextInfo().GetExpiration())
+
+	service.Wait()
+	stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, base.Phone, "NOTE")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, "video_note", stored.MediaType)
+}

@@ -22,6 +22,7 @@ const sendSchema = `{
     "hd": {"type": "boolean", "description": "image/video: send HD without upscaling (image: 2560px max edge; video: H.264 8-bit YUV 4:2:0 at CRF 23, capped at 1280x1280); overrides compress when true (default false)"},
     "video_url": {"type": "string", "description": "type=video: URL of the video (mp4/mkv/avi, fetched server-side)"},
     "gif_playback": {"type": "boolean", "description": "type=video: play as looping GIF (default false)"},
+    "as_note": {"type": "boolean", "description": "type=video: send as a round video note; not with caption, view_once, gif_playback, a channel or status@broadcast (default false)"},
     "background_color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "Text status background for status@broadcast"},
     "text_color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "Text status foreground for status@broadcast"},
     "font": {"type": "string", "enum": ["system","system_text","fb_script","system_bold","morningbreeze_regular","calistoga_regular","exo2_extrabold","courierprime_bold"], "description": "Text status font for status@broadcast"},
