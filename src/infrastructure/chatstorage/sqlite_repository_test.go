@@ -771,7 +771,7 @@ func TestMessageByIDSeeksThePrimaryKey(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	var id, parent, unused int
 	var plan string
-	if err := repo.db.QueryRow("EXPLAIN QUERY PLAN "+string(repo.messageByIDSQL()), "id", "device").Scan(&id, &parent, &unused, &plan); err != nil {
+	if err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageByIDSQL()).row(repo.db, "id", "device").Scan(&id, &parent, &unused, &plan); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(plan, "sqlite_autoindex_messages_1 (id=?)") {
