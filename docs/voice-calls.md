@@ -262,8 +262,6 @@ call endpoint returns it. The object is absent while the state is `idle`.
   "end_reason": "server_error",
   "end_code": "463",
   "media": {
-    "relay_port": 3478,
-    "codec": "mlow",
     "packets_sent": 0,
     "packets_received": 0,
     "auth_failures": 0,
@@ -291,7 +289,7 @@ value you do not know like `unknown`, since later versions can add more.
 | `server_error` | WhatsApp refused the call, for example with 463. |
 | `relay_refused` | The media relay rejected the call's allocation. |
 | `relay_timeout` | No media relay answered in time. |
-| `media_lost` | An established media connection went silent or closed. |
+| `media_lost` | The media connection went silent or closed. With worker v0.2.0 or earlier, relay setup may also have failed before the first frame. |
 | `unsupported_media` | The other party chose a codec the worker lacks. |
 | `unknown` | The call ended without a known cause. |
 
@@ -304,9 +302,13 @@ letters, digits, dots, dashes and underscores of it.
 during a call and once more when the call ends. Worker v0.2.0 and earlier send no
 counters, so `media` is absent. They send no end reason either, so GOWA infers
 one from the last call event and never reports `relay_refused`, `relay_timeout`
-or `unsupported_media`. The details of the last call stay readable while the
-worker is unavailable, for example after a crash. A disconnect or logout clears
-them together with the last call.
+or `unsupported_media`. With those workers, check `received_frames` and
+`received_video_frames` to see whether GOWA received any audio frames or
+H.264 access units before `media_lost`.
+
+The details of the last call stay readable while the worker is unavailable,
+for example after a crash. A disconnect or logout clears them together with
+the last call.
 
 The server log has one `Voice call ended` line per call with the call ID, reason,
 code and counters. A call that could not be placed logs its cause as
