@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -94,6 +95,42 @@ func TestSubmitWebhookDeliveryHeaders(t *testing.T) {
 	}
 	if want := "sha256=" + hmacHex("global-secret", capture.bodies[1]); second.Get("X-Hub-Signature-256") != want {
 		t.Errorf("body signature = %q, want %q", second.Get("X-Hub-Signature-256"), want)
+	}
+}
+
+func TestSubmitWebhookReusesConnectionsBetweenBursts(t *testing.T) {
+	setWebhookDeliveryConfig(t, 1, nil)
+	const burst = 20
+	var opened atomic.Int32
+	var arrived sync.WaitGroup
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		// Hold every request until the whole burst is in flight.
+		arrived.Done()
+		arrived.Wait()
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	for range 5 {
+		arrived.Add(burst)
+		var sent sync.WaitGroup
+		for range burst {
+			sent.Go(func() {
+				if err := submitWebhook(t.Context(), map[string]any{"event": "message"}, srv.URL, nil); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		sent.Wait()
+	}
+	// A connection returns to the pool just after its response, so a few may dial again.
+	if got := opened.Load(); got > 2*burst {
+		t.Fatalf("5 bursts of %d opened %d connections", burst, got)
 	}
 }
 
