@@ -3,15 +3,20 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -22,7 +27,75 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/util/cbcutil"
+	"go.mau.fi/whatsmeow/util/hkdfutil"
 )
+
+// mediaServerClient is a real whatsmeow client whose media host is a local server.
+func mediaServerClient(t *testing.T, handler http.HandlerFunc) *whatsmeow.Client {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	client := &whatsmeow.Client{}
+	client.SetMediaHTTPClient(server.Client())
+	// The host normally comes from WhatsApp, and whatsmeow has no setter for it.
+	cache := reflect.ValueOf(client).Elem().FieldByName("mediaConnCache")
+	*(**whatsmeow.MediaConn)(unsafe.Pointer(cache.UnsafeAddr())) = &whatsmeow.MediaConn{
+		Auth: "private-test-token", TTL: 3600, FetchedAt: time.Now(),
+		Hosts: []whatsmeow.MediaConnHost{{Hostname: strings.TrimPrefix(server.URL, "https://")}},
+	}
+	return client
+}
+
+func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
+	// Several encryption blocks, with a partial one at the end.
+	original := bytes.Repeat([]byte("video bytes "), 10_000)
+	user := types.NewJID("12025550101", types.DefaultUserServer)
+	channel := types.NewJID("120363000000000001", types.NewsletterServer)
+	upload := func(t *testing.T, to types.JID, status int) (received []byte, resp whatsmeow.UploadResponse, err error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "source")
+		require.NoError(t, os.WriteFile(path, original, 0600))
+		bodies := make(chan []byte, 1)
+		client := mediaServerClient(t, func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			bodies <- body
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"url":"https://example.invalid/v","direct_path":"/v","handle":"h"}`)
+		})
+		resp, err = NewSendService(nil).uploadMediaFile(t.Context(), client, whatsmeow.MediaVideo, path, to)
+		return <-bodies, resp, err
+	}
+
+	t.Run("encrypted in place for a chat", func(t *testing.T) {
+		received, resp, err := upload(t, user, http.StatusOK)
+		require.NoError(t, err)
+		require.Equal(t, "/v", resp.DirectPath)
+		require.EqualValues(t, len(original), resp.FileLength)
+		plainSum, sentSum := sha256.Sum256(original), sha256.Sum256(received)
+		require.Equal(t, plainSum[:], resp.FileSHA256)
+		require.Equal(t, sentSum[:], resp.FileEncSHA256)
+		keys := hkdfutil.SHA256(resp.MediaKey, nil, []byte(whatsmeow.MediaVideo), 112)
+		// The last 10 bytes authenticate the ciphertext.
+		plain, err := cbcutil.Decrypt(keys[16:48], keys[:16], received[:len(received)-10])
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(original, plain))
+	})
+	t.Run("unencrypted for a channel", func(t *testing.T) {
+		received, resp, err := upload(t, channel, http.StatusOK)
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(original, received))
+		require.Equal(t, "h", resp.Handle)
+	})
+	for _, to := range []types.JID{user, channel} {
+		t.Run("failure on "+to.Server, func(t *testing.T) {
+			_, resp, err := upload(t, to, http.StatusInternalServerError)
+			require.ErrorAs(t, err, new(*mediaUploadError))
+			require.NotContains(t, err.Error(), "private-test-token")
+			require.Empty(t, resp)
+		})
+	}
+}
 
 func TestUploadFailureKeepsSignedURLPrivate(t *testing.T) {
 	ctx := scopeContext(scopeDeviceA)
