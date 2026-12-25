@@ -302,19 +302,6 @@ func (c *pluginCall) matchesACK(id string, n *b.Node) bool {
 	return matches(n)
 }
 
-// offerAccepted issues our privacy token to the callee, as whatsmeow does after
-// a direct message. It lowers the risk of error 463 on later calls.
-// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/src/voip/facade.rs#L2499-L2504
-func (c *pluginCall) offerAccepted() {
-	c.mu.Lock()
-	issue := c.issueToken
-	c.issueToken = nil
-	c.mu.Unlock()
-	if issue != nil {
-		issue()
-	}
-}
-
 // sender renames a device that signals under its phone number to the LID the
 // worker knows it by. Dismissing its siblings and the media keys depend on it.
 // An offer that itself came from the phone number keeps that address.
@@ -466,11 +453,20 @@ func (c *pluginCall) signal(m wire.Message) error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
 	defer cancel()
-	if err = c.send(ctx, *node); err != nil && !c.Ended() {
-		logrus.WithError(err).Warn("Could not send voice call signaling")
-		c.because(endSignalingFailed, "")
+	if err = c.send(ctx, *node); err != nil {
+		if !c.Ended() {
+			logrus.WithError(err).Warn("Could not send voice call signaling")
+			c.because(endSignalingFailed, "")
+		}
+		return err
 	}
-	return err
+	if m.Part.Tag == "offer" && c.issueToken != nil {
+		// Not tied to the ACK: an offer refused with error 463 needs the token most,
+		// because it lowers that risk on the next call.
+		// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/src/voip/facade.rs#L2499-L2504
+		c.issueToken()
+	}
+	return nil
 }
 
 func (c *pluginCall) wrapSignal(to types.JID, part *wire.Part) (*b.Node, error) {

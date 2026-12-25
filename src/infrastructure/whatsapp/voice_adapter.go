@@ -159,9 +159,6 @@ func (v *VoiceCalls) rawCall(n *b.Node) {
 	if !c.matchesACK(id, n) {
 		return
 	}
-	if a := n.AttrGetter(); a.OptionalString("type") == "offer" && a.OptionalString("error") == "" {
-		c.offerAccepted()
-	}
 	c.event(types.EmptyJID, n)
 }
 

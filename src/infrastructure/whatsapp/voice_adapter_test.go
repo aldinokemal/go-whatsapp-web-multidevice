@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -107,7 +108,7 @@ func TestVoiceOfferPrivacyToken(t *testing.T) {
 	}
 }
 
-func TestVoicePrivacyTokenAfterAcceptedOffer(t *testing.T) {
+func TestVoicePrivacyTokenAfterOffer(t *testing.T) {
 	const week = 7 * 24 * 60 * 60
 	now := time.Unix(1000*week+60, 0)
 	for sent, due := range map[time.Time]bool{
@@ -119,21 +120,21 @@ func TestVoicePrivacyTokenAfterAcceptedOffer(t *testing.T) {
 	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
 	c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, self)
 	t.Cleanup(c.Abort)
-	v := &VoiceCalls{direct: true, current: &voiceSession{call: c}}
 	issued := 0
 	c.issueToken = func() { issued++ }
-	ack := func(typ, code string) *b.Node {
-		n := &b.Node{Tag: "ack", Attrs: b.Attrs{"class": "call", "type": typ, "call-id": "A"}}
-		if code != "" {
-			n.Attrs["error"] = code
-		}
-		return n
-	}
-	v.rawCall(ack("offer", "463"))
-	v.rawCall(ack("transport", ""))
+	c.envelope = b.Node{Tag: "enc"}
+	offer := wire.Message{ID: "A", To: "2@lid", Part: &wire.Part{Tag: "offer"}}
+	c.request = "outgoing"
+	c.send = func(context.Context, b.Node) error { return errors.New("offline") }
+	require.Error(t, c.signal(offer))
 	require.Zero(t, issued)
-	v.rawCall(ack("offer", ""))
-	v.rawCall(ack("offer", ""))
+	c.seen = false
+	c.send = func(context.Context, b.Node) error { return nil }
+	require.NoError(t, c.signal(offer))
+	require.NoError(t, c.signal(wire.Message{ID: "A", To: "2@lid", Part: &wire.Part{Tag: "transport"}}))
+	// Error 463 is the refusal that the token prevents next time.
+	v := &VoiceCalls{direct: true, current: &voiceSession{call: c}}
+	v.rawCall(&b.Node{Tag: "ack", Attrs: b.Attrs{"class": "call", "type": "offer", "call-id": "A", "error": "463"}})
 	require.Equal(t, 1, issued)
 }
 
