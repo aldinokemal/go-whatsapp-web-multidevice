@@ -26,6 +26,7 @@ type fakeProcess struct {
 func (p *fakeProcess) Send(m wire.Message) error   { p.sent <- m; return nil }
 func (p *fakeProcess) Events() <-chan wire.Message { return p.events }
 func (p *fakeProcess) Close()                      {}
+func (p *fakeProcess) Crashed()                    {}
 
 func newFakeProcess() *fakeProcess {
 	return &fakeProcess{sent: make(chan wire.Message, 32), events: make(chan wire.Message, 32)}

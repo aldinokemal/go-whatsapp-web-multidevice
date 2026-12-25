@@ -125,7 +125,7 @@ func Open(ctx context.Context) (*Process, error) {
 	p, _, err := current.run(ctx, path, info.Version)
 	if err != nil {
 		if ctx.Err() == nil {
-			Crashed()
+			crashed(path)
 		}
 	} else {
 		stop := context.AfterFunc(current.ctx, p.Close)
@@ -134,14 +134,18 @@ func Open(ctx context.Context) (*Process, error) {
 	return p, err
 }
 
-// One recovery probe per crash, no call replay and no crash loop.
-func Crashed() {
+// Crashed reports that this worker stopped on its own.
+func (p *Process) Crashed() { crashed(p.path) }
+
+// One recovery probe per crash, no call replay and no crash loop. A call can
+// outlive the version it runs on, so only the version in use is checked.
+func crashed(path string) {
 	current.mu.Lock()
-	if current.info.State != "available" {
+	if current.info.State != "available" || current.path != path {
 		current.mu.Unlock()
 		return
 	}
-	ctx, path, v := current.ctx, current.path, current.info.Version
+	ctx, v := current.ctx, current.info.Version
 	// A single crash must not disable other active device sessions.
 	current.info.State = "checking"
 	current.mu.Unlock()
@@ -261,6 +265,7 @@ func (l *loader) run(ctx context.Context, path, version string) (*Process, strin
 		os.RemoveAll(dir)
 		return nil, "", err
 	}
+	p.path = path
 	go func() { <-p.done; os.RemoveAll(dir) }()
 	return p, m.Version, nil
 }

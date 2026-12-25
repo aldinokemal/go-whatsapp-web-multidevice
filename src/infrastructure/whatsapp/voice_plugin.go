@@ -24,6 +24,7 @@ type voiceProcess interface {
 	Send(wire.Message) error
 	Events() <-chan wire.Message
 	Close()
+	Crashed()
 }
 
 // pluginCall is bound to the exact client captured at admission. No worker
@@ -305,7 +306,6 @@ func (c *pluginCall) matchesACK(id string, n *b.Node) bool {
 // sender renames a device that signals under its phone number to the LID the
 // worker knows it by. Dismissing its siblings and the media keys depend on it.
 // An offer that itself came from the phone number keeps that address.
-// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/src/voip/direct_ingress.rs#L486-L499
 func (c *pluginCall) sender(from types.JID) types.JID {
 	if c.peer.Server == types.HiddenUserServer && c.from.Server == types.HiddenUserServer &&
 		from.Server == types.DefaultUserServer && from.ToNonAD() == c.alias.ToNonAD() {
@@ -345,14 +345,14 @@ func (c *pluginCall) read(p voiceProcess) {
 			return
 		case <-ticker.C:
 			if pending || p.Send(wire.Message{Op: "ping"}) != nil {
-				voip.Crashed()
+				p.Crashed()
 				return
 			}
 			pending = true
 		case m, ok := <-p.Events():
 			if !ok {
 				if !c.Ended() {
-					voip.Crashed()
+					p.Crashed()
 				}
 				return
 			}
@@ -463,7 +463,6 @@ func (c *pluginCall) signal(m wire.Message) error {
 	if m.Part.Tag == "offer" && c.issueToken != nil {
 		// Not tied to the ACK: an offer refused with error 463 needs the token most,
 		// because it lowers that risk on the next call.
-		// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/src/voip/facade.rs#L2499-L2504
 		c.issueToken()
 	}
 	return nil

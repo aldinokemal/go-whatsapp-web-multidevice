@@ -323,9 +323,11 @@ func TestCrashOfReplacedVersion(t *testing.T) {
 		pinned := Info{Video: true, Enabled: true, Available: true, State: "available", Version: pinnedVersion}
 		for _, replaced := range []bool{true, false} {
 			current.set(Info{Enabled: true, Available: true, State: "available", Version: "0.0.9"}, "missing")
-			Crashed()
+			crashed("missing")
 			if replaced {
 				current.set(pinned, "pinned")
+				crashed("missing") // a call that still runs on the older version
+				require.Equal(t, pinned, Status(true))
 			}
 			time.Sleep(6 * time.Second)
 			if replaced {

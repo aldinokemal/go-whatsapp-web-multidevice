@@ -60,7 +60,6 @@ func handleCallOffer(ctx context.Context, evt *events.CallOffer, chatStorageRepo
 
 // endedCallOffer reports whether WhatsApp delivered the offer as the record of a call
 // that is already over, and the reason if any.
-// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/wacore/src/stanza/call.rs#L135-L154
 func endedCallOffer(offer *waBinary.Node) (ended bool, reason string) {
 	if offer == nil {
 		return false, ""
