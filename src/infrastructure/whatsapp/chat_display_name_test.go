@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"go.mau.fi/whatsmeow"
@@ -170,8 +171,27 @@ func TestChatDisplayNameResolverUsesContactFallbackOrder(t *testing.T) {
 	if got := resolver.Resolve(ctx, businessJID.String(), "Bob WA"); got != "Bob WA" {
 		t.Fatalf("stored push name with business fallback = %q", got)
 	}
-	if contacts.getReads != 1 || contacts.bulkReads != 1 {
-		t.Fatalf("contact store reads = point:%d bulk:%d, want one point then one bulk read", contacts.getReads, contacts.bulkReads)
+	if contacts.getReads != 3 || contacts.bulkReads != 0 {
+		t.Fatalf("contact store reads = point:%d bulk:%d, want three point reads", contacts.getReads, contacts.bulkReads)
+	}
+}
+
+func TestChatDisplayNameResolverReadsAddressBookOnlyForFullScans(t *testing.T) {
+	contacts := &chatDisplayNameContactStore{contacts: map[types.JID]types.ContactInfo{}}
+	resolver := newChatDisplayNameResolver(contacts, nil)
+	resolve := func(from, to int) {
+		for i := from; i < to; i++ {
+			jid := types.NewJID(fmt.Sprintf("62811%07d", i), types.DefaultUserServer)
+			resolver.Resolve(t.Context(), jid.String(), jid.User)
+		}
+	}
+	resolve(0, maxPointContactLookups)
+	if contacts.getReads != maxPointContactLookups || contacts.bulkReads != 0 {
+		t.Fatalf("largest page: point:%d bulk:%d", contacts.getReads, contacts.bulkReads)
+	}
+	resolve(maxPointContactLookups, 3*maxPointContactLookups)
+	if contacts.getReads != maxPointContactLookups || contacts.bulkReads != 1 {
+		t.Fatalf("full scan: point:%d bulk:%d, want one bulk read", contacts.getReads, contacts.bulkReads)
 	}
 }
 

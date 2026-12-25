@@ -11,18 +11,20 @@ import (
 )
 
 // chatContactInfoGetter is the subset of the WhatsApp contact store needed to
-// resolve chat labels. GetContact keeps single-chat requests cheap, while
-// GetAllContacts lets list requests collapse repeated lookups into one snapshot.
+// resolve chat labels. GetContact keeps chat requests cheap, while
+// GetAllContacts lets full scans collapse repeated lookups into one snapshot.
 type chatContactInfoGetter interface {
 	GetContact(context.Context, types.JID) (types.ContactInfo, error)
 	GetAllContacts(context.Context) (map[types.JID]types.ContactInfo, error)
 }
 
+// maxPointContactLookups is the largest page the chat endpoints return.
+const maxPointContactLookups = 100
+
 // ChatDisplayNameResolver resolves a human-readable chat label from the chat
 // metadata already stored by GOWA and the address book synced by whatsmeow.
-// It starts with point lookups, then switches to a contact snapshot when a
-// second distinct contact is needed. This keeps chat detail requests O(1)
-// without turning chat lists into N+1 database reads.
+// It starts with point lookups, then switches to a contact snapshot after
+// maxPointContactLookups distinct contacts, which only a full scan reaches.
 type ChatDisplayNameResolver struct {
 	client        *whatsmeow.Client
 	contacts      chatContactInfoGetter
@@ -237,10 +239,10 @@ func (r *ChatDisplayNameResolver) contactInfo(ctx context.Context, jid types.JID
 		return contact, usableContactInfo(contact)
 	}
 
-	// A single chat detail only needs one point lookup. When a response asks for
-	// another distinct contact (typical for chat lists), switch to one bulk read
-	// and serve the rest from memory.
-	if r.pointLookups > 0 && !r.bulkAttempted {
+	// whatsmeow caches point lookups, misses included, so a page of chats is
+	// cheap. Only a full scan, such as history sync, is worth one bulk read of
+	// the whole address book.
+	if r.pointLookups >= maxPointContactLookups && !r.bulkAttempted {
 		r.bulkAttempted = true
 		if allContacts, err := r.contacts.GetAllContacts(ctx); err == nil {
 			r.allContacts = allContacts
