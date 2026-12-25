@@ -114,6 +114,8 @@ func TestHandleCallOfferAlreadyEnded(t *testing.T) {
 			repo := eventTestStore(t)
 			client := &whatsmeow.Client{Store: &store.Device{ID: &account}}
 			ctx := ContextWithDevice(t.Context(), NewDeviceInstance("slot-call", client, repo))
+			hooks := logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
+			t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(hooks) })
 			hook := logrustest.NewLocal(logrus.StandardLogger())
 			tt.offer.Tag = "offer"
 

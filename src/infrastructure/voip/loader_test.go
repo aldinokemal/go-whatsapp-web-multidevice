@@ -285,7 +285,7 @@ func TestPreviousVersionWhenPinnedFails(t *testing.T) {
 func TestPreviousVersionServesDuringDownload(t *testing.T) {
 	l, priv, files := fixture(t)
 	previous := cachePrevious(t, l, priv, files[assetName()])
-	started, resume := make(chan struct{}), make(chan struct{})
+	started, resume := make(chan struct{}, 3), make(chan struct{}) // one slot per file
 	published := serve(t, l, files).Config.Handler
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started <- struct{}{}
@@ -301,14 +301,15 @@ func TestPreviousVersionServesDuringDownload(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); l.prepare(t.Context()) }()
-	<-started
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("the loader never requested the pinned version")
+	}
 	info, path := state()
 	assert.Equal(t, Info{Enabled: true, Available: true, State: "available", Version: "0.0.9"}, info)
 	assert.Equal(t, previous, path)
 	close(resume)
-	for range 2 { // the other two files
-		<-started
-	}
 	<-done
 	info, path = state()
 	require.Equal(t, Info{Video: true, Enabled: true, Available: true, State: "available", Version: pinnedVersion}, info)
