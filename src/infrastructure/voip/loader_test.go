@@ -225,7 +225,7 @@ func TestPinnedVersionReplacesPrevious(t *testing.T) {
 		require.Equal(t, filepath.Join(l.root, pinnedVersion, assetName()), path)
 		srv.Close() // the restart uses the cache
 	}
-	lastGood, err := os.ReadFile(filepath.Join(l.root, "last-good"))
+	lastGood, err := readFile(filepath.Join(l.root, "last-good"), 64)
 	require.NoError(t, err)
 	require.Equal(t, pinnedVersion, string(lastGood))
 	require.FileExists(t, previous)
@@ -268,7 +268,7 @@ func TestPreviousVersionWhenPinnedFails(t *testing.T) {
 				}
 			}
 			require.Equal(t, []string{"0.0.9", "last-good"}, names)
-			lastGood, err := os.ReadFile(filepath.Join(l.root, "last-good"))
+			lastGood, err := readFile(filepath.Join(l.root, "last-good"), 64)
 			require.NoError(t, err)
 			require.Equal(t, "0.0.9", string(lastGood))
 
@@ -286,10 +286,11 @@ func TestPreviousVersionServesDuringDownload(t *testing.T) {
 	l, priv, files := fixture(t)
 	previous := cachePrevious(t, l, priv, files[assetName()])
 	started, resume := make(chan struct{}), make(chan struct{})
+	published := serve(t, l, files).Config.Handler
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started <- struct{}{}
 		<-resume
-		_, _ = w.Write(files[strings.TrimPrefix(r.URL.Path, "/v"+pinnedVersion+"/")])
+		published.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
 	l.base = srv.URL
