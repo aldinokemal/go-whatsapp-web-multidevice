@@ -83,6 +83,12 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   websocket broadcast. Stream the finished body to subscribed sockets using
   the emitting slot before HTTP destination filtering, including when no URL is set.
   Use `publishWebSocketEvent` to drop delayed frames after the slot replaces its client.
+  `device.qr` carries a live pairing code. Webhooks receive it only when a list names it,
+  and it must never be logged. A replaced login needs no cancellation: whatsmeow stops
+  emitting codes once `Disconnect` runs, and `Login` disconnects the old client first.
+  Items already in the QR channel stay readable, so a report is dropped once the slot has
+  paired or replaced the login's client. Webhooks check this before every attempt.
+  Never block the QR channel's reader: a code's lifetime starts when whatsmeow emits it.
 - Webhook delivery: `forwardToWebhooks` delivers URLs in parallel on
   `webhookDeliveryBudget`, detached from the event handler's deadline; retry and
   header settings live in `config`. Global headers go only to global URLs, device

@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 )
 
 // setWebhookDeliveryConfig sets the delivery settings for one test.
@@ -119,6 +121,27 @@ func TestSubmitWebhookHonoursMaxAttempts(t *testing.T) {
 	}
 	if len(capture.headers) != 2 {
 		t.Fatalf("attempts = %d, want 2", len(capture.headers))
+	}
+}
+
+func TestDeviceQRRetryStopsWhenLoginIsReplaced(t *testing.T) {
+	setWebhookDeliveryConfig(t, 2, nil)
+	slot := NewDeviceInstance("slot-qr", nil, nil)
+	slot.SetClient(&whatsmeow.Client{})
+	ctx := ContextWithDevice(t.Context(), slot.eventDevice(slot.GetClient()))
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		slot.SetClient(nil)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	if err := submitWebhook(ctx, map[string]any{"event": EventTypeDeviceQR}, srv.URL, nil); err == nil {
+		t.Fatal("an undelivered code must not count as delivered")
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempts = %d, want 1: the code belongs to a replaced login", got)
 	}
 }
 

@@ -411,7 +411,10 @@ func isEventWhitelistedForDevice(eventName string, deviceConfig *domainChatStora
 		}
 		return false
 	}
-	return len(config.WhatsappWebhookEvents) == 0 || isEventWhitelisted(eventName)
+	if len(config.WhatsappWebhookEvents) == 0 {
+		return eventName != EventTypeDeviceQR // opt-in: whoever scans its live code links their account to the slot
+	}
+	return isEventWhitelisted(eventName)
 }
 
 // shouldIgnoreWebhookJID reports whether an event should be skipped for WHATSAPP_WEBHOOK

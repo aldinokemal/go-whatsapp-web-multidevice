@@ -45,7 +45,9 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		persistDeviceSession(instance, client)
 		MarkLabelsStale(evt.ID.ToNonAD().String())
 		instance.ClearPasskeyState()
-		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, pairedPayload(evt))
+		payload := pairedPayload(evt)
+		payload["sequence"] = loginSequence.Add(1)
+		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, payload)
 		broadcastDeviceEvent("LOGIN_SUCCESS", "Device paired successfully", instance.ID(), nil)
 	case *events.PairPasskeyRequest:
 		handlePairPasskeyRequest(instance, evt)
