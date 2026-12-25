@@ -428,6 +428,16 @@ func TestDeviceQRDropsReplacedLogin(t *testing.T) {
 		synctest.Wait()
 		assert.Empty(t, got, "the replaced login reports nothing")
 
+		ForwardLoginQR(t.Context(), slot, current, code("paired during the webhook lookup"))
+		synctest.Wait()
+		account := types.NewADJID("6281234567890", 0, 12)
+		current.Store.ID = &account
+		slot.snapshotForEvent(current, &events.PairSuccess{ID: account})
+		ForwardLoginQR(t.Context(), slot, current, code("queued before the pairing"))
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		assert.Empty(t, got, "a paired slot has no code to show")
+
 		sequence := func(body map[string]any) int64 { return body["payload"].(map[string]any)["sequence"].(int64) }
 		assert.Greater(t, sequence(second), sequence(first), "orders events across logins")
 		assert.Greater(t, sequence(first), int64(1_700_000_000_000), "starts from the clock, so a restart never lowers it")

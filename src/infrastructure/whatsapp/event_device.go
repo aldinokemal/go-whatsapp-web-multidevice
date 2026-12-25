@@ -64,25 +64,30 @@ var loginSequence atomic.Int64
 
 func init() { loginSequence.Store(time.Now().UnixMilli()) }
 
-// ForwardLoginQR reports one QR channel item of client's login as device.qr, unless
-// another login or a logout has replaced client: whatsmeow leaves unread items in the
-// channel after Disconnect. The code is a pairing secret: never log it.
+// ForwardLoginQR reports one QR channel item of client's login as device.qr, unless the
+// slot has paired or replaced client: whatsmeow leaves unread items in the channel.
+// The code is a pairing secret: never log it.
 func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, client *whatsmeow.Client, item whatsmeow.QRChannelItem) {
+	sequence := loginSequence.Add(1) // before the snapshot, so a pairing that follows it gets a higher one
 	device := instance.eventDevice(client)
-	if device == nil {
+	if device == nil || device.PairedSender() != nil {
 		return
 	}
 	ctx = ContextWithDevice(ctx, device)
-	body := publishDeviceEvent(ctx, EventTypeDeviceQR, device, qrPayload(item, loginSequence.Add(1), time.Now()))
+	body := publishDeviceEvent(ctx, EventTypeDeviceQR, device, qrPayload(item, sequence, time.Now()))
 	// Waiting for the webhook config lookup would age the next code in the channel.
 	go deliverDeviceEvent(ctx, EventTypeDeviceQR, device, body)
 }
 
-// qrLoginReplaced reports whether body is a device.qr event of a login that its slot has replaced.
-func qrLoginReplaced(ctx context.Context, body map[string]any) bool {
+// qrLoginOver reports whether body is a device.qr event of a login that has paired or
+// that its slot has replaced.
+func qrLoginOver(ctx context.Context, body map[string]any) bool {
 	emitter, _ := DeviceFromContext(ctx)
-	return body["event"] == EventTypeDeviceQR && emitter != nil && emitter.sendOwner != nil &&
-		emitter.sendOwner.GetClient() != emitter.GetClient()
+	if body["event"] != EventTypeDeviceQR || emitter == nil || emitter.sendOwner == nil {
+		return false
+	}
+	slot := emitter.sendOwner
+	return slot.GetClient() != emitter.GetClient() || slot.PairedSender() != nil
 }
 
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
@@ -248,7 +253,7 @@ func deliverDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 				return
 			}
 		}
-		if qrLoginReplaced(ctx, body) {
+		if qrLoginOver(ctx, body) {
 			return // possibly during the lookup
 		}
 		if err := forwardPayloadWithWebhookConfig(webhookCtx, body, eventName, webhookConfig); err != nil {
