@@ -526,10 +526,9 @@ CREATE TABLE chat_labels (
 const chatLabelAlias = `ALTER TABLE chat_labels ADD COLUMN alias_jid TEXT NOT NULL DEFAULT '';
 CREATE INDEX chat_labels_alias ON chat_labels (device_id, alias_jid, label_id)`
 
-// Shared with PostgreSQL. Every message rewrote these, but the primary keys and
-// the composite indexes that start with the same columns already serve the reads.
+// Shared with PostgreSQL. Keep idx_messages_device so purging one account
+// doesn't scan every account's messages while holding the SQLite writer lock.
 const dropUnusedIndexes = `DROP INDEX IF EXISTS idx_messages_chat_jid;
-DROP INDEX IF EXISTS idx_messages_device;
 DROP INDEX IF EXISTS idx_messages_media_type;
 DROP INDEX IF EXISTS idx_messages_sender;
 DROP INDEX IF EXISTS idx_chats_last_message;
