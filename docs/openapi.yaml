@@ -4062,11 +4062,18 @@ paths:
         are cleared on device disconnect. Status never includes attach tokens.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: details
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Add results.details with the end reason and media counters. Omitted by default for strict v10 clients.
       responses:
         '200':
           $ref: '#/components/responses/VoiceCallStatus'
         '400':
-          description: Missing device selection
+          description: Missing device selection or an invalid details value
         '409':
           description: Device unavailable for calls
 
@@ -9513,6 +9520,68 @@ components:
             audio_detected:
               type: boolean
               description: A sample exceeded 1% of full scale. Background noise can also trigger this.
+            details:
+              $ref: '#/components/schemas/VoiceCallDetails'
+    VoiceCallDetails:
+      type: object
+      description: Only returned by GET /call/status with details=true. Absent while idle.
+      properties:
+        end_reason:
+          type: string
+          example: server_error
+          description: |
+            Why the call ended. Set once it has ended. Treat a new value like unknown.
+            Known values are local_hangup, local_reject, no_answer, no_media, browser_disconnected,
+            signaling_failed, worker_failed, peer_ended, declined, server_error, relay_refused,
+            relay_timeout, media_lost, unsupported_media and unknown.
+        end_code:
+          type: string
+          maxLength: 64
+          example: '463'
+          description: WhatsApp's own reason or error code, when there is one
+        media:
+          type: object
+          description: Cumulative counters from the voice worker. Absent with worker v0.2.0 and earlier.
+          required: [packets_sent, packets_received, auth_failures, unknown_payloads, late_audio, decode_failures]
+          properties:
+            relay_port:
+              type: integer
+              example: 3478
+              description: Relay port that completed the handshake
+            codec:
+              type: string
+              example: mlow
+              description: Outbound audio codec
+            packets_sent:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio and video RTP packets sent
+            packets_received:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Authenticated RTP packets received
+            auth_failures:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Media packets that failed authentication
+            unknown_payloads:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Authenticated RTP packets with an unsupported payload type
+            late_audio:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio dropped as late or duplicate
+            decode_failures:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio packets the codec could not decode
 
     CallLogListResponse:
       type: object
