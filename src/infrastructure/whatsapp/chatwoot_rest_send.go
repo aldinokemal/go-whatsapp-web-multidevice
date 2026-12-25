@@ -22,8 +22,8 @@ import (
 const restSendSlotKey = "rest_send_slot"
 const restSendDestinationKey = "rest_send_destination"
 
-// Chatwoot buffers each multipart POST in memory. Excess files go through
-// the existing retry worker with just their staged path in the queue.
+// Each Chatwoot POST stages its own copy of the file on disk. Excess files go
+// through the existing retry worker with just their staged path in the queue.
 var restFileUploads = make(chan struct{}, 2)
 
 type restSendMirrorKey struct{}
