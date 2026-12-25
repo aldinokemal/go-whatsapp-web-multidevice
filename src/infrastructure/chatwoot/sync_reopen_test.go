@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -48,18 +49,18 @@ func seedChatwootLink(t *testing.T, repo *chatwootSyncChatRepo, msg *domainChatS
 func chatwootSyncChatService(t *testing.T, repo historyStore) (*SyncService, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
-	t.Cleanup(server.Close)
+	client := server.Client() // starts the in-memory server and sets URL
 
 	return NewSyncService(&Client{
 		BaseURL:    server.URL,
 		APIToken:   "token",
 		AccountID:  1,
 		InboxID:    2,
-		HTTPClient: server.Client(),
+		HTTPClient: client,
 	}, repo), &requests
 }
 
@@ -106,24 +107,26 @@ func TestSyncChatLeavesConversationUntouchedWhenNoMessages(t *testing.T) {
 // One unlinked message is enough to make the chat worth a conversation: the
 // contact/conversation lookup must still happen so the message can be posted.
 func TestSyncChatResolvesConversationWhenAMessageIsPending(t *testing.T) {
-	linked := chatwootSyncChatMessage("wa-already-linked")
-	pending := chatwootSyncChatMessage("wa-pending")
-	repo := newChatwootSyncChatRepo(linked, pending)
-	seedChatwootLink(t, repo, linked, 777)
+	synctest.Test(t, func(t *testing.T) {
+		linked := chatwootSyncChatMessage("wa-already-linked")
+		pending := chatwootSyncChatMessage("wa-pending")
+		repo := newChatwootSyncChatRepo(linked, pending)
+		seedChatwootLink(t, repo, linked, 777)
 
-	svc, requests := chatwootSyncChatService(t, repo)
-	progress := NewSyncProgress(pending.DeviceID)
-	chat := &domainChatStorage.Chat{JID: pending.ChatJID, Name: "Contact"}
+		svc, requests := chatwootSyncChatService(t, repo)
+		progress := NewSyncProgress(pending.DeviceID)
+		chat := &domainChatStorage.Chat{JID: pending.ChatJID, Name: "Contact"}
 
-	// The stub server answers 500, so the contact lookup fails and syncChat
-	// returns an error. What matters is that it tried: the conversation is only
-	// resolved when there is something new to post.
-	if err := svc.syncChat(context.Background(), pending.DeviceID, chat, time.Time{}, nil, DefaultSyncOptions(), progress); err == nil {
-		t.Fatal("syncChat: expected an error from the failing contact lookup")
-	}
-	if got := requests.Load(); got == 0 {
-		t.Fatal("Chatwoot received 0 requests, want the contact/conversation lookup for a pending message")
-	}
+		// The stub server answers 500, so the contact lookup fails and syncChat
+		// returns an error. What matters is that it tried: the conversation is only
+		// resolved when there is something new to post.
+		if err := svc.syncChat(context.Background(), pending.DeviceID, chat, time.Time{}, nil, DefaultSyncOptions(), progress); err == nil {
+			t.Fatal("syncChat: expected an error from the failing contact lookup")
+		}
+		if got := requests.Load(); got == 0 {
+			t.Fatal("Chatwoot received 0 requests, want the contact/conversation lookup for a pending message")
+		}
+	})
 }
 
 func chatwootSyncChatMediaMessage(id string) *domainChatStorage.Message {
