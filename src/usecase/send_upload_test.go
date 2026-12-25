@@ -49,6 +49,15 @@ func mediaServerClient(t *testing.T, handler http.HandlerFunc) *whatsmeow.Client
 	return client
 }
 
+func stagedUploadFixture(t *testing.T, data []byte) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+	require.NoError(t, root.WriteFile("source", data, 0o600))
+	return root
+}
+
 func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 	// Several encryption blocks, with a partial one at the end.
 	original := append(bytes.Repeat([]byte("video bytes "), 10_000), '!')
@@ -56,8 +65,7 @@ func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 	channel := types.NewJID("120363000000000001", types.NewsletterServer)
 	upload := func(t *testing.T, to types.JID, status int) (received []byte, resp whatsmeow.UploadResponse, err error) {
 		t.Helper()
-		path := filepath.Join(t.TempDir(), "source")
-		require.NoError(t, os.WriteFile(path, original, 0600))
+		root := stagedUploadFixture(t, original)
 		bodies := make(chan []byte, 1)
 		client := mediaServerClient(t, func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(r.Body)
@@ -72,14 +80,14 @@ func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, `{"url":"https://example.invalid/v","direct_path":"/v","handle":"h"}`)
 		})
-		resp, err = NewSendService(nil).uploadMediaFile(t.Context(), client, whatsmeow.MediaVideo, path, to)
+		resp, err = NewSendService(nil).uploadMediaFile(t.Context(), client, whatsmeow.MediaVideo, filepath.Join(root.Name(), "source"), to)
 		select {
 		case received = <-bodies:
 		default:
 			t.Fatalf("upload returned without reaching the media server: %v", err)
 		}
 		// A buffered chat upload leaves the original file untouched.
-		staged, readErr := os.ReadFile(path)
+		staged, readErr := root.ReadFile("source")
 		require.NoError(t, readErr)
 		require.True(t, bytes.Equal(staged, received), "expected the upload to use the staged file in place")
 		return received, resp, err
@@ -117,15 +125,14 @@ func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 }
 
 func TestUploadMediaFileStaysInStagingDirectory(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "other-file")
-	require.NoError(t, os.WriteFile(target, []byte("leave alone"), 0o600))
+	target := stagedUploadFixture(t, []byte("leave alone"))
 	path := filepath.Join(t.TempDir(), "source")
-	if err := os.Symlink(target, path); err != nil {
+	if err := os.Symlink(filepath.Join(target.Name(), "source"), path); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
 	_, err := NewSendService(nil).uploadMediaFile(t.Context(), nil, whatsmeow.MediaVideo, path, types.EmptyJID)
 	require.Error(t, err)
-	contents, err := os.ReadFile(target)
+	contents, err := target.ReadFile("source")
 	require.NoError(t, err)
 	require.Equal(t, "leave alone", string(contents))
 }
