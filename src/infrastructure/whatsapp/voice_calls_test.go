@@ -192,7 +192,7 @@ func TestVoiceGateAndTimeout(t *testing.T) {
 	call := &fakeVoiceCall{id: "a"}
 	v.incoming(call, call.Peer().String())
 	require.False(t, v.allowOffer(offer))
-	v.expire(v.current)
+	expireNow(v)
 	require.Equal(t, 1, call.aborts)
 	require.Zero(t, call.rejects)
 	require.True(t, v.allowOffer(offer))
@@ -300,6 +300,12 @@ func TestVoiceDisconnectRevokesPendingOffer(t *testing.T) {
 	require.Equal(t, 1, c.aborts)
 }
 
+// expireNow ends the call as if its time limit had just passed.
+func expireNow(v *VoiceCalls) {
+	v.current.deadline = time.Now()
+	v.expire(v.current)
+}
+
 func TestVoiceAnswerRestartsTimeLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		in, out := &fakeVoiceCall{id: "in"}, &fakeVoiceCall{id: "out"}
@@ -323,6 +329,10 @@ func TestVoiceAnswerRestartsTimeLimit(t *testing.T) {
 				require.Equal(t, want, status.State)
 			}
 		}
+		for _, v := range []*VoiceCalls{answering, calling} {
+			v.expire(v.current) // a ringing timeout that was waiting for the lock
+		}
+		state("connecting")
 		time.Sleep(59 * time.Second)
 		state("connecting")
 		time.Sleep(time.Second)
@@ -343,10 +353,10 @@ func TestVoiceEndReasons(t *testing.T) {
 			_, err := v.Hangup(c.id)
 			require.NoError(t, err)
 		}, "local_hangup", ""},
-		"no answer": {func(_ *testing.T, v *VoiceCalls, _ *fakeVoiceCall) { v.expire(v.current) }, "no_answer", ""},
+		"no answer": {func(_ *testing.T, v *VoiceCalls, _ *fakeVoiceCall) { expireNow(v) }, "no_answer", ""},
 		"no media": {func(_ *testing.T, v *VoiceCalls, c *fakeVoiceCall) {
 			c.accept()
-			v.expire(v.current)
+			expireNow(v)
 		}, "no_media", ""},
 		"browser gone": {func(_ *testing.T, v *VoiceCalls, _ *fakeVoiceCall) { v.dropAudio(v.current, false) }, "browser_disconnected", ""},
 		"worker reason": {func(_ *testing.T, _ *VoiceCalls, c *fakeVoiceCall) {
@@ -355,7 +365,7 @@ func TestVoiceEndReasons(t *testing.T) {
 		}, "server_error", "463"},
 		"first reason wins": {func(_ *testing.T, v *VoiceCalls, c *fakeVoiceCall) {
 			c.details.EndReason = "declined"
-			v.expire(v.current)
+			expireNow(v)
 		}, "declined", ""},
 		"unexplained": {func(_ *testing.T, _ *VoiceCalls, c *fakeVoiceCall) { c.end() }, "unknown", ""},
 	} {

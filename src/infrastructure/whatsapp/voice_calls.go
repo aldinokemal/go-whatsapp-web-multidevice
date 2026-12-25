@@ -61,15 +61,16 @@ type voiceCall interface {
 }
 
 type voiceSession struct {
-	call   voiceCall
-	status domainCall.CallStatus
-	audio  *browserAudio
-	video  *browserVideo
-	media  *callMedia
-	busy   bool
-	reason string // why this side ended the call
-	timer  *time.Timer
-	cancel context.CancelFunc
+	call     voiceCall
+	status   domainCall.CallStatus
+	audio    *browserAudio
+	video    *browserVideo
+	media    *callMedia
+	busy     bool
+	reason   string // why this side ended the call
+	timer    *time.Timer
+	deadline time.Time // when the timer may end the call
+	cancel   context.CancelFunc
 }
 
 // VoiceCalls owns at most one direct voice call per whatsmeow client.
@@ -231,13 +232,15 @@ func (v *VoiceCalls) watch(s *voiceSession) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.current == s {
+		s.deadline = time.Now().Add(time.Minute)
 		s.timer = time.AfterFunc(time.Minute, func() { v.expire(s) })
 	}
 }
 
 func (v *VoiceCalls) expire(s *voiceSession) {
 	v.mu.Lock()
-	if v.current != s || s.status.State == "active" {
+	// An answer can extend the deadline while this callback waits for the lock.
+	if v.current != s || s.status.State == "active" || time.Now().Before(s.deadline) {
 		v.mu.Unlock()
 		return
 	}
@@ -445,6 +448,7 @@ func (v *VoiceCalls) accepted(s *voiceSession, tone bool) {
 	s.status.State = "connecting"
 	if s.timer != nil {
 		// Media gets its own minute, however long the call rang.
+		s.deadline = time.Now().Add(time.Minute)
 		s.timer.Reset(time.Minute)
 	}
 	s.call.Receive(func(frame []float32) {
