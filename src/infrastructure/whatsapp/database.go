@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -85,8 +84,8 @@ func openSessionStore(ctx context.Context, dialect, address string, dbLog waLog.
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	// No idle timeout: closing the last connection deletes an in-memory database.
 	db.SetMaxIdleConns(8)
-	db.SetConnMaxIdleTime(5 * time.Minute)
 	container := sqlstore.NewWithDB(db, dialect, dbLog)
 	if err := container.Upgrade(ctx); err != nil {
 		_ = container.Close()
