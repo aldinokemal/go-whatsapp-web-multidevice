@@ -34,6 +34,26 @@ func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 	return repo
 }
 
+func TestStoreChatRetriesAfterCancelledPreparation(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	chat := &domainChatStorage.Chat{DeviceID: "device", JID: "123@s.whatsapp.net", Name: "First", LastMessageTime: time.Now()}
+	if err := repo.StoreChatContext(ctx, chat); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first write = %v, want cancellation", err)
+	}
+	for _, name := range []string{"First", "Second"} {
+		chat.Name = name
+		if err := repo.StoreChatContext(t.Context(), chat); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
+		if err != nil || got == nil || got.Name != name {
+			t.Fatalf("after storing %q, got %+v, %v", name, got, err)
+		}
+	}
+}
+
 func TestStoreChatPreservesNewerActivity(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	latest := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)

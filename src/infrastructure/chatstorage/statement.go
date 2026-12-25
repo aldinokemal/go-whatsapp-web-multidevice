@@ -58,21 +58,22 @@ func (s statement) queryContext(ctx context.Context, db sqlRunner, args ...any) 
 	return db.QueryContext(ctx, s.text, args...)
 }
 
-// prepared keeps a statement that runs for every message, so it is parsed once
-// per connection. Use it only for SQL whose text does not vary with its input.
-func (r *SQLRepository) prepared(ctx context.Context, s statement) (*sql.Stmt, error) {
-	if stmt, ok := r.statements.Load(s.text); ok {
-		return stmt.(*sql.Stmt), nil
+// execCached reuses a prepared write across calls. Only use it for fixed SQL
+// such as single-row upserts, since the database keeps each statement until close.
+func (s statement) execCached(ctx context.Context, r *SQLRepository, args ...any) error {
+	cached, ok := r.statements.Load(s.text)
+	if !ok {
+		stmt, err := r.db.PrepareContext(ctx, s.text)
+		if err != nil {
+			return err
+		}
+		cached, ok = r.statements.LoadOrStore(s.text, stmt)
+		if ok {
+			_ = stmt.Close()
+		}
 	}
-	stmt, err := r.db.PrepareContext(ctx, s.text)
-	if err != nil {
-		return nil, err
-	}
-	if kept, raced := r.statements.LoadOrStore(s.text, stmt); raced {
-		_ = stmt.Close()
-		return kept.(*sql.Stmt), nil
-	}
-	return stmt, nil
+	_, err := cached.(*sql.Stmt).ExecContext(ctx, args...)
+	return err
 }
 
 func (s statement) prepare(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {

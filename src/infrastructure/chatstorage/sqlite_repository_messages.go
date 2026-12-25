@@ -142,12 +142,7 @@ func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatSt
 	if message.Poll != nil {
 		return r.storeMessages(ctx, []*domainChatStorage.Message{message}, preserveEdits)
 	}
-	stmt, err := r.prepared(ctx, r.messageUpsertSQL(1, preserveEdits))
-	if err != nil {
-		return err
-	}
-	_, err = stmt.ExecContext(ctx, messageArgs(message, time.Now())...)
-	return err
+	return r.messageUpsertSQL(1, preserveEdits).execCached(ctx, r, messageArgs(message, time.Now())...)
 }
 
 // UpdateMessageMedia replaces only the media location and integrity fields of

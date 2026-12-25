@@ -57,13 +57,8 @@ func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatSt
 			updated_at = excluded.updated_at,
 			archived = excluded.archived
 	`
-	stmt, err := r.prepared(ctx, r.bind(upsertChat))
-	if err != nil {
-		return err
-	}
-	_, err = stmt.ExecContext(ctx, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
+	return r.bind(upsertChat).execCached(ctx, r, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
 		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp)
-	return err
 }
 
 // UpdateGroupSubject updates only the name and timestamp of an existing group row.
@@ -108,11 +103,7 @@ func (r *SQLRepository) GetChatByDevice(deviceID, jid string) (*domainChatStorag
 func (r *SQLRepository) GetChatByDeviceContext(ctx context.Context, deviceID, jid string) (*domainChatStorage.Chat, error) {
 	query := r.chatProjection() + " WHERE c.jid = ? AND c.device_id = ?"
 
-	stmt, err := r.prepared(ctx, r.bind(query))
-	if err != nil {
-		return nil, err
-	}
-	chat, err := r.scanChat(stmt.QueryRowContext(ctx, jid, deviceID))
+	chat, err := r.scanChat(r.bind(query).rowContext(ctx, r.db, jid, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
