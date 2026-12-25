@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push cancels the older run of the same pull request. Other runs never share a group.
+concurrency:
+  group: go-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   setup-windows:
     runs-on: windows-latest
