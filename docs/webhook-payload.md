@@ -1495,10 +1495,10 @@ returns, and for the states that end or interrupt it:
 | `err-client-outdated`             | WhatsApp rejected this GOWA version; the login ended                                     |
 | `err-scanned-without-multidevice` | A phone without multi-device support scanned the code; new codes still follow            |
 
-A successful scan is sent as `device.paired`. No final status is sent when a new login or a logout replaces the login,
-or when its three-minute limit passes, so stop showing a code at `expires_at`. Webhooks can arrive late or out of
-order: ignore an expired code, and any `device.qr` or `device.paired` with a lower `sequence` than the highest one you
-handled for that device. Pairing codes (`POST /devices/{device_id}/login/code`) have no event.
+A successful scan is sent only as `device.paired`, so list that event as well. No final status is sent when a new login
+or a logout replaces the login, or when its three-minute limit passes, so stop showing a code at `expires_at`. Webhooks
+can arrive late or out of order: ignore an expired code, and any `device.qr` or `device.paired` with a lower `sequence`
+than the highest one you handled for that device. Pairing codes (`POST /devices/{device_id}/login/code`) have no event.
 
 **Treat `qr_code` as a secret.** Until it expires, anyone who scans it links their own account to this device slot.
 Webhooks receive `device.qr` only when an event list names it. A WebSocket with `events=*` receives it too.
