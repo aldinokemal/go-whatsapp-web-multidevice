@@ -173,8 +173,10 @@ func (c *pluginCall) finalEvent(n *b.Node) (reason, code string) {
 	switch n.Tag {
 	case "terminate":
 		return wire.ReasonPeerEnded, a.OptionalString("reason")
-	case "offer": // forwarded only as a notice that the call is over
-		return wire.ReasonPeerEnded, a.OptionalString("terminate_reason")
+	case "offer": // Ended offers only stop an incoming call that is still ringing.
+		if c.creator != c.self && c.sink == nil {
+			return wire.ReasonPeerEnded, a.OptionalString("terminate_reason")
+		}
 	case "reject":
 		// Busy and enc speak for one device while the others keep ringing.
 		code = a.OptionalString("reason")
@@ -183,7 +185,9 @@ func (c *pluginCall) finalEvent(n *b.Node) (reason, code string) {
 		}
 	case "ack":
 		code = a.OptionalString("error")
-		if typ := a.OptionalString("type"); code != "" && (typ == "" || typ == "offer") {
+		typ := a.OptionalString("type")
+		child := n.GetChildByTag("error")
+		if code != "" && code != "0" && (typ == "offer" || typ == "" && child.Attrs["call-id"] == c.id) {
 			return wire.ReasonServerError, code
 		}
 	}
@@ -275,7 +279,15 @@ func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
 	case <-ctx.Done():
 	case <-c.ctx.Done():
 	case <-time.After(5 * time.Second):
-		c.because(endWorkerFailed, "")
+		c.fail()
+		return errVoiceScope
+	}
+	// The reader can process "ok" and "ended" before this goroutine runs.
+	// Cancellation must not turn an acknowledged command into an HTTP 500.
+	select {
+	case <-c.reply:
+		return nil
+	default:
 	}
 	c.Abort()
 	return errVoiceScope
@@ -290,22 +302,23 @@ func (c *pluginCall) matchesACK(id string, n *b.Node) bool {
 	c.mu.Lock()
 	known := id != "" && c.sent[id]
 	c.mu.Unlock()
-	if known {
-		return true
-	}
-	var matches func(*b.Node) bool
-	matches = func(node *b.Node) bool {
-		if node.AttrGetter().OptionalString("call-id") == c.id {
-			return true
+	// A matching stanza ID cannot override an explicit ID for another call.
+	var consistent func(*b.Node) bool
+	consistent = func(node *b.Node) bool {
+		if callID := node.AttrGetter().OptionalString("call-id"); callID != "" {
+			if callID != c.id {
+				return false
+			}
+			known = true
 		}
 		for _, child := range node.GetChildren() {
-			if matches(&child) {
-				return true
+			if !consistent(&child) {
+				return false
 			}
 		}
-		return false
+		return true
 	}
-	return matches(n)
+	return consistent(n) && known
 }
 
 // sender renames a device that signals under its phone number to the LID the
@@ -325,7 +338,8 @@ func (c *pluginCall) event(from types.JID, n *b.Node) {
 	if c.contains(from) && !slices.Contains(c.targets, from) && len(c.targets) < 64 {
 		c.targets = append(c.targets, from)
 	}
-	if reason, code := c.finalEvent(n); reason != "" {
+	reason, code := c.finalEvent(n)
+	if reason != "" {
 		c.cause, c.causeCode = reason, code
 	}
 	p := c.proc
@@ -334,6 +348,13 @@ func (c *pluginCall) event(from types.JID, n *b.Node) {
 		return
 	}
 	part := callPart(n)
+	// Workers through v0.2.0 read the call ID only from the error child
+	// and treat any nonempty error, even "0", as a refusal.
+	if reason == wire.ReasonServerError {
+		part.Children = []wire.Part{{Tag: "error", Attrs: map[string]string{"call-id": c.id}}}
+	} else if part.Tag == "ack" && part.Attrs["error"] == "0" {
+		delete(part.Attrs, "error")
+	}
 	if p.Send(wire.Message{Op: "event", ID: c.id, From: from.String(), Part: &part}) != nil {
 		c.fail()
 	}

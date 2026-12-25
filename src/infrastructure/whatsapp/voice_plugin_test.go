@@ -32,6 +32,32 @@ func newFakeProcess() *fakeProcess {
 	return &fakeProcess{sent: make(chan wire.Message, 32), events: make(chan wire.Message, 32)}
 }
 
+// Deliver both messages before the control goroutine resumes after Send.
+type immediateEndProcess struct {
+	*fakeProcess
+	call *pluginCall
+}
+
+func (p immediateEndProcess) Send(m wire.Message) error {
+	p.events <- wire.Message{Op: "signal", ID: m.ID, To: "2@lid", Part: &wire.Part{Tag: "accept"}}
+	p.events <- wire.Message{Op: "ok", ID: m.ID}
+	p.events <- wire.Message{Op: "ended", ID: m.ID, Reason: wire.ReasonRelayTimeout}
+	p.call.read(p)
+	return nil
+}
+
+func TestPluginAnswerConfirmedBeforeImmediateEnd(t *testing.T) {
+	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+	wa := whatsmeow.NewClient(&store.Device{LID: self}, nil)
+	for range 20 {
+		c := newPluginCall(wa, "A", peer, peer, peer)
+		c.proc = immediateEndProcess{newFakeProcess(), c}
+		c.send = func(context.Context, b.Node) error { return nil }
+		require.NoError(t, c.Answer())
+		require.Equal(t, wire.ReasonRelayTimeout, c.Details().EndReason)
+	}
+}
+
 func TestVoiceSenderUsesCallAddressing(t *testing.T) {
 	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
 	phone := types.NewJID("15550000002", types.DefaultUserServer)
@@ -62,6 +88,32 @@ func TestVoiceSenderUsesCallAddressing(t *testing.T) {
 	require.Equal(t, device(phone, 3).String(), (<-forward(incoming, "transport", device(phone, 3)).sent).From)
 	other := newPluginCall(wa, "A", peer, peer, self)
 	require.Empty(t, forward(other, "accept", types.NewJID("15550000009", types.DefaultUserServer)).sent)
+}
+
+func TestVoiceOfferACKScope(t *testing.T) {
+	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+	c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, self)
+	t.Cleanup(c.Abort)
+	p := newFakeProcess()
+	c.proc, c.sent["offer-id"] = p, true
+	v := &VoiceCalls{direct: true, current: &voiceSession{call: c}}
+	ack := &b.Node{Tag: "ack", Attrs: b.Attrs{"id": "offer-id", "type": "offer", "error": "463", "call-id": "B"}}
+	v.rawCall(ack)
+	delete(ack.Attrs, "call-id")
+	ack.Content = []b.Node{{Tag: "error", Attrs: b.Attrs{"call-id": "B"}}}
+	v.rawCall(ack)
+	require.Empty(t, p.sent)
+
+	ack.Content = nil
+	v.rawCall(ack)
+	require.Len(t, p.sent, 1)
+	require.Equal(t, []wire.Part{{Tag: "error", Attrs: map[string]string{"call-id": "A"}}}, (<-p.sent).Part.Children)
+	require.Nil(t, ack.Content, "leave the original whatsmeow node alone")
+
+	ack.Attrs["error"] = "0"
+	v.rawCall(ack)
+	require.Len(t, p.sent, 1)
+	require.NotContains(t, (<-p.sent).Part.Attrs, "error")
 }
 
 func TestPluginCallEndReasons(t *testing.T) {
@@ -99,6 +151,8 @@ func TestPluginCallEndReasons(t *testing.T) {
 		"old worker, one device busy":  {event: node("reject", b.Attrs{"reason": "busy"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
 		"old worker, offer refused":    {event: node("ack", b.Attrs{"type": "offer", "error": "463"}), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "server_error", code: "463"},
 		"old worker, transport error":  {event: node("ack", b.Attrs{"type": "transport", "error": "500"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
+		"old worker, successful offer": {event: node("ack", b.Attrs{"type": "offer", "error": "0"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
+		"old worker, stale notice":     {incoming: true, event: node("offer", b.Attrs{"is_call_ended": "1", "terminate_reason": "timeout"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
 		"old worker, nothing to go on": {worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -253,6 +307,15 @@ func TestSignedVoiceWorker(t *testing.T) {
 		t.Log("verified incoming and outgoing video signaling")
 	}
 	start := func(incoming bool) (*pluginCall, chan b.Node) { return startCall(incoming, false) }
+	// WhatsApp can refuse an offer with just the stanza ID. Even older
+	// workers should finish immediately instead of waiting for a timeout.
+	refused, sent := start(false)
+	v := &VoiceCalls{direct: true, current: &voiceSession{call: refused}}
+	v.rawCall(&b.Node{Tag: "ack", Attrs: b.Attrs{"id": (<-sent).Attrs["id"], "type": "offer", "error": "463"}})
+	require.Eventually(t, refused.Ended, time.Second, 10*time.Millisecond)
+	require.Equal(t, wire.ReasonServerError, refused.Details().EndReason)
+	require.Equal(t, "463", refused.Details().EndCode)
+
 	a, left := start(false)
 	bcall, right := start(true)
 	offer := next(left, "offer")
