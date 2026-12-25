@@ -304,6 +304,20 @@ func (suite *UtilsTestSuite) TestDownloadImageFromURL() {
 	assert.Equal(suite.T(), "image.jpg", fileName)
 }
 
+func (suite *UtilsTestSuite) TestDownloadFileFromURLSizesItsBuffer() {
+	suite.allowLoopbackFetch()
+	contents := bytes.Repeat([]byte("x"), 5<<20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "report.pdf", time.Time{}, bytes.NewReader(contents))
+	}))
+	defer server.Close()
+
+	data, _, err := utils.DownloadFileFromURL(context.Background(), server.URL+"/report.pdf")
+	assert.NoError(suite.T(), err)
+	assert.True(suite.T(), bytes.Equal(contents, data))
+	assert.Less(suite.T(), cap(data), len(contents)*5/4)
+}
+
 func (suite *UtilsTestSuite) TestRemoveFileEdgeCases() {
 	// Test empty path handling
 	err := utils.RemoveFile(0, "")
