@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"time"
@@ -139,6 +140,16 @@ type blastAttempt struct {
 	repo       db.BlastRepository
 	id         string
 	dispatched bool
+	upload     *blastUpload
+}
+
+// blastUpload is the last attachment a slot uploaded. Recipients share it, as
+// forwards of one message already do. Only one delivery per slot runs at a time.
+type blastUpload struct {
+	kind whatsmeow.MediaType
+	sum  [sha256.Size]byte
+	at   time.Time
+	resp whatsmeow.UploadResponse
 }
 
 func offlineBeforeSend(err error) bool {
@@ -153,7 +164,8 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 	worker := whatsapp.ContextForQueuedSend(context.WithoutCancel(parent), sender)
 	ctx, cancel := context.WithTimeout(worker, 2*time.Minute)
 	defer cancel()
-	attempt := &blastAttempt{repo: s.repo, id: b.ID}
+	upload, _ := s.uploads.LoadOrStore(slot, &blastUpload{})
+	attempt := &blastAttempt{repo: s.repo, id: b.ID, upload: upload.(*blastUpload)}
 	ctx = context.WithValue(whatsapp.ContextWithSendMessageID(ctx, row.MessageID), blastAttemptKey{}, attempt)
 	var err error
 	if parent.Err() != nil || slot.GetClient() != sender.GetClient() || !s.online(sender.GetClient()) {

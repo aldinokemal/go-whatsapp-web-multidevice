@@ -33,6 +33,7 @@ type BlastService struct {
 	online  func(*whatsmeow.Client) bool
 	writes  sync.WaitGroup
 	active  sync.Map // one readiness check or delivery per slot, even during a stalled reconnect
+	uploads sync.Map // slot to *blastUpload
 	wake    chan struct{}
 }
 

@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	db "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
@@ -117,6 +119,49 @@ func TestBlastAttachmentDoesNotDependOnClientFilename(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlastUploadsSharedAttachmentOnce(t *testing.T) {
+	withSendItemsDir(t)
+	s, ctx, req := blastFixture(t, nil, 3)
+	s.online = func(*whatsmeow.Client) bool { return true }
+	now := scheduleTestNow
+	s.now = func() time.Time { return now }
+	sender := NewSendService(s.repo.(db.IChatStorageRepository))
+	s.base = sender
+	sender.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return utils.ParseJID(phone) }
+	uploads := 0
+	sender.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
+		uploads++
+		return whatsmeow.UploadResponse{DirectPath: fmt.Sprintf("/media/%d", uploads)}, nil
+	}
+	var paths, captions []string
+	sender.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		paths = append(paths, msg.GetDocumentMessage().GetDirectPath())
+		captions = append(captions, msg.GetDocumentMessage().GetCaption())
+		return whatsmeow.SendResponse{ID: extra[0].ID, Timestamp: now}, nil
+	}
+	send := func(name, contents string) {
+		file, cleanup, err := utils.NewMultipartFile("file", "notes.txt", "text/plain", strings.NewReader(contents))
+		require.NoError(t, err)
+		t.Cleanup(cleanup)
+		req.Name, req.MessageType, req.Media = name, "file", file
+		_, err = s.Create(ctx, req)
+		require.NoError(t, err)
+		for range 3 {
+			s.runDue(t.Context())
+			s.writes.Wait()
+			sender.Wait()
+			now = now.Add(time.Minute)
+		}
+	}
+
+	send("first", "same bytes")
+	require.Equal(t, []string{"Hi Person 1", "Hi Person 2", "Hi Person 3"}, captions)
+	require.Equal(t, []string{"/media/1", "/media/1", "/media/1"}, paths)
+
+	send("second", "other bytes")
+	require.Equal(t, []string{"/media/2", "/media/2", "/media/2"}, paths[3:])
 }
 
 func TestBlastStorageFailureOmitsPrivatePaths(t *testing.T) {

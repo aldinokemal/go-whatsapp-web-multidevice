@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2090,9 +2091,20 @@ func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.C
 	if upload == nil {
 		upload = uploadMediaForRecipient
 	}
+	var last *blastUpload
+	var sum [sha256.Size]byte
+	if attempt, _ := ctx.Value(blastAttemptKey{}).(*blastAttempt); attempt != nil && recipient.Server != types.NewsletterServer {
+		last, sum = attempt.upload, sha256.Sum256(media)
+	}
+	if last != nil && last.kind == mediaType && last.sum == sum && time.Since(last.at) < 24*time.Hour {
+		return last.resp, nil
+	}
 	uploaded, err := upload(ctx, client, mediaType, media, recipient)
 	if err != nil {
 		return whatsmeow.UploadResponse{}, &mediaUploadError{cause: err}
+	}
+	if last != nil {
+		*last = blastUpload{kind: mediaType, sum: sum, at: time.Now(), resp: uploaded}
 	}
 	return uploaded, nil
 }
