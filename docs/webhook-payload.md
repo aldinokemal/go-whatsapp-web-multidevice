@@ -41,6 +41,7 @@ The following events can be received via webhook:
 | `device.paired`      | A QR code or pairing code was accepted                  |
 | `device.connected`   | The device connected and authenticated                  |
 | `device.disconnected` | The connection closed, with the reason              |
+| `device.qr`          | A new login QR code, or the end of the QR login. Sent only when listed |
 
 ## Event Filtering
 
@@ -71,7 +72,7 @@ WHATSAPP_WEBHOOK_EVENTS=newsletter.joined,newsletter.left,newsletter.message,new
 WHATSAPP_WEBHOOK_EVENTS=call.offer,call.accept,call.reject,call.terminate
 
 # Receive device events
-WHATSAPP_WEBHOOK_EVENTS=device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban,device.reachout_timelock
+WHATSAPP_WEBHOOK_EVENTS=device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban,device.reachout_timelock,device.qr
 
 # Receive all group and newsletter events
 WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.joined,newsletter.left,newsletter.message
@@ -89,7 +90,8 @@ WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.jo
 
 **Behavior:**
 
-- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** are forwarded (default behavior)
+- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** except `device.qr` are forwarded (default behavior)
+- `device.qr` is forwarded only when `WHATSAPP_WEBHOOK_EVENTS` or the device's `webhook_events` lists it
 - If configured, only the specified events are forwarded to webhooks
 - Event names are case-insensitive
 
@@ -233,7 +235,7 @@ All webhook payloads follow a consistent top-level structure:
 
 | **Field**    | **Type** | **Description**                                                                                                     |
 |--------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
+| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock`, `device.qr` |
 | `device_id`  | string   | Device ID, the same value REST takes in `X-Device-Id` and `/devices/{device_id}` (the ID registered via `POST /devices`; auto-created slots may use a WhatsApp JID). Device events always set it; other events omit it when the account JID maps to no device. |
 | `device_jid` | string   | WhatsApp JID of the account that received the event (e.g., `628123456789@s.whatsapp.net`); omitted while a device is not paired |
 | `timestamp`  | string   | RFC 3339 time of the event. Every event sets it; `message` events also keep their copy in `payload.timestamp`.      |
@@ -1479,11 +1481,48 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 }
 ```
 
+### Device QR
+
+Sent during a QR login (`GET /devices/{device_id}/login`) for every QR code, including the one the login request
+returns, and for the states that end or interrupt it:
+
+| **`status`**                      | **Meaning**                                                                              |
+|-----------------------------------|------------------------------------------------------------------------------------------|
+| `code`                            | A new QR code to show                                                                    |
+| `timeout`                         | The codes ran out without a scan, or the server closed the connection; the login ended   |
+| `error`                           | Pairing failed after a scan, or a passkey step failed                                    |
+| `err-unexpected-state`            | A connect, connect failure, logout or ban arrived during the login; the login ended      |
+| `err-client-outdated`             | WhatsApp rejected this GOWA version; the login ended                                     |
+| `err-scanned-without-multidevice` | A phone without multi-device support scanned the code; new codes still follow            |
+
+A successful scan is sent as `device.paired`. No final status is sent when a new login or a logout replaces the login,
+or when its three-minute limit passes, so stop showing a code at `expires_at`. Webhooks can arrive late or out of
+order: ignore an expired code, and any `device.qr` whose `timestamp` is older than the last one you handled for that
+device. Pairing codes (`POST /devices/{device_id}/login/code`) have no event.
+
+**Treat `qr_code` as a secret.** Until it expires, anyone who scans it links their own account to this device slot.
+Webhooks receive `device.qr` only when an event list names it. A WebSocket with `events=*` receives it too.
+
+```json
+{
+  "event": "device.qr",
+  "device_id": "org_2",
+  "timestamp": "2026-12-25T09:00:00Z",
+  "payload": {
+    "status": "code",
+    "sequence": 1,
+    "qr_code": "https://wa.me/settings/linked_devices#2@AbCdEf...",
+    "expires_in_seconds": 60,
+    "expires_at": "2026-12-25T09:01:00Z"
+  }
+}
+```
+
 ### Device Event Fields
 
 | **Field**                    | **Type** | **Description**                                                                                                     |
 |------------------------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban` or `device.reachout_timelock` |
+| `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` or `device.qr` |
 | `device_id`                  | string   | Device ID: the ID registered via `POST /devices`, or a WhatsApp JID for devices gowa created; always set            |
 | `device_jid`                 | string   | WhatsApp JID of the device the event is about; omitted when the device has no JID yet                                |
 | `timestamp`                  | string   | RFC3339 formatted timestamp when the event was received                                                             |
@@ -1498,6 +1537,11 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 | `payload.jid`                | string   | Paired: JID of the paired account                                                                                   |
 | `payload.reason`             | string   | Disconnected: `connection_lost`, `stream_replaced`, `connect_failure` or `client_outdated`                          |
 | `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
+| `payload.status`             | string   | QR: `code` for a new QR code, otherwise the state from the table above                                              |
+| `payload.sequence`           | number   | QR: number of this code within the login, starting at 1; for other states, how many codes were sent                 |
+| `payload.qr_code`            | string   | QR: the text to render as a QR code; only with `code`                                                               |
+| `payload.expires_in_seconds` | number   | QR: seconds until the next code replaces this one; only with `code`                                                 |
+| `payload.expires_at`         | string   | QR: RFC3339 time computed from `expires_in_seconds`; only with `code`                                               |
 
 ## Media Messages
 

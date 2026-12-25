@@ -618,7 +618,7 @@ func initFlags() {
 		&config.WhatsappWebhookEvents,
 		"webhook-events", "",
 		config.WhatsappWebhookEvents,
-		`whitelist of events to forward to webhook (empty = all events) --webhook-events <string> | example: --webhook-events="message,message.ack,group.participants"`,
+		`whitelist of events to forward to webhook (empty = all events except device.qr) --webhook-events <string> | example: --webhook-events="message,message.ack,group.participants"`,
 	)
 	rootCmd.PersistentFlags().StringSliceVarP(
 		&config.WhatsappWebhookIgnoreJids,

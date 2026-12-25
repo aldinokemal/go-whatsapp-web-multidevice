@@ -46,6 +46,23 @@ func reconnectsByItself(client *whatsmeow.Client) bool {
 	return client != nil && client.EnableAutoReconnect && client.Store != nil && client.Store.ID != nil
 }
 
+// qrPayload uses whatsmeow's QR channel event names as the status.
+func qrPayload(item whatsmeow.QRChannelItem, sequence int, now time.Time) map[string]any {
+	payload := map[string]any{"status": item.Event, "sequence": sequence}
+	if item.Event == whatsmeow.QRChannelEventCode {
+		payload["qr_code"] = item.Code
+		payload["expires_in_seconds"] = int64(item.Timeout / time.Second)
+		payload["expires_at"] = now.Add(item.Timeout).UTC().Format(time.RFC3339)
+	}
+	return payload
+}
+
+// ForwardLoginQR reports one QR channel item of a login as device.qr. sequence
+// counts the codes shown so far. The code is a pairing secret: never log it.
+func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, item whatsmeow.QRChannelItem, sequence int) {
+	forwardDeviceEvent(ctx, EventTypeDeviceQR, instance, qrPayload(item, sequence, time.Now()))
+}
+
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
 	payload := disconnectedPayload(disconnectConnectFailure, false)
 	payload["code"] = int(evt.Reason)

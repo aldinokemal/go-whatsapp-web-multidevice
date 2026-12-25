@@ -354,3 +354,36 @@ func TestHandlerStreamReplacedForwardsDisconnect(t *testing.T) {
 }
 
 func (deviceEventConfigRepo) QueueBlastPause(string, string) {}
+
+func TestQRPayload(t *testing.T) {
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	code := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@ref,key", Timeout: time.Minute}
+	assert.Equal(t, map[string]any{
+		"status": "code", "sequence": 1, "qr_code": "2@ref,key", "expires_in_seconds": int64(60), "expires_at": "2026-12-25T09:01:00Z",
+	}, qrPayload(code, 1, now))
+	assert.Equal(t, map[string]any{"status": "timeout", "sequence": 6}, qrPayload(whatsmeow.QRChannelTimeout, 6, now))
+}
+
+// Whoever scans a live QR code links their account to the slot, so a webhook
+// receives device.qr only when its event list names it.
+func TestDeviceQRIsOptInForWebhooks(t *testing.T) {
+	got := captureDeviceWebhooks(t)
+	inst := &DeviceInstance{id: "slot-qr", createdAt: time.Now()}
+	device := func(events string) *domainChatStorage.DeviceWebhookConfig {
+		return &domainChatStorage.DeviceWebhookConfig{WebhookEvents: events}
+	}
+
+	assert.True(t, isEventWhitelistedForDevice(EventTypeDeviceConnected, nil), "an empty list still allows other events")
+	assert.False(t, isEventWhitelistedForDevice(EventTypeDeviceQR, nil))
+	assert.False(t, isEventWhitelistedForDevice(EventTypeDeviceQR, device("")), "inherits the empty global list")
+	assert.True(t, isEventWhitelistedForDevice(EventTypeDeviceQR, device("message, DEVICE.QR")))
+
+	config.WhatsappWebhookEvents = []string{"device.qr"}
+	assert.True(t, isEventWhitelistedForDevice(EventTypeDeviceQR, device("")))
+	assert.False(t, isEventWhitelistedForDevice(EventTypeDeviceQR, device("message")), "a device list replaces the global one")
+	ForwardLoginQR(t.Context(), inst, whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@second", Timeout: 20 * time.Second}, 2)
+	body := recvWebhook(t, got).body
+	assert.Equal(t, EventTypeDeviceQR, body["event"])
+	assert.Equal(t, "slot-qr", body["device_id"])
+	assert.Equal(t, "2@second", body["payload"].(map[string]any)["qr_code"])
+}

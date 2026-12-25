@@ -159,17 +159,29 @@ func TestDeviceSessionEventsExcludeSiblingDevices(t *testing.T) {
 	require.ErrorIs(t, devices.ReconnectDevice(t.Context(), "unknown"), pkgError.ErrDeviceNotFound)
 }
 
-func TestLoginQRIsASnapshotOfTheFirstCode(t *testing.T) {
+func TestLoginQRReturnsTheFirstCodeAndReportsEveryState(t *testing.T) {
 	events := make(chan whatsmeow.QRChannelItem, 8)
 	first := make(chan whatsmeow.QRChannelItem, 1)
-	go forwardFirstQR(t.Context(), events, first)
+	var reported []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		drainLoginQR(t.Context(), events, first, func(item whatsmeow.QRChannelItem, sequence int) {
+			reported = append(reported, fmt.Sprintf("%s %s %d", item.Event, item.Code, sequence))
+		})
+	}()
 	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyRequest}
 	qr := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "first", Timeout: time.Minute}
 	events <- qr
 	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "second", Timeout: 20 * time.Second}
+	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyResponse}
+	events <- whatsmeow.QRChannelScannedWithoutMultidevice
+	events <- whatsmeow.QRChannelTimeout
 	events <- whatsmeow.QRChannelSuccess
 	close(events)
 	require.Equal(t, qr, <-first)
 	_, ok := <-first
 	require.False(t, ok)
+	<-done
+	require.Equal(t, []string{"code first 1", "code second 2", "err-scanned-without-multidevice  2", "timeout  2"}, reported)
 }
