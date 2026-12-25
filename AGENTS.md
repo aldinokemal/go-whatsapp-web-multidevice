@@ -123,6 +123,17 @@ startup, or broad changes. After relevant checks pass, repeat or broaden them on
 for new edits, failures, or unresolved risks. For Markdown-only changes, check the
 diff and references; application tests are unnecessary. Report checks actually run
 and any unverified behavior.
+
+Go commands share one machine with other agents and the user's own servers:
+
+- Run one full suite, `-race` run or image build at a time. Reviewers of the same
+  commit reuse its result instead of starting their own.
+- Omit `-count=1`. Go reruns a cached test when its code, files or environment change.
+  Add it only for a flaky test or one that depends on a database or network service.
+- Repeat or mutate with `-run` on the affected package, not alongside a full suite.
+- Use the default `GOCACHE`. A private one starts cold and can reach gigabytes, so
+  delete it when the task ends.
+
 Default SQLite builds use CGO; `-tags purego` selects `modernc.org/sqlite` when that
 build variant is relevant. Run `go mod tidy` when changing dependencies.
 
