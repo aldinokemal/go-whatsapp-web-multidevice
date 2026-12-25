@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"sync"
@@ -19,6 +20,20 @@ import (
 const voiceSamples = domainCall.AudioFrameBytes / 2
 const voiceRate = 16000
 
+// End reasons decided here. The wire.Reason constants hold the worker's own.
+// All of them are public values, listed in docs/voice-calls.md.
+const (
+	endLocalHangup     = "local_hangup"
+	endLocalReject     = "local_reject"
+	endNoAnswer        = "no_answer"
+	endNoMedia         = "no_media"
+	endBrowserLost     = "browser_disconnected"
+	endSignalingFailed = "signaling_failed"
+	endWorkerFailed    = "worker_failed"
+	endUnknown         = "unknown"
+	endDeviceLost      = "device_disconnected" // logged only, a disconnect clears the status
+)
+
 type voiceSource interface{ ReadFrame() ([]float32, error) }
 type voiceSink func([]float32)
 type voiceOffer struct {
@@ -35,6 +50,7 @@ type voiceCall interface {
 	Reject() error
 	Hangup() error
 	Abort()
+	Details() domainCall.CallDetails
 	OnEnd(func())
 	OnPeerAccept(func())
 	Receive(voiceSink)
@@ -51,6 +67,7 @@ type voiceSession struct {
 	video  *browserVideo
 	media  *callMedia
 	busy   bool
+	reason string // why this side ended the call
 	timer  *time.Timer
 	cancel context.CancelFunc
 }
@@ -68,6 +85,7 @@ type VoiceCalls struct {
 	closed     bool
 	current    *voiceSession
 	last       domainCall.CallStatus
+	details    domainCall.CallDetails // of the last call
 	saved      *callRecording
 }
 
@@ -110,6 +128,26 @@ func (v *VoiceCalls) availableLocked() error {
 func (v *VoiceCalls) Status() (domainCall.CallStatus, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.statusLocked()
+}
+
+// StatusDetails also explains how the call ended and what its media did.
+func (v *VoiceCalls) StatusDetails() (domainCall.CallStatus, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	status, err := v.statusLocked()
+	if err != nil || status.State == "idle" {
+		return status, err
+	}
+	details := v.details
+	if v.current != nil {
+		details = domainCall.CallDetails{Media: v.current.details().Media}
+	}
+	status.Details = &details
+	return status, nil
+}
+
+func (v *VoiceCalls) statusLocked() (domainCall.CallStatus, error) {
 	if err := v.availableLocked(); err != nil {
 		return domainCall.CallStatus{}, err
 	}
@@ -147,6 +185,7 @@ func (v *VoiceCalls) Start(ctx context.Context, request domainCall.StartCallRequ
 	call, err := v.dial(ctx, request.Target)
 	if err != nil {
 		v.finish(s)
+		logrus.WithError(err).Warn("Could not place voice call")
 		if ctx.Err() != nil {
 			return domainCall.CallStatus{}, ctx.Err()
 		}
@@ -209,6 +248,11 @@ func (v *VoiceCalls) expire(s *voiceSession) {
 	}
 	s.busy = true
 	ringing := s.status.State == "ringing"
+	if s.status.State == "connecting" {
+		s.because(endNoMedia)
+	} else {
+		s.because(endNoAnswer)
+	}
 	v.mu.Unlock()
 	if ringing {
 		// Let other linked devices continue ringing.
@@ -224,8 +268,41 @@ func (v *VoiceCalls) finish(s *voiceSession) {
 	defer v.mu.Unlock()
 	if v.current == s {
 		v.clearLocked()
-		v.last = s.status
+		v.last, v.details = s.status, s.details()
 	}
+}
+
+// because records why this side ends the call. The first reason wins, and the
+// call may hold one already while its end callback waits for our lock.
+func (s *voiceSession) because(reason string) {
+	if s.reason == "" && (s.call == nil || s.call.Details().EndReason == "") {
+		s.reason = reason
+	}
+}
+
+func (s *voiceSession) details() (d domainCall.CallDetails) {
+	if s.call != nil {
+		d = s.call.Details()
+	}
+	if s.reason != "" {
+		d.EndReason, d.EndCode = s.reason, ""
+	}
+	return d
+}
+
+func (s *voiceSession) logEnd() {
+	if s.status.CallID == "" {
+		return // Start logs why a call could not be placed.
+	}
+	d := s.details()
+	entry := logrus.WithFields(logrus.Fields{
+		"call_id": s.status.CallID, "reason": d.EndReason, "code": d.EndCode,
+		"received_frames": s.status.ReceivedFrames, "received_video_frames": s.status.ReceivedVideoFrames,
+	})
+	if d.Media != nil {
+		entry = entry.WithField("media", fmt.Sprintf("%+v", *d.Media))
+	}
+	entry.Info("Voice call ended")
 }
 
 func (v *VoiceCalls) clearLocked() {
@@ -244,6 +321,8 @@ func (v *VoiceCalls) clearLocked() {
 		}
 		s.status.State = "ended"
 		v.current = nil
+		s.because(endUnknown)
+		s.logEnd()
 	}
 }
 
@@ -262,9 +341,12 @@ func (v *VoiceCalls) reset(permanent bool) {
 	v.generation++
 	v.stale = ""
 	v.closed = v.closed || permanent
+	if s != nil {
+		s.because(endDeviceLost)
+	}
 	v.clearLocked()
 	v.forgetRecordingLocked()
-	v.last = domainCall.CallStatus{}
+	v.last, v.details = domainCall.CallStatus{}, domainCall.CallDetails{}
 	v.mu.Unlock()
 	if s != nil {
 		if s.cancel != nil {
@@ -323,6 +405,12 @@ func (v *VoiceCalls) control(request domainCall.AnswerCallRequest, action string
 		return domainCall.CallStatus{}, pkgError.CallStateError("video must match the incoming offer and use browser audio")
 	}
 	s.busy = true
+	switch action {
+	case "reject":
+		s.because(endLocalReject)
+	case "hangup":
+		s.because(endLocalHangup)
+	}
 	v.mu.Unlock()
 
 	var err error

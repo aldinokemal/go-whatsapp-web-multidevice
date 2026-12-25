@@ -3,9 +3,11 @@ package whatsapp
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip/wire"
 	"github.com/stretchr/testify/require"
@@ -59,6 +61,95 @@ func TestVoiceSenderUsesCallAddressing(t *testing.T) {
 	require.Equal(t, device(phone, 3).String(), (<-forward(incoming, "transport", device(phone, 3)).sent).From)
 	other := newPluginCall(wa, "A", peer, peer, self)
 	require.Empty(t, forward(other, "accept", types.NewJID("15550000009", types.DefaultUserServer)).sent)
+}
+
+func TestPluginCallEndReasons(t *testing.T) {
+	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+	stats := &wire.Stats{RelayPort: 3478, Codec: "opus", PacketsSent: 9}
+	node := func(tag string, attrs b.Attrs) *b.Node { return &b.Node{Tag: tag, Attrs: attrs} }
+	for name, tc := range map[string]struct {
+		event        *b.Node
+		answered     bool
+		incoming     bool
+		worker       []wire.Message // the pipe closes after these
+		reason, code string
+		media        bool
+	}{
+		"reason, code and counters": {worker: []wire.Message{{Op: "ended", ID: "A", Reason: "server_error", Code: "463", Stats: stats}}, reason: "server_error", code: "463", media: true},
+		"counters from a pong":      {worker: []wire.Message{{Op: "pong", Stats: stats}, {Op: "ended", ID: "A", Reason: "media_lost"}}, reason: "media_lost", media: true},
+		"unknown reason":            {worker: []wire.Message{{Op: "ended", ID: "A", Reason: "from_the_future"}}, reason: "unknown"},
+		"hostile code":              {worker: []wire.Message{{Op: "ended", ID: "A", Reason: "peer_ended", Code: "a\n\"b\u00e9 " + strings.Repeat("c", 100)}}, reason: "peer_ended", code: "ab" + strings.Repeat("c", 57)},
+		"worker wins over the event": {event: node("terminate", b.Attrs{"reason": "timeout"}),
+			worker: []wire.Message{{Op: "ended", ID: "A", Reason: "media_lost"}}, reason: "media_lost"},
+		"crash":            {worker: nil, reason: "worker_failed"},
+		"unknown op":       {worker: []wire.Message{{Op: "later"}}, reason: "worker_failed"},
+		"another call":     {worker: []wire.Message{{Op: "ended", ID: "B"}}, reason: "worker_failed"},
+		"forbidden signal": {worker: []wire.Message{{Op: "signal", ID: "A", To: "3@lid", Part: &wire.Part{Tag: "terminate"}}}, reason: "worker_failed"},
+		"send failure":     {worker: []wire.Message{{Op: "signal", ID: "A", To: "2@lid", Part: &wire.Part{Tag: "terminate"}}}, reason: "signaling_failed"},
+		// Worker v0.2.0 ends a call without a reason.
+		"old worker, peer ended": {event: node("terminate", b.Attrs{"reason": "timeout"}), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "peer_ended", code: "timeout"},
+		"old worker, answered elsewhere": {incoming: true, event: node("offer", b.Attrs{"terminate_reason": "accepted_elsewhere"}),
+			worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "peer_ended", code: "accepted_elsewhere"},
+		"old worker, declined":         {event: node("reject", nil), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "declined"},
+		"old worker, one device busy":  {event: node("reject", b.Attrs{"reason": "busy"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
+		"old worker, offer refused":    {event: node("ack", b.Attrs{"type": "offer", "error": "463"}), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "server_error", code: "463"},
+		"old worker, transport error":  {event: node("ack", b.Attrs{"type": "transport", "error": "500"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
+		"old worker, nothing to go on": {worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			creator := self
+			if tc.incoming {
+				creator = peer
+			}
+			c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, creator)
+			p := newFakeProcess()
+			c.proc = p
+			if tc.answered {
+				c.Receive(func([]float32) {})
+			}
+			if tc.event != nil {
+				c.event(peer, tc.event)
+			}
+			for _, m := range tc.worker {
+				p.events <- m
+			}
+			close(p.events)
+			c.read(p)
+			require.True(t, c.Ended())
+			c.because("local_hangup", "")
+			got := c.Details()
+			require.Equal(t, tc.reason, got.EndReason)
+			require.Equal(t, tc.code, got.EndCode)
+			if tc.media {
+				require.Equal(t, &domainCall.MediaStats{RelayPort: 3478, Codec: "opus", PacketsSent: 9}, got.Media)
+			} else {
+				require.Nil(t, got.Media)
+			}
+		})
+	}
+}
+
+// Pongs arrive every ten seconds, so a hangup asks for the final counters.
+func TestPluginHangupFetchesCounters(t *testing.T) {
+	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+	c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, self)
+	c.send = func(context.Context, b.Node) error { return nil }
+	p := newFakeProcess()
+	c.proc = p
+	go c.read(p)
+	go func() {
+		for m := range p.sent {
+			if m.Op == "ping" {
+				p.events <- wire.Message{Op: "pong", Stats: &wire.Stats{PacketsSent: 3}}
+				continue
+			}
+			p.events <- wire.Message{Op: "signal", ID: "A", To: "2@lid", Part: &wire.Part{Tag: "terminate"}}
+			p.events <- wire.Message{Op: "ok", ID: "A"}
+			return
+		}
+	}()
+	require.NoError(t, c.Hangup())
+	require.Equal(t, &domainCall.MediaStats{PacketsSent: 3}, c.Details().Media)
 }
 
 func TestPluginCallBoundaries(t *testing.T) {

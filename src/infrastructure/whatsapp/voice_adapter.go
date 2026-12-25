@@ -3,10 +3,12 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -83,7 +85,7 @@ func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 		s.call, s.busy = c, true
 		v.mu.Unlock()
 		if err = c.start(ctx, "outgoing", key, nil); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("start call: %w (%s)", err, cmp.Or(c.Details().EndReason, "interrupted"))
 		}
 		return c, nil
 	}
@@ -361,7 +363,7 @@ func resolvePeerLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) (
 	if lid := utils.ResolvePhoneToLID(ctx, jid, cli); !lid.IsEmpty() {
 		return lid, nil
 	}
-	return types.EmptyJID, errVoiceScope
+	return types.EmptyJID, errors.New("WhatsApp returned no LID for the callee")
 }
 
 // callKeyPlaintext wraps the raw callKey as the Signal message body

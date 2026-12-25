@@ -1,15 +1,19 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip/wire"
+	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	b "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
@@ -52,6 +56,9 @@ type pluginCall struct {
 	video     bool
 	videoSink func([]byte, int)
 	keyframe  func()
+
+	details          domainCall.CallDetails
+	cause, causeCode string // last event that makes a worker end the call
 }
 
 func newPluginCall(wa *whatsmeow.Client, id string, peer, from, creator types.JID) *pluginCall {
@@ -101,13 +108,100 @@ func (c *pluginCall) Abort() {
 	}
 }
 
+func (c *pluginCall) Details() domainCall.CallDetails {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.details
+}
+
+// because keeps the first reason given while the call was still running.
+func (c *pluginCall) because(reason, code string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.Ended() && c.details.EndReason == "" {
+		c.details.EndReason, c.details.EndCode = reason, plainCode(code)
+	}
+}
+
+// fail ends the call because the worker crashed or broke the protocol.
+func (c *pluginCall) fail() {
+	c.because(endWorkerFailed, "")
+	c.Abort()
+}
+
+// ended takes the worker's reason. Workers up to v0.2.0 send none. They end a
+// call right after a final event, or when an answered call loses its media.
+func (c *pluginCall) ended(m wire.Message) {
+	c.record(m.Stats)
+	reason, code := m.Reason, m.Code
+	switch reason {
+	case wire.ReasonPeerEnded, wire.ReasonDeclined, wire.ReasonServerError, wire.ReasonRelayRefused,
+		wire.ReasonRelayTimeout, wire.ReasonMediaLost, wire.ReasonUnsupportedMedia:
+	case "":
+		c.mu.Lock()
+		reason, code = c.cause, c.causeCode
+		if reason == "" && c.sink != nil {
+			reason = wire.ReasonMediaLost
+		}
+		c.mu.Unlock()
+	default:
+		reason = endUnknown
+	}
+	c.because(cmp.Or(reason, endUnknown), code)
+}
+
+func (c *pluginCall) record(stats *wire.Stats) {
+	if stats == nil {
+		return
+	}
+	media := domainCall.MediaStats(*stats)
+	media.Codec = plainCode(media.Codec)
+	c.mu.Lock()
+	c.details.Media = &media
+	c.mu.Unlock()
+}
+
+// finalEvent names the reason if a worker ends its call on this event.
+func (c *pluginCall) finalEvent(n *b.Node) (reason, code string) {
+	a := n.AttrGetter()
+	switch n.Tag {
+	case "terminate":
+		return wire.ReasonPeerEnded, a.OptionalString("reason")
+	case "offer": // forwarded only as a notice that the call is over
+		return wire.ReasonPeerEnded, a.OptionalString("terminate_reason")
+	case "reject":
+		// Busy and enc speak for one device while the others keep ringing.
+		code = a.OptionalString("reason")
+		if c.creator == c.self && code != "busy" && code != "enc" {
+			return wire.ReasonDeclined, code
+		}
+	case "ack":
+		code = a.OptionalString("error")
+		if typ := a.OptionalString("type"); code != "" && (typ == "" || typ == "offer") {
+			return wire.ReasonServerError, code
+		}
+	}
+	return "", ""
+}
+
+// plainCode bounds text chosen by the network before it is logged or returned.
+func plainCode(code string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', '0' <= r && r <= '9', r == '_', r == '-', r == '.':
+			return r
+		}
+		return -1
+	}, code[:min(len(code), 64)])
+}
+
 func (c *pluginCall) start(ctx context.Context, direction string, key []byte, n *b.Node) error {
 	if c.self.IsEmpty() || c.Ended() {
 		return errVoiceScope
 	}
 	p, err := voip.Open(ctx)
 	if err != nil {
-		c.Abort()
+		c.fail()
 		return err
 	}
 	c.mu.Lock()
@@ -119,7 +213,7 @@ func (c *pluginCall) start(ctx context.Context, direction string, key []byte, n 
 	if c.video && !p.SupportsVideo() {
 		c.mu.Unlock()
 		p.Close()
-		c.Abort()
+		c.fail()
 		return errVoiceScope
 	}
 	c.proc = p
@@ -145,6 +239,13 @@ func (c *pluginCall) Reject() error {
 
 func (c *pluginCall) Hangup() error {
 	defer c.Abort()
+	c.mu.Lock()
+	p := c.proc
+	c.mu.Unlock()
+	if p != nil {
+		// The worker answers in order, so its last counters arrive before the ok.
+		_ = p.Send(wire.Message{Op: "ping"})
+	}
 	return c.control(c.ctx, wire.Message{Op: "hangup", ID: c.id})
 }
 
@@ -159,7 +260,7 @@ func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
 		return errVoiceScope
 	}
 	if err := p.Send(m); err != nil {
-		c.Abort()
+		c.fail()
 		return err
 	}
 	select {
@@ -168,6 +269,7 @@ func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
 	case <-ctx.Done():
 	case <-c.ctx.Done():
 	case <-time.After(5 * time.Second):
+		c.because(endWorkerFailed, "")
 	}
 	c.Abort()
 	return errVoiceScope
@@ -231,6 +333,9 @@ func (c *pluginCall) event(from types.JID, n *b.Node) {
 	if c.contains(from) && !slices.Contains(c.targets, from) && len(c.targets) < 64 {
 		c.targets = append(c.targets, from)
 	}
+	if reason, code := c.finalEvent(n); reason != "" {
+		c.cause, c.causeCode = reason, code
+	}
 	p := c.proc
 	c.mu.Unlock()
 	if p == nil || c.Ended() {
@@ -238,12 +343,12 @@ func (c *pluginCall) event(from types.JID, n *b.Node) {
 	}
 	part := callPart(n)
 	if p.Send(wire.Message{Op: "event", ID: c.id, From: from.String(), Part: &part}) != nil {
-		c.Abort()
+		c.fail()
 	}
 }
 
 func (c *pluginCall) read(p voiceProcess) {
-	defer c.Abort()
+	defer c.fail()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	pending := false
@@ -266,6 +371,7 @@ func (c *pluginCall) read(p voiceProcess) {
 			}
 			if m.Op == "pong" {
 				pending = false
+				c.record(m.Stats)
 				continue
 			}
 			if m.ID != c.id || c.Ended() {
@@ -298,6 +404,7 @@ func (c *pluginCall) read(p voiceProcess) {
 					fn()
 				}
 			case "ended":
+				c.ended(m)
 				return
 			case "pull":
 				c.mu.Lock()
@@ -359,7 +466,11 @@ func (c *pluginCall) signal(m wire.Message) error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
 	defer cancel()
-	return c.send(ctx, *node)
+	if err = c.send(ctx, *node); err != nil && !c.Ended() {
+		logrus.WithError(err).Warn("Could not send voice call signaling")
+		c.because(endSignalingFailed, "")
+	}
+	return err
 }
 
 func (c *pluginCall) wrapSignal(to types.JID, part *wire.Part) (*b.Node, error) {
