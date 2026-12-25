@@ -171,7 +171,7 @@ func TestVoiceEndedOffer(t *testing.T) {
 			require.Equal(t, "offer", part.Tag)
 			require.Equal(t, "1", part.Attrs["is_call_ended"])
 			require.Equal(t, tc.code, part.Attrs["terminate_reason"])
-			c.ended(wire.Message{}) // worker v0.2.0 names no reason
+			c.record(wire.Message{Op: "ended"}) // worker v0.2.0 names no reason
 			require.Equal(t, wire.ReasonPeerEnded, c.Details().EndReason)
 			require.Equal(t, tc.code, c.Details().EndCode)
 		})

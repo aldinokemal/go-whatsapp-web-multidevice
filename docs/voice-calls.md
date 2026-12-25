@@ -272,8 +272,10 @@ call endpoint returns it. The object is absent while the state is `idle`.
 }
 ```
 
-`end_reason` appears once the call has ended. The first cause wins. Treat a
-value you do not know like `unknown`, since later versions can add more.
+`end_reason` appears once the call has ended. The first cause wins. If a
+worker command times out before GOWA receives a reason, GOWA records
+`worker_failed` and closes the call. Late replies cannot change that result.
+Treat a value you do not know like `unknown`, since later versions can add more.
 
 | `end_reason` | Meaning |
 | --- | --- |

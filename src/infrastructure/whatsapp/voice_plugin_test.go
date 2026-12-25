@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
@@ -56,6 +57,41 @@ func TestPluginAnswerConfirmedBeforeImmediateEnd(t *testing.T) {
 		require.NoError(t, c.Answer())
 		require.Equal(t, endNoMedia, c.Details().EndReason)
 	}
+}
+
+// The end callback publishes one immutable snapshot, even if the worker is
+// still flushing its last message when a control command times out.
+func TestPluginEndAtControlTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+		wa := whatsmeow.NewClient(&store.Device{LID: self}, nil)
+		end := wire.Message{Op: "ended", ID: "A", Reason: wire.ReasonRelayRefused, Code: "452", Stats: &wire.Stats{RelayPort: 3480}}
+		for _, before := range []bool{true, false} {
+			c := newPluginCall(wa, "A", peer, peer, peer)
+			p := newFakeProcess()
+			c.proc = p
+			var published domainCall.CallDetails
+			c.OnEnd(func() { published = c.Details() })
+			go c.read(p)
+			if before {
+				time.AfterFunc(4*time.Second, func() { p.events <- end })
+			}
+			require.Error(t, c.Answer())
+			synctest.Wait()
+			if before {
+				require.Equal(t, wire.ReasonRelayRefused, published.EndReason)
+				require.Equal(t, "452", published.EndCode)
+				require.NotNil(t, published.Media)
+				require.Equal(t, 3480, published.Media.RelayPort)
+			} else {
+				require.Equal(t, endWorkerFailed, published.EndReason)
+				require.Nil(t, published.Media)
+				c.record(end) // a frame that already passed the reader's cancellation check
+				c.record(wire.Message{Op: "pong", Stats: end.Stats})
+			}
+			require.Equal(t, published, c.Details())
+		}
+	})
 }
 
 func TestVoiceSenderUsesCallAddressing(t *testing.T) {

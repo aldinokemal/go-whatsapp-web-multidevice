@@ -94,11 +94,18 @@ func (c *pluginCall) Receive(s voiceSink) { c.mu.Lock(); c.sink = s; c.mu.Unlock
 
 func (c *pluginCall) Play(s voiceSource) { c.mu.Lock(); c.source = s; c.mu.Unlock() }
 
-func (c *pluginCall) Abort() {
+func (c *pluginCall) Abort() { c.abort("") }
+
+func (c *pluginCall) fail() { c.abort(endWorkerFailed) }
+
+func (c *pluginCall) abort(fallback string) {
 	c.mu.Lock()
 	if c.Ended() {
 		c.mu.Unlock()
 		return
+	}
+	if c.details.EndReason == "" {
+		c.details.EndReason = fallback
 	}
 	c.cancel()
 	if c.proc != nil {
@@ -126,51 +133,43 @@ func (c *pluginCall) because(reason, code string) {
 	}
 }
 
-// fail ends the call because the worker crashed or broke the protocol.
-func (c *pluginCall) fail() {
-	c.because(endWorkerFailed, "")
-	c.Abort()
-}
-
-// ended takes the worker's reason. Workers up to v0.2.0 send none. An answer
-// confirms signaling, but their relay can still fail before the first frame.
-// The last terminal signal can supply a missing Reason or Code.
-func (c *pluginCall) ended(m wire.Message) {
-	c.record(m.Stats)
+// record commits an ended message's reason and counters together. Abort
+// publishes the result once, so a late worker reply cannot revise it.
+func (c *pluginCall) record(m wire.Message) {
 	c.mu.Lock()
-	cause, causeCode := c.cause, c.causeCode
-	answered, received := c.accepted, c.receivedMedia
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if c.Ended() || c.details.EndReason != "" {
+		return
+	}
+	if m.Stats != nil {
+		media := domainCall.MediaStats(*m.Stats)
+		media.Codec = plainCode(media.Codec)
+		c.details.Media = &media
+	}
+	if m.Op != "ended" {
+		return
+	}
 	reason, code := m.Reason, m.Code
 	switch reason {
 	case wire.ReasonPeerEnded, wire.ReasonDeclined, wire.ReasonServerError, wire.ReasonRelayRefused,
 		wire.ReasonRelayTimeout, wire.ReasonMediaLost, wire.ReasonUnsupportedMedia:
 	case "":
-		reason = cause
-		if reason == "" && answered {
+		// Workers through v0.2.0 omit the reason. An answer confirms
+		// signaling, but the relay may still fail before the first frame.
+		reason = c.cause
+		if reason == "" && c.accepted {
 			reason = endNoMedia
-			if received {
+			if c.receivedMedia {
 				reason = wire.ReasonMediaLost
 			}
 		}
 	default:
 		reason = endUnknown
 	}
-	if code == "" && reason == cause {
-		code = causeCode
+	if code == "" && reason == c.cause {
+		code = c.causeCode
 	}
-	c.because(cmp.Or(reason, endUnknown), code)
-}
-
-func (c *pluginCall) record(stats *wire.Stats) {
-	if stats == nil {
-		return
-	}
-	media := domainCall.MediaStats(*stats)
-	media.Codec = plainCode(media.Codec)
-	c.mu.Lock()
-	c.details.Media = &media
-	c.mu.Unlock()
+	c.details.EndReason, c.details.EndCode = cmp.Or(reason, endUnknown), plainCode(code)
 }
 
 // finalEvent names the reason if a worker ends its call on this event.
@@ -400,7 +399,7 @@ func (c *pluginCall) read(p voiceProcess) {
 			}
 			if m.Op == "pong" {
 				pending = false
-				c.record(m.Stats)
+				c.record(m)
 				continue
 			}
 			if m.ID != c.id || c.Ended() {
@@ -437,7 +436,7 @@ func (c *pluginCall) read(p voiceProcess) {
 					fn()
 				}
 			case "ended":
-				c.ended(m)
+				c.record(m)
 				return
 			case "pull":
 				c.mu.Lock()
