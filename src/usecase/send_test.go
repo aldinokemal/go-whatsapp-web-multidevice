@@ -314,6 +314,7 @@ func TestVideoThumbnailFFmpegArgsFitInsideBox(t *testing.T) {
 	assert.NotContains(t, args, "scale=100:-1")
 	joined := strings.Join(args, " ")
 	assert.NotContains(t, joined, "100:0")
+	assert.Contains(t, joined, "-threads 1 -i clip.mp4", "the limit must reach the decoder")
 }
 
 func TestBuildHDVideoFFmpegArgsUses1280BoundingBoxWithoutUpscaling(t *testing.T) {

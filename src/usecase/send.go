@@ -111,6 +111,8 @@ func videoThumbnailFFmpegArgs(inputPath, outputPath string) []string {
 	return []string{
 		"-protocol_whitelist", "file",
 		"-format_whitelist", "mov,matroska,avi",
+		// One frame needs one decoder. FFmpeg otherwise buffers a frame per CPU.
+		"-threads", "1",
 		"-i", inputPath,
 		"-vframes", "1",
 		"-vf", "scale=100:512:force_original_aspect_ratio=decrease",
