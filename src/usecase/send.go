@@ -2115,7 +2115,7 @@ func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.C
 	if attempt, _ := ctx.Value(blastAttemptKey{}).(*blastAttempt); attempt != nil && recipient.Server != types.NewsletterServer {
 		last, sum = attempt.upload, sha256.Sum256(media)
 	}
-	if last != nil && last.kind == mediaType && last.sum == sum && time.Since(last.at) < 24*time.Hour {
+	if last != nil && last.kind == mediaType && last.sum == sum {
 		return last.resp, nil
 	}
 	uploaded, err := upload(ctx, client, mediaType, media, recipient)
@@ -2123,7 +2123,7 @@ func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.C
 		return whatsmeow.UploadResponse{}, &mediaUploadError{cause: err}
 	}
 	if last != nil {
-		last.kind, last.sum, last.at, last.resp = mediaType, sum, time.Now(), uploaded
+		last.kind, last.sum, last.resp = mediaType, sum, uploaded
 	}
 	return uploaded, nil
 }

@@ -16,11 +16,13 @@ import (
 
 	db "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -157,6 +159,9 @@ func TestBlastUploadsSharedAttachmentOnce(t *testing.T) {
 	}
 
 	send("first", "same bytes")
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	_, cached := s.uploads.Load(slot)
+	require.False(t, cached, "completed blast should release the upload")
 	require.Equal(t, []string{"Hi Person 1", "Hi Person 2", "Hi Person 3"}, captions)
 	require.Equal(t, []string{"/media/1", "/media/1", "/media/1"}, paths)
 
@@ -166,6 +171,53 @@ func TestBlastUploadsSharedAttachmentOnce(t *testing.T) {
 
 	send("third", "other bytes")
 	require.Equal(t, []string{"/media/3", "/media/3", "/media/3"}, paths[6:])
+}
+
+func TestBlastUploadLifetime(t *testing.T) {
+	for _, action := range []string{"text", "cancel", "expire", "purge", "logout", "re-pair"} {
+		t.Run(action, func(t *testing.T) {
+			s, ctx, req := blastFixture(t, &blastMediaFake{}, 2)
+			slot, _ := whatsapp.DeviceFromContext(ctx)
+			s.online = func(*whatsmeow.Client) bool { return true }
+			if action == "text" {
+				s.base = blastFake{send: func(context.Context, send.MessageRequest) error { return nil }}
+				_, err := s.Create(ctx, req)
+				require.NoError(t, err)
+				s.runDue(ctx)
+				s.writes.Wait()
+				_, cached := s.uploads.Load(slot)
+				require.False(t, cached)
+				return
+			}
+
+			id, _ := createBlastAttachment(t, s, ctx, req)
+			s.runDue(ctx)
+			s.writes.Wait()
+			_, cached := s.uploads.Load(slot)
+			require.True(t, cached)
+			switch action {
+			case "cancel":
+				_, err := s.Action(ctx, id, "cancel")
+				require.NoError(t, err)
+			case "expire":
+				_, err := s.Action(ctx, id, "pause")
+				require.NoError(t, err)
+				s.now = func() time.Time { return scheduleTestNow.Add(24 * time.Hour) }
+			case "logout":
+				slot.SetClient(nil)
+			case "purge":
+				slot.SetClient(nil)
+				require.NoError(t, s.manager.PurgeDevice(ctx, slot.ID()))
+			case "re-pair":
+				jid := types.NewJID("15559999999", types.DefaultUserServer)
+				slot.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &jid}})
+			}
+			s.runDue(ctx)
+			s.writes.Wait()
+			_, cached = s.uploads.Load(slot)
+			require.False(t, cached)
+		})
+	}
 }
 
 func TestBlastStorageFailureOmitsPrivatePaths(t *testing.T) {

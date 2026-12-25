@@ -371,7 +371,7 @@ func (s *BlastService) Action(ctx context.Context, id, action string) (send.Blas
 	}
 	result, err := s.Get(ctx, id)
 	if err == nil && action == "cancel" && result.Sending == 0 && b.AssetJSON != "" {
-		s.removeAsset(b.ID, b.AssetJSON)
+		s.removeAsset(slot, b.ID, b.AssetJSON)
 	}
 	return result, err
 }

@@ -69,7 +69,7 @@ func checkBlastError(t *testing.T, s *BlastService, ctx context.Context, req sen
 	if reason == "missing" {
 		stored, err := s.lookup(ctx, job.ID)
 		require.NoError(t, err)
-		s.removeAsset(job.ID, stored.AssetJSON)
+		removeBlastAsset(s.root, job.ID, stored.AssetJSON)
 	}
 	s.runDue(ctx)
 	s.writes.Wait()

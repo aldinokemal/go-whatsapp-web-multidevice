@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 )
@@ -18,7 +19,11 @@ func BlastAssetCleanup(mediaRoot string) func(id, assetJSON string) {
 	return func(id, assetJSON string) { removeBlastAsset(root, id, assetJSON) }
 }
 
-func (s *BlastService) removeAsset(id, assetJSON string) {
+func (s *BlastService) removeAsset(slot *whatsapp.DeviceInstance, id, assetJSON string) {
+	// Cancelling a queued blast must not evict another blast's upload.
+	if saved, ok := s.uploads.Load(slot); ok && saved.(*blastUpload).asset == assetJSON {
+		s.uploads.CompareAndDelete(slot, saved)
+	}
 	removeBlastAsset(s.root, id, assetJSON)
 }
 
