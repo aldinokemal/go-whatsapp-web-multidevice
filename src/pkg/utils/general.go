@@ -453,8 +453,14 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 		limit++
 	}
 	if buf, ok := dst.(*bytes.Buffer); ok && resp.ContentLength > 0 {
+		// Limit what an untrusted header can reserve before any data arrives.
+		// Halve the hint so the buffer's doubling still lands near the file size.
+		hint := resp.ContentLength
+		for hint > (256<<10)-bytes.MinRead {
+			hint /= 2
+		}
 		// The spare bytes let ReadFrom see EOF without doubling the buffer.
-		buf.Grow(int(resp.ContentLength) + bytes.MinRead)
+		buf.Grow(int(hint) + bytes.MinRead)
 	}
 	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit))
 	if err != nil {
