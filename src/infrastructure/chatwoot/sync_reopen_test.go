@@ -16,6 +16,8 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 )
 
 func chatwootSyncChatMessage(id string) *domainChatStorage.Message {
@@ -84,6 +86,39 @@ func TestSyncChatLeavesConversationUntouchedWhenAllMessagesLinked(t *testing.T) 
 	}
 	if progress.SyncedMessages != 1 {
 		t.Fatalf("SyncedMessages = %d, want 1 (already-linked messages still count as synced)", progress.SyncedMessages)
+	}
+}
+
+// Auto-sync runs on every connect, so a group with nothing new must not query
+// WhatsApp for its subject, while a group with a pending message still must.
+func TestSyncChatLooksUpGroupSubjectOnlyWhenPending(t *testing.T) {
+	const group = "120363000000000001@g.us"
+	lookups := 0
+	original := groupInfo
+	groupInfo = func(*whatsmeow.Client, context.Context, types.JID) (*types.GroupInfo, error) {
+		lookups++
+		return &types.GroupInfo{GroupName: types.GroupName{Name: "Real subject"}}, nil
+	}
+	t.Cleanup(func() { groupInfo = original })
+	sync := func(linked bool) *domainChatStorage.Chat {
+		msg := chatwootSyncChatMessage("wa-group")
+		msg.ChatJID = group
+		repo := newChatwootSyncChatRepo(msg)
+		if linked {
+			seedChatwootLink(t, repo, msg, 777)
+		}
+		svc, _ := chatwootSyncChatService(t, repo)
+		chat := &domainChatStorage.Chat{JID: group, Name: "Group " + group}
+		_ = svc.syncChat(t.Context(), msg.DeviceID, chat, time.Time{}, &whatsmeow.Client{}, DefaultSyncOptions(), NewSyncProgress(msg.DeviceID))
+		return chat
+	}
+
+	sync(true)
+	if lookups != 0 {
+		t.Fatalf("linked group: %d subject lookups, want 0", lookups)
+	}
+	if chat := sync(false); lookups != 1 || chat.Name != "Real subject" {
+		t.Fatalf("pending group: lookups = %d, name = %q", lookups, chat.Name)
 	}
 }
 

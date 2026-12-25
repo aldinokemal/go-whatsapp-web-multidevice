@@ -71,49 +71,26 @@ func NewSyncService(
 	}
 }
 
-// groupNameResolver memoizes GetGroupInfo lookups for the duration of a
-// single sync run. Scoping the cache per-run (rather than per-SyncService)
-// avoids cross-device pollution when two devices sync concurrently and may
-// see different subjects for the same group.
-type groupNameResolver struct {
-	mu    sync.Mutex
-	cache map[string]string
-}
-
-func newGroupNameResolver() *groupNameResolver {
-	return &groupNameResolver{cache: make(map[string]string)}
-}
-
-// resolve looks up a group's real subject via whatsmeow, caching the
-// result. Returns "" on parse/RPC failure so the caller can fall back to
-// the stored chat name.
-func (g *groupNameResolver) resolve(ctx context.Context, waClient *whatsmeow.Client, chatJID string) string {
-	if waClient == nil {
-		return ""
+// applyGroupSubject replaces the stored "Group 120363…@g.us" fallback with the
+// real subject. It queries WhatsApp, so call it only for a chat that has
+// messages to write. The stored name stays when the lookup fails.
+func applyGroupSubject(ctx context.Context, waClient *whatsmeow.Client, chat *domainChatStorage.Chat) {
+	if waClient == nil || !strings.HasSuffix(chat.JID, "@g.us") {
+		return
 	}
-	g.mu.Lock()
-	if cached, ok := g.cache[chatJID]; ok {
-		g.mu.Unlock()
-		return cached
-	}
-	g.mu.Unlock()
-
-	jid, err := types.ParseJID(chatJID)
+	jid, err := types.ParseJID(chat.JID)
 	if err != nil {
-		return ""
+		return
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	info, err := waClient.GetGroupInfo(lookupCtx, jid)
-	if err != nil || info == nil || info.Name == "" {
-		return ""
+	if info, err := groupInfo(waClient, ctx, jid); err == nil && info != nil && info.Name != "" {
+		chat.Name = info.Name
 	}
-
-	g.mu.Lock()
-	g.cache[chatJID] = info.Name
-	g.mu.Unlock()
-	return info.Name
 }
+
+// Test seam for the WhatsApp query behind applyGroupSubject.
+var groupInfo = (*whatsmeow.Client).GetGroupInfo
 
 // pgImporterForSync returns the shared direct-Postgres importer, opening it
 // lazily the first time it's requested. A blank import DB URI means the REST
@@ -187,11 +164,6 @@ func (s *SyncService) SyncHistory(ctx context.Context, deviceID string, waClient
 	s.progressMap[deviceID] = progress
 	s.progressMu.Unlock()
 
-	// Per-run group-name cache — local so concurrent SyncHistory calls
-	// for different devices don't share and invalidate each other's
-	// entries.
-	groupResolver := newGroupNameResolver()
-
 	// Decide up front whether this run uses the direct-Postgres importer
 	// or the REST path. The decision is logged
 	// so operators can tell from the logs which path ran.
@@ -256,16 +228,6 @@ func (s *SyncService) SyncHistory(ctx context.Context, deviceID string, waClient
 		}
 
 		progress.UpdateChat(chat.JID)
-
-		// Resolve the real group subject before dispatching so both paths
-		// write a meaningful name instead of the "Group 120363…@g.us"
-		// fallback from sqlite_repository.go. Individual chats don't need
-		// this — their stored name comes from the push-name pipeline.
-		if strings.HasSuffix(chat.JID, "@g.us") {
-			if resolved := groupResolver.resolve(ctx, waClient, chat.JID); resolved != "" {
-				chat.Name = resolved
-			}
-		}
 
 		var err error
 		if importer != nil {
@@ -348,6 +310,7 @@ func (s *SyncService) syncChat(
 	})
 
 	// 4. Find or create contact and conversation
+	applyGroupSubject(ctx, waClient, chat)
 	conversation, err := s.findOrCreateHistoryConversation(ctx, chat, isGroup)
 	if err != nil {
 		progress.AddFailedMessages(len(pending))
@@ -420,6 +383,7 @@ func (s *SyncService) syncChatPG(
 		logrus.Debugf("Chatwoot pgimport: No messages to sync for %s", chat.JID)
 		return nil
 	}
+	applyGroupSubject(ctx, waClient, chat)
 
 	sort.Slice(messages, func(i, j int) bool {
 		return messages[i].Timestamp.Before(messages[j].Timestamp)
