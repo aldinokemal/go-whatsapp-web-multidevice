@@ -253,7 +253,8 @@ other devices can keep ringing.
 ### Find out why a call ended
 
 Send `GET /call/status?details=true` to add a `details` object. It is opt-in
-because published Go SDKs reject unknown fields in this response. No other
+because published Go SDKs reject unknown fields in this response. The SDK
+methods have no argument for it, so call the endpoint directly. No other
 call endpoint returns it. The object is absent while the state is `idle`.
 
 ```json

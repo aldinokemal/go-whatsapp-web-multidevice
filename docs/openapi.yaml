@@ -4060,15 +4060,13 @@ paths:
         Requires WHATSAPP_VOIP_ENABLED=true. Returns idle when no call
         is known. Check video before answering. Call state and media counters
         are cleared on device disconnect. Status never includes attach tokens.
+
+        Add the optional query `?details=true` to receive `results.details` with
+        the end reason and media counters.
+      # Keep details out of this list. A new optional parameter moves the options
+      # argument of the generated Node and PHP methods and breaks their callers.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
-        - name: details
-          in: query
-          required: false
-          schema:
-            type: boolean
-            default: false
-          description: Add results.details with the end reason and media counters. Omitted by default for strict v10 clients.
       responses:
         '200':
           $ref: '#/components/responses/VoiceCallStatus'
