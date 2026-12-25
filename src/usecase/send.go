@@ -101,7 +101,8 @@ func prepareImageUpload(data []byte, compress, hd bool) ([]byte, image.Image, er
 	if err := imaging.Encode(&encoded, prepared, output, opts...); err != nil {
 		return nil, nil, err
 	}
-	return encoded.Bytes(), src, nil
+	// The thumbnail needs far fewer pixels than even the resized image.
+	return encoded.Bytes(), prepared, nil
 }
 
 // videoThumbnailFFmpegArgs extracts one frame already fitted inside the
