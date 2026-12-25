@@ -21,7 +21,9 @@ RUN go mod download
 COPY ./src .
 ARG TARGETPLATFORM
 RUN xx-apk add --no-cache gcc musl-dev
-RUN CGO_ENABLED=1 xx-go build -trimpath -ldflags="-w -s" -o /app/whatsapp && xx-verify /app/whatsapp
+# Clang assumes NEON on ARMv7 and Alpine's GCC does not. Some ARMv7 boards lack it.
+RUN if [ "$(xx-info arch)" = arm ]; then export CGO_CFLAGS="-O2 -g -mfpu=vfpv3-d16"; fi && \
+    CGO_ENABLED=1 xx-go build -trimpath -ldflags="-w -s" -o /app/whatsapp && xx-verify /app/whatsapp
 RUN CGO_ENABLED=0 xx-go build -trimpath -o /app/bundle ./infrastructure/voip/cmd/bundle && xx-verify /app/bundle
 
 # The bundler picks the worker for its own architecture and runs it, so it needs the target platform.
