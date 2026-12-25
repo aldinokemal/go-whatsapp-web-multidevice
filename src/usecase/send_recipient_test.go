@@ -129,6 +129,26 @@ func TestChatPresenceRecipient(t *testing.T) {
 	}
 }
 
+func TestChatPresenceState(t *testing.T) {
+	for action, want := range map[string]struct {
+		state types.ChatPresence
+		media types.ChatPresenceMedia
+		label string
+	}{
+		"start":     {types.ChatPresenceComposing, types.ChatPresenceMediaText, "start typing"},
+		"recording": {types.ChatPresenceComposing, types.ChatPresenceMediaAudio, "start recording"},
+		"stop":      {types.ChatPresencePaused, types.ChatPresenceMediaText, "stop typing"},
+	} {
+		state, media, label, err := chatPresenceState(action)
+		require.NoError(t, err)
+		require.Equal(t, want.state, state, action)
+		require.Equal(t, want.media, media, action)
+		require.Equal(t, want.label, label, action)
+	}
+	_, _, _, err := chatPresenceState("typing")
+	require.Error(t, err)
+}
+
 func TestSendPresenceReportsDisconnectedDevice(t *testing.T) {
 	account := types.NewJID("62812", types.DefaultUserServer)
 	client := whatsmeow.NewClient(&store.Device{ID: &account, PushName: "GOWA"}, nil)

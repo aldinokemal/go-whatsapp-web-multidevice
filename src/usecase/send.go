@@ -1716,31 +1716,32 @@ func (service *serviceSend) SendChatPresence(ctx context.Context, request domain
 		return response, err
 	}
 
-	var presenceType types.ChatPresence
-	var messageID string
-	var statusMessage string
-
-	switch request.Action {
-	case "start":
-		presenceType = types.ChatPresenceComposing
-		messageID = "chat-presence-start"
-		statusMessage = fmt.Sprintf("Send chat presence start typing success %s", request.Phone)
-	case "stop":
-		presenceType = types.ChatPresencePaused
-		messageID = "chat-presence-stop"
-		statusMessage = fmt.Sprintf("Send chat presence stop typing success %s", request.Phone)
-	default:
-		return response, fmt.Errorf("invalid action: %s. Must be 'start' or 'stop'", request.Action)
-	}
-
-	err = client.SendChatPresence(ctx, userJid, presenceType, types.ChatPresenceMedia(""))
+	state, media, label, err := chatPresenceState(request.Action)
 	if err != nil {
 		return response, err
 	}
+	if err = client.SendChatPresence(ctx, userJid, state, media); err != nil {
+		return response, err
+	}
 
-	response.MessageID = messageID
-	response.Status = statusMessage
+	response.MessageID = "chat-presence-" + request.Action
+	response.Status = fmt.Sprintf("Send chat presence %s success %s", label, request.Phone)
 	return response, nil
+}
+
+// chatPresenceState maps an API action. WhatsApp has no recording state of its own:
+// it is composing with audio as the media.
+func chatPresenceState(action string) (state types.ChatPresence, media types.ChatPresenceMedia, label string, err error) {
+	switch action {
+	case "start":
+		return types.ChatPresenceComposing, types.ChatPresenceMediaText, "start typing", nil
+	case "recording":
+		return types.ChatPresenceComposing, types.ChatPresenceMediaAudio, "start recording", nil
+	case "stop":
+		return types.ChatPresencePaused, types.ChatPresenceMediaText, "stop typing", nil
+	default:
+		return "", "", "", fmt.Errorf("invalid action: %s. Must be 'start', 'recording' or 'stop'", action)
+	}
 }
 
 func chatPresenceRecipient(ctx context.Context, client *whatsmeow.Client, phone string) (types.JID, error) {
