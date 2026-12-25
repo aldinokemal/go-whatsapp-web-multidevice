@@ -1226,6 +1226,9 @@ After the offer, WhatsApp reports what happened to the call. `call.accept` means
 was declined, and `call.terminate` that it ended, including a call nobody answered. When the call was answered or
 declined on another linked device of this account, `by` is this account's JID.
 
+A `call.reject` without a `reason` means the call was declined. With a `reason` such as `busy`, only the device in
+`by_device` could not take the call, and the other devices may still ring.
+
 ```json
 {
   "event": "call.terminate",
@@ -1247,10 +1250,11 @@ declined on another linked device of this account, `by` is this account's JID.
 | `payload.from`            | string   | JID of the caller, as in `call.offer`                                              |
 | `payload.from_lid`        | string   | LID of the caller when WhatsApp sent one                                           |
 | `payload.by`              | string   | JID of who answered, declined, or ended the call                                   |
+| `payload.by_device`       | integer  | Linked device number of `by`. Absent for the primary phone or when WhatsApp sends no device |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)                                       |
 | `payload.remote_platform` | string   | `call.accept` only: platform of the client that answered, when WhatsApp sends it   |
 | `payload.remote_version`  | string   | `call.accept` only: WhatsApp version of that client, when WhatsApp sends it        |
-| `payload.reason`          | string   | `call.terminate` only: WhatsApp's reason, passed through unchanged, when it sends one |
+| `payload.reason`          | string   | `call.reject` and `call.terminate`: WhatsApp's reason, passed through unchanged, when it sends one |
 
 These events are not stored in the chat history.
 

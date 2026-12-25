@@ -134,6 +134,8 @@ func forwardCallOfferToWebhook(ctx context.Context, evt *events.CallOffer, devic
 // createCallStatePayload creates the webhook body for a call accept, reject, or
 // terminate. "from" is the caller, matching call.offer; "by" is who acted, which is
 // this account when the call was answered or declined on another linked device.
+// "by_device" is that party's linked device. The primary phone is device 0, which
+// whatsmeow cannot tell apart from a JID without a device, so it is left out.
 func createCallStatePayload(ctx context.Context, eventName string, meta types.BasicCallMeta, deviceID string, client *whatsmeow.Client) map[string]any {
 	payload := map[string]any{"call_id": meta.CallID}
 	if meta.CallCreator.Server == types.HiddenUserServer {
@@ -142,6 +144,9 @@ func createCallStatePayload(ctx context.Context, eventName string, meta types.Ba
 	payload["from"] = NormalizeJIDFromLID(ctx, meta.CallCreator, client).ToNonAD().String()
 	if !meta.From.IsEmpty() {
 		payload["by"] = NormalizeJIDFromLID(ctx, meta.From, client).ToNonAD().String()
+		if meta.From.Device != 0 {
+			payload["by_device"] = meta.From.Device
+		}
 	}
 	if !meta.GroupJID.IsEmpty() {
 		payload["group_jid"] = meta.GroupJID.ToNonAD().String()
@@ -184,6 +189,19 @@ func callAcceptExtra(evt *events.CallAccept) map[string]any {
 		extra["remote_version"] = evt.RemoteVersion
 	}
 	return extra
+}
+
+// callRejectExtra reads the reason from the node because whatsmeow's event has no
+// field for it. A declined call carries none.
+func callRejectExtra(evt *events.CallReject) map[string]any {
+	if evt.Data == nil {
+		return nil
+	}
+	reason := evt.Data.AttrGetter().OptionalString("reason")
+	if reason == "" {
+		return nil
+	}
+	return map[string]any{"reason": reason}
 }
 
 func callTerminateExtra(evt *events.CallTerminate) map[string]any {

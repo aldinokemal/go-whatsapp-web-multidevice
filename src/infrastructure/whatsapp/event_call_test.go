@@ -34,9 +34,10 @@ func TestCreateCallStatePayload(t *testing.T) {
 	assert.Equal(t, "2026-12-10T08:00:00Z", body["timestamp"])
 	assert.Equal(t, "6281234567890@s.whatsapp.net", body["device_jid"])
 	assert.Equal(t, map[string]any{
-		"call_id": "CALL1",
-		"from":    "6289685000000@s.whatsapp.net",
-		"by":      "6281234567890@s.whatsapp.net",
+		"call_id":   "CALL1",
+		"from":      "6289685000000@s.whatsapp.net",
+		"by":        "6281234567890@s.whatsapp.net",
+		"by_device": uint16(3),
 	}, body["payload"])
 }
 
@@ -54,6 +55,8 @@ func TestHandlerCallStateEventsForward(t *testing.T) {
 	}{
 		{&events.CallAccept{BasicCallMeta: meta, CallRemoteMeta: types.CallRemoteMeta{RemotePlatform: "iphone"}}, "call.accept", map[string]any{"remote_platform": "iphone"}},
 		{&events.CallReject{BasicCallMeta: meta}, "call.reject", map[string]any{}},
+		{&events.CallReject{BasicCallMeta: meta, Data: &waBinary.Node{Tag: "reject"}}, "call.reject", map[string]any{}},
+		{&events.CallReject{BasicCallMeta: meta, Data: &waBinary.Node{Tag: "reject", Attrs: waBinary.Attrs{"reason": "busy"}}}, "call.reject", map[string]any{"reason": "busy"}},
 		{&events.CallTerminate{BasicCallMeta: meta, Reason: "timeout"}, "call.terminate", map[string]any{"reason": "timeout"}},
 	}
 	for _, tt := range tests {
