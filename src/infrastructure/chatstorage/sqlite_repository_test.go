@@ -21,7 +21,8 @@ import (
 func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 	t.Helper()
 
-	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatstorage.db"))
+	// Throwaway database: skip the fsyncs that dominate the schema migrations.
+	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatstorage.db")+"?_synchronous=OFF&_journal_mode=MEMORY")
 	if err != nil {
 		t.Fatalf("open sqlite database: %v", err)
 	}

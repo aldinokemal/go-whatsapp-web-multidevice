@@ -88,7 +88,8 @@ func newWebhookBindingFixture(t *testing.T) *webhookBindingFixture {
 	}))
 	t.Cleanup(server.Close)
 	var err error
-	f.db, err = sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatwoot.db"))
+	// Throwaway database: skip the fsyncs that dominate the schema migrations.
+	f.db, err = sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatwoot.db")+"?_synchronous=OFF&_journal_mode=MEMORY")
 	if err != nil {
 		t.Fatal(err)
 	}
