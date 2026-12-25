@@ -132,21 +132,26 @@ func (c *pluginCall) fail() {
 
 // ended takes the worker's reason. Workers up to v0.2.0 send none. They end a
 // call right after a final event, or when an answered call loses its media.
+// Reason and Code are optional on their own, so that event fills in either one.
 func (c *pluginCall) ended(m wire.Message) {
 	c.record(m.Stats)
+	c.mu.Lock()
+	cause, causeCode, answered := c.cause, c.causeCode, c.sink != nil
+	c.mu.Unlock()
 	reason, code := m.Reason, m.Code
 	switch reason {
 	case wire.ReasonPeerEnded, wire.ReasonDeclined, wire.ReasonServerError, wire.ReasonRelayRefused,
 		wire.ReasonRelayTimeout, wire.ReasonMediaLost, wire.ReasonUnsupportedMedia:
 	case "":
-		c.mu.Lock()
-		reason, code = c.cause, c.causeCode
-		if reason == "" && c.sink != nil {
+		reason = cause
+		if reason == "" && answered {
 			reason = wire.ReasonMediaLost
 		}
-		c.mu.Unlock()
 	default:
 		reason = endUnknown
+	}
+	if code == "" && reason == cause {
+		code = causeCode
 	}
 	c.because(cmp.Or(reason, endUnknown), code)
 }
