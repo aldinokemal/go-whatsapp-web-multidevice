@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
@@ -292,4 +294,36 @@ func TestVoiceDisconnectRevokesPendingOffer(t *testing.T) {
 	c := &fakeVoiceCall{id: "old"}
 	require.Nil(t, v.reserveIncoming(c, "peer", old, false))
 	require.Equal(t, 1, c.aborts)
+}
+
+func TestVoiceAnswerRestartsTimeLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in, out := &fakeVoiceCall{id: "in"}, &fakeVoiceCall{id: "out"}
+		answering := &VoiceCalls{direct: true}
+		calling := &VoiceCalls{direct: true, dial: func(context.Context, string) (voiceCall, error) { return out, nil }}
+		defer answering.close()
+		defer calling.close()
+		answering.incoming(in, "15550000001@s.whatsapp.net")
+		_, err := calling.Start(t.Context(), domainCall.StartCallRequest{Target: "15550000001"})
+		require.NoError(t, err)
+		time.Sleep(50 * time.Second)
+		_, err = answering.Answer(domainCall.AnswerCallRequest{CallID: "in"})
+		require.NoError(t, err)
+		out.accept()
+		state := func(want string) {
+			t.Helper()
+			synctest.Wait()
+			for _, v := range []*VoiceCalls{answering, calling} {
+				status, err := v.Status()
+				require.NoError(t, err)
+				require.Equal(t, want, status.State)
+			}
+		}
+		time.Sleep(59 * time.Second)
+		state("connecting")
+		time.Sleep(time.Second)
+		state("ended")
+		require.Equal(t, 1, in.hangups)
+		require.Equal(t, 1, out.hangups)
+	})
 }

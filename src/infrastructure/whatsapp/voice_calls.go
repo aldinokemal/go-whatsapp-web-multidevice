@@ -355,6 +355,10 @@ func (v *VoiceCalls) accepted(s *voiceSession, tone bool) {
 		return
 	}
 	s.status.State = "connecting"
+	if s.timer != nil {
+		// Media gets its own minute, however long the call rang.
+		s.timer.Reset(time.Minute)
+	}
 	s.call.Receive(func(frame []float32) {
 		v.mu.Lock()
 		defer v.mu.Unlock()
