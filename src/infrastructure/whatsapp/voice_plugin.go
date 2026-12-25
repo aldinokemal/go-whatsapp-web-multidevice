@@ -60,6 +60,7 @@ type pluginCall struct {
 	keyframe  func()
 
 	details          domainCall.CallDetails
+	receivedMedia    bool   // a valid speaker or video frame after acceptance
 	cause, causeCode string // last event that makes a worker end the call
 }
 
@@ -131,13 +132,14 @@ func (c *pluginCall) fail() {
 	c.Abort()
 }
 
-// ended takes the worker's reason. Workers up to v0.2.0 send none. They end a
-// call right after a final event, or when an answered call loses its media.
-// Reason and Code are optional on their own, so that event fills in either one.
+// ended takes the worker's reason. Workers up to v0.2.0 send none. An answer
+// confirms signaling, but their relay can still fail before the first frame.
+// The last terminal signal can supply a missing Reason or Code.
 func (c *pluginCall) ended(m wire.Message) {
 	c.record(m.Stats)
 	c.mu.Lock()
-	cause, causeCode, answered := c.cause, c.causeCode, c.accepted
+	cause, causeCode := c.cause, c.causeCode
+	answered, received := c.accepted, c.receivedMedia
 	c.mu.Unlock()
 	reason, code := m.Reason, m.Code
 	switch reason {
@@ -146,7 +148,10 @@ func (c *pluginCall) ended(m wire.Message) {
 	case "":
 		reason = cause
 		if reason == "" && answered {
-			reason = wire.ReasonMediaLost
+			reason = endNoMedia
+			if received {
+				reason = wire.ReasonMediaLost
+			}
 		}
 	default:
 		reason = endUnknown
@@ -453,6 +458,9 @@ func (c *pluginCall) read(p voiceProcess) {
 					return
 				}
 				c.mu.Lock()
+				if c.accepted && m.Op == "video" {
+					c.receivedMedia = true
+				}
 				sink, keyframe := c.videoSink, c.keyframe
 				c.mu.Unlock()
 				if m.Op == "video" && sink != nil {
@@ -466,6 +474,9 @@ func (c *pluginCall) read(p voiceProcess) {
 					return
 				}
 				c.mu.Lock()
+				if c.accepted {
+					c.receivedMedia = true
+				}
 				sink := c.sink
 				c.mu.Unlock()
 				if sink != nil {

@@ -54,7 +54,7 @@ func TestPluginAnswerConfirmedBeforeImmediateEnd(t *testing.T) {
 		c.proc = immediateEndProcess{newFakeProcess(), c}
 		c.send = func(context.Context, b.Node) error { return nil }
 		require.NoError(t, c.Answer())
-		require.Equal(t, wire.ReasonMediaLost, c.Details().EndReason)
+		require.Equal(t, endNoMedia, c.Details().EndReason)
 	}
 }
 
@@ -134,11 +134,15 @@ func TestVoiceOfferACKScope(t *testing.T) {
 func TestPluginCallEndReasons(t *testing.T) {
 	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
 	stats := &wire.Stats{RelayPort: 3478, Codec: "opus", PacketsSent: 9}
+	audio := wire.Message{Op: "speaker", ID: "A", PCM: make([]byte, wire.FrameBytes)}
+	video := wire.Message{Op: "video", ID: "A", Frame: []byte{0, 0, 1, 0x65, 1}}
+	ended := wire.Message{Op: "ended", ID: "A"}
 	node := func(tag string, attrs b.Attrs) *b.Node { return &b.Node{Tag: tag, Attrs: attrs} }
 	for name, tc := range map[string]struct {
 		event        *b.Node
 		answered     bool
 		incoming     bool
+		videoCall    bool
 		worker       []wire.Message // the pipe closes after these
 		reason, code string
 		media        bool
@@ -159,16 +163,21 @@ func TestPluginCallEndReasons(t *testing.T) {
 		"forbidden signal": {worker: []wire.Message{{Op: "signal", ID: "A", To: "3@lid", Part: &wire.Part{Tag: "terminate"}}}, reason: "worker_failed"},
 		"send failure":     {worker: []wire.Message{{Op: "signal", ID: "A", To: "2@lid", Part: &wire.Part{Tag: "terminate"}}}, reason: "signaling_failed"},
 		// Worker v0.2.0 ends a call without a reason.
-		"old worker, ended before audio attached": {worker: []wire.Message{{Op: "accepted", ID: "A"}, {Op: "ended", ID: "A"}}, reason: "media_lost"},
+		"old worker, ended before audio attached": {worker: []wire.Message{{Op: "accepted", ID: "A"}, ended}, reason: "no_media"},
+		"old worker, audio arrived":               {answered: true, worker: []wire.Message{audio, ended}, reason: "media_lost"},
+		"old worker, only video arrived":          {answered: true, videoCall: true, worker: []wire.Message{video, ended}, reason: "media_lost"},
+		"old worker, only pre-answer audio":       {worker: []wire.Message{audio, {Op: "accepted", ID: "A"}, ended}, reason: "no_media"},
+		"old worker, keyframe request only":       {answered: true, videoCall: true, worker: []wire.Message{{Op: "keyframe", ID: "A"}, ended}, reason: "no_media"},
+		"explicit relay failure before media":     {answered: true, worker: []wire.Message{{Op: "ended", ID: "A", Reason: wire.ReasonRelayTimeout}}, reason: "relay_timeout"},
 		"old worker, peer ended":                  {event: node("terminate", b.Attrs{"reason": "timeout"}), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "peer_ended", code: "timeout"},
 		"old worker, answered elsewhere": {incoming: true, event: node("offer", b.Attrs{"terminate_reason": "accepted_elsewhere"}),
 			worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "peer_ended", code: "accepted_elsewhere"},
 		"old worker, declined":         {event: node("reject", nil), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "declined"},
-		"old worker, one device busy":  {event: node("reject", b.Attrs{"reason": "busy"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
+		"old worker, one device busy":  {event: node("reject", b.Attrs{"reason": "busy"}), answered: true, worker: []wire.Message{audio, ended}, reason: "media_lost"},
 		"old worker, offer refused":    {event: node("ack", b.Attrs{"type": "offer", "error": "463"}), worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "server_error", code: "463"},
-		"old worker, transport error":  {event: node("ack", b.Attrs{"type": "transport", "error": "500"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
-		"old worker, successful offer": {event: node("ack", b.Attrs{"type": "offer", "error": "0"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
-		"old worker, stale notice":     {incoming: true, event: node("offer", b.Attrs{"is_call_ended": "1", "terminate_reason": "timeout"}), answered: true, worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "media_lost"},
+		"old worker, transport error":  {event: node("ack", b.Attrs{"type": "transport", "error": "500"}), answered: true, worker: []wire.Message{audio, ended}, reason: "media_lost"},
+		"old worker, successful offer": {event: node("ack", b.Attrs{"type": "offer", "error": "0"}), answered: true, worker: []wire.Message{audio, ended}, reason: "media_lost"},
+		"old worker, stale notice":     {incoming: true, event: node("offer", b.Attrs{"is_call_ended": "1", "terminate_reason": "timeout"}), answered: true, worker: []wire.Message{ended}, reason: "no_media"},
 		"old worker, nothing to go on": {worker: []wire.Message{{Op: "ended", ID: "A"}}, reason: "unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -180,6 +189,7 @@ func TestPluginCallEndReasons(t *testing.T) {
 			p := newFakeProcess()
 			c.proc = p
 			c.accepted = tc.answered
+			c.video = tc.videoCall
 			if tc.event != nil {
 				c.event(peer, tc.event)
 			}
@@ -370,6 +380,7 @@ func TestSignedVoiceWorker(t *testing.T) {
 	lost.event(peer, &b.Node{Tag: "transport", Content: []b.Node{{Tag: "relay"}}})
 	next(signals, "terminate")
 	require.Eventually(t, lost.Ended, time.Second, 10*time.Millisecond)
+	require.Contains(t, []string{endNoMedia, wire.ReasonRelayTimeout}, lost.Details().EndReason)
 	e, _ := start(false)
 	// A command for another call is a protocol violation. The worker exits
 	// and GOWA must clean up, probe once and never replay the call.

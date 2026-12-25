@@ -280,7 +280,7 @@ value you do not know like `unknown`, since later versions can add more.
 | `local_hangup` | Ended through `POST /call/hangup`. |
 | `local_reject` | Declined through `POST /call/reject`. |
 | `no_answer` | Nobody answered within one minute. |
-| `no_media` | Answered, but no audio or video arrived within one minute. |
+| `no_media` | The call was answered, but no audio or video arrived before the one-minute deadline or an earlier end reported by a legacy worker. |
 | `browser_disconnected` | The browser never attached, or its audio or video socket closed. |
 | `signaling_failed` | GOWA could not send call signaling to WhatsApp. |
 | `worker_failed` | The voice worker crashed, stalled or broke the protocol. |
@@ -289,7 +289,7 @@ value you do not know like `unknown`, since later versions can add more.
 | `server_error` | WhatsApp refused the call, for example with 463. |
 | `relay_refused` | The media relay rejected the call's allocation. |
 | `relay_timeout` | No media relay answered in time. |
-| `media_lost` | The media connection went silent or closed. With worker v0.2.0 or earlier, relay setup may also have failed before the first frame. |
+| `media_lost` | The media connection went silent or closed. |
 | `unsupported_media` | The other party chose a codec the worker lacks. |
 | `unknown` | The call ended without a known cause. |
 
@@ -302,9 +302,9 @@ letters, digits, dots, dashes and underscores of it.
 during a call and once more when the call ends. Worker v0.2.0 and earlier send no
 counters, so `media` is absent. They send no end reason either, so GOWA infers
 one from the last call event and never reports `relay_refused`, `relay_timeout`
-or `unsupported_media`. With those workers, check `received_frames` and
-`received_video_frames` to see whether GOWA received any audio frames or
-H.264 access units before `media_lost`.
+or `unsupported_media`. If an older worker ends an answered call without a
+final signaling event, GOWA reports `no_media` until it receives the first
+audio or video frame after the answer. After that it reports `media_lost`.
 
 The details of the last call stay readable while the worker is unavailable,
 for example after a crash. A disconnect or logout clears them together with
