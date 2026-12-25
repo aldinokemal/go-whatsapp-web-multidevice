@@ -25,6 +25,7 @@ type pluginCall struct {
 	privacy, identity                []byte
 	send                             func(context.Context, b.Node) error
 	nextID                           func() string
+	issueToken                       func()
 	ctx                              context.Context
 	cancel                           context.CancelFunc
 
@@ -190,6 +191,19 @@ func (c *pluginCall) matchesACK(id string, n *b.Node) bool {
 		return false
 	}
 	return matches(n)
+}
+
+// offerAccepted issues our privacy token to the callee, as whatsmeow does after
+// a direct message. It lowers the risk of error 463 on later calls.
+// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/572b55e41a36c1f435a76599c2621a4f9a13fcba/src/voip/facade.rs#L2499-L2504
+func (c *pluginCall) offerAccepted() {
+	c.mu.Lock()
+	issue := c.issueToken
+	c.issueToken = nil
+	c.mu.Unlock()
+	if issue != nil {
+		issue()
+	}
 }
 
 func (c *pluginCall) event(from types.JID, n *b.Node) {

@@ -57,6 +57,12 @@ func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 		rand.Read(key)
 		c := newPluginCall(wa, strings.ToUpper(hex.EncodeToString(id[:])), peer, peer, wa.Store.GetLID())
 		c.alias = jid
+		c.issueToken = func() {
+			di := wa.DangerousInternals()
+			if now := time.Now(); privacyTokenDue(di.GetTCTokenSenderTS(peer), now) {
+				go di.IssuePrivacyTokenAndSave(peer, now)
+			}
+		}
 		if c.self.IsEmpty() {
 			c.Abort()
 			return nil, errVoiceScope
@@ -150,6 +156,9 @@ func (v *VoiceCalls) rawCall(n *b.Node) {
 	id := n.AttrGetter().OptionalString("id")
 	if !c.matchesACK(id, n) {
 		return
+	}
+	if a := n.AttrGetter(); a.OptionalString("type") == "offer" && a.OptionalString("error") == "" {
+		c.offerAccepted()
 	}
 	c.event(types.EmptyJID, n)
 }
@@ -320,10 +329,18 @@ func (c *pluginCall) seal(ctx context.Context, wa *whatsmeow.Client, key []byte)
 		}
 		c.identity = data
 	}
-	if pt, err := wa.Store.PrivacyTokens.GetPrivacyToken(ctx, c.peer); err == nil && pt != nil {
-		c.privacy = pt.Token
+	// Returns no expired token and loads the sender timestamp for issueToken.
+	if token, err := wa.DangerousInternals().EnsureTCToken(ctx, c.peer); err == nil {
+		c.privacy = token
 	}
 	return nil
+}
+
+// privacyTokenDue mirrors shouldSendNewTCToken, which whatsmeow does not export:
+// a contact gets one token per seven-day bucket.
+func privacyTokenDue(sent, now time.Time) bool {
+	const bucket = 7 * 24 * 60 * 60
+	return now.Unix()/bucket > sent.Unix()/bucket
 }
 
 // A cache miss may need one usync query before device discovery.

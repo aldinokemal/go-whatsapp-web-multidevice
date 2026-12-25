@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/libsignal/ecc"
@@ -10,9 +11,22 @@ import (
 	"go.mau.fi/libsignal/keys/prekey"
 	"go.mau.fi/libsignal/util/optional"
 	"go.mau.fi/whatsmeow"
+	b "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/util/keys"
 )
+
+// heldToken keeps whatsmeow's background pruning away from the test database.
+type heldToken struct{ token *store.PrivacyToken }
+
+func (h heldToken) GetPrivacyToken(context.Context, types.JID) (*store.PrivacyToken, error) {
+	return h.token, nil
+}
+func (heldToken) PutPrivacyTokens(context.Context, ...store.PrivacyToken) error { return nil }
+func (heldToken) DeleteExpiredPrivacyTokens(context.Context, time.Time) (int64, error) {
+	return 0, nil
+}
 
 // newOfferCall returns an outgoing call with a Signal session for each keyed
 // device. The client has no socket, so every other device stays unkeyed.
@@ -21,6 +35,7 @@ func newOfferCall(t *testing.T, rung, keyed []types.JID) (*pluginCall, *whatsmeo
 	device := newTestStoreDevice(newTestSQLStore(t), types.NewADJID("15550000001", 0, 7), "")
 	device.LID = types.NewJID("1", types.HiddenUserServer)
 	require.NoError(t, device.Save(t.Context()))
+	device.PrivacyTokens = heldToken{}
 	wa := whatsmeow.NewClient(device, nil)
 	for _, jid := range keyed {
 		id := keys.NewKeyPair()
@@ -75,4 +90,47 @@ func TestVoiceOfferDevices(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, c.seal(ctx, wa, make([]byte, 32)), context.Canceled)
+}
+
+func TestVoiceOfferPrivacyToken(t *testing.T) {
+	phone := types.JID{User: "2", Server: "lid"}
+	for _, tc := range []struct {
+		age  time.Duration
+		want []byte
+	}{{time.Hour, []byte("token")}, {40 * 24 * time.Hour, nil}} {
+		c, wa := newOfferCall(t, []types.JID{phone}, []types.JID{phone})
+		wa.Store.PrivacyTokens = heldToken{&store.PrivacyToken{User: phone, Token: []byte("token"), Timestamp: time.Now().Add(-tc.age)}}
+		require.NoError(t, c.seal(t.Context(), wa, make([]byte, 32)))
+		require.Equal(t, tc.want, c.privacy)
+	}
+}
+
+func TestVoicePrivacyTokenAfterAcceptedOffer(t *testing.T) {
+	const week = 7 * 24 * 60 * 60
+	now := time.Unix(1000*week+60, 0)
+	for sent, due := range map[time.Time]bool{
+		{}: true, time.Unix(1000*week-1, 0): true, time.Unix(1000*week, 0): false, now: false,
+	} {
+		require.Equal(t, due, privacyTokenDue(sent, now), sent)
+	}
+
+	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+	c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, self)
+	t.Cleanup(c.Abort)
+	v := &VoiceCalls{direct: true, current: &voiceSession{call: c}}
+	issued := 0
+	c.issueToken = func() { issued++ }
+	ack := func(typ, code string) *b.Node {
+		n := &b.Node{Tag: "ack", Attrs: b.Attrs{"class": "call", "type": typ, "call-id": "A"}}
+		if code != "" {
+			n.Attrs["error"] = code
+		}
+		return n
+	}
+	v.rawCall(ack("offer", "463"))
+	v.rawCall(ack("transport", ""))
+	require.Zero(t, issued)
+	v.rawCall(ack("offer", ""))
+	v.rawCall(ack("offer", ""))
+	require.Equal(t, 1, issued)
 }
