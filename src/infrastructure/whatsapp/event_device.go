@@ -58,8 +58,11 @@ func qrPayload(item whatsmeow.QRChannelItem, sequence int64, now time.Time) map[
 	return payload
 }
 
-// loginQRSequence orders device.qr events that share a one-second timestamp.
+// loginQRSequence orders device.qr events. It starts from the clock so that a
+// restart never lowers it.
 var loginQRSequence atomic.Int64
+
+func init() { loginQRSequence.Store(time.Now().UnixMilli()) }
 
 // ForwardLoginQR reports one QR channel item of client's login as device.qr, unless
 // another login or a logout has replaced client: whatsmeow leaves unread items in the
@@ -69,8 +72,10 @@ func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, client *whats
 	if device == nil {
 		return
 	}
-	payload := qrPayload(item, loginQRSequence.Add(1), time.Now())
-	forwardDeviceEvent(ContextWithDevice(ctx, device), EventTypeDeviceQR, device, payload)
+	ctx = ContextWithDevice(ctx, device)
+	body := publishDeviceEvent(ctx, EventTypeDeviceQR, device, qrPayload(item, loginQRSequence.Add(1), time.Now()))
+	// Waiting for the webhook config lookup would age the next code in the channel.
+	go deliverDeviceEvent(ctx, EventTypeDeviceQR, device, body)
 }
 
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
@@ -180,19 +185,17 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 
 // Delayed events can outlive their client. Keep the slot stable until the
 // frame is queued. PublishEvent leaves network writes to the subscribers.
-// It returns false if the slot has replaced the emitting client.
-func publishWebSocketEvent(ctx context.Context, slotID, eventName string, body map[string]any) bool {
+func publishWebSocketEvent(ctx context.Context, slotID, eventName string, body map[string]any) {
 	if emitter, _ := DeviceFromContext(ctx); emitter != nil && emitter.sendOwner != nil {
 		owner := emitter.sendOwner
 		client := emitter.GetClient()
 		owner.mu.RLock()
 		defer owner.mu.RUnlock()
 		if owner.client != client {
-			return false
+			return
 		}
 	}
 	websocket.PublishEvent(slotID, eventName, body)
-	return true
 }
 
 // forwardDeviceEvent sends a device event to the webhooks. The webhook config and session
@@ -200,6 +203,11 @@ func publishWebSocketEvent(ctx context.Context, slotID, eventName string, body m
 // clears its JID right after (keep-slot reset). Any lookup retry runs alongside delivery
 // work in the background, without delaying the reset.
 func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, payload map[string]any) {
+	deliverDeviceEvent(ctx, eventName, instance, publishDeviceEvent(ctx, eventName, instance, payload))
+}
+
+// publishDeviceEvent builds the event body and streams it to the subscribed sockets.
+func publishDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, payload map[string]any) map[string]any {
 	body := map[string]any{
 		"event":     eventName,
 		"payload":   payload,
@@ -210,11 +218,12 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 	if jid, _, _ := instance.Identity(); jid != "" {
 		body["device_jid"] = jid
 	}
+	publishWebSocketEvent(ctx, instance.ID(), eventName, body)
+	return body
+}
+
+func deliverDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, body map[string]any) {
 	repo, slotID := instance.GetChatStorage(), instance.ID()
-	// A replaced login's code is useless, and arriving late it would look current.
-	if !publishWebSocketEvent(ctx, slotID, eventName, body) && eventName == EventTypeDeviceQR {
-		return
-	}
 	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
 	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
 		return // no device or global webhook: connection events are frequent, skip the goroutine
@@ -231,6 +240,9 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 				logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
 				return
 			}
+		}
+		if owner := instance.sendOwner; eventName == EventTypeDeviceQR && owner != nil && owner.GetClient() != instance.GetClient() {
+			return // the login was replaced, possibly during the lookup
 		}
 		if err := forwardPayloadWithWebhookConfig(webhookCtx, body, eventName, webhookConfig); err != nil {
 			logrus.Errorf("Failed to forward %s event to webhook: %v", eventName, err)

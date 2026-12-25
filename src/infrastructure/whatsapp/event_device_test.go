@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -388,37 +389,47 @@ func TestDeviceQRIsOptInForWebhooks(t *testing.T) {
 	assert.Equal(t, "2@second", body["payload"].(map[string]any)["qr_code"])
 }
 
+type slowWebhookConfigRepo struct{ deviceEventConfigRepo }
+
+func (slowWebhookConfigRepo) GetDeviceWebhookConfig(context.Context, string) (*domainChatStorage.DeviceWebhookConfig, error) {
+	time.Sleep(500 * time.Millisecond)
+	return nil, nil
+}
+
 // whatsmeow leaves items in the QR channel after Disconnect. Reported once the
 // next login owns the slot, an old code or state would look current.
 func TestDeviceQRDropsReplacedLogin(t *testing.T) {
-	got := captureDeviceWebhooks(t)
-	config.WhatsappWebhookEvents = []string{EventTypeDeviceQR}
-	client := func() *whatsmeow.Client { return &whatsmeow.Client{Store: &store.Device{}} }
-	code := func(text string) whatsmeow.QRChannelItem {
-		return whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: text, Timeout: time.Minute}
-	}
-	replaced, current := client(), client()
-	slot := NewDeviceInstance("slot-qr", nil, nil)
-	slot.jid = "628123456789@s.whatsapp.net" // the previous account, kept only as a cleanup hint
-	slot.SetClient(replaced)
+	synctest.Test(t, func(t *testing.T) {
+		got := captureDeviceWebhooks(t)
+		config.WhatsappWebhookEvents = []string{EventTypeDeviceQR}
+		client := func() *whatsmeow.Client { return &whatsmeow.Client{Store: &store.Device{}} }
+		code := func(text string) whatsmeow.QRChannelItem {
+			return whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: text, Timeout: time.Minute}
+		}
+		replaced, current := client(), client()
+		slot := NewDeviceInstance("slot-qr", nil, slowWebhookConfigRepo{})
+		slot.jid = "628123456789@s.whatsapp.net" // the previous account, kept only as a cleanup hint
+		slot.SetClient(replaced)
 
-	ForwardLoginQR(t.Context(), slot, replaced, code("first"))
-	first := recvWebhook(t, got).body
-	assert.NotContains(t, first, "device_jid", "the slot is not paired")
+		start := time.Now()
+		ForwardLoginQR(t.Context(), slot, replaced, code("first"))
+		assert.Zero(t, time.Since(start), "waiting for the webhook lookup would age the next code")
+		first := recvWebhook(t, got).body
+		assert.NotContains(t, first, "device_jid", "the slot is not paired")
 
-	emitter := slot.eventDevice(replaced)
-	slot.SetClient(current)
-	ForwardLoginQR(t.Context(), slot, replaced, whatsmeow.QRChannelTimeout)
-	forwardDeviceEvent(ContextWithDevice(t.Context(), emitter), EventTypeDeviceQR, emitter, qrPayload(code("stale"), 0, time.Now()))
-	select {
-	case stale := <-got:
-		t.Fatalf("a replaced login reported %v", stale.body)
-	case <-time.After(100 * time.Millisecond):
-	}
+		ForwardLoginQR(t.Context(), slot, replaced, code("replaced during the webhook lookup"))
+		synctest.Wait() // the lookup has started
+		slot.SetClient(current)
+		ForwardLoginQR(t.Context(), slot, replaced, whatsmeow.QRChannelTimeout)
+		ForwardLoginQR(t.Context(), slot, current, code("second"))
+		second := recvWebhook(t, got).body
+		assert.Equal(t, "second", second["payload"].(map[string]any)["qr_code"])
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		assert.Empty(t, got, "the replaced login reports nothing")
 
-	ForwardLoginQR(t.Context(), slot, current, code("second"))
-	second := recvWebhook(t, got).body
-	assert.Equal(t, "second", second["payload"].(map[string]any)["qr_code"])
-	assert.Greater(t, second["payload"].(map[string]any)["sequence"], first["payload"].(map[string]any)["sequence"],
-		"orders events of one second, also across logins")
+		sequence := func(body map[string]any) int64 { return body["payload"].(map[string]any)["sequence"].(int64) }
+		assert.Greater(t, sequence(second), sequence(first), "orders events across logins")
+		assert.Greater(t, sequence(first), int64(1_700_000_000_000), "starts from the clock, so a restart never lowers it")
+	})
 }
