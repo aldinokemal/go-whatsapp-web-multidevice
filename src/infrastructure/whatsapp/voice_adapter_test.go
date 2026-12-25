@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip/wire"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/libsignal/ecc"
 	"go.mau.fi/libsignal/keys/identity"
@@ -14,6 +15,7 @@ import (
 	b "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"go.mau.fi/whatsmeow/util/keys"
 )
 
@@ -133,4 +135,44 @@ func TestVoicePrivacyTokenAfterAcceptedOffer(t *testing.T) {
 	v.rawCall(ack("offer", ""))
 	v.rawCall(ack("offer", ""))
 	require.Equal(t, 1, issued)
+}
+
+// An offer that is already over ends the ringing call it names, and the call's
+// end code matches the terminate_reason of the call.offer webhook.
+func TestVoiceEndedOffer(t *testing.T) {
+	self, peer := types.NewJID("1", "lid"), types.NewJID("2", "lid")
+	hint := []b.Node{{Tag: "terminate_hint", Attrs: b.Attrs{"terminate_reason": "rejected_elsewhere"}}}
+	for name, tc := range map[string]struct {
+		offer b.Node
+		live  bool
+		code  string
+	}{
+		"live":            {live: true},
+		"hint alone":      {offer: b.Node{Content: hint}, live: true},
+		"ended":           {offer: b.Node{Attrs: b.Attrs{"is_call_ended": "1"}}},
+		"reason only":     {offer: b.Node{Attrs: b.Attrs{"terminate_reason": "timeout"}}, code: "timeout"},
+		"reason in hint":  {offer: b.Node{Attrs: b.Attrs{"is_call_ended": "1"}, Content: hint}, code: "rejected_elsewhere"},
+		"hint goes first": {offer: b.Node{Attrs: b.Attrs{"terminate_reason": "timeout"}, Content: hint}, code: "rejected_elsewhere"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newPluginCall(whatsmeow.NewClient(&store.Device{LID: self}, nil), "A", peer, peer, peer)
+			t.Cleanup(c.Abort)
+			p := newFakeProcess()
+			c.proc = p
+			v := &VoiceCalls{direct: true, current: &voiceSession{call: c}}
+			tc.offer.Tag = "offer"
+			v.offer(nil, &events.CallOffer{BasicCallMeta: types.BasicCallMeta{From: peer, CallCreator: peer, CallID: "A"}, Data: &tc.offer})
+			if tc.live {
+				require.Empty(t, p.sent)
+				return
+			}
+			part := (<-p.sent).Part
+			require.Equal(t, "offer", part.Tag)
+			require.Equal(t, "1", part.Attrs["is_call_ended"])
+			require.Equal(t, tc.code, part.Attrs["terminate_reason"])
+			c.ended(wire.Message{}) // worker v0.2.0 names no reason
+			require.Equal(t, wire.ReasonPeerEnded, c.Details().EndReason)
+			require.Equal(t, tc.code, c.Details().EndCode)
+		})
+	}
 }

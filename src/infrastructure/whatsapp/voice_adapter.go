@@ -197,9 +197,9 @@ func (v *VoiceCalls) offer(wa *whatsmeow.Client, ev *events.CallOffer) {
 		v.stale = ""
 	}
 	v.mu.Unlock()
-	a := ev.Data.AttrGetter()
-	if a.OptionalString("is_call_ended") == "1" || a.OptionalString("terminate_reason") != "" {
-		v.forward(ev.BasicCallMeta, ev.Data)
+	if ended, reason := endedCallOffer(ev.Data); ended {
+		// A worker reads these two attributes only, never the hint inside the offer.
+		v.forward(ev.BasicCallMeta, &b.Node{Tag: "offer", Attrs: b.Attrs{"is_call_ended": "1", "terminate_reason": reason}})
 		return
 	}
 	_, group := ev.Data.GetOptionalChildByTag("group_info")
