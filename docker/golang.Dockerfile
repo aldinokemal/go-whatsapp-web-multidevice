@@ -5,8 +5,12 @@ FROM scratch AS voip-assets
 ############################
 # STEP 1 build executable binary
 ############################
-FROM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
-RUN apk add --no-cache gcc musl-dev gcompat
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
+
+# Compile on the build machine for the target platform: Go under QEMU took 9-16 minutes for armv7.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
+COPY --from=xx / /
+RUN apk add --no-cache clang lld
 WORKDIR /whatsapp
 
 # Cache dependencies — only re-downloads when go.mod/go.sum change
@@ -15,11 +19,19 @@ RUN go mod download
 
 # Copy source and build
 COPY ./src .
-RUN go build -trimpath -ldflags="-w -s" -o /app/whatsapp
+ARG TARGETPLATFORM
+RUN xx-apk add --no-cache gcc musl-dev
+RUN CGO_ENABLED=1 xx-go build -trimpath -ldflags="-w -s" -o /app/whatsapp && xx-verify /app/whatsapp
+RUN CGO_ENABLED=0 xx-go build -trimpath -o /app/bundle ./infrastructure/voip/cmd/bundle && xx-verify /app/bundle
+
+# The bundler picks the worker for its own architecture and runs it, so it needs the target platform.
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS bundle
+RUN apk add --no-cache gcompat
+COPY --from=builder /app/bundle /usr/local/bin/bundle
 RUN --mount=type=bind,from=voip-assets,target=/assets \
     source_dir="" && \
     if [ -n "$(ls -A /assets)" ]; then source_dir=/assets; fi && \
-    go run -trimpath ./infrastructure/voip/cmd/bundle "$source_dir" /bundle && \
+    bundle "$source_dir" /bundle && \
     chmod 0444 /bundle/* && chmod 0555 /bundle/worker
 
 #############################
@@ -42,7 +54,7 @@ WORKDIR /app
 
 # Copy compiled from builder.
 COPY --from=builder /app/whatsapp /app/whatsapp
-COPY --from=builder /bundle/ /opt/gowa-voip/
+COPY --from=bundle /bundle/ /opt/gowa-voip/
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN ln -s /app/whatsapp /usr/local/bin/gowa && \
 	chmod +x /entrypoint.sh && chown -R gowauser:gowa /app
