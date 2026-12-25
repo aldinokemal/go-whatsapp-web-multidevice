@@ -522,10 +522,6 @@ func (s *SyncService) findOrCreateHistoryConversation(ctx context.Context, chat 
 
 var errConversationStillResolved = errors.New("conversation is still resolved after the reopen attempt")
 
-// splitAlreadyLinkedMessages returns the messages not yet linked to a Chatwoot
-// message and how many were. A failed lookup aborts instead of treating the
-// message as pending, which would reopen the conversation for a message that
-// syncMessageWithOptions then skips; the linked count so far is still returned.
 // withoutDualUploadCopies drops stored HD (dual-upload) copies: they repeat the
 // parent's media and caption, and live forwarding skips them without a link,
 // so history sync would otherwise post them as missing messages.
@@ -539,6 +535,10 @@ func withoutDualUploadCopies(messages []*domainChatStorage.Message) []*domainCha
 	return kept
 }
 
+// splitAlreadyLinkedMessages returns the messages not yet linked to a Chatwoot
+// message and how many were. A failed lookup aborts instead of treating the
+// message as pending, which would reopen the conversation for a message that
+// syncMessageWithOptions then skips; the linked count so far is still returned.
 func (s *SyncService) splitAlreadyLinkedMessages(messages []*domainChatStorage.Message) ([]*domainChatStorage.Message, int, error) {
 	pending := make([]*domainChatStorage.Message, 0, len(messages))
 	linked := 0

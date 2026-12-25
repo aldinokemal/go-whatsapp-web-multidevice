@@ -298,7 +298,8 @@ which leaves payloads unchanged.
 
 `payload.raw.info` is whatsmeow's `types.MessageInfo` with its Go field names (`Chat`, `Sender`, `IsFromMe`, `ID`,
 `PushName`, `Timestamp`, ...). `payload.raw.message` is the `waE2E.Message` as protojson with lowerCamelCase names,
-without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
+without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. The
+`associatedChildMessage` envelope of a [linked message](#linked-messages) is kept. Bytes fields are base64. Both follow whatsmeow
 and WhatsApp, so their fields can change with a GOWA update.
 
 This setting applies to all devices. HTTP webhooks receive `raw` only for events that pass their event and JID filters.
@@ -2118,6 +2119,10 @@ Use `parent_id` to attach the message to its parent, or `type` to skip kinds you
 Types ending in `_dual_upload` (such as `hd_image_dual_upload`) are a second, higher-quality copy of the parent's media,
 and repeat its caption. They are not forwarded to Chatwoot, live or by history sync, since the parent was already
 posted there. The stored message's `context_metadata` carries the same `association` object.
+
+An HD photo or video, or a motion photo, sent with a caption gives two `message` webhooks with the same `body`: one for
+the parent and one for the linked message. A bot that answers on `body` should check `association.type`, or it will
+answer twice.
 
 ### Forwarded Message
 

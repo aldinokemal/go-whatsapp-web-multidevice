@@ -39,16 +39,14 @@ type webhookContactPayload struct {
 // isDualUploadCopy reports whether msg is the second copy WhatsApp sends for an
 // HD photo or video (association types ending in _dual_upload). The parent
 // already carries the media and caption, so only ordinary webhooks need the
-// copy, not Chatwoot. msg is the event's message as whatsmeow delivers it, with
-// associatedChildMessage still in place. An envelope that also carries content
-// of its own is not treated as a copy.
+// copy, not Chatwoot. msg is the event's message as whatsmeow delivers it: the
+// copy may be wrapped in associatedChildMessage or sent as plain media. An
+// envelope that also carries content of its own is not treated as a copy.
 func isDualUploadCopy(msg *waE2E.Message) bool {
-	a := msg.GetMessageContextInfo().GetMessageAssociation()
-	return utils.IsDualUploadAssociation(strings.ToLower(a.GetAssociationType().String())) &&
-		a.GetParentMessageKey().GetID() != "" &&
-		msg.GetAssociatedChildMessage().GetMessage() != nil &&
-		// Only messageContextInfo and associatedChildMessage may be set.
-		len(populatedMessageFields(msg)) == 2
+	a := utils.ExtractMessageAssociation(msg)
+	return a != nil && utils.IsDualUploadAssociation(a.Type) &&
+		// Beside an envelope, only messageContextInfo may be set.
+		(msg.GetAssociatedChildMessage() == nil || len(populatedMessageFields(msg)) == 2)
 }
 
 // forwardMessageToWebhook is a helper function to forward message event to webhook url
@@ -139,6 +137,11 @@ func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *even
 func rawMessagePayload(evt *events.Message) map[string]any {
 	raw := map[string]any{"info": evt.Info}
 	msg := utils.UnwrapMessage(evt.Message)
+	// Keep the associatedChildMessage envelope: it holds the full link to the
+	// parent (messageAssociation, with messageIndex).
+	if evt.Message.GetAssociatedChildMessage() != nil {
+		msg = evt.Message
+	}
 	// A sender-key distribution is the group's Signal key, never message content.
 	if msg.GetSenderKeyDistributionMessage() != nil || msg.GetFastRatchetKeySenderKeyDistributionMessage() != nil {
 		msg = proto.Clone(msg).(*waE2E.Message)
@@ -451,9 +454,6 @@ func addMessageAssociation(evt *events.Message, msg *waE2E.Message, payload map[
 		return
 	}
 	association := utils.ExtractMessageAssociation(evt.Message)
-	if association == nil {
-		association = utils.ExtractMessageAssociation(msg)
-	}
 	if association == nil {
 		return
 	}

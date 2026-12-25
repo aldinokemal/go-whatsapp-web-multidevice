@@ -745,7 +745,13 @@ func TestIsDualUploadCopy(t *testing.T) {
 	withContent.Conversation = protoString("text of its own")
 	assert.False(t, isDualUploadCopy(withContent))
 
-	// The check needs the envelope: after unwrapping, the copy is plain media.
+	// An HD video can also arrive without the envelope.
+	unwrapped := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, nil)
+	unwrapped.AssociatedChildMessage = nil
+	unwrapped.VideoMessage = &waE2E.VideoMessage{}
+	assert.True(t, isDualUploadCopy(unwrapped))
+
+	// Media without an association is an ordinary message.
 	assert.False(t, isDualUploadCopy(video))
 	assert.False(t, isDualUploadCopy(nil))
 }
