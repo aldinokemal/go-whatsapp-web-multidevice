@@ -2131,15 +2131,22 @@ func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.C
 // uploadMediaFile streams a private file and encrypts it in place, so the caller
 // must own the file and not read it afterwards.
 func (service *serviceSend) uploadMediaFile(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, path string, recipient types.JID) (uploaded whatsmeow.UploadResponse, err error) {
+	// Reopen the staged file without following a symlink outside its directory.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return whatsmeow.UploadResponse{}, err
+	}
+	defer root.Close()
+	name := filepath.Base(path)
 	// A blast finds its earlier upload by content and sends one file at a time.
 	if ctx.Value(blastAttemptKey{}) != nil || service.uploadMediaFn != nil {
-		media, err := os.ReadFile(path)
+		media, err := root.ReadFile(name)
 		if err != nil {
 			return whatsmeow.UploadResponse{}, err
 		}
 		return service.uploadMedia(ctx, client, mediaType, media, recipient)
 	}
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	file, err := root.OpenFile(name, os.O_RDWR, 0)
 	if err != nil {
 		return whatsmeow.UploadResponse{}, err
 	}

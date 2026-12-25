@@ -16,7 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -39,17 +38,20 @@ func mediaServerClient(t *testing.T, handler http.HandlerFunc) *whatsmeow.Client
 	client := &whatsmeow.Client{}
 	client.SetMediaHTTPClient(server.Client())
 	// The host normally comes from WhatsApp, and whatsmeow has no setter for it.
-	cache := reflect.ValueOf(client).Elem().FieldByName("mediaConnCache")
-	*(**whatsmeow.MediaConn)(unsafe.Pointer(cache.UnsafeAddr())) = &whatsmeow.MediaConn{
+	conn := &whatsmeow.MediaConn{
 		Auth: "private-test-token", TTL: 3600, FetchedAt: time.Now(),
 		Hosts: []whatsmeow.MediaConnHost{{Hostname: strings.TrimPrefix(server.URL, "https://")}},
 	}
+	// Use the field's actual type so Set checks it if whatsmeow changes the cache.
+	cache := reflect.ValueOf(client).Elem().FieldByName("mediaConnCache")
+	require.True(t, cache.CanAddr(), "missing whatsmeow media connection cache")
+	reflect.NewAt(cache.Type(), cache.Addr().UnsafePointer()).Elem().Set(reflect.ValueOf(conn))
 	return client
 }
 
 func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 	// Several encryption blocks, with a partial one at the end.
-	original := bytes.Repeat([]byte("video bytes "), 10_000)
+	original := append(bytes.Repeat([]byte("video bytes "), 10_000), '!')
 	user := types.NewJID("12025550101", types.DefaultUserServer)
 	channel := types.NewJID("120363000000000001", types.NewsletterServer)
 	upload := func(t *testing.T, to types.JID, status int) (received []byte, resp whatsmeow.UploadResponse, err error) {
@@ -58,13 +60,29 @@ func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, original, 0600))
 		bodies := make(chan []byte, 1)
 		client := mediaServerClient(t, func(w http.ResponseWriter, r *http.Request) {
-			body, _ := io.ReadAll(r.Body)
-			bodies <- body
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read upload: %v", err)
+			}
+			select {
+			case bodies <- body:
+			default:
+				t.Error("unexpected second upload")
+			}
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, `{"url":"https://example.invalid/v","direct_path":"/v","handle":"h"}`)
 		})
 		resp, err = NewSendService(nil).uploadMediaFile(t.Context(), client, whatsmeow.MediaVideo, path, to)
-		return <-bodies, resp, err
+		select {
+		case received = <-bodies:
+		default:
+			t.Fatalf("upload returned without reaching the media server: %v", err)
+		}
+		// A buffered chat upload leaves the original file untouched.
+		staged, readErr := os.ReadFile(path)
+		require.NoError(t, readErr)
+		require.True(t, bytes.Equal(staged, received), "expected the upload to use the staged file in place")
+		return received, resp, err
 	}
 
 	t.Run("encrypted in place for a chat", func(t *testing.T) {
@@ -77,6 +95,7 @@ func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 		require.Equal(t, sentSum[:], resp.FileEncSHA256)
 		keys := hkdfutil.SHA256(resp.MediaKey, nil, []byte(whatsmeow.MediaVideo), 112)
 		// The last 10 bytes authenticate the ciphertext.
+		require.Greater(t, len(received), 10)
 		plain, err := cbcutil.Decrypt(keys[16:48], keys[:16], received[:len(received)-10])
 		require.NoError(t, err)
 		require.True(t, bytes.Equal(original, plain))
@@ -95,6 +114,20 @@ func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 			require.Empty(t, resp)
 		})
 	}
+}
+
+func TestUploadMediaFileStaysInStagingDirectory(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "other-file")
+	require.NoError(t, os.WriteFile(target, []byte("leave alone"), 0o600))
+	path := filepath.Join(t.TempDir(), "source")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	_, err := NewSendService(nil).uploadMediaFile(t.Context(), nil, whatsmeow.MediaVideo, path, types.EmptyJID)
+	require.Error(t, err)
+	contents, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "leave alone", string(contents))
 }
 
 func TestUploadFailureKeepsSignedURLPrivate(t *testing.T) {
