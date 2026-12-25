@@ -268,22 +268,10 @@ func (l *loader) probe(ctx context.Context, path, version string) (string, error
 	return v, nil
 }
 
-func (l *loader) cached(ctx context.Context) (string, string, error) {
-	check := func(version string) (string, string, error) {
-		path := filepath.Join(l.root, version, assetName())
-		v, err := l.probe(ctx, path, version)
-		return path, v, err
-	}
-	path, v, err := check(pinnedVersion)
-	if err == nil {
-		return path, v, nil
-	}
-	if prev, e := readFile(filepath.Join(l.root, "last-good"), 64); e == nil && versionRE.Match(prev) && string(prev) != pinnedVersion {
-		if path, v, e := check(string(prev)); e == nil {
-			return path, v, nil
-		}
-	}
-	return "", "", err
+func (l *loader) cached(ctx context.Context, version string) (string, string, error) {
+	path := filepath.Join(l.root, version, assetName())
+	v, err := l.probe(ctx, path, version)
+	return path, v, err
 }
 
 func (l *loader) install(ctx context.Context) (string, string, error) {
@@ -294,9 +282,23 @@ func (l *loader) install(ctx context.Context) (string, string, error) {
 		v, err := l.probe(ctx, l.override, "")
 		return l.override, v, err
 	}
-	if path, v, err := l.cached(ctx); err == nil {
+	if path, v, err := l.cached(ctx, pinnedVersion); err == nil {
 		return path, v, nil
 	}
+	path, v, err := l.installPinned(ctx)
+	if err == nil {
+		return path, v, nil
+	}
+	if prev, e := readFile(filepath.Join(l.root, "last-good"), 64); e == nil && versionRE.Match(prev) && string(prev) != pinnedVersion {
+		if path, v, e := l.cached(ctx, string(prev)); e == nil {
+			logrus.Warnf("Voice plugin v%s could not be installed (%v), using the previously installed v%s", pinnedVersion, err, v)
+			return path, v, nil
+		}
+	}
+	return "", "", err
+}
+
+func (l *loader) installPinned(ctx context.Context) (string, string, error) {
 	switch runtime.GOOS + "/" + runtime.GOARCH {
 	case "linux/amd64", "linux/arm64", "linux/arm", "darwin/amd64", "darwin/arm64", "windows/amd64":
 	default:
@@ -324,7 +326,7 @@ func (l *loader) install(ctx context.Context) (string, string, error) {
 		}
 	}
 	defer os.Remove(lock)
-	if path, v, err := l.cached(ctx); err == nil {
+	if path, v, err := l.cached(ctx, pinnedVersion); err == nil {
 		return path, v, nil
 	}
 	stage, err := os.MkdirTemp(l.root, ".stage-")
