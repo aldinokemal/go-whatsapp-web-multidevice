@@ -29,13 +29,13 @@ func WebsocketQueryAuth() fiber.Handler {
 			return deviceapi.Forbidden(c)
 		}
 		header := c.Get(fiber.HeaderAuthorization)
-		// new WebSocket(url, ["gowa.device", key]). Remove the credential
-		// before negotiation and send it through normal Bearer verification.
+		// Only the protocol name may be echoed to the browser.
 		offer := c.Get(fiber.HeaderSecWebSocketProtocol)
 		protocol, key, _ := strings.Cut(offer, ",")
-		if strings.TrimSpace(protocol) == sockets.DeviceProtocol || strings.Contains(offer, deviceapi.Prefix) {
+		deviceOffer := strings.TrimSpace(protocol) == sockets.DeviceProtocol
+		if deviceOffer || strings.Contains(offer, deviceapi.Prefix) {
 			key = strings.TrimSpace(key)
-			if header != "" || q != "" || strings.TrimSpace(protocol) != sockets.DeviceProtocol ||
+			if header != "" || q != "" || !deviceOffer ||
 				!strings.HasPrefix(key, deviceapi.Prefix) || strings.Contains(key, ",") {
 				return deviceapi.Forbidden(c)
 			}
