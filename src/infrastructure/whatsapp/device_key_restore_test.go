@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -421,4 +422,99 @@ func TestDeviceAPIKeyDoesNotAdoptUnclaimedSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+type remoteLogoutDuringUnlink struct {
+	chatstorage.IChatStorageRepository
+	fired atomic.Bool
+	fire  func()
+}
+
+func (r *remoteLogoutDuringUnlink) HasDeviceAPIKeys(context.Context) (bool, error) {
+	if r.fired.CompareAndSwap(false, true) {
+		r.fire()
+	}
+	return false, nil
+}
+
+// The phone can unlink the session while an API logout is in flight. Its
+// event resets the slot first, and the logout must still report success.
+func TestLogoutSucceedsWhenRemoteLogoutWinsTheRace(t *testing.T) {
+	eventTestBroadcast(t)
+	primary := newTestSQLStore(t)
+	repo := &remoteLogoutDuringUnlink{IChatStorageRepository: eventTestStore(t)}
+	manager := NewDeviceManager(primary, nil, repo)
+	jid := types.NewADJID("12025550112", types.WhatsAppDomain, 8)
+	slot := NewDeviceInstance(jid.ToNonAD().String(), whatsmeow.NewClient(newTestStoreDevice(primary, jid, ""), nil), repo)
+	require.NoError(t, manager.AddDevice(slot))
+	repo.fire = slot.TriggerLoggedOut
+
+	require.NoError(t, manager.LogoutDeviceKeepSlot(t.Context(), slot.ID()))
+	require.Nil(t, slot.GetClient())
+	require.Empty(t, slot.JID())
+
+	// The remote logout already cleaned this slot. A failed store cleanup of
+	// the API call must not leave it waiting for another logout.
+	client := whatsmeow.NewClient(newTestStoreDevice(primary, jid, ""), nil)
+	manager.mu.Lock()
+	slot.SetClient(client)
+	manager.attachClientLocked(slot, client)
+	manager.mu.Unlock()
+	repo.fired.Store(false)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, manager.LogoutDeviceKeepSlot(cancelled, slot.ID()), context.Canceled)
+	_, err := manager.EnsureClient(t.Context(), slot.ID())
+	require.NoError(t, err)
+}
+
+type lostPurgeAcknowledgement struct {
+	chatstorage.IChatStorageRepository
+	lost bool
+}
+
+func (r *lostPurgeAcknowledgement) PurgeDeviceData(id string, partitions ...string) error {
+	if err := r.IChatStorageRepository.PurgeDeviceData(id, partitions...); err != nil || r.lost {
+		return err
+	}
+	r.lost = true
+	return errors.New("connection lost after commit")
+}
+
+// A committed purge can lose its acknowledgement. The retry finds no registry
+// row left to mark and must finish instead of failing until a restart.
+func TestDeviceAPIKeyPurgeRetryAfterLostAcknowledgement(t *testing.T) {
+	ctx := t.Context()
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	manager := NewDeviceManager(primary, nil, repo)
+	slot, err := manager.CreateDevice(ctx, device.AddRequest{DeviceID: "sales@example.test"})
+	require.NoError(t, err)
+	// Another slot's key keeps the stricter ownership checks on after the purge.
+	keyed, err := manager.CreateDevice(ctx, device.AddRequest{DeviceID: "support"})
+	require.NoError(t, err)
+	changed, err := repo.SetDeviceAPIKey(ctx, chatstorage.DeviceAPIKey{
+		DeviceID: keyed.ID(), CreatedAt: keyed.CreatedAt(), Hash: "fixture", Scopes: "whatsapp:read",
+	}, "")
+	require.NoError(t, err)
+	require.True(t, changed)
+	jid := types.NewADJID("12025550113", types.WhatsAppDomain, 4)
+	require.NoError(t, newTestStoreDevice(primary, jid, "paired").Save(ctx))
+	manager.applyStoreJID(slot, jid)
+
+	manager.storage = &lostPurgeAcknowledgement{IChatStorageRepository: repo}
+	require.ErrorContains(t, manager.PurgeDevice(ctx, slot.ID()), "connection lost after commit")
+	require.NoError(t, manager.PurgeDevice(ctx, slot.ID()))
+	_, registered := manager.GetDevice(slot.ID())
+	require.False(t, registered)
+}
+
+// LogoutDeviceKeepSlot cleans an idle slot for a caller that has already gone.
+func TestLogoutIdleSlotAfterCallerCancelled(t *testing.T) {
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	manager := NewDeviceManager(primary, nil, repo)
+	slot, err := manager.CreateDevice(t.Context(), device.AddRequest{DeviceID: "sales@example.test"})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, manager.LogoutDeviceKeepSlot(ctx, slot.ID()))
 }

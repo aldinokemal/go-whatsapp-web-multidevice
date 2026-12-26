@@ -486,8 +486,9 @@ paths:
       summary: Remove a device
       description: >-
         Remove a device slot from the server. This also logs it out of WhatsApp and
-        clears its session and chat data. To log out while keeping the slot, use the
-        logout endpoint instead.
+        clears its session and the chat data of the account it is paired with. A
+        device that was logged out first can keep that account's chat data. To log
+        out while keeping the slot, use the logout endpoint instead.
       parameters:
         - name: device_id
           in: path

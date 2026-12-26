@@ -113,7 +113,8 @@ func (m *DeviceManager) cleanupIdentity(ctx context.Context, inst *DeviceInstanc
 	requireLink := false
 	if m.storage != nil && (bare || strings.Contains(inst.ID(), "@")) {
 		var err error
-		requireLink, err = m.storage.HasDeviceAPIKeys(ctx)
+		// Logout also cleans an idle slot for a caller that has already gone.
+		requireLink, err = m.storage.HasDeviceAPIKeys(context.WithoutCancel(ctx))
 		if err != nil {
 			return "", false, fmt.Errorf("check device API keys before cleanup: %w", err)
 		}
@@ -358,13 +359,18 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	}
 	if requireLink && jid != "" && account != "" {
 		// The registry may still lack a pairing whose write failed.
-		if _, err := m.storage.UpdateDeviceSession(inst.deviceRecord()); err != nil {
+		registered, err := m.storage.UpdateDeviceSession(inst.deviceRecord())
+		if err != nil {
 			return fmt.Errorf("record device session: %w", err)
 		}
-		if err := m.storage.MarkDevicePurge(ctx, resolvedID, inst.CreatedAt(), account); err != nil {
-			return fmt.Errorf("record device purge: %w", err)
+		// A committed purge can lose its acknowledgement. Its retry finds the
+		// row gone and keeps the account an earlier attempt already marked.
+		if registered || inst.purgeAccount != account {
+			if err := m.storage.MarkDevicePurge(ctx, resolvedID, inst.CreatedAt(), account); err != nil {
+				return fmt.Errorf("record device purge: %w", err)
+			}
+			inst.purgeAccount = account
 		}
-		inst.purgeAccount = account
 	}
 	if cli := inst.GetClient(); cli != nil {
 		// Detach before unlinking. A local retry still needs the account identity,
@@ -545,6 +551,11 @@ func (m *DeviceManager) clearDeviceSession(ctx context.Context, inst *DeviceInst
 	if err := m.deleteStoreRowsForJID(ctx, jid, requireLink); err != nil {
 		m.deferSessionCleanup(inst, client)
 		return err
+	}
+	if unlink {
+		// A remote logout can reset the slot while the unlink is in flight.
+		// The caller's login gate and ensureMu admit no new client meanwhile.
+		client = inst.GetClient()
 	}
 	return m.resetDeviceKeepSlot(inst, client)
 }

@@ -78,6 +78,21 @@ phone, unlink the affected session and pair the original slot again. Keep its ke
 and use `whatsapp:session` for pairing. Removing the last key restores legacy session
 discovery and may expose an unlinked session to Basic Auth.
 
+## Delete a device and its history
+
+`DELETE /devices/{device_id}` removes the chat history of the WhatsApp account the device
+is paired with, unless another device uses the same account. Delete a device while it is
+still paired if its history must go too.
+
+After a logout, the device no longer proves which account it had. Deleting it then keeps
+that account's chats and messages and still returns success. Without Device API keys this
+applies to devices with a custom ID. While any key is active, it also applies to a device
+named after its account JID, such as `628123456789@s.whatsapp.net`, because that name
+alone could select another client's history.
+
+To remove history left behind, pair the same account again on any device and delete that
+device while it is paired.
+
 ## WebSockets, QR codes and media
 
 Use the same Bearer header to open `/ws`, `/call/audio` or `/call/video`. In browsers,
