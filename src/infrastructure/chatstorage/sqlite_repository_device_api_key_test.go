@@ -101,3 +101,55 @@ func TestDeviceAPIKeyUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, key)
 }
+
+func TestDevicePurgeAccount(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { checkDevicePurgeAccount(t, newTestSQLiteRepository(t)) })
+	t.Run("postgres", func(t *testing.T) { checkDevicePurgeAccount(t, newPostgresTestRepository(t)) })
+}
+
+func checkDevicePurgeAccount(t *testing.T, r *SQLRepository) {
+	ctx := t.Context()
+	created := time.Date(2026, 12, 26, 8, 0, 0, 123456789, time.UTC)
+	const account = "111@s.whatsapp.net"
+	slot := &domain.DeviceRecord{DeviceID: "a", JID: account, CreatedAt: created}
+	require.NoError(t, r.SaveDeviceRecord(slot))
+	require.NoError(t, r.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: "b", JID: account, CreatedAt: created}))
+	check := func(want string) {
+		t.Helper()
+		records, err := r.ListDeviceRecords()
+		require.NoError(t, err)
+		require.Len(t, records, 2)
+		require.Equal(t, want, records[0].PurgeAccount)
+		require.Empty(t, records[1].PurgeAccount, "another slot can share the account")
+	}
+
+	require.ErrorIs(t, r.MarkDevicePurge(ctx, "a", created.Add(-time.Nanosecond), account), sql.ErrNoRows)
+	require.ErrorIs(t, r.MarkDevicePurge(ctx, "a", created, "222@s.whatsapp.net"), sql.ErrNoRows)
+	require.ErrorIs(t, r.MarkDevicePurge(ctx, "missing", created, account), sql.ErrNoRows)
+	check("")
+	require.NoError(t, r.MarkDevicePurge(ctx, "a", created, account))
+
+	// Open a fresh connection and reconcile the slot as on restart.
+	r.db.SetMaxIdleConns(0)
+	r = NewStorageRepository(r.db).(*SQLRepository)
+	require.NoError(t, r.InitializeSchema())
+	check(account)
+	require.NoError(t, r.SaveDeviceRecord(slot))
+	updated, err := r.UpdateDeviceSession(slot)
+	require.NoError(t, err)
+	require.True(t, updated)
+	check(account)
+
+	slot.JID = ""
+	updated, err = r.UpdateDeviceSession(slot)
+	require.NoError(t, err)
+	require.True(t, updated)
+	check("")
+	require.Error(t, r.MarkDevicePurge(ctx, "a", created, ""))
+	slot.JID = account
+	require.NoError(t, r.SaveDeviceRecord(slot))
+	require.NoError(t, r.MarkDevicePurge(ctx, "a", created, account))
+	slot.JID = "222@s.whatsapp.net"
+	require.NoError(t, r.SaveDeviceRecord(slot))
+	check("")
+}

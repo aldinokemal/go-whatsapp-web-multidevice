@@ -328,9 +328,12 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	if err != nil {
 		return err
 	}
-	// Detaching makes Identity hide the previous account. Keep the confirmed
-	// partition for a retry, without treating a registry hint as proof.
-	if account, _, _ := inst.Identity(); account != "" {
+	// The WhatsApp store is cleared before the chat transaction. Preserve
+	// confirmed ownership first so a restart cannot turn it into a mere hint.
+	if account, _, _ := inst.Identity(); requireLink && jid != "" && account != "" {
+		if err := m.storage.MarkDevicePurge(ctx, resolvedID, inst.CreatedAt(), account); err != nil {
+			return fmt.Errorf("record device purge: %w", err)
+		}
 		inst.purgeAccount = account
 	}
 	if cli := inst.GetClient(); cli != nil {
@@ -796,6 +799,9 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		instance.registryOnly = true
 		instance.jid = rec.JID
 		instance.adJID = rec.ADJID
+		if rec.PurgeAccount == rec.JID {
+			instance.purgeAccount = rec.PurgeAccount
+		}
 		instance.lastPairedJID = cmp.Or(rec.LastPairedJID, rec.JID)
 		if instance.lastPairedJID != "" {
 			instance.pairedAt = cmp.Or(rec.PairedAt, instance.createdAt)

@@ -221,6 +221,8 @@ type IChatStorageRepository interface {
 	// Chat summaries
 	GetFilteredChatCount(filter *ChatFilter) (int64, error)
 
+	// MarkDevicePurge records a confirmed account before unlinking its session.
+	MarkDevicePurge(ctx context.Context, id string, createdAt time.Time, account string) error
 	// PurgeDeviceData removes a slot and its unshared storage partitions atomically.
 	PurgeDeviceData(deviceID string, partitions ...string) error
 

@@ -501,6 +501,9 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 69: purging the slot also removes its API key.
 		deviceAPIKeys,
+
+		// Migration 70: retain confirmed ownership across an interrupted purge.
+		devicePurgeAccount,
 	}
 }
 
@@ -549,3 +552,5 @@ ALTER TABLE devices ADD COLUMN api_key_scopes TEXT CHECK (
 	(COALESCE(api_key_hash, '') <> '' AND COALESCE(api_key_scopes, '') <> '')
 );
 CREATE UNIQUE INDEX devices_api_key_hash ON devices(api_key_hash) WHERE api_key_hash IS NOT NULL`
+
+const devicePurgeAccount = `ALTER TABLE devices ADD COLUMN purge_account TEXT NOT NULL DEFAULT ''`

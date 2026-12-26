@@ -12,6 +12,17 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// MarkDevicePurge records the verified account before its session is removed
+// from the separate WhatsApp store. A stale slot must not authorize cleanup.
+func (r *SQLRepository) MarkDevicePurge(ctx context.Context, id string, createdAt time.Time, account string) error {
+	if id == "" || createdAt.IsZero() || strings.TrimSpace(account) == "" {
+		return fmt.Errorf("device id, creation time and account are required")
+	}
+	const query = `UPDATE devices SET purge_account = jid
+		WHERE device_id = ? AND created_at = ? AND jid = ? RETURNING device_id`
+	return r.bind(query).rowContext(ctx, r.db, id, formatMessageTime(createdAt), account).Scan(&id)
+}
+
 // PurgeDeviceData removes the slot, its schedules, blasts and Chatwoot config, and
 // any unshared chat partitions in a single transaction.
 func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) error {
@@ -133,6 +144,7 @@ func (r *SQLRepository) SaveDeviceRecord(record *domainChatStorage.DeviceRecord)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			display_name = excluded.display_name, jid = excluded.jid,
+			purge_account = CASE WHEN devices.jid = excluded.jid THEN devices.purge_account ELSE '' END,
 			ad_jid = excluded.ad_jid, updated_at = excluded.updated_at,
 			last_paired_jid = excluded.last_paired_jid, paired_at = excluded.paired_at
 	`).exec(r.db, record.DeviceID, record.DisplayName, record.JID, record.ADJID, formatMessageTime(record.CreatedAt),
@@ -144,7 +156,8 @@ func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceReco
 	if record == nil || record.DeviceID == "" || record.CreatedAt.IsZero() {
 		return false, fmt.Errorf("device id and creation time are required")
 	}
-	result, err := r.bind(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?, last_paired_jid=?, paired_at=?
+	result, err := r.bind(`UPDATE devices SET display_name=?, jid=?, ad_jid=?, updated_at=?, last_paired_jid=?, paired_at=?,
+		purge_account = CASE WHEN jid = ?2 THEN purge_account ELSE '' END
 		WHERE device_id=? AND created_at=?`).exec(r.db, record.DisplayName, record.JID, record.ADJID,
 		formatMessageTime(time.Now()), record.LastPairedJID, devicePairingTime(record), record.DeviceID, formatMessageTime(record.CreatedAt))
 	if err != nil {
@@ -157,7 +170,7 @@ func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceReco
 // ListDeviceRecords returns all registered devices.
 func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
 	rows, err := r.bind(`
-		SELECT device_id, api_key_hash IS NOT NULL, display_name, jid, COALESCE(ad_jid, ''), last_paired_jid,
+		SELECT device_id, api_key_hash IS NOT NULL, purge_account, display_name, jid, COALESCE(ad_jid, ''), last_paired_jid,
 			COALESCE(paired_at, created_at), created_at, ` + r.timeProjection("updated_at") + `
 		FROM devices
 		ORDER BY created_at ASC, device_id
@@ -170,7 +183,7 @@ func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, 
 	var records []*domainChatStorage.DeviceRecord
 	for rows.Next() {
 		var rec domainChatStorage.DeviceRecord
-		if err := rows.Scan(&rec.DeviceID, &rec.HasAPIKey, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.LastPairedJID,
+		if err := rows.Scan(&rec.DeviceID, &rec.HasAPIKey, &rec.PurgeAccount, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.LastPairedJID,
 			scanTime(&rec.PairedAt), scanTime(&rec.CreatedAt), scanTime(&rec.UpdatedAt)); err != nil {
 			return nil, err
 		}

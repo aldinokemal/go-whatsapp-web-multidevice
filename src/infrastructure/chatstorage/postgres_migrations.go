@@ -32,7 +32,7 @@ func (r *SQLRepository) initializePostgres() error {
 	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM gowa_schema").Scan(&version); err != nil {
 		return err
 	}
-	migrations := []string{postgresSchema, postgresLabelTables, chatLabelAlias, devicePairingAge, dropUnusedIndexes, deviceAPIKeys}
+	migrations := []string{postgresSchema, postgresLabelTables, chatLabelAlias, devicePairingAge, dropUnusedIndexes, deviceAPIKeys, devicePurgeAccount}
 	if version < 0 || version > len(migrations) {
 		return fmt.Errorf("unsupported GOWA PostgreSQL schema version %d", version)
 	}

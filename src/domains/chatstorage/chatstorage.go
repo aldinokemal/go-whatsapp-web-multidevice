@@ -191,6 +191,7 @@ type ChatwootForwardEvent struct {
 type DeviceRecord struct {
 	DeviceID                  string  `db:"device_id"`
 	HasAPIKey                 bool    `json:"-"` // Startup reconciliation must not guess a keyed slot's owner.
+	PurgeAccount              string  `json:"-"` // Confirmed before unlink for a retry of an interrupted purge.
 	DisplayName               string  `db:"display_name"`
 	JID                       string  `db:"jid"`
 	ADJID                     string  `db:"ad_jid"`
