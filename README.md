@@ -8,7 +8,7 @@
 
 WhatsApp REST API and MCP server in one Go binary, with voice and video calls
 
-[Try it in your browser](https://labs.gowaoss.dev) · [Quick start](#quick-start) · [Documentation](https://docs.gowaoss.dev) · [What's new in v10](https://gowaoss.dev/blogs/gowa-v10)
+[Try it in the cloud](https://labs.gowaoss.dev/?view=apps) · [Quick start](#quick-start) · [Documentation](https://docs.gowaoss.dev) · [What's new in v10](https://gowaoss.dev/blogs/gowa-v10)
 
 ![release version](https://img.shields.io/github/v/release/aldinokemal/go-whatsapp-web-multidevice)
 ![Build Image](https://github.com/aldinokemal/go-whatsapp-web-multidevice/actions/workflows/build-docker-image.yaml/badge.svg)
@@ -28,13 +28,19 @@ Link your WhatsApp accounts, then send messages, make calls and receive events o
 
 We measured these servers with no WhatsApp accounts connected. Idle RAM is the median over 30 minutes and includes PostgreSQL and Redis for Evolution API. The memory limit applies to the app container only, and 128 MiB was the smallest we tried. WAHA's range covers three of its engines. The [benchmark](https://gowaoss.dev/blogs/gowa-vs-waha-vs-evolution-api) has the versions, test scripts and full results.
 
-## Try it without installing
+## Try it in the cloud
 
 [![GOWA Labs: try GOWA live in your browser](gallery/gowa-labs.webp)](https://labs.gowaoss.dev)
 
-[GOWA Labs](https://labs.gowaoss.dev) runs a real GOWA server for you. Sign in with GitHub, create your app and pair your phone, then send your first message from the browser. You can test webhooks, MCP and the dashboard there too.
+[GOWA Labs](https://labs.gowaoss.dev) starts a real GOWA server for you in the cloud, so you can test it without installing anything.
 
-Apps are free for eight hours and are then deleted with their data. When Labs is full, you wait in a queue. The [Playground](https://labs.gowaoss.dev) simulates API requests with virtual contacts, so you can look around without a sign-in or a phone.
+1. Open [My apps](https://labs.gowaoss.dev/?view=apps), sign in with GitHub and select **Create app**.
+2. Pair your phone with a QR or pairing code.
+3. Send real messages from the live Playground. You can test webhooks, MCP and the GOWA dashboard with the same app.
+
+Apps are free for eight hours and are then deleted with their data. When Labs is full, you wait in a queue.
+
+To look around first, open the [Playground](https://labs.gowaoss.dev) without signing in. It simulates API requests with virtual contacts.
 
 ## Quick start
 
