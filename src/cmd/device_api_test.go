@@ -219,6 +219,11 @@ func TestDeviceAPI(t *testing.T) {
 	request(admin, "GET", "/chats", jid.String(), "", 403)
 	request(admin, "POST", "/chatwoot/sync", "", `{"device_id":"one"}`, 403)
 	request(admin, "GET", "/chatwoot/sync/status?device_id=one", "", "", 403)
+	for _, id := range []string{"unknown", ""} {
+		require.Contains(t, request(admin, "POST", "/chatwoot/sync", "", `{"device_id":"`+id+`"}`, 400), "DEVICE_NOT_FOUND")
+		require.Contains(t, request(admin, "GET", "/chatwoot/sync/status?device_id="+id, "", "", 400), "DEVICE_NOT_FOUND")
+	}
+	request(key, "POST", "/chatwoot/sync", "", `{"device_id":"unknown"}`, 403)
 	request(admin, "GET", "/statics/media/example", "", "", 403)
 	require.Equal(t, request(key, "GET", "/chats", "unknown", "", 403), request(key, "GET", "/chats", "two", "", 403))
 	require.Equal(t, request(key, "GET", "/devices/unknown/status", "", "", 403), request(key, "GET", "/devices/two/status", "", "", 403))

@@ -1017,9 +1017,6 @@ func (h *ChatwootHandler) handleAttachment(ctx context.Context, phone string, at
 // unconfirmed registry identity nor a slot name can authorize a partition.
 func syncStorageID(c fiber.Ctx, instance *whatsapp.DeviceInstance) (string, bool) {
 	ctx := c.Context()
-	if instance == nil {
-		return "", !deviceapi.Active(ctx)
-	}
 	if !deviceapi.AllowsDevice(ctx, instance) {
 		return "", false
 	}
@@ -1049,16 +1046,16 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 
 	// Resolve device
 	instance, resolvedID, err := h.DeviceManager.ResolveDevice(req.DeviceID)
-	storageDeviceID, allowed := syncStorageID(c, instance)
-	if !allowed {
-		return deviceapi.Forbidden(c)
-	}
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  fiber.StatusBadRequest,
 			Code:    "DEVICE_NOT_FOUND",
 			Message: fmt.Sprintf("Failed to resolve device: %v", err),
 		})
+	}
+	storageDeviceID, allowed := syncStorageID(c, instance)
+	if !allowed {
+		return deviceapi.Forbidden(c)
 	}
 
 	// Resolve the per-device Chatwoot client (legacy/env client when the config
@@ -1137,16 +1134,16 @@ func (h *ChatwootHandler) SyncStatus(c fiber.Ctx) error {
 	deviceID := c.Query("device_id", config.ChatwootDeviceID)
 
 	instance, resolvedID, err := h.DeviceManager.ResolveDevice(deviceID)
-	storageDeviceID, allowed := syncStorageID(c, instance)
-	if !allowed {
-		return deviceapi.Forbidden(c)
-	}
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  fiber.StatusBadRequest,
 			Code:    "DEVICE_NOT_FOUND",
 			Message: fmt.Sprintf("Failed to resolve device: %v", err),
 		})
+	}
+	storageDeviceID, allowed := syncStorageID(c, instance)
+	if !allowed {
+		return deviceapi.Forbidden(c)
 	}
 
 	// Look up this device's sync service (legacy key when no per-device config).
