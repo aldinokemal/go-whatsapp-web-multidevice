@@ -319,6 +319,16 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	if err != nil {
 		return err
 	}
+	// Mark the delete before waiting, so a remote logout from here on keeps
+	// the account that identifies the history to remove.
+	m.mu.Lock()
+	inst.purges++
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		inst.purges--
+		m.mu.Unlock()
+	}()
 
 	unlock, err := inst.LockLogin(ctx)
 	if err != nil {
@@ -557,7 +567,7 @@ func (m *DeviceManager) clearDeviceSession(ctx context.Context, inst *DeviceInst
 		// The caller's login gate and ensureMu admit no new client meanwhile.
 		client = inst.GetClient()
 	}
-	return m.resetDeviceKeepSlot(inst, client)
+	return m.resetDeviceKeepSlot(inst, client, !unlink)
 }
 
 // deferSessionCleanup keeps the exact companion JID for a retried logout, but
@@ -575,12 +585,19 @@ func (m *DeviceManager) deferSessionCleanup(inst *DeviceInstance, client *whatsm
 // identity (jid) while keeping the device slot (id + display name) in both the
 // in-memory registry and the persisted device registry. EnsureClient rebuilds a
 // fresh client on the next login, so the slot can be re-paired under the same id.
-func (m *DeviceManager) resetDeviceKeepSlot(inst *DeviceInstance, client *whatsmeow.Client) error {
+func (m *DeviceManager) resetDeviceKeepSlot(inst *DeviceInstance, client *whatsmeow.Client, remote bool) error {
 	deviceID := inst.ID()
 	m.mu.Lock()
 	if m.devices[deviceID] != inst || inst.GetClient() != client {
 		m.mu.Unlock()
 		return pkgError.ErrDeviceNotFound
+	}
+	if remote && inst.purges > 0 {
+		// If the delete fails, the slot waits for its retry or a logout.
+		inst.logoutPending = true
+		inst.SetClient(nil)
+		m.mu.Unlock()
+		return nil
 	}
 	inst.ResetClient()
 	// A retained slot can be paired again as soon as the client goes away.
