@@ -131,7 +131,7 @@ Use an SDK version that matches your server. The [SDK guide](docs/sdk/readme.md)
 
 If GOWA saves you time or runs part of your business, please consider [sponsoring it on GitHub](https://github.com/sponsors/aldinokemal). Sponsorship makes time for fixing bugs, keeping up with WhatsApp changes, and reviewing contributions.
 
-Thanks to **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield** for sponsoring this project!
+Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield** for sponsoring this project!
 
 <table>
   <thead>
@@ -143,11 +143,28 @@ Thanks to **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield** for spons
   <tbody>
     <tr>
       <td align="center">
+        <a href="https://snyk.io">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="gallery/snyk-logo-dark.png">
+            <img src="gallery/snyk-logo-light.png" alt="Snyk" width="140">
+          </picture>
+        </a>
+      </td>
+      <td>
+        <strong>Snyk</strong> helps developers find and fix vulnerabilities in code, dependencies, containers and infrastructure as code. It supports GOWA through its open source program.
+        <a href="https://snyk.io"><strong>Try&nbsp;now&nbsp;→</strong></a>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
         <a href="https://www.navicat.com">
           <img src="gallery/navicat.png" alt="Navicat" width="150">
         </a>
       </td>
-      <td><strong>Navicat Premium</strong> lets developers manage MySQL, PostgreSQL, MongoDB and other databases in one application.</td>
+      <td>
+        <strong>Navicat Premium</strong> lets developers manage MySQL, PostgreSQL, MongoDB and other databases in one application.
+        <a href="https://www.navicat.com"><strong>Try&nbsp;now&nbsp;→</strong></a>
+      </td>
     </tr>
     <tr>
       <td align="center">
