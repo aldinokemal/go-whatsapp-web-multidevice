@@ -23,7 +23,9 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   A restored session can receive its first LID at Connected. Keep that LID
   with the paired sender snapshot so poll encryption survives identity changes.
   Purge and explicit logout drain that slot before
-  detaching it. Before deleting an account partition, also wait for admitted
+  detaching it. From the moment a purge is requested, a remote logout only
+  detaches the client. Keep the slot's JID so the purge can find its history.
+  Before deleting an account partition, also wait for admitted
   writers from remotely logged-out companions. Queue restriction events for
   confirmed accounts only and keep SQLite writes off the event handler.
 - Restore the registered creation time on startup and persist newly adopted
