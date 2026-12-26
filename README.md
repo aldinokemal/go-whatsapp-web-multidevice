@@ -4,6 +4,8 @@
 
 # GOWA: Go WhatsApp Web MultiDevice
 
+### Built for Efficient Memory Use
+
 WhatsApp REST API and MCP server in one Go binary, with voice and video calls
 
 [Try it in your browser](https://labs.gowaoss.dev) · [Quick start](#quick-start) · [Documentation](https://docs.gowaoss.dev) · [What's new in v10](https://gowaoss.dev/blogs/gowa-v10)
@@ -18,7 +20,13 @@ WhatsApp REST API and MCP server in one Go binary, with voice and video calls
 
 Link your WhatsApp accounts, then send messages, make calls and receive events over HTTP. GOWA runs in a single container and keeps its data in SQLite, so you don't need to set up a database first. It's MIT licensed and needs no license key or activation.
 
-With no accounts connected, GOWA used a median of 28 MiB of RAM over 30 idle minutes. See the [benchmark with WAHA and Evolution API](https://gowaoss.dev/blogs/gowa-vs-waha-vs-evolution-api).
+| Server | Idle RAM | Smallest memory limit that passed |
+| --- | --- | --- |
+| **GOWA** | **28 MiB** | **128 MiB** |
+| Evolution API | 194 MiB | 256 MiB |
+| WAHA | 255 to 281 MiB | 512 MiB |
+
+We measured these servers with no WhatsApp accounts connected. Idle RAM is the median over 30 minutes and includes PostgreSQL and Redis for Evolution API. The memory limit applies to the app container only, and 128 MiB was the smallest we tried. WAHA's range covers three of its engines. The [benchmark](https://gowaoss.dev/blogs/gowa-vs-waha-vs-evolution-api) has the versions, test scripts and full results.
 
 ## Try it without installing
 
