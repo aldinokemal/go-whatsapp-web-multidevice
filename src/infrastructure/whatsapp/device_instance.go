@@ -479,20 +479,27 @@ func (d *DeviceInstance) BeginSend() (func(), bool) {
 
 // BeginScheduleChange reserves this slot against purge without waiting for
 // login or inbox provisioning. Schedule controls also work before pairing.
+// It fails only while a logout or purge drains the slot's sends.
 func (d *DeviceInstance) BeginScheduleChange() (release func(), ok bool) {
-	d.mu.RLock()
-	snapshot := d.eventSnapshotLocked()
-	d.mu.RUnlock()
-	return snapshot.beginSend(false)
+	slot := cmp.Or(d.sendOwner, d)
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	// Pairing must not replace the client between the snapshot and reservation.
+	return slot.eventSnapshotLocked().reserveSendLocked(false)
 }
 
 func (d *DeviceInstance) beginSend(allowHandoff bool) (func(), bool) {
 	if d == nil || d.sendOwner == nil {
 		return nil, false
 	}
+	d.sendOwner.mu.Lock()
+	defer d.sendOwner.mu.Unlock()
+	return d.reserveSendLocked(allowHandoff)
+}
+
+// Caller holds the slot's mu, which guards the reservations of its snapshots.
+func (d *DeviceInstance) reserveSendLocked(allowHandoff bool) (func(), bool) {
 	slot := d.sendOwner
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
 	if slot.client != d.client || slot.jid != d.jid || (slot.sendDrain != nil && (!allowHandoff || slot.pendingSends[d] == 0)) {
 		return nil, false
 	}

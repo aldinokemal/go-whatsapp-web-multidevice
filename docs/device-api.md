@@ -34,7 +34,8 @@ its device automatically. Any supplied device ID or JID must resolve to that sam
 On REST, an invalid key returns `401 INVALID_DEVICE_API_KEY`. A valid key gets the same
 `403 ACCESS_DENIED` for an unknown device, another device or insufficient scope. Neither
 failure falls back to Basic Auth. An administrator using Basic Auth still gets `404` for
-an unknown device.
+an unknown device. If GOWA cannot read the device registry, it cannot tell whether a slot
+has a key and answers `503 DEVICE_API_UNAVAILABLE` for either credential.
 
 | Scope | Device API permissions |
 | --- | --- |
@@ -81,6 +82,21 @@ If a pairing write failed, fix the database error first. Check Linked Devices on
 phone, unlink the affected session and pair the original slot again. Keep its key active
 and use `whatsapp:session` for pairing. Removing the last key restores legacy session
 discovery and may expose an unlinked session to Basic Auth.
+
+## Delete a device and its history
+
+`DELETE /devices/{device_id}` removes the chat history of the WhatsApp account the device
+is paired with, unless another device uses the same account. Delete a device while it is
+still paired if its history must go too.
+
+After a logout, the device no longer proves which account it had. Deleting it then keeps
+that account's chats and messages and still returns success. The exception is a device
+whose ID is the account JID itself, such as `628123456789@s.whatsapp.net`. GOWA removes
+its history as well, but only while no Device API key is active, because that name alone
+could otherwise select another client's history.
+
+To remove history left behind, pair the same account again on any device and delete that
+device while it is paired.
 
 ## WebSockets, QR codes and media
 

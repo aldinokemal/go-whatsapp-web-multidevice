@@ -66,7 +66,7 @@ func (r *SQLRepository) ListDeviceAPIKeyScopes(ctx context.Context, deviceIDs []
 
 func (r *SQLRepository) HasDeviceAPIKeys(ctx context.Context) (bool, error) {
 	var active bool
-	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE api_key_hash IS NOT NULL)`).Scan(&active)
+	err := r.bind(`SELECT EXISTS (SELECT 1 FROM devices WHERE api_key_hash IS NOT NULL)`).rowContext(ctx, r.db).Scan(&active)
 	return active, err
 }
 

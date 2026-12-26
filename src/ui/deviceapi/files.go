@@ -18,13 +18,13 @@ import (
 
 // Shared file names carry no ownership. Sign only the path returned by a
 // successful login or download. The URL alone never authenticates a request.
-func (a access) fileMAC(slot *whatsapp.DeviceInstance, path string) []byte {
+func (a access) fileMAC(slot *whatsapp.DeviceInstance, account, path string) []byte {
 	hash := ""
 	if a.key != nil {
 		hash = a.key.Hash
 	}
 	mac := hmac.New(sha256.New, a.policy.fileKey)
-	fmt.Fprintf(mac, "%q %d %q %q %q", slot.ID(), slot.CreatedAt().UnixNano(), slot.JID(), hash, path)
+	fmt.Fprintf(mac, "%q %d %q %q %q", slot.ID(), slot.CreatedAt().UnixNano(), account, hash, path)
 	return mac.Sum(nil)
 }
 
@@ -53,7 +53,11 @@ func StoredFilePath(ctx context.Context, filePath string) string {
 	if !ok || slot == nil {
 		return ""
 	}
-	return path + "?device_id=" + url.QueryEscape(slot.ID()) + "&sig=" + hex.EncodeToString(from(ctx).fileMAC(slot, path))
+	account, bound := ctx.Value(accountKey{}).(string)
+	if !bound {
+		account = slot.JID()
+	}
+	return path + "?device_id=" + url.QueryEscape(slot.ID()) + "&sig=" + hex.EncodeToString(from(ctx).fileMAC(slot, account, path))
 }
 
 func AuthorizeStatic(c fiber.Ctx) error {
@@ -64,8 +68,11 @@ func AuthorizeStatic(c fiber.Ctx) error {
 	a := from(ctx)
 	slot, ok := a.policy.dm.GetDevice(c.Query("device_id"))
 	sig, err := hex.DecodeString(c.Query("sig"))
-	if !ok || err != nil || !hmac.Equal(sig, a.fileMAC(slot, c.Path())) || !AllowsDevice(ctx, slot) {
+	if !ok || err != nil || !hmac.Equal(sig, a.fileMAC(slot, slot.JID(), c.Path())) {
 		return Forbidden(c)
+	}
+	if err := CheckDevice(ctx, slot); err != nil {
+		return Refuse(c, err)
 	}
 	scope := oauth.ScopeRead
 	if strings.HasPrefix(c.Path(), config.StaticPrefix()+"/qrcode/") {

@@ -1015,16 +1015,19 @@ func (h *ChatwootHandler) handleAttachment(ctx context.Context, phone string, at
 
 // Manual sync reads account history. Once keys are in use, neither an
 // unconfirmed registry identity nor a slot name can authorize a partition.
-func syncStorageID(c fiber.Ctx, instance *whatsapp.DeviceInstance) (string, bool) {
+func syncStorageID(c fiber.Ctx, instance *whatsapp.DeviceInstance) (string, error) {
 	ctx := c.Context()
-	if !deviceapi.AllowsDevice(ctx, instance) {
-		return "", false
+	if err := deviceapi.CheckDevice(ctx, instance); err != nil {
+		return "", err
 	}
 	if deviceapi.Active(ctx) {
 		jid, _, _ := instance.Identity()
-		return jid, jid != ""
+		if jid == "" {
+			return "", deviceapi.ErrAccessDenied
+		}
+		return jid, nil
 	}
-	return chatwootStorageDeviceID(instance, instance.ID()), true
+	return chatwootStorageDeviceID(instance, instance.ID()), nil
 }
 
 // SyncHistory triggers a message history sync to Chatwoot
@@ -1053,9 +1056,9 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 			Message: fmt.Sprintf("Failed to resolve device: %v", err),
 		})
 	}
-	storageDeviceID, allowed := syncStorageID(c, instance)
-	if !allowed {
-		return deviceapi.Forbidden(c)
+	storageDeviceID, err := syncStorageID(c, instance)
+	if err != nil {
+		return deviceapi.Refuse(c, err)
 	}
 
 	// Resolve the per-device Chatwoot client (legacy/env client when the config
@@ -1141,9 +1144,9 @@ func (h *ChatwootHandler) SyncStatus(c fiber.Ctx) error {
 			Message: fmt.Sprintf("Failed to resolve device: %v", err),
 		})
 	}
-	storageDeviceID, allowed := syncStorageID(c, instance)
-	if !allowed {
-		return deviceapi.Forbidden(c)
+	storageDeviceID, err := syncStorageID(c, instance)
+	if err != nil {
+		return deviceapi.Refuse(c, err)
 	}
 
 	// Look up this device's sync service (legacy key when no per-device config).

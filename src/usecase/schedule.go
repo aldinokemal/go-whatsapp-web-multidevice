@@ -338,6 +338,17 @@ func (s *ScheduleService) beginScheduleChange(ctx context.Context, id string) (*
 	}
 	unreserve, ok := slot.BeginScheduleChange()
 	if !ok {
+		// Logout and purge drain sends under the login gate. The worker cannot
+		// claim this job meanwhile, so wait. A purge fails the ownership check.
+		gate, err := slot.LockLogin(ctx)
+		if err != nil {
+			unlock()
+			return nil, nil, err
+		}
+		unreserve, ok = slot.BeginScheduleChange()
+		gate()
+	}
+	if !ok {
 		unlock()
 		return nil, nil, pkgError.ErrDeviceNotFound
 	}

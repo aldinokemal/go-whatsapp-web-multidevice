@@ -113,7 +113,8 @@ func (m *DeviceManager) cleanupIdentity(ctx context.Context, inst *DeviceInstanc
 	requireLink := false
 	if m.storage != nil && (bare || strings.Contains(inst.ID(), "@")) {
 		var err error
-		requireLink, err = m.storage.HasDeviceAPIKeys(ctx)
+		// Logout also cleans an idle slot for a caller that has already gone.
+		requireLink, err = m.storage.HasDeviceAPIKeys(context.WithoutCancel(ctx))
 		if err != nil {
 			return "", false, fmt.Errorf("check device API keys before cleanup: %w", err)
 		}
@@ -129,6 +130,26 @@ func (m *DeviceManager) cleanupIdentity(ctx context.Context, inst *DeviceInstanc
 		}
 	}
 	return jid, requireLink, nil
+}
+
+// registeredAccount trusts the companion recorded for a slot whose session row
+// is gone, unless another stored session of that number could own the history.
+func (m *DeviceManager) registeredAccount(ctx context.Context, inst *DeviceInstance) (string, error) {
+	companion, err := types.ParseJID(inst.ADJID())
+	if err != nil || companion.User == "" || m.store == nil {
+		return "", nil
+	}
+	sessions, err := m.store.GetAllDevices(ctx)
+	if err != nil {
+		return "", fmt.Errorf("check sessions before cleanup: %w", err)
+	}
+	account := companion.ToNonAD()
+	for _, session := range sessions {
+		if session.ID != nil && session.ID.ToNonAD() == account && *session.ID != companion {
+			return "", nil
+		}
+	}
+	return account.String(), nil
 }
 
 // slotIdentityMatches reports whether an existing slot refers to the same companion
@@ -330,11 +351,26 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	}
 	// The WhatsApp store is cleared before the chat transaction. Preserve
 	// confirmed ownership first so a restart cannot turn it into a mere hint.
-	if account, _, _ := inst.Identity(); requireLink && jid != "" && account != "" {
-		if err := m.storage.MarkDevicePurge(ctx, resolvedID, inst.CreatedAt(), account); err != nil {
-			return fmt.Errorf("record device purge: %w", err)
+	account, _, _ := inst.Identity()
+	if requireLink && account == "" {
+		if account, err = m.registeredAccount(ctx, inst); err != nil {
+			return err
 		}
-		inst.purgeAccount = account
+	}
+	if requireLink && jid != "" && account != "" {
+		// The registry may still lack a pairing whose write failed.
+		registered, err := m.storage.UpdateDeviceSession(inst.deviceRecord())
+		if err != nil {
+			return fmt.Errorf("record device session: %w", err)
+		}
+		// A committed purge can lose its acknowledgement. Its retry finds the
+		// row gone and keeps the account an earlier attempt already marked.
+		if registered || inst.purgeAccount != account {
+			if err := m.storage.MarkDevicePurge(ctx, resolvedID, inst.CreatedAt(), account); err != nil {
+				return fmt.Errorf("record device purge: %w", err)
+			}
+			inst.purgeAccount = account
+		}
 	}
 	if cli := inst.GetClient(); cli != nil {
 		// Detach before unlinking. A local retry still needs the account identity,
@@ -493,6 +529,10 @@ func (m *DeviceManager) clearDeviceSession(ctx context.Context, inst *DeviceInst
 	// policy first so a failed lookup leaves an active session untouched.
 	jid, requireLink, err := m.cleanupIdentity(ctx, inst)
 	if err != nil {
+		if !unlink {
+			// The phone already ended this session, so its client is useless.
+			m.deferSessionCleanup(inst, client)
+		}
 		return err
 	}
 	if unlink && client != nil {
@@ -509,16 +549,26 @@ func (m *DeviceManager) clearDeviceSession(ctx context.Context, inst *DeviceInst
 	newsletterLiveUpdates.stopDevice(inst.ID())
 
 	if err := m.deleteStoreRowsForJID(ctx, jid, requireLink); err != nil {
-		// Keep the exact companion JID for retry, but never reconnect the surviving row.
-		m.mu.Lock()
-		if inst.GetClient() == client {
-			inst.logoutPending = true
-			inst.SetClient(nil)
-		}
-		m.mu.Unlock()
+		m.deferSessionCleanup(inst, client)
 		return err
 	}
+	if unlink {
+		// A remote logout can reset the slot while the unlink is in flight.
+		// The caller's login gate and ensureMu admit no new client meanwhile.
+		client = inst.GetClient()
+	}
 	return m.resetDeviceKeepSlot(inst, client)
+}
+
+// deferSessionCleanup keeps the exact companion JID for a retried logout, but
+// never reconnects the surviving row.
+func (m *DeviceManager) deferSessionCleanup(inst *DeviceInstance, client *whatsmeow.Client) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if inst.GetClient() == client {
+		inst.logoutPending = true
+		inst.SetClient(nil)
+	}
 }
 
 // resetDeviceKeepSlot detaches the in-memory client and clears the persisted session

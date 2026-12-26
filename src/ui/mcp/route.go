@@ -108,8 +108,11 @@ func withDeviceAccess(dm *whatsapp.DeviceManager, next fiber.Handler) fiber.Hand
 			id = grant.Devices[0]
 		}
 		inst, _, err := dm.ResolveDevice(id)
-		if err != nil || !deviceapi.AllowsDevice(ctx, inst) {
+		if err != nil {
 			return deviceapi.Forbidden(c)
+		}
+		if err := deviceapi.CheckDevice(ctx, inst); err != nil {
+			return deviceapi.Refuse(c, err)
 		}
 		c.SetContext(whatsapp.ContextWithDevice(ctx, inst))
 		return next(c)

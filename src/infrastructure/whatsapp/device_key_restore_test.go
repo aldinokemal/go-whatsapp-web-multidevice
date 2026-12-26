@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -58,6 +59,144 @@ func TestDeviceAPIKeyCleanupLookupFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, remaining)
 	require.Equal(t, jid.ToNonAD().String(), slot.JID())
+}
+
+// WhatsApp already ended this session. A failed key lookup must not leave
+// its dead client and identity attached to the slot.
+func TestDeviceAPIKeyRemoteLogoutDetachesOnLookupFailure(t *testing.T) {
+	ctx := t.Context()
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	stored := newTestStoreDevice(primary, types.NewADJID("12025550109", types.WhatsAppDomain, 9), "paired")
+	require.NoError(t, stored.Save(ctx))
+	manager := NewDeviceManager(primary, nil, unavailableKeyRegistry{repo})
+	slot := NewDeviceInstance("sales@example.test", whatsmeow.NewClient(stored, nil), repo)
+	require.NoError(t, manager.AddDevice(slot))
+
+	slot.TriggerLoggedOut()
+	require.Nil(t, slot.GetClient())
+	require.Empty(t, slot.ConnectionStatus().JID)
+	_, err := manager.EnsureClient(ctx, slot.ID())
+	require.ErrorIs(t, err, errLogoutPending)
+
+	manager.storage = repo
+	require.NoError(t, manager.LogoutDeviceKeepSlot(ctx, slot.ID()))
+	require.Empty(t, slot.ADJID())
+	next, err := manager.EnsureClient(ctx, slot.ID())
+	require.NoError(t, err)
+	require.Nil(t, next.GetClient().Store.ID)
+}
+
+// Pairing and login swap the client while schedule controls reserve the slot.
+func TestScheduleChangeDuringPairing(t *testing.T) {
+	paired := whatsmeow.NewClient(newTestStoreDevice(newTestSQLStore(t), types.NewADJID("12025550113", types.WhatsAppDomain, 2), ""), nil)
+	slot := NewDeviceInstance("sales", nil, nil)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				slot.SetClient(paired)
+				slot.ResetClient()
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for range 20_000 {
+		release, ok := slot.BeginScheduleChange()
+		require.True(t, ok)
+		release()
+	}
+}
+
+// The registry still names the exact companion after its session row is gone.
+// Purge must not report success and leave that account's history behind.
+func TestDeviceAPIKeyPurgeWithoutSessionRow(t *testing.T) {
+	zero := types.NewJID("12025550110", types.DefaultUserServer)
+	for alias, companion := range map[string]types.JID{
+		"device-zero":        zero,
+		"sales@example.test": types.NewADJID(zero.User, types.WhatsAppDomain, 6),
+	} {
+		t.Run(alias, func(t *testing.T) {
+			ctx := t.Context()
+			primary, repo := newTestSQLStore(t), eventTestStore(t)
+			record := &chatstorage.DeviceRecord{DeviceID: alias, JID: zero.String(), ADJID: companion.String()}
+			require.NoError(t, repo.SaveDeviceRecord(record))
+			changed, err := repo.SetDeviceAPIKey(ctx, chatstorage.DeviceAPIKey{
+				DeviceID: alias, CreatedAt: record.CreatedAt, Hash: "fixture", Scopes: "whatsapp:read",
+			}, "")
+			require.NoError(t, err)
+			require.True(t, changed)
+			const peer = "12025550105@s.whatsapp.net"
+			require.NoError(t, repo.StoreChat(&chatstorage.Chat{DeviceID: zero.String(), JID: peer, Name: "fixture"}))
+			manager := NewDeviceManager(primary, nil, repo)
+			require.NoError(t, manager.LoadExistingDevices(ctx))
+			require.NoError(t, manager.PurgeDevice(ctx, alias))
+			chat, err := repo.GetChatByDevice(zero.String(), peer)
+			require.NoError(t, err)
+			require.Nil(t, chat)
+		})
+	}
+}
+
+// PairSuccess can fail to reach the registry while the slot is already paired.
+func TestDeviceAPIKeyPurgeAfterFailedPairingWrite(t *testing.T) {
+	ctx := t.Context()
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	manager := NewDeviceManager(primary, nil, repo)
+	slot, err := manager.CreateDevice(ctx, device.AddRequest{DeviceID: "sales@example.test"})
+	require.NoError(t, err)
+	changed, err := repo.SetDeviceAPIKey(ctx, chatstorage.DeviceAPIKey{
+		DeviceID: slot.ID(), CreatedAt: slot.CreatedAt(), Hash: "fixture", Scopes: "whatsapp:session",
+	}, "")
+	require.NoError(t, err)
+	require.True(t, changed)
+	jid := types.NewADJID("12025550111", types.WhatsAppDomain, 4)
+	require.NoError(t, newTestStoreDevice(primary, jid, "paired").Save(ctx))
+	manager.applyStoreJID(slot, jid)
+	const peer = "12025550105@s.whatsapp.net"
+	account := jid.ToNonAD().String()
+	require.NoError(t, repo.StoreChat(&chatstorage.Chat{DeviceID: account, JID: peer, Name: "fixture"}))
+
+	// Interrupt the purge after unlinking. The restart must still know the account.
+	manager.storage = &failPurgeOnce{repo, true}
+	require.ErrorContains(t, manager.PurgeDevice(ctx, slot.ID()), "interrupted purge")
+	manager = NewDeviceManager(primary, nil, repo)
+	require.NoError(t, manager.LoadExistingDevices(ctx))
+	require.NoError(t, manager.PurgeDevice(ctx, slot.ID()))
+	chat, err := repo.GetChatByDevice(account, peer)
+	require.NoError(t, err)
+	require.Nil(t, chat)
+	rows, err := primary.GetAllDevices(ctx)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
+// Startup records the companion of an older slot before any key can exist, so
+// issuing one for another slot cannot quarantine it.
+func TestDeviceAPIKeyKeepsBackfilledLegacySlot(t *testing.T) {
+	ctx := t.Context()
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	jid := types.NewADJID("12025550112", types.WhatsAppDomain, 8)
+	require.NoError(t, newTestStoreDevice(primary, jid, "legacy").Save(ctx))
+	require.NoError(t, repo.SaveDeviceRecord(&chatstorage.DeviceRecord{DeviceID: "legacy", JID: jid.ToNonAD().String()}))
+	manager := NewDeviceManager(primary, nil, repo)
+	require.NoError(t, manager.LoadExistingDevices(ctx))
+	other, err := manager.CreateDevice(ctx, device.AddRequest{DeviceID: "sales"})
+	require.NoError(t, err)
+	changed, err := repo.SetDeviceAPIKey(ctx, chatstorage.DeviceAPIKey{
+		DeviceID: other.ID(), CreatedAt: other.CreatedAt(), Hash: "fixture", Scopes: "whatsapp:read",
+	}, "")
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	reloaded := NewDeviceManager(primary, nil, repo)
+	require.NoError(t, reloaded.LoadExistingDevices(ctx))
+	legacy, err := reloaded.EnsureClient(ctx, "legacy")
+	require.NoError(t, err)
+	require.Equal(t, jid, legacy.GetClient().Store.GetJID())
 }
 
 type failedPairRegistry struct {
@@ -283,4 +422,99 @@ func TestDeviceAPIKeyDoesNotAdoptUnclaimedSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+type remoteLogoutDuringUnlink struct {
+	chatstorage.IChatStorageRepository
+	fired atomic.Bool
+	fire  func()
+}
+
+func (r *remoteLogoutDuringUnlink) HasDeviceAPIKeys(context.Context) (bool, error) {
+	if r.fired.CompareAndSwap(false, true) {
+		r.fire()
+	}
+	return false, nil
+}
+
+// The phone can unlink the session while an API logout is in flight. Its
+// event resets the slot first, and the logout must still report success.
+func TestLogoutSucceedsWhenRemoteLogoutWinsTheRace(t *testing.T) {
+	eventTestBroadcast(t)
+	primary := newTestSQLStore(t)
+	repo := &remoteLogoutDuringUnlink{IChatStorageRepository: eventTestStore(t)}
+	manager := NewDeviceManager(primary, nil, repo)
+	jid := types.NewADJID("12025550112", types.WhatsAppDomain, 8)
+	slot := NewDeviceInstance(jid.ToNonAD().String(), whatsmeow.NewClient(newTestStoreDevice(primary, jid, ""), nil), repo)
+	require.NoError(t, manager.AddDevice(slot))
+	repo.fire = slot.TriggerLoggedOut
+
+	require.NoError(t, manager.LogoutDeviceKeepSlot(t.Context(), slot.ID()))
+	require.Nil(t, slot.GetClient())
+	require.Empty(t, slot.JID())
+
+	// The remote logout already cleaned this slot. A failed store cleanup of
+	// the API call must not leave it waiting for another logout.
+	client := whatsmeow.NewClient(newTestStoreDevice(primary, jid, ""), nil)
+	manager.mu.Lock()
+	slot.SetClient(client)
+	manager.attachClientLocked(slot, client)
+	manager.mu.Unlock()
+	repo.fired.Store(false)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, manager.LogoutDeviceKeepSlot(cancelled, slot.ID()), context.Canceled)
+	_, err := manager.EnsureClient(t.Context(), slot.ID())
+	require.NoError(t, err)
+}
+
+type lostPurgeAcknowledgement struct {
+	chatstorage.IChatStorageRepository
+	lost bool
+}
+
+func (r *lostPurgeAcknowledgement) PurgeDeviceData(id string, partitions ...string) error {
+	if err := r.IChatStorageRepository.PurgeDeviceData(id, partitions...); err != nil || r.lost {
+		return err
+	}
+	r.lost = true
+	return errors.New("connection lost after commit")
+}
+
+// A committed purge can lose its acknowledgement. The retry finds no registry
+// row left to mark and must finish instead of failing until a restart.
+func TestDeviceAPIKeyPurgeRetryAfterLostAcknowledgement(t *testing.T) {
+	ctx := t.Context()
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	manager := NewDeviceManager(primary, nil, repo)
+	slot, err := manager.CreateDevice(ctx, device.AddRequest{DeviceID: "sales@example.test"})
+	require.NoError(t, err)
+	// Another slot's key keeps the stricter ownership checks on after the purge.
+	keyed, err := manager.CreateDevice(ctx, device.AddRequest{DeviceID: "support"})
+	require.NoError(t, err)
+	changed, err := repo.SetDeviceAPIKey(ctx, chatstorage.DeviceAPIKey{
+		DeviceID: keyed.ID(), CreatedAt: keyed.CreatedAt(), Hash: "fixture", Scopes: "whatsapp:read",
+	}, "")
+	require.NoError(t, err)
+	require.True(t, changed)
+	jid := types.NewADJID("12025550113", types.WhatsAppDomain, 4)
+	require.NoError(t, newTestStoreDevice(primary, jid, "paired").Save(ctx))
+	manager.applyStoreJID(slot, jid)
+
+	manager.storage = &lostPurgeAcknowledgement{IChatStorageRepository: repo}
+	require.ErrorContains(t, manager.PurgeDevice(ctx, slot.ID()), "connection lost after commit")
+	require.NoError(t, manager.PurgeDevice(ctx, slot.ID()))
+	_, registered := manager.GetDevice(slot.ID())
+	require.False(t, registered)
+}
+
+// LogoutDeviceKeepSlot cleans an idle slot for a caller that has already gone.
+func TestLogoutIdleSlotAfterCallerCancelled(t *testing.T) {
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	manager := NewDeviceManager(primary, nil, repo)
+	slot, err := manager.CreateDevice(t.Context(), device.AddRequest{DeviceID: "sales@example.test"})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, manager.LogoutDeviceKeepSlot(ctx, slot.ID()))
 }

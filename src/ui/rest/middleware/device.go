@@ -102,8 +102,8 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 			}
 			websocket.SetAccess(c, keyed, grant.Allows(oauth.ScopeSession), instance.WatchSockets())
 		}
-		if !deviceapi.AllowsDevice(c.Context(), instance) {
-			return deviceapi.Forbidden(c)
+		if err := deviceapi.CheckDevice(c.Context(), instance); err != nil {
+			return deviceapi.Refuse(c, err)
 		}
 		c.Locals("device_id", resolvedID)
 		c.SetContext(deviceapi.Bind(c.Context(), instance))

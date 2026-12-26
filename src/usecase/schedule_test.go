@@ -225,6 +225,44 @@ func TestScheduleControlDoesNotWaitForLogin(t *testing.T) {
 	require.Nil(t, claimed)
 }
 
+type blockedLogoutRegistry struct {
+	domainChatStorage.IChatStorageRepository
+	entered, resume chan struct{}
+}
+
+func (r blockedLogoutRegistry) UpdateDeviceSession(record *domainChatStorage.DeviceRecord) (bool, error) {
+	close(r.entered)
+	<-r.resume
+	return r.IChatStorageRepository.UpdateDeviceSession(record)
+}
+
+func TestScheduleControlWaitsForLogout(t *testing.T) {
+	service, repo := newScheduleTestService(t, nil)
+	registry := blockedLogoutRegistry{repo.(domainChatStorage.IChatStorageRepository), make(chan struct{}), make(chan struct{})}
+	service.manager = whatsapp.NewDeviceManager(nil, nil, registry)
+	slot := whatsapp.NewDeviceInstance("device-a", nil, nil)
+	require.NoError(t, service.manager.AddDevice(slot))
+	job := newScheduleTestJob("job", "once", scheduleTestNow)
+	require.NoError(t, repo.CreateScheduledSend(job))
+
+	loggedOut := make(chan error, 1)
+	go func() { loggedOut <- service.manager.LogoutDeviceKeepSlot(context.Background(), slot.ID()) }()
+	<-registry.entered
+	// Logout keeps the slot and its schedules, so this is not a missing device.
+	ctx := whatsapp.ContextWithDevice(t.Context(), slot)
+	wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, service.Cancel(wait, job.ID), context.DeadlineExceeded)
+	cancelled := make(chan error, 1)
+	go func() { cancelled <- service.Cancel(ctx, job.ID) }()
+	close(registry.resume)
+	require.NoError(t, <-loggedOut)
+	require.NoError(t, <-cancelled)
+	stored, err := repo.GetScheduledSend(job.DeviceID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, scheduleStatusCancelled, stored.Status)
+}
+
 func TestScheduleControlsSerializePerSlot(t *testing.T) {
 	service, repo := newScheduleTestService(t, nil)
 	ctx := scheduleTestContext()
