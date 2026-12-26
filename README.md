@@ -53,7 +53,7 @@ Not ready to sponsor? Reproducible bug reports, documentation improvements, and 
 
 ### Supported by
 
-Thanks to **Navicat**, **Unipile**, and **Swiftproxy** for sponsoring this project!
+Thanks to **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield** for sponsoring this project!
 
 <table>
   <thead>
@@ -96,6 +96,18 @@ Thanks to **Navicat**, **Unipile**, and **Swiftproxy** for sponsoring this proje
       <td>
         <strong>Swiftproxy</strong> offers premium 90M+ residential proxies across 220+ locations, ideal for reliable web access, automation, and global data collection. Free testing available, plus 10% off with code PROXY90.
         <a href="https://www.swiftproxy.net/?ref=aldinokemal"><strong>Try&nbsp;now&nbsp;→</strong></a>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <a href="https://capyshield.com/?ref=gowa">
+          <img src="gallery/capyshield.png" alt="CapyShield" width="200">
+        </a>
+      </td>
+      <td>
+        <strong>CapyShield</strong> provides security guardrails for your code, dependencies, infrastructure, websites, mobile apps, and AI agents.
+        Its checks draw on OWASP, SLSA, OpenSSF, CVE, and OpenVEX.
+        <a href="https://capyshield.com/?ref=gowa"><strong>Try it free →</strong></a>
       </td>
     </tr>
   </tbody>
