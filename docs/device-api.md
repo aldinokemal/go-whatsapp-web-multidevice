@@ -85,10 +85,10 @@ is paired with, unless another device uses the same account. Delete a device whi
 still paired if its history must go too.
 
 After a logout, the device no longer proves which account it had. Deleting it then keeps
-that account's chats and messages and still returns success. Without Device API keys this
-applies to devices with a custom ID. While any key is active, it also applies to a device
-named after its account JID, such as `628123456789@s.whatsapp.net`, because that name
-alone could select another client's history.
+that account's chats and messages and still returns success. The exception is a device
+whose ID is the account JID itself, such as `628123456789@s.whatsapp.net`. GOWA removes
+its history as well, but only while no Device API key is active, because that name alone
+could otherwise select another client's history.
 
 To remove history left behind, pair the same account again on any device and delete that
 device while it is paired.
