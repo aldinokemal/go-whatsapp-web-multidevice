@@ -144,7 +144,10 @@ Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield**
     <tr>
       <td align="center">
         <a href="https://snyk.io">
-          <img src="gallery/snyk.svg" alt="Snyk" width="50">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="gallery/snyk-logo-dark.png">
+            <img src="gallery/snyk-logo-light.png" alt="Snyk" width="140">
+          </picture>
         </a>
       </td>
       <td>
