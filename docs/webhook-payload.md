@@ -1213,12 +1213,21 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | `payload.remote_platform` | string   | Platform of the caller (e.g., `"android"`, `"ios"`)        |
 | `payload.remote_version`  | string   | WhatsApp version of the caller                             |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)               |
+| `payload.is_call_ended`   | boolean  | Present and true when the call was already over when the offer arrived, for example a call missed while the device was offline |
+| `payload.terminate_reason` | string  | With `is_call_ended` only: WhatsApp's reason, passed through unchanged, when it sends one |
+
+An offer with `is_call_ended` is a record of a past call. It cannot be answered or rejected, and
+`WHATSAPP_AUTO_REJECT_CALL` skips it, so `auto_rejected` is `false`. A `terminate_reason` of `accepted_elsewhere` or
+`rejected_elsewhere` means another linked device of this account handled the call.
 
 ### Call Accept, Reject, and Terminate
 
 After the offer, WhatsApp reports what happened to the call. `call.accept` means it was answered, `call.reject` that it
 was declined, and `call.terminate` that it ended, including a call nobody answered. When the call was answered or
 declined on another linked device of this account, `by` is this account's JID.
+
+A `call.reject` with the `reason` `busy` or `enc` means that only the device that sent it could not take the call, and
+the other devices may still ring. Without a `reason`, the call was declined.
 
 ```json
 {
@@ -1241,10 +1250,11 @@ declined on another linked device of this account, `by` is this account's JID.
 | `payload.from`            | string   | JID of the caller, as in `call.offer`                                              |
 | `payload.from_lid`        | string   | LID of the caller when WhatsApp sent one                                           |
 | `payload.by`              | string   | JID of who answered, declined, or ended the call                                   |
+| `payload.by_device`       | integer  | Linked device number of `by`. Absent for the primary phone or when WhatsApp sends no device |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)                                       |
 | `payload.remote_platform` | string   | `call.accept` only: platform of the client that answered, when WhatsApp sends it   |
 | `payload.remote_version`  | string   | `call.accept` only: WhatsApp version of that client, when WhatsApp sends it        |
-| `payload.reason`          | string   | `call.terminate` only: WhatsApp's reason, passed through unchanged, when it sends one |
+| `payload.reason`          | string   | `call.reject` and `call.terminate`: WhatsApp's reason, passed through unchanged, when it sends one |
 
 These events are not stored in the chat history.
 
@@ -1326,7 +1336,7 @@ const axios = require('axios');
 app.post('/webhook', async (req, res) => {
   const { event, payload, device_id } = req.body;
 
-  if (event === 'call.offer' && !payload.auto_rejected) {
+  if (event === 'call.offer' && !payload.auto_rejected && !payload.is_call_ended) {
     // Apply your custom logic here
     const shouldReject = checkBusinessHours() || isBlacklisted(payload.from);
 
@@ -1357,7 +1367,7 @@ app.post('/webhook', async (req, res) => {
 - **Timing:** The call must still be ringing. Rejection will fail if the call has already ended or been answered.
 - **Device-scoped:** The `X-Device-Id` header is required and must match the device that received the call.
 - **Error handling:** If the call has already ended, the API will return an error. Handle this gracefully in your application.
-- **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
+- **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all ringing calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
 
 **Webhook Integration Pattern:**
 

@@ -1,19 +1,32 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	domainCall "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/call"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip/wire"
+	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	b "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
 )
+
+// voiceProcess is the running worker of one call, a *voip.Process.
+type voiceProcess interface {
+	Send(wire.Message) error
+	Events() <-chan wire.Message
+	Close()
+	Crashed()
+}
 
 // pluginCall is bound to the exact client captured at admission. No worker
 // command can select another client, start a second call or access its store.
@@ -25,18 +38,19 @@ type pluginCall struct {
 	privacy, identity                []byte
 	send                             func(context.Context, b.Node) error
 	nextID                           func() string
+	issueToken                       func()
 	ctx                              context.Context
 	cancel                           context.CancelFunc
 
 	command   sync.Mutex
 	reply     chan struct{}
 	mu        sync.Mutex
-	proc      *voip.Process
+	proc      voiceProcess
 	request   string
 	seen      bool
-	sent      map[string]bool
+	sent      map[string]string // stanza ID to action, for ACKs that omit the type
 	targets   []types.JID
-	accepted  bool
+	accepted  bool // peer acceptance or a confirmed local answer
 	end       func()
 	accept    func()
 	sink      voiceSink
@@ -44,13 +58,17 @@ type pluginCall struct {
 	video     bool
 	videoSink func([]byte, int)
 	keyframe  func()
+
+	details          domainCall.CallDetails
+	receivedMedia    bool   // a valid speaker or video frame after acceptance
+	cause, causeCode string // last event that makes a worker end the call
 }
 
 func newPluginCall(wa *whatsmeow.Client, id string, peer, from, creator types.JID) *pluginCall {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &pluginCall{id: id, self: wa.Store.GetLID(), peer: peer, from: from, creator: creator,
 		nextID: wa.GenerateMessageID, send: wa.DangerousInternals().SendNode, ctx: ctx, cancel: cancel,
-		reply: make(chan struct{}, 1), sent: make(map[string]bool)}
+		reply: make(chan struct{}, 1), sent: make(map[string]string)}
 }
 
 func (c *pluginCall) ID() string { return c.id }
@@ -76,11 +94,18 @@ func (c *pluginCall) Receive(s voiceSink) { c.mu.Lock(); c.sink = s; c.mu.Unlock
 
 func (c *pluginCall) Play(s voiceSource) { c.mu.Lock(); c.source = s; c.mu.Unlock() }
 
-func (c *pluginCall) Abort() {
+func (c *pluginCall) Abort() { c.abort("") }
+
+func (c *pluginCall) fail() { c.abort(endWorkerFailed) }
+
+func (c *pluginCall) abort(fallback string) {
 	c.mu.Lock()
 	if c.Ended() {
 		c.mu.Unlock()
 		return
+	}
+	if c.details.EndReason == "" {
+		c.details.EndReason = fallback
 	}
 	c.cancel()
 	if c.proc != nil {
@@ -93,13 +118,106 @@ func (c *pluginCall) Abort() {
 	}
 }
 
+func (c *pluginCall) Details() domainCall.CallDetails {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.details
+}
+
+// because keeps the first reason given while the call was still running.
+func (c *pluginCall) because(reason, code string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.Ended() && c.details.EndReason == "" {
+		c.details.EndReason, c.details.EndCode = reason, plainCode(code)
+	}
+}
+
+// record commits an ended message's reason and counters together. Abort
+// publishes the result once, so a late worker reply cannot revise it.
+func (c *pluginCall) record(m wire.Message) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Ended() || c.details.EndReason != "" {
+		return
+	}
+	if m.Stats != nil {
+		media := domainCall.MediaStats(*m.Stats)
+		media.Codec = plainCode(media.Codec)
+		c.details.Media = &media
+	}
+	if m.Op != "ended" {
+		return
+	}
+	reason, code := m.Reason, m.Code
+	switch reason {
+	case wire.ReasonPeerEnded, wire.ReasonDeclined, wire.ReasonServerError, wire.ReasonRelayRefused,
+		wire.ReasonRelayTimeout, wire.ReasonMediaLost, wire.ReasonUnsupportedMedia:
+	case "":
+		// Workers through v0.2.0 omit the reason. An answer confirms
+		// signaling, but the relay may still fail before the first frame.
+		reason = c.cause
+		if reason == "" && c.accepted {
+			reason = endNoMedia
+			if c.receivedMedia {
+				reason = wire.ReasonMediaLost
+			}
+		}
+	default:
+		reason = endUnknown
+	}
+	if code == "" && reason == c.cause {
+		code = c.causeCode
+	}
+	c.details.EndReason, c.details.EndCode = cmp.Or(reason, endUnknown), plainCode(code)
+}
+
+// finalEvent names the reason if a worker ends its call on this event.
+func (c *pluginCall) finalEvent(n *b.Node) (reason, code string) {
+	a := n.AttrGetter()
+	switch n.Tag {
+	case "terminate":
+		return wire.ReasonPeerEnded, a.OptionalString("reason")
+	case "offer": // Ended offers only stop an incoming call that is still ringing.
+		if c.creator != c.self && !c.accepted {
+			return wire.ReasonPeerEnded, a.OptionalString("terminate_reason")
+		}
+	case "reject":
+		// Busy and enc speak for one device while the others keep ringing.
+		code = a.OptionalString("reason")
+		if c.creator == c.self && code != "busy" && code != "enc" {
+			return wire.ReasonDeclined, code
+		}
+	case "ack":
+		code = a.OptionalString("error")
+		typ := a.OptionalString("type")
+		// Without an error child whatsmeow returns the ACK itself.
+		child, ok := n.GetOptionalChildByTag("error")
+		if code != "" && code != "0" && (typ == "offer" || typ == "" && ok && child.Attrs["call-id"] == c.id) {
+			return wire.ReasonServerError, code
+		}
+	}
+	return "", ""
+}
+
+// plainCode bounds text chosen by the network before it is logged or returned.
+func plainCode(code string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', '0' <= r && r <= '9', r == '_', r == '-', r == '.':
+			return r
+		}
+		return -1
+	}, code[:min(len(code), 64)])
+}
+
 func (c *pluginCall) start(ctx context.Context, direction string, key []byte, n *b.Node) error {
 	if c.self.IsEmpty() || c.Ended() {
 		return errVoiceScope
 	}
 	p, err := voip.Open(ctx)
 	if err != nil {
-		c.Abort()
+		c.fail()
 		return err
 	}
 	c.mu.Lock()
@@ -111,7 +229,7 @@ func (c *pluginCall) start(ctx context.Context, direction string, key []byte, n 
 	if c.video && !p.SupportsVideo() {
 		c.mu.Unlock()
 		p.Close()
-		c.Abort()
+		c.fail()
 		return errVoiceScope
 	}
 	c.proc = p
@@ -137,6 +255,13 @@ func (c *pluginCall) Reject() error {
 
 func (c *pluginCall) Hangup() error {
 	defer c.Abort()
+	c.mu.Lock()
+	p := c.proc
+	c.mu.Unlock()
+	if p != nil {
+		// The worker answers in order, so its last counters arrive before the ok.
+		_ = p.Send(wire.Message{Op: "ping"})
+	}
 	return c.control(c.ctx, wire.Message{Op: "hangup", ID: c.id})
 }
 
@@ -151,7 +276,7 @@ func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
 		return errVoiceScope
 	}
 	if err := p.Send(m); err != nil {
-		c.Abort()
+		c.fail()
 		return err
 	}
 	select {
@@ -160,6 +285,15 @@ func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
 	case <-ctx.Done():
 	case <-c.ctx.Done():
 	case <-time.After(5 * time.Second):
+		c.fail()
+		return errVoiceScope
+	}
+	// The reader can process "ok" and "ended" before this goroutine runs.
+	// Cancellation must not turn an acknowledged command into an HTTP 500.
+	select {
+	case <-c.reply:
+		return nil
+	default:
 	}
 	c.Abort()
 	return errVoiceScope
@@ -170,32 +304,59 @@ func (c *pluginCall) contains(j types.JID) bool {
 	return !j.IsEmpty() && (bare == c.peer.ToNonAD() || bare == c.from.ToNonAD() || bare == c.alias.ToNonAD())
 }
 
-func (c *pluginCall) matchesACK(id string, n *b.Node) bool {
+func (c *pluginCall) forwardACK(n b.Node) {
+	id := n.AttrGetter().OptionalString("id")
 	c.mu.Lock()
-	known := id != "" && c.sent[id]
+	tag := c.sent[id]
 	c.mu.Unlock()
-	if known {
-		return true
-	}
-	var matches func(*b.Node) bool
-	matches = func(node *b.Node) bool {
-		if node.AttrGetter().OptionalString("call-id") == c.id {
-			return true
+	known := tag != ""
+	// A matching stanza ID cannot override an explicit ID for another call.
+	var consistent func(*b.Node) bool
+	consistent = func(node *b.Node) bool {
+		if callID := node.AttrGetter().OptionalString("call-id"); callID != "" {
+			if callID != c.id {
+				return false
+			}
+			known = true
 		}
 		for _, child := range node.GetChildren() {
-			if matches(&child) {
-				return true
+			if !consistent(&child) {
+				return false
 			}
 		}
-		return false
+		return true
 	}
-	return matches(n)
+	if !consistent(&n) || !known {
+		return
+	}
+	if tag != "" && n.AttrGetter().OptionalString("type") == "" {
+		// The original node still goes to whatsmeow.
+		n.Attrs = maps.Clone(n.Attrs)
+		n.Attrs["type"] = tag
+	}
+	c.event(types.EmptyJID, &n)
+}
+
+// sender renames a device that signals under its phone number to the LID the
+// worker knows it by. Dismissing its siblings and the media keys depend on it.
+// An offer that itself came from the phone number keeps that address.
+func (c *pluginCall) sender(from types.JID) types.JID {
+	if c.peer.Server == types.HiddenUserServer && c.from.Server == types.HiddenUserServer &&
+		from.Server == types.DefaultUserServer && from.ToNonAD() == c.alias.ToNonAD() {
+		from.User, from.Server = c.peer.User, c.peer.Server
+	}
+	return from
 }
 
 func (c *pluginCall) event(from types.JID, n *b.Node) {
+	from = c.sender(from)
 	c.mu.Lock()
 	if c.contains(from) && !slices.Contains(c.targets, from) && len(c.targets) < 64 {
 		c.targets = append(c.targets, from)
+	}
+	reason, code := c.finalEvent(n)
+	if reason != "" {
+		c.cause, c.causeCode = reason, code
 	}
 	p := c.proc
 	c.mu.Unlock()
@@ -203,13 +364,20 @@ func (c *pluginCall) event(from types.JID, n *b.Node) {
 		return
 	}
 	part := callPart(n)
+	// Workers through v0.2.0 read the call ID only from the error child
+	// and treat any nonempty error, even "0", as a refusal.
+	if reason == wire.ReasonServerError {
+		part.Children = []wire.Part{{Tag: "error", Attrs: map[string]string{"call-id": c.id}}}
+	} else if part.Tag == "ack" && part.Attrs["error"] == "0" {
+		delete(part.Attrs, "error")
+	}
 	if p.Send(wire.Message{Op: "event", ID: c.id, From: from.String(), Part: &part}) != nil {
-		c.Abort()
+		c.fail()
 	}
 }
 
-func (c *pluginCall) read(p *voip.Process) {
-	defer c.Abort()
+func (c *pluginCall) read(p voiceProcess) {
+	defer c.fail()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	pending := false
@@ -219,19 +387,20 @@ func (c *pluginCall) read(p *voip.Process) {
 			return
 		case <-ticker.C:
 			if pending || p.Send(wire.Message{Op: "ping"}) != nil {
-				voip.Crashed()
+				p.Crashed()
 				return
 			}
 			pending = true
 		case m, ok := <-p.Events():
 			if !ok {
 				if !c.Ended() {
-					voip.Crashed()
+					p.Crashed()
 				}
 				return
 			}
 			if m.Op == "pong" {
 				pending = false
+				c.record(m)
 				continue
 			}
 			if m.ID != c.id || c.Ended() {
@@ -245,6 +414,10 @@ func (c *pluginCall) read(p *voip.Process) {
 			case "ok":
 				c.mu.Lock()
 				seen := c.seen && c.request != ""
+				if seen && c.request == "answer" {
+					// An "ended" can follow before the caller attaches audio.
+					c.accepted = true
+				}
 				c.request = ""
 				c.mu.Unlock()
 				if !seen {
@@ -264,6 +437,7 @@ func (c *pluginCall) read(p *voip.Process) {
 					fn()
 				}
 			case "ended":
+				c.record(m)
 				return
 			case "pull":
 				c.mu.Lock()
@@ -284,6 +458,9 @@ func (c *pluginCall) read(p *voip.Process) {
 					return
 				}
 				c.mu.Lock()
+				if c.accepted && m.Op == "video" {
+					c.receivedMedia = true
+				}
 				sink, keyframe := c.videoSink, c.keyframe
 				c.mu.Unlock()
 				if m.Op == "video" && sink != nil {
@@ -297,6 +474,9 @@ func (c *pluginCall) read(p *voip.Process) {
 					return
 				}
 				c.mu.Lock()
+				if c.accepted {
+					c.receivedMedia = true
+				}
 				sink := c.sink
 				c.mu.Unlock()
 				if sink != nil {
@@ -325,7 +505,19 @@ func (c *pluginCall) signal(m wire.Message) error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
 	defer cancel()
-	return c.send(ctx, *node)
+	if err = c.send(ctx, *node); err != nil {
+		if !c.Ended() {
+			logrus.WithError(err).Warn("Could not send voice call signaling")
+			c.because(endSignalingFailed, "")
+		}
+		return err
+	}
+	if m.Part.Tag == "offer" && c.issueToken != nil {
+		// Not tied to the ACK: an offer refused with error 463 needs the token most,
+		// because it lowers that risk on the next call.
+		c.issueToken()
+	}
+	return nil
 }
 
 func (c *pluginCall) wrapSignal(to types.JID, part *wire.Part) (*b.Node, error) {
@@ -360,7 +552,7 @@ func (c *pluginCall) wrapSignal(to types.JID, part *wire.Part) (*b.Node, error) 
 	if len(c.sent) >= 128 {
 		clear(c.sent)
 	}
-	c.sent[id] = true
+	c.sent[id] = tag
 	node := b.Node{Tag: "call", Attrs: b.Attrs{"id": id, "to": to}, Content: []b.Node{child}}
 	return &node, nil
 }
