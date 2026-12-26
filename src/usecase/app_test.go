@@ -51,6 +51,7 @@ func TestAppRequiresConfirmedSession(t *testing.T) {
 	require.Empty(t, status.JID)
 	require.Empty(t, convertInstance(slot).SenderRef)
 	require.ErrorIs(t, svc.Reconnect(ctx, slot.ID()), pkgError.ErrNotLoggedIn)
+	require.ErrorIs(t, svc.ConnectIfOffline(ctx, slot.ID()), pkgError.ErrNotLoggedIn)
 	_, err = svc.Login(ctx, slot.ID())
 	require.Error(t, err) // No store container for a replacement QR client.
 	require.Nil(t, slot.GetClient(), "login must replace the unconfirmed client")
@@ -60,6 +61,7 @@ func TestAppRequiresConfirmedSession(t *testing.T) {
 	slot.SetClient(saved)
 	require.NotEmpty(t, convertInstance(slot).SenderRef)
 	require.ErrorIs(t, svc.Reconnect(ctx, slot.ID()), socket.ErrDialFailed)
+	require.ErrorIs(t, svc.ConnectIfOffline(ctx, slot.ID()), socket.ErrDialFailed)
 	_, err = svc.Login(ctx, slot.ID())
 	require.ErrorIs(t, err, pkgError.ErrSessionSaved)
 	require.Same(t, saved, slot.GetClient())
@@ -184,4 +186,21 @@ func TestLoginQRReturnsTheFirstCodeAndReportsEveryState(t *testing.T) {
 	require.False(t, ok)
 	<-done
 	require.Equal(t, []string{"code first", "code second", "err-scanned-without-multidevice ", "timeout "}, reported)
+}
+
+func TestConnectIfOfflineReportsDevicesItCannotConnect(t *testing.T) {
+	manager := whatsapp.NewDeviceManager(nil, nil, nil)
+	instance := whatsapp.NewDeviceInstance("unpaired", whatsmeow.NewClient(&store.Device{}, nil), nil)
+	manager.AddDevice(instance)
+	app := NewAppService(manager, nil)
+	require.ErrorIs(t, app.ConnectIfOffline(t.Context(), "missing"), pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, app.ConnectIfOffline(t.Context(), "unpaired"), pkgError.ErrNotLoggedIn)
+
+	// It waits for a login or reconnect in progress, no longer than its context.
+	unlock, err := instance.LockLogin(t.Context())
+	require.NoError(t, err)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, app.ConnectIfOffline(ctx, "unpaired"), context.DeadlineExceeded)
 }
