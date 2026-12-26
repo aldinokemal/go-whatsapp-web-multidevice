@@ -4,6 +4,8 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -39,10 +41,19 @@ func (controller *Send) SendInteractive(c fiber.Ctx) error {
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: response.Status, Results: response})
 }
 
+// A reply can quote stored content into another chat. Check the bound ID
+// before the sender can dispatch the message or enqueue it for later.
+func canSendReply(c fiber.Ctx, id *string) bool {
+	return id == nil || *id == "" || deviceapi.Allows(c.Context(), oauth.ScopeRead)
+}
+
 func (controller *Send) SendText(c fiber.Ctx) error {
 	var request domainSend.MessageRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	if !canSendReply(c, request.ReplyMessageID) {
+		return deviceapi.Forbidden(c)
+	}
 
 	utils.SanitizePhone(&request.Phone)
 
@@ -63,6 +74,9 @@ func (controller *Send) SendImage(c fiber.Ctx) error {
 
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	if !canSendReply(c, request.ReplyMessageID) {
+		return deviceapi.Forbidden(c)
+	}
 
 	file, err := c.FormFile("image")
 	if err == nil {
@@ -86,6 +100,9 @@ func (controller *Send) SendFile(c fiber.Ctx) error {
 	var request domainSend.FileRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	if !canSendReply(c, request.ReplyMessageID) {
+		return deviceapi.Forbidden(c)
+	}
 	request.MIMEType = "" // Explicit MIME overrides belong to MCP inline uploads.
 
 	// Try to get file but ignore error if not provided (e.g. file_url is used instead)
@@ -110,6 +127,9 @@ func (controller *Send) SendVideo(c fiber.Ctx) error {
 	var request domainSend.VideoRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	if !canSendReply(c, request.ReplyMessageID) {
+		return deviceapi.Forbidden(c)
+	}
 
 	// Try to get file but ignore error if not provided
 	if videoFile, errFile := c.FormFile("video"); errFile == nil {
@@ -133,6 +153,9 @@ func (controller *Send) SendSticker(c fiber.Ctx) error {
 	var request domainSend.StickerRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	if !canSendReply(c, request.ReplyMessageID) {
+		return deviceapi.Forbidden(c)
+	}
 
 	// Try to get file but ignore error if not provided
 	if stickerFile, errFile := c.FormFile("sticker"); errFile == nil {
@@ -210,6 +233,9 @@ func (controller *Send) SendAudio(c fiber.Ctx) error {
 	var request domainSend.AudioRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	if !canSendReply(c, request.ReplyMessageID) {
+		return deviceapi.Forbidden(c)
+	}
 	request.MIMEType = "" // Only MCP inline uploads supply this override.
 
 	// Try to get file but ignore error if not provided

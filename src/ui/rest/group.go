@@ -12,6 +12,8 @@ import (
 
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/gofiber/fiber/v3"
 	"go.mau.fi/whatsmeow"
 )
@@ -259,6 +261,9 @@ func (controller *Group) manageParticipants(c fiber.Ctx, action whatsmeow.Partic
 	var request domainGroup.ParticipantRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	if action == whatsmeow.ParticipantChangeAdd && request.SendInvite && !deviceapi.Allows(c.Context(), oauth.ScopeSend) {
+		return deviceapi.Forbidden(c)
+	}
 	utils.SanitizePhone(&request.GroupID)
 	request.Action = action
 	result, err := controller.Service.ManageParticipant(c.Context(), request)

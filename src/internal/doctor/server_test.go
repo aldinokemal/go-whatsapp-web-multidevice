@@ -63,6 +63,7 @@ func TestDoctorDeviceStates(t *testing.T) {
 		{404, `{"code":"NOT_FOUND"}` + strings.Repeat(" ", 65536), "API_INCOMPATIBLE"},
 		{404, "missing", "API_INCOMPATIBLE"},
 		{401, "", "API_AUTH_FAILED"},
+		{403, "", "DEVICE_ACCESS_DENIED"},
 		{503, "", "SERVER_UNAVAILABLE"},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

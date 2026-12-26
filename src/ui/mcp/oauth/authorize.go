@@ -58,6 +58,7 @@ type authorizePageData struct {
 	Scopes              []scopeOption
 	Devices             []string
 	SelectedDevices     map[string]bool
+	AllowAllDevices     bool
 	AllDevices          bool
 	Error               string
 }
@@ -88,7 +89,11 @@ func (s *Server) renderAuthorize(c fiber.Ctx, status int, req authorizationReque
 	}
 	// Device IDs appear only after a verified sign-in.
 	if req.ConsentToken != "" {
-		data.Devices = s.knownDeviceIDs()
+		var err error
+		data.Devices, data.AllowAllDevices, err = s.consentDevices(c.Context())
+		if err != nil {
+			return oauthError(c, fiber.StatusServiceUnavailable, "server_error", "could not verify device access")
+		}
 		data.Scopes = scopeOptions(req.Scope)
 		if pageError != "" {
 			// On a validation error, never restore permissions the user unchecked.

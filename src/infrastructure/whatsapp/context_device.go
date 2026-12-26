@@ -105,11 +105,23 @@ func PollSecretFromContext(ctx context.Context) []byte {
 	return append([]byte(nil), secret...)
 }
 
+type confirmedStorageKey struct{}
+
+// WithConfirmedStorage prevents a slot alias or an unconfirmed registry JID
+// from selecting an account's history, even if logout races the request.
+func WithConfirmedStorage(ctx context.Context) context.Context {
+	return context.WithValue(ctx, confirmedStorageKey{}, true)
+}
+
 // StorageDeviceID keeps the event's original account after a slot is re-paired.
 // The slot alias is a fallback only while the account identity is unavailable.
 func StorageDeviceID(ctx context.Context, client *whatsmeow.Client) string {
 	instance, _ := DeviceFromContext(ctx)
 	if instance != nil {
+		if ctx.Value(confirmedStorageKey{}) == true {
+			jid, _, _ := instance.Identity()
+			return jid
+		}
 		if jid := instance.JID(); jid != "" {
 			return jid
 		}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 )
@@ -22,12 +23,21 @@ type deviceResolver interface {
 // DeviceMiddleware semantics for MCP handlers.
 func resolveDeviceContext(ctx context.Context, request mcpg.CallToolRequest, resolver deviceResolver) (context.Context, *whatsapp.DeviceInstance, error) {
 	ctx, inst, err := resolveRequestedDevice(ctx, request, resolver)
-	if err == nil {
-		if grant, ok := oauth.MCPGrant(ctx); ok && !grant.AllowsDevice(inst.ID()) {
-			return ctx, nil, fmt.Errorf("device %s is not allowed for this OAuth client; re-authorize it with that device", inst.ID())
-		}
+	if err != nil {
+		return ctx, nil, err
 	}
-	return ctx, inst, err
+	// Recheck even the HTTP-selected slot. A key may have been issued or
+	// rotated since authentication, including for a legacy wildcard token.
+	if deviceapi.Check(ctx, inst) != nil {
+		return ctx, nil, denyAccess(ctx)
+	}
+	if grant, ok := oauth.MCPGrant(ctx); ok && !grant.AllowsDevice(inst.ID()) {
+		if deviceapi.Active(ctx) {
+			return ctx, nil, denyAccess(ctx)
+		}
+		return ctx, nil, fmt.Errorf("device %s is not allowed for this OAuth client; re-authorize it with that device", inst.ID())
+	}
+	return deviceapi.Bind(ctx, inst), inst, nil
 }
 
 func resolveRequestedDevice(ctx context.Context, request mcpg.CallToolRequest, resolver deviceResolver) (context.Context, *whatsapp.DeviceInstance, error) {
@@ -37,9 +47,12 @@ func resolveRequestedDevice(ctx context.Context, request mcpg.CallToolRequest, r
 		}
 		inst, _, err := resolver.ResolveDevice(deviceID)
 		if err != nil {
+			if deviceapi.Active(ctx) {
+				return ctx, nil, denyAccess(ctx)
+			}
 			return ctx, nil, err
 		}
-		return whatsapp.ContextWithDevice(ctx, inst), inst, nil
+		return ctx, inst, nil
 	}
 	if inst, ok := whatsapp.DeviceFromContext(ctx); ok && inst != nil {
 		return ctx, inst, nil

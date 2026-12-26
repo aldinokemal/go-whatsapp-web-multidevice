@@ -155,6 +155,7 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
 
 - Send WhatsApp messages through the HTTP API. See [docs/openapi.yaml](./docs/openapi.yaml) for details.
 - **MCP (Model Context Protocol) server support** — Integrate with AI agents and tools using a standardized protocol.
+- **[Device API](#device-api)** — Give a client or agent a key for one device and choose which actions it can perform over REST, WebSocket and MCP.
 - **Optional MCP OAuth 2.1** — Connect remote MCP clients that cannot supply a Basic Auth header. On the consent
   page you choose the permissions and devices each client may use. See [MCP OAuth](./docs/mcp-oauth.md).
 - Mention users in message text and image, video, or file captions:
@@ -431,8 +432,8 @@ To use environment variables:
 | `APP_DEBUG`                             | Enable debug logging (request paths and protocol traces can include phone numbers and device IDs) | `false`                                      | `APP_DEBUG=true`                              |
 | `APP_OS`                                | Full name for newly linked devices (`--os` overrides env)      | `GOWA <version>` when empty                  | `APP_OS=MyApp`                                |
 | `APP_TIMEZONE`                          | IANA timezone for chat, message and newsletter timestamps in REST and MCP responses, as RFC3339 with that offset. `TZ` is not used; storage, webhooks and other responses stay in UTC. Flag: `--timezone` | `UTC`                                        | `APP_TIMEZONE=Europe/Paris`                   |
-| `APP_BASIC_AUTH`                        | Basic authentication credentials. Required for a non-loopback bind, with a username and password in every entry; loopback stays open for local dev | -                             | `APP_BASIC_AUTH=user1:pass1,user2:pass2`      |
-| `APP_STATICS_REQUIRE_AUTH`              | Require API Basic Auth for QR codes and files under `/statics` (`--statics-require-auth`). Public by default. Enable only after updating clients that fetch these URLs. | `false` | `APP_STATICS_REQUIRE_AUTH=true` |
+| `APP_BASIC_AUTH`                        | Global admin accounts. Required on a non-loopback bind by default, and always required with Device API keys. Each entry needs a username and password. | - | `APP_BASIC_AUTH=user1:pass1,user2:pass2` |
+| `APP_STATICS_REQUIRE_AUTH`              | Require Basic Auth for `/statics` (`--statics-require-auth`). Set to `true` before issuing a [Device API](#device-api) key. While any key is active, GOWA blocks shared file URLs for everyone. | `false` | `APP_STATICS_REQUIRE_AUTH=true` |
 | `APP_ALLOW_UNAUTHENTICATED`             | Expose the API with no Basic Auth on a non-loopback bind (insecure; for reverse proxies) | `false`                       | `APP_ALLOW_UNAUTHENTICATED=true`              |
 | `APP_TRUSTED_ORIGINS`                   | Extra browser origins for state-changing requests (request host and specific CORS origins are included). A reverse proxy that rewrites `Host` needs `proxy_set_header Host $host`, or `APP_TRUSTED_PROXIES` with `X-Forwarded-Host`, or the public origin listed here. App and extension origins such as `capacitor://localhost` are matched as written. `null` is never trusted: gowa-ui opened from a `file://` URL cannot make changes or open `/ws`, so serve it from gowa (the default) or from an http(s) origin listed here | -          | `APP_TRUSTED_ORIGINS=https://ui.example.com`  |
 | `APP_BASE_PATH`                         | Base path for subpath deployment                              | -                                            | `APP_BASE_PATH=/gowa`                         |
@@ -630,6 +631,85 @@ selects a pure-Go SQLite implementation.
    - If you built ARMv6: `./whatsapp-armv6 rest`
    - If you built ARMv7: `./whatsapp-armv7 rest`
 
+### Device API
+
+Use a Device API key to give a client access to one registered device. A device without a key
+keeps its existing authentication behavior. Once you issue a key, GOWA refuses Basic Auth and
+MCP OAuth for that device's WhatsApp operations, including login, logout and reconnect.
+
+Keep `APP_BASIC_AUTH` credentials with trusted administrators. Every account can manage keys,
+list, create and delete devices, configure webhooks, proxies and Chatwoot, and access the
+dashboard and metrics. Device API keys cannot perform those tasks. Manual Chatwoot history
+sync and its status are unavailable for protected devices. Different slots linked to the
+same WhatsApp account can share chat history. Use separate numbers for separate clients.
+
+#### Issue and use a key
+
+Configure `APP_BASIC_AUTH` with a nonempty username and password for each account and set
+`APP_STATICS_REQUIRE_AUTH=true`. GOWA also checks these settings on startup while keys exist.
+In this example, `admin` is the Basic Auth username and `sales-1` is an existing device ID.
+Include `APP_BASE_PATH` in the base URL if configured. The example uses `jq` to capture
+the key without printing it. Enter the admin password at the curl prompt.
+
+```bash
+GOWA_URL=https://gowa.example.com
+DEVICE_API_KEY=$(curl -fsS --user admin \
+  -H 'Content-Type: application/json' \
+  -d '{"scopes":["whatsapp:read","whatsapp:send"]}' \
+  "$GOWA_URL/devices/sales-1/api-key" | jq -er '.results.api_key')
+
+printf 'Authorization: Bearer %s\n' "$DEVICE_API_KEY" | curl -fsS -H @- "$GOWA_URL/chats"
+```
+
+Store `results.api_key` securely. GOWA returns the secret once and saves its hash and scopes
+in the device registry in the application database (SQLite or PostgreSQL). The key selects
+its device automatically. Any supplied device ID or JID must resolve to that same slot.
+An invalid key returns `401 INVALID_DEVICE_API_KEY`. A forbidden device or insufficient
+permission returns `403 ACCESS_DENIED`. Neither failure falls back to Basic Auth.
+
+| Scope | Device API permissions |
+| --- | --- |
+| `whatsapp:read` | Device detail and status, chats, messages, media downloads, contacts, labels, groups, channels, account settings, schedules, Blasts, call logs and status, and `/ws` |
+| `whatsapp:send` | Send or schedule messages, preview and create Blasts, send presence, react, edit and vote in polls |
+| `whatsapp:manage` | Change chat settings and message flags, request history, manage labels, groups, invite links, channels and profile, subscribe to presence, pause, resume or cancel schedules and Blasts |
+| `whatsapp:privacy` | Change privacy settings, block or unblock users |
+| `whatsapp:delete` | Revoke or delete messages, delete labels, leave groups and remove participants |
+| `whatsapp:delete_chat` | Delete a chat and its local history |
+| `whatsapp:session` | Pair by QR code, phone code or passkey, log out and reconnect |
+
+Forwarding or quoting a stored message, controlling calls and accessing call media require
+both `whatsapp:read` and `whatsapp:send`. Call media still requires the corresponding call
+token. Adding participants with `send_invite=true` requires `whatsapp:manage` and `whatsapp:send`.
+
+#### Rotate or revoke a key
+
+Only one key can be active per device. Use Basic Auth for all three operations.
+
+| Request | Effect |
+| --- | --- |
+| `POST /devices/{device_id}/api-key` | Generate a key. Supply a nonempty `scopes` array of unique names from the table above. |
+| `POST /devices/{device_id}/api-key/rotate` | Replace the current key. Omit the body to keep its scopes or provide a new `scopes` array to replace them. |
+| `DELETE /devices/{device_id}/api-key` | Revoke the key and restore Basic Auth and any applicable MCP OAuth access. |
+
+Key changes take effect without a restart and disconnect the device's existing WebSockets.
+Rotate a leaked key to keep the device protected. Logging out keeps the key. Deleting the
+device removes it. Generating a second key or rotating or revoking a missing key
+returns `409 DEVICE_API_KEY_CONFLICT`.
+
+#### WebSockets, QR codes and media
+
+Send the same Bearer header when opening a WebSocket. Browser clients that cannot set
+headers may use `?authorization=gowa_dev_...` on the upgrade over WSS. Redact query strings
+in access logs. The event socket requires `whatsapp:read`. Pairing events additionally
+require `whatsapp:session`, even with `events=*`. Device API subscribers never receive
+`payload.raw`.
+
+Shared `/statics` paths do not identify the owning device. **While any Device API key is
+active, GOWA blocks these URLs across the server**, including URLs for devices without a
+key. Keep the backing directory or S3 bucket private. QR login returns a data URL in
+`qr_link`. To retrieve message media through MCP,
+use `download_media` with `return: "content"` and `whatsapp:read`.
+
 ### MCP Server (Model Context Protocol)
 
 MCP is not a separate mode or process — it's served by the REST server itself. Whenever `./whatsapp rest` is
@@ -671,9 +751,9 @@ number or phone JID, GOWA uses the known LID when available and falls back to th
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
 
-For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives a path under `statics/media/`. Fetch it from the GOWA base URL for either local or S3 storage.
+For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives a path under `statics/media/`. File URLs are unavailable while [Device API](#device-api) keys are active.
 Remote clients can set `return: "content"` to receive media from the specified chat and message on the selected device.
-Content mode requires GOWA's built-in Basic Auth or MCP OAuth. Both use accounts configured in `APP_BASIC_AUTH`.
+Content mode requires Basic Auth, an authorized MCP OAuth token or a Device API key with `whatsapp:read`.
 The result's `content` array contains a text summary followed by an image, audio, or embedded binary resource block
 with its MIME type. Clients must support the corresponding block to use the file. `structuredContent` contains only
 metadata. The inline limit is 5 MiB before Base64 encoding. GOWA rejects larger files before downloading when
@@ -683,7 +763,7 @@ the media type and size, or a lower bound when the transfer stops early.
 #### Uploading a private document
 
 From a connected MCP client, call `whatsapp_send` with a local file's bytes in `content_base64`.
-Use the configured Basic Auth credentials or MCP OAuth token for the connection. These example
+Use the device's key with `whatsapp:send`, or Basic Auth or MCP OAuth for a device without a key. These example
 tool arguments send a text attachment containing `Hello!` and a newline. Replace the example
 recipient and device ID with your own.
 
@@ -712,9 +792,9 @@ a smaller limit. For larger private documents, use a multipart `file` upload to
 
 #### Device selection
 
-For multi-device deployments, the `X-Device-Id` header on the MCP client connection selects the device used by
-every tool call on that connection. If omitted, it falls back to the default device, just like REST. Any individual
-call can override it with an optional `device_id` argument.
+A Device API key selects one slot. Both `X-Device-Id` and the tool's `device_id` argument must
+match that slot if supplied. For devices without a key, the tool argument overrides the header
+and the server can select the only registered device if both are omitted.
 
 ### MCP Configuration
 
@@ -734,8 +814,9 @@ Run `codex mcp list` or `claude mcp list` to check that `gowa-local` is register
 
 #### Client headers
 
-Point your MCP client at the `/mcp` endpoint. It inherits the REST server's Basic Auth, so include the same
-`Authorization` header your REST calls use:
+Point your MCP client at `/mcp`. For a protected device, send `Authorization: Bearer gowa_dev_...`
+with the key issued for that device. This works with OAuth enabled or disabled. The following
+example uses Basic Auth for a device without a key.
 
 ```json
 {
@@ -750,9 +831,6 @@ Point your MCP client at the `/mcp` endpoint. It inherits the REST server's Basi
   }
 }
 ```
-
-`headers` is optional: include `Authorization` only when Basic Auth is configured, and `X-Device-Id` only for
-multi-device setups.
 
 #### OAuth for remote MCP clients
 

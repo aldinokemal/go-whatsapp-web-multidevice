@@ -7,6 +7,10 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
+	ws "github.com/gofiber/contrib/v3/websocket"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -40,19 +44,28 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 		// Existing clients form-encode spaces as '+'. Blast treats '+' literally
 		// like /devices/:device_id. Decode once, never try a different slot.
 		deviceID := c.Get(DeviceIDHeader)
+		grant, keyed := deviceapi.Grant(c.Context())
 		decode := url.QueryUnescape
 		if isBlastRequest(c) {
 			decode = url.PathUnescape
 		}
 		if decoded, err := decode(deviceID); err == nil {
 			deviceID = decoded
+		} else if keyed {
+			return deviceapi.Forbidden(c)
 		}
 		if deviceID == "" {
 			deviceID = c.Query("device_id")
 		}
+		if keyed && deviceID == "" {
+			deviceID = grant.Devices[0]
+		}
 
 		instance, resolvedID, err := dm.ResolveDevice(deviceID)
 		if err != nil {
+			if deviceID != "" && deviceapi.Active(c.Context()) {
+				return deviceapi.Forbidden(c)
+			}
 			// ResolveDevice returns an ID when provided but missing; use it for payload clarity.
 			if resolvedID != "" {
 				return c.Status(fiber.StatusNotFound).JSON(utils.ResponseData{
@@ -71,8 +84,24 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 			})
 		}
 
+		if keyed && (len(c.Request().Header.PeekAll(DeviceIDHeader)) > 1 ||
+			len(c.Request().URI().QueryArgs().PeekMulti("device_id")) > 1) {
+			return deviceapi.Forbidden(c)
+		}
+		if q := c.Query("device_id"); q != "" && q != deviceID && deviceapi.Active(c.Context()) {
+			other, _, err := dm.ResolveDevice(q)
+			if err != nil || other != instance {
+				return deviceapi.Forbidden(c)
+			}
+		}
+		if ws.IsWebSocketUpgrade(c) {
+			websocket.SetAccess(c, keyed, grant.Allows(oauth.ScopeSession), deviceapi.Watch(c.Context(), instance.ID()))
+		}
+		if deviceapi.Check(c.Context(), instance) != nil {
+			return deviceapi.Forbidden(c)
+		}
 		c.Locals("device_id", resolvedID)
-		c.SetContext(whatsapp.ContextWithDevice(c.Context(), instance))
+		c.SetContext(deviceapi.Bind(c.Context(), instance))
 		return c.Next()
 	}
 }

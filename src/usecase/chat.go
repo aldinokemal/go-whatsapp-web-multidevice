@@ -58,7 +58,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 	// An empty device filter would list every device's chats.
 	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
-		return response, fmt.Errorf("device identification required")
+		return response, pkgError.DeviceStateError("device identification required")
 	}
 
 	client := whatsapp.ClientFromContext(ctx)
@@ -151,7 +151,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 
 	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
-		return response, fmt.Errorf("device identification required")
+		return response, pkgError.DeviceStateError("device identification required")
 	}
 
 	client := whatsapp.ClientFromContext(ctx)
@@ -754,7 +754,7 @@ func (service serviceChat) RequestChatHistory(ctx context.Context, request domai
 
 	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
-		return response, fmt.Errorf("device identification required")
+		return response, pkgError.DeviceStateError("device identification required")
 	}
 
 	client := whatsapp.ClientFromContext(ctx)

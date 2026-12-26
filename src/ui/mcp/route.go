@@ -2,18 +2,20 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/gofiber/fiber/v3/middleware/basicauth"
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/sirupsen/logrus"
 )
 
 type inlineMediaAuthKey struct{}
@@ -41,10 +43,8 @@ func inlineMediaAuthenticated(ctx context.Context) bool {
 // Register mounts the MCP streamable-HTTP endpoint at /mcp on the given
 // router (which already carries AppBasePath and the basic-auth middleware).
 //
-// Device scoping mirrors REST: the X-Device-Id header picks the device for
-// the connection (empty resolves the default device, same as
-// DeviceMiddleware); a per-call device_id tool argument overrides it (see
-// resolveDeviceContext).
+// Both the HTTP selector and a tool's optional device_id must pass the
+// current slot policy. Only Device API credentials pin a slot by default.
 func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
 	// dm is typed here, but handlers take the deviceResolver interface;
 	// a nil *DeviceManager must become a nil interface, not a typed nil.
@@ -71,29 +71,75 @@ func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
 			// the request context holding the OAuth grant and Basic Auth user.
 			if local, ok := adaptor.LocalContextFromHTTPRequest(r); ok {
 				ctx = whatsapp.ContextWithIdempotencyKey(ctx, whatsapp.IdempotencyKeyFromContext(local))
+				ctx = deviceapi.WithAccessFrom(ctx, local)
+				if inst, ok := whatsapp.DeviceFromContext(local); ok {
+					ctx = whatsapp.ContextWithDevice(ctx, inst)
+				}
 			}
-			if inlineMediaAuthenticated(ctx) {
+			grant, keyed := deviceapi.Grant(ctx)
+			if keyed {
+				ctx = oauth.WithMCPGrant(ctx, grant)
+			}
+			if keyed || inlineMediaAuthenticated(ctx) {
 				ctx = context.WithValue(ctx, inlineMediaAuthKey{}, true)
 			}
-			if dm == nil {
-				return ctx
-			}
-			deviceID := strings.TrimSpace(r.Header.Get(middleware.DeviceIDHeader))
-			inst, _, err := dm.ResolveDevice(deviceID)
-			if err != nil {
-				// Leave the context empty; handlers surface a tool error
-				// ("device identification required") on use.
-				logrus.Debugf("MCP device resolution failed for %q: %v", deviceID, err)
-				return ctx
-			}
-			return whatsapp.ContextWithDevice(ctx, inst)
+			return ctx
 		}),
 	)
 
-	handler := adaptor.HTTPHandlerWithContext(httpServer)
+	handler := withDeviceAccess(dm, adaptor.HTTPHandlerWithContext(httpServer))
 	// Let mcp-go reject standalone SSE probes with 405 before they reach
 	// the REST device middleware.
 	router.Get("/mcp", handler)
 	router.Post("/mcp", handler)
 	router.Delete("/mcp", handler)
+}
+
+type deniedKey struct{}
+
+func denyAccess(ctx context.Context) error {
+	if denied, ok := ctx.Value(deniedKey{}).(*atomic.Bool); ok {
+		denied.Store(true)
+	}
+	return errors.New("ACCESS_DENIED")
+}
+
+func withDeviceAccess(dm *whatsapp.DeviceManager, next fiber.Handler) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		ctx := c.Context()
+		id := strings.TrimSpace(c.Get(middleware.DeviceIDHeader))
+		grant, keyed := deviceapi.Grant(ctx)
+		if keyed {
+			if len(grant.Devices) != 1 || len(c.Request().Header.PeekAll(middleware.DeviceIDHeader)) > 1 {
+				return deviceapi.Forbidden(c)
+			}
+			if id == "" {
+				id = grant.Devices[0]
+			}
+		}
+		inst, _, err := dm.ResolveDevice(id)
+		if err != nil {
+			// Discovery and tool arguments do not require a default device.
+			if id != "" && deviceapi.Active(ctx) {
+				return deviceapi.Forbidden(c)
+			}
+		} else {
+			if id != "" && deviceapi.Check(ctx, inst) != nil {
+				return deviceapi.Forbidden(c)
+			}
+			c.SetContext(whatsapp.ContextWithDevice(ctx, inst))
+		}
+
+		// The adaptor buffers the response. Propagate a tool's access denial
+		// without interpreting the JSON-RPC body twice or matching error text.
+		var denied atomic.Bool
+		c.Locals(deniedKey{}, &denied)
+		if err := next(c); err != nil {
+			return err
+		}
+		if denied.Load() {
+			return deviceapi.Forbidden(c)
+		}
+		return nil
+	}
 }

@@ -570,12 +570,18 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 
 	// A failed read must not look like an empty registry. Reconnecting a
 	// session under its JID would bypass its slot's proxy and webhook policy.
+	keyed := make(map[string]bool)
 	if m.storage != nil {
 		records, err := m.storage.ListDeviceRecords()
 		if err != nil {
 			return fmt.Errorf("load device registry: %w", err)
 		}
 		logrus.Infof("[DEVICE_MANAGER] discovered %d device records in registry", len(records))
+		for _, rec := range records {
+			if rec != nil && rec.HasAPIKey {
+				keyed[rec.DeviceID] = true
+			}
+		}
 		m.loadFromRegistry(records)
 	}
 
@@ -605,7 +611,7 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 				if inst.ADJID() == "" && legacyMatch == nil {
 					legacyMatch = inst
 				}
-			case inst.JID() == "" && inst.ADJID() == "" && orphanSlot == nil:
+			case inst.JID() == "" && inst.ADJID() == "" && orphanSlot == nil && !keyed[inst.ID()]:
 				orphanSlot = inst
 			}
 		}
@@ -650,6 +656,11 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 			continue
 		}
 
+		// A bare JID can also be an explicitly registered alias. Never
+		// overwrite a keyed slot with a different, unclaimed account.
+		if keyed[nonAD] {
+			continue
+		}
 		// Create new device instance
 		instance := NewDeviceInstance(nonAD, nil, newDeviceChatStorage(nonAD, m.storage))
 		instance.SetState(domainDevice.DeviceStateDisconnected)
@@ -746,6 +757,11 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		// Publish the destination and retire the source under one registry lock.
 		m.mu.Lock()
 		existing := m.devices[rec.DeviceID]
+		// The startup client is initially indexed by its AD JID. A matching
+		// alias alone is not evidence that this key owns that session.
+		if rec.HasAPIKey && !slotIdentityMatches(existing, rec.JID, rec.ADJID) {
+			existing = nil
+		}
 		if existing == nil {
 			for id, inst := range m.devices {
 				if slotIdentityMatches(inst, rec.JID, rec.ADJID) {
@@ -886,10 +902,20 @@ func (m *DeviceManager) getOrCreateStoreDevice(ctx context.Context, inst *Device
 
 	// A persisted companion identity takes priority over a JID-shaped slot ID.
 	candidate := storeIdentity(inst)
-	if candidate == "" {
+	aliasOnly := candidate == ""
+	if aliasOnly {
 		candidate = inst.ID()
 	}
 	if jid, err := types.ParseJID(candidate); err == nil && jid.User != "" {
+		if aliasOnly && m.storage != nil {
+			key, err := m.storage.DeviceAPIKey(ctx, inst.ID())
+			if err != nil {
+				return nil, fmt.Errorf("check device API key before restoring session: %w", err)
+			}
+			if key != nil {
+				return m.store.NewDevice(), nil
+			}
+		}
 		dev, err := findStoreDeviceByJID(ctx, m.store, jid)
 		if err != nil {
 			return nil, err

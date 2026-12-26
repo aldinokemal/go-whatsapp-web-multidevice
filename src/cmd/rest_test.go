@@ -210,6 +210,16 @@ func TestWebsocketQueryAuth(t *testing.T) {
 		})
 	}
 
+	t.Run("browser Basic header still wins over Basic query", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/ws?authorization="+wrongQuery, nil)
+		setUpgradeHeaders(req)
+		req.SetBasicAuth("user", "secret")
+		resp, err := newApp().Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+	})
+
 	t.Run("plus signs decoded as spaces are restored", func(t *testing.T) {
 		app := fiber.New()
 		app.Use(middleware.WebsocketQueryAuth())

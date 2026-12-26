@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -25,6 +26,8 @@ type Config struct {
 	// DeviceIDs lists the devices offered after sign-in on the consent step.
 	// Nil offers none, so a grant can only allow every device.
 	DeviceIDs func() []string
+	// DeviceProtected excludes slots that require a Device API key from Basic Auth consent.
+	DeviceProtected func(context.Context, string) (bool, error)
 }
 
 type Client struct {

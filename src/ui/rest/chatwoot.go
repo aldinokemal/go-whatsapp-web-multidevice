@@ -15,6 +15,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/gofiber/fiber/v3"
 	"github.com/sirupsen/logrus"
 )
@@ -1012,6 +1013,26 @@ func (h *ChatwootHandler) handleAttachment(ctx context.Context, phone string, at
 	}
 }
 
+// Manual sync reads account history. Once keys are in use, neither an
+// unconfirmed registry identity nor a slot name can authorize a partition.
+func syncStorageID(c fiber.Ctx, instance *whatsapp.DeviceInstance, resolvedID string) (string, bool) {
+	ctx := c.Context()
+	if instance == nil {
+		return "", !deviceapi.Active(ctx)
+	}
+	if deviceapi.Check(ctx, instance) != nil {
+		return "", false
+	}
+	if deviceapi.Active(ctx) {
+		jid, _, _ := instance.Identity()
+		return jid, jid != ""
+	}
+	if jid := instance.JID(); jid != "" {
+		return jid, true
+	}
+	return strings.Clone(resolvedID), true
+}
+
 // SyncHistory triggers a message history sync to Chatwoot
 // POST /chatwoot/sync
 func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
@@ -1031,6 +1052,10 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 
 	// Resolve device
 	instance, resolvedID, err := h.DeviceManager.ResolveDevice(req.DeviceID)
+	storageDeviceID, allowed := syncStorageID(c, instance, resolvedID)
+	if !allowed {
+		return deviceapi.Forbidden(c)
+	}
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  fiber.StatusBadRequest,
@@ -1053,16 +1078,6 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 	// Get or create the per-device sync service.
 	syncService := chatwoot.GetSyncServiceForDevice(chatwoot.SyncServiceKeyFor(resolved), resolved.Client, h.ChatStorageRepo, resolved.ConfigID == 0, resolved.ConfigID)
 	waClient := instance.GetClient()
-
-	// Use JID as the storage device ID since chats are stored with the full JID
-	// (e.g. "628xxx@s.whatsapp.net"), not the user-assigned device alias (e.g. "busine").
-	storageDeviceID := instance.JID()
-	if storageDeviceID == "" {
-		// resolvedID may alias the request buffer (it derives from the request
-		// body/params), and this id outlives the request as the sync progress-map
-		// key — copy it so the key doesn't mutate when fasthttp recycles the buffer.
-		storageDeviceID = strings.Clone(resolvedID)
-	}
 
 	// Check if already running
 	if syncService.IsRunning(storageDeviceID) {
@@ -1125,17 +1140,16 @@ func (h *ChatwootHandler) SyncStatus(c fiber.Ctx) error {
 	deviceID := c.Query("device_id", config.ChatwootDeviceID)
 
 	instance, resolvedID, err := h.DeviceManager.ResolveDevice(deviceID)
+	storageDeviceID, allowed := syncStorageID(c, instance, resolvedID)
+	if !allowed {
+		return deviceapi.Forbidden(c)
+	}
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  fiber.StatusBadRequest,
 			Code:    "DEVICE_NOT_FOUND",
 			Message: fmt.Sprintf("Failed to resolve device: %v", err),
 		})
-	}
-
-	storageDeviceID := instance.JID()
-	if storageDeviceID == "" {
-		storageDeviceID = resolvedID
 	}
 
 	// Look up this device's sync service (legacy key when no per-device config).

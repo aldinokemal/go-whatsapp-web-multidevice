@@ -9,16 +9,28 @@ info:
     latest release asset and serves it at `/` (or returns a JSON banner when
     APP_UI_ENABLED=false).
 
-    Device scoping:
-    - Send `X-Device-Id` on all device-scoped REST calls.
+    **Device API authentication**
+
+    - A global administrator uses Basic Auth for server settings, device registration,
+      deletion, key management, webhook, proxy and Chatwoot configuration.
+    - A device with an active key requires `Authorization: Bearer gowa_dev_...` for
+      WhatsApp operations. The key selects its slot automatically. Any explicit
+      device selection must resolve to that same slot. Basic Auth and MCP OAuth
+      cannot operate this device until its key is revoked.
+    - For a device without a key, use the server's existing authentication settings
+      and select the slot with `X-Device-Id` when necessary.
+    - A key needs every permission in the operation's `x-device-scopes`. Quoting
+      a stored message with `reply_message_id` also requires `whatsapp:read`.
+      Adding participants with `send_invite=true` also requires `whatsapp:send`.
+    - An invalid Device API key returns 401 `INVALID_DEVICE_API_KEY`. A valid key
+      used outside its slot or scopes returns 403 `ACCESS_DENIED`, including for
+      nonexistent device IDs. Failed authorization never falls back to Basic Auth.
+    - Shared `/statics` URLs are unavailable across the server while any key is active.
     - If the selected device needs pairing or a reconnect, handle HTTP 409
       `DEVICE_NOT_READY` by checking its status. HTTP 401 indicates API authentication failure.
-    - Connect to `/ws?device_id=<id>` for events from that device only. Without a selection, no device events are sent.
-      Add `&events=message,message.ack` (or `events=*`) to also receive those webhook events as `WEBHOOK_EVENT` frames.
-    - WebSocket auth (when basic auth is enabled): browsers cannot set an
-      Authorization header on WebSocket connections, so also pass
-      `&authorization=<base64(user:pass)>` in the query string. Use TLS in
-      production since the credential is visible in the URL.
+    - For WebSocket upgrades only, browsers can use `authorization=gowa_dev_...`
+      or `authorization=<base64(user:pass)>` in the query string when they cannot
+      set an Authorization header. Use WSS and redact credentials in access logs.
 servers:
   - url: http://localhost:3000
 tags:
@@ -44,6 +56,7 @@ tags:
     description: Chatwoot integration for customer support
 security:
   - basicAuth: []
+  - deviceBearer: []
 
 paths:
   /health:
@@ -71,6 +84,7 @@ paths:
                 example: Service Unavailable
   /app/metrics:
     get:
+      security: [{ basicAuth: [] }]
       operationId: appMetrics
       tags:
         - app
@@ -137,6 +151,7 @@ paths:
                               free_bytes: { type: integer, format: int64, nullable: true }
   /metrics:
     get:
+      security: [{ basicAuth: [] }]
       operationId: prometheusMetrics
       tags:
         - app
@@ -160,6 +175,7 @@ paths:
                   gowa_device_connected{device_id="my-device"} 1
   /app/info:
     get:
+      security: [{ basicAuth: [] }]
       operationId: appInfo
       tags:
         - app
@@ -197,7 +213,7 @@ paths:
                       statics_require_auth:
                         type: boolean
                         default: false
-                        description: When true, GET and HEAD requests for QR images and files under /statics require the same Basic Auth credentials as the API. Older servers omit this field.
+                        description: When true, /statics requires Basic Auth. While any Device API key is active GOWA blocks shared file URLs for everyone. Older servers omit this field.
                       max_file_size:
                         type: integer
                         format: int64
@@ -310,6 +326,7 @@ paths:
   # Device Management API (v8)
   /devices:
     get:
+      security: [{ basicAuth: [] }]
       operationId: listDevices
       tags:
         - device
@@ -344,6 +361,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     post:
+      security: [{ basicAuth: [] }]
       operationId: addDevice
       tags:
         - device
@@ -417,6 +435,7 @@ paths:
 
   /devices/{device_id}:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getDevice
       tags:
         - device
@@ -449,6 +468,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     delete:
+      security: [{ basicAuth: [] }]
       operationId: removeDevice
       tags:
         - device
@@ -484,15 +504,121 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /devices/{device_id}/api-key:
+    parameters:
+      - $ref: '#/components/parameters/DeviceKeySlot'
+    post:
+      security: [{ basicAuth: [] }]
+      operationId: generateDeviceApiKey
+      tags: [device]
+      summary: Generate the first API key for a registered device
+      description: |
+        Requires a nonempty username and password for every APP_BASIC_AUTH account
+        and APP_STATICS_REQUIRE_AUTH=true. One key can be active per device. GOWA
+        stores the key hash and scopes in the application database. Generation
+        disconnects existing WebSockets for this slot and blocks shared /statics
+        URLs across the server. Logout keeps the key. Deleting the slot removes it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceApiKeyRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/DeviceApiKeyIssued'
+        '400':
+          $ref: '#/components/responses/DeviceApiKeyInvalidScopes'
+        '401':
+          description: Missing or invalid administrator credentials.
+        '403':
+          $ref: '#/components/responses/DeviceApiKeyForbidden'
+        '404':
+          description: The device slot does not exist (DEVICE_NOT_FOUND).
+        '409':
+          $ref: '#/components/responses/DeviceApiKeyConflict'
+        '503':
+          $ref: '#/components/responses/DeviceApiKeyUnavailable'
+    delete:
+      security: [{ basicAuth: [] }]
+      operationId: revokeDeviceApiKey
+      tags: [device]
+      summary: Revoke the device's API key and restore Basic Auth
+      description: |
+        Disconnects existing WebSockets for this device. Basic Auth and applicable
+        MCP OAuth grants regain access immediately. To keep the device protected
+        when replacing a leaked key, rotate it instead.
+      responses:
+        '200':
+          description: Key revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, results]
+                properties:
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: Device API key updated }
+                  results:
+                    type: object
+                    required: [device_id]
+                    properties:
+                      device_id: { type: string, example: sales-1 }
+        '401':
+          description: Missing or invalid administrator credentials.
+        '403':
+          $ref: '#/components/responses/DeviceApiKeyForbidden'
+        '404':
+          description: The device slot does not exist (DEVICE_NOT_FOUND).
+        '409':
+          $ref: '#/components/responses/DeviceApiKeyConflict'
+        '503':
+          $ref: '#/components/responses/DeviceApiKeyUnavailable'
+
+  /devices/{device_id}/api-key/rotate:
+    post:
+      security: [{ basicAuth: [] }]
+      operationId: rotateDeviceApiKey
+      tags: [device]
+      summary: Replace an active Device API key
+      description: |
+        Omit the body to keep the current scopes. Supply a complete scopes array
+        to replace them. The old key becomes invalid immediately and existing
+        WebSockets for this device disconnect.
+      parameters:
+        - $ref: '#/components/parameters/DeviceKeySlot'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceApiKeyRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/DeviceApiKeyIssued'
+        '400':
+          $ref: '#/components/responses/DeviceApiKeyInvalidScopes'
+        '401':
+          description: Missing or invalid administrator credentials.
+        '403':
+          $ref: '#/components/responses/DeviceApiKeyForbidden'
+        '404':
+          description: The device slot does not exist (DEVICE_NOT_FOUND).
+        '409':
+          $ref: '#/components/responses/DeviceApiKeyConflict'
+        '503':
+          $ref: '#/components/responses/DeviceApiKeyUnavailable'
+
   /devices/{device_id}/login:
     get:
+      x-device-scopes: [whatsapp:session]
       operationId: loginDevice
       tags:
         - device
       summary: Login a device with QR code
       description: >-
         Start QR pairing for a specific device slot and return a link to the QR
-        image to scan.
+        image to scan. While any Device API key is active, qr_link is an inline
+        PNG data URL. Treat it as a pairing credential.
       parameters:
         - name: device_id
           in: path
@@ -528,6 +654,7 @@ paths:
 
   /devices/{device_id}/login/code:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: loginDeviceWithCode
       tags:
         - device
@@ -582,6 +709,7 @@ paths:
 
   /devices/{device_id}/logout:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: logoutDevice
       tags:
         - device
@@ -619,6 +747,7 @@ paths:
 
   /devices/{device_id}/reconnect:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: reconnectDevice
       tags:
         - device
@@ -659,6 +788,7 @@ paths:
 
   /devices/{device_id}/status:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getDeviceStatus
       tags:
         - device
@@ -693,6 +823,7 @@ paths:
 
   /devices/{device_id}/passkey:
     get:
+      x-device-scopes: [whatsapp:session]
       operationId: devicePasskeyStatus
       tags:
         - device
@@ -723,6 +854,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /devices/{device_id}/passkey/response:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: devicePasskeyResponse
       tags:
         - device
@@ -774,6 +906,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /devices/{device_id}/passkey/confirm:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: devicePasskeyConfirm
       tags:
         - device
@@ -810,6 +943,7 @@ paths:
 
   /devices/{device_id}/proxy:
     get:
+      security: [{ basicAuth: [] }]
       operationId: getDeviceProxy
       tags:
         - device
@@ -841,6 +975,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
     put:
+      security: [{ basicAuth: [] }]
       operationId: setDeviceProxy
       tags:
         - device
@@ -895,6 +1030,7 @@ paths:
                 $ref: '#/components/schemas/ErrorNotFound'
   /devices/{device_id}/proxy/check:
     post:
+      security: [{ basicAuth: [] }]
       operationId: checkDeviceProxy
       tags:
         - device
@@ -953,6 +1089,7 @@ paths:
                 $ref: '#/components/schemas/ErrorNotFound'
   /devices/{device_id}/webhook:
     get:
+      security: [{ basicAuth: [] }]
       operationId: getDeviceWebhook
       tags:
         - device
@@ -985,6 +1122,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     patch:
+      security: [{ basicAuth: [] }]
       operationId: updateDeviceWebhook
       tags:
         - device
@@ -1064,6 +1202,7 @@ paths:
 
   /user/presence/subscribe:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: userSubscribePresence
       tags:
         - user
@@ -1127,6 +1266,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/info:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userInfo
       tags:
         - user
@@ -1163,6 +1303,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/avatar:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userAvatar
       tags:
         - user
@@ -1238,6 +1379,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: userChangeAvatar
       tags:
         - user
@@ -1278,6 +1420,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     delete:
+      x-device-scopes: [whatsapp:manage]
       operationId: userRemoveAvatar
       tags:
         - user
@@ -1308,6 +1451,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/about:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: userChangeAbout
       tags:
         - user
@@ -1355,6 +1499,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/pushname:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: userChangePushName
       tags:
         - user
@@ -1400,6 +1545,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/privacy:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyPrivacy
       tags:
         - user
@@ -1422,6 +1568,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     post:
+      x-device-scopes: [whatsapp:privacy]
       operationId: userChangePrivacy
       tags:
         - user
@@ -1479,6 +1626,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/groups:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyGroups
       tags:
         - user
@@ -1530,6 +1678,7 @@ paths:
 
   /user/my/newsletters:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyNewsletter
       tags:
         - user
@@ -1565,6 +1714,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/contacts:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyContacts
       tags:
         - user
@@ -1600,6 +1750,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/contacts/detailed:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyContactsDetailed
       tags:
         - user
@@ -1637,6 +1788,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/blocklist:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyBlocklist
       tags:
         - user
@@ -1673,6 +1825,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/block:
     post:
+      x-device-scopes: [whatsapp:privacy]
       operationId: userBlock
       tags:
         - user
@@ -1708,6 +1861,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/unblock:
     post:
+      x-device-scopes: [whatsapp:privacy]
       operationId: userUnblock
       tags:
         - user
@@ -1743,6 +1897,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/check:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userCheck
       tags:
         - user
@@ -1778,6 +1933,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/lid:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userLid
       tags:
         - user
@@ -1826,6 +1982,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/business-profile:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userBusinessProfile
       tags:
         - user
@@ -1864,6 +2021,7 @@ paths:
 
   /send/message:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendMessage
       tags:
         - send
@@ -1951,6 +2109,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/image:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendImage
       tags:
         - send
@@ -2044,6 +2203,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/audio:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendAudio
       tags:
         - send
@@ -2112,6 +2272,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/file:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendFile
       tags:
         - send
@@ -2189,6 +2350,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/sticker:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendSticker
       tags:
         - send
@@ -2258,6 +2420,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/video:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendVideo
       tags:
         - send
@@ -2359,6 +2522,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/contact:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendContact
       tags:
         - send
@@ -2419,6 +2583,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/link:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendLink
       tags:
         - send
@@ -2492,6 +2657,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/location:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendLocation
       tags:
         - send
@@ -2560,6 +2726,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/poll:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendPoll
       tags:
         - send
@@ -2631,6 +2798,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/presence:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendPresence
       tags:
         - send
@@ -2678,6 +2846,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/chat-presence:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendChatPresence
       tags:
         - send
@@ -2731,6 +2900,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listScheduledSends
       tags:
         - send
@@ -2780,6 +2950,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules/{schedule_id}:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getScheduledSend
       tags:
         - send
@@ -2808,6 +2979,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules/{schedule_id}/pause:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: pauseScheduledSend
       tags:
         - send
@@ -2843,6 +3015,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules/{schedule_id}/resume:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: resumeScheduledSend
       tags:
         - send
@@ -2882,6 +3055,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules/{schedule_id}/cancel:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: cancelScheduledSend
       tags:
         - send
@@ -2919,6 +3093,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/blasts/preview:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: previewBlast
       x-codeSamples:
         - lang: bash
@@ -2983,6 +3158,7 @@ paths:
           $ref: '#/components/responses/BlastTimeout'
   /send/blasts:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: createBlast
       x-codeSamples:
         - lang: bash
@@ -3060,6 +3236,7 @@ paths:
         '504':
           $ref: '#/components/responses/BlastTimeout'
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listBlasts
       tags:
         - send
@@ -3089,6 +3266,7 @@ paths:
           $ref: '#/components/responses/BlastDeviceNotFound'
   /send/blasts/{id}:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getBlast
       tags:
         - send
@@ -3111,6 +3289,7 @@ paths:
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/recipients:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listBlastRecipients
       tags:
         - send
@@ -3140,6 +3319,7 @@ paths:
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/pause:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: pauseBlast
       tags:
         - send
@@ -3164,6 +3344,7 @@ paths:
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/resume:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: resumeBlast
       tags:
         - send
@@ -3191,6 +3372,7 @@ paths:
                 $ref: '#/components/schemas/BlastConflictError'
   /send/blasts/{id}/cancel:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: cancelBlast
       tags:
         - send
@@ -3216,6 +3398,7 @@ paths:
           $ref: '#/components/responses/BlastNotFound'
   /message/{message_id}/revoke:
     post:
+      x-device-scopes: [whatsapp:delete]
       operationId: revokeMessage
       tags:
         - message
@@ -3271,6 +3454,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/delete:
     post:
+      x-device-scopes: [whatsapp:delete]
       operationId: deleteMessage
       tags:
         - message
@@ -3319,6 +3503,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/poll-vote:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: voteInPoll
       tags:
         - message
@@ -3374,6 +3559,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/reaction:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: reactMessage
       tags:
         - message
@@ -3423,6 +3609,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/update:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: updateMessage
       tags:
         - message
@@ -3484,6 +3671,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/read:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: readMessage
       tags:
         - message
@@ -3531,6 +3719,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/played:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: markMessagePlayed
       tags:
         - message
@@ -3583,6 +3772,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/star:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: starMessage
       tags:
         - message
@@ -3632,6 +3822,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/unstar:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: unstarMessage
       tags:
         - message
@@ -3681,6 +3872,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/pin:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: pinMessage
       tags:
         - message
@@ -3735,6 +3927,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/unpin:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: unpinMessage
       tags:
         - message
@@ -3784,6 +3977,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/forward:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: forwardMessage
       tags:
         - message
@@ -3852,6 +4046,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/download:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: downloadMessageMedia
       tags:
         - message
@@ -3908,7 +4103,7 @@ paths:
                         example: statics/media/6289685028129/2026-06-09/audio.ogg
                       file_url:
                         type: string
-                        description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
+                        description: Saved file URL under /statics. Unavailable while any Device API key is active. Otherwise send Basic Auth when statics_require_auth is true.
                         example: http://localhost:3000/statics/media/6289685028129/2026-06-09/audio.ogg
                       file_size:
                         type: integer
@@ -3934,8 +4129,42 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /ws:
+    get:
+      x-device-scopes: [whatsapp:read]
+      operationId: openDeviceWebSocket
+      tags: [device]
+      summary: Subscribe to one device's events over WebSocket
+      description: |
+        Use a WebSocket client for this upgrade. A Device API key selects its own
+        slot. With Basic Auth, include the exact device_id to receive events.
+        FETCH_DEVICES replies only to the requester with the selected slot.
+        For Device API keys, device.qr and passkey notifications also require
+        whatsapp:session. GOWA omits payload.raw even with events=*.
+      parameters:
+        - in: query
+          name: device_id
+          description: Exact device slot ID. If a key is supplied this must be its own slot.
+          schema: { type: string }
+        - in: query
+          name: events
+          description: Comma-separated webhook event names or * for all permitted WEBHOOK_EVENT frames.
+          schema: { type: string, example: 'message,message.ack' }
+      responses:
+        '101':
+          description: WebSocket upgraded.
+        '400':
+          description: Missing or mismatched device selection.
+        '401':
+          description: Missing or invalid credentials.
+        '403':
+          description: Browser origin, device or scopes are not allowed.
+        '426':
+          description: A WebSocket upgrade is required.
+
   /call/start:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: startVoiceCall
       tags: [call]
       summary: Start a 1:1 voice call (beta)
@@ -3980,6 +4209,7 @@ paths:
 
   /call/answer:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: answerVoiceCall
       tags: [call]
       summary: Answer a ringing 1:1 voice call (beta)
@@ -4023,6 +4253,7 @@ paths:
 
   /call/hangup:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: hangupVoiceCall
       tags: [call]
       summary: End an answered call or cancel an outgoing call (beta)
@@ -4053,6 +4284,7 @@ paths:
 
   /call/status:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getVoiceCallStatus
       tags: [call]
       summary: Inspect the current or last ended voice call (beta)
@@ -4072,6 +4304,7 @@ paths:
 
   /call/media:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: controlCallMedia
       tags: [call]
       summary: Play audio or control recording on an opted-in call (beta)
@@ -4121,6 +4354,7 @@ paths:
 
   /call/recording:
     get:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: downloadCallRecording
       tags: [call]
       summary: Download the completed recording as stereo WAV (beta)
@@ -4152,6 +4386,7 @@ paths:
 
   /call/audio:
     get:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: openVoiceCallAudio
       tags: [call]
       summary: Upgrade to a bidirectional voice WebSocket (beta)
@@ -4165,8 +4400,8 @@ paths:
       parameters:
         - in: query
           name: device_id
-          required: true
-          description: Exact device slot that started or answered this call
+          required: false
+          description: Exact device slot that started or answered this call. Required unless the Device API key selects the slot.
           schema:
             type: string
         - in: query
@@ -4182,12 +4417,13 @@ paths:
         '401':
           description: Authentication required
         '403':
-          description: Browser origin is not trusted
+          description: Browser origin, device or scopes are not allowed.
         '426':
           description: A WebSocket upgrade is required
 
   /call/video:
     get:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: openCallVideo
       tags: [call]
       summary: Upgrade to a bidirectional video WebSocket (experimental)
@@ -4209,8 +4445,8 @@ paths:
       parameters:
         - in: query
           name: device_id
-          required: true
-          description: Exact device slot that started or answered this call
+          required: false
+          description: Exact device slot that started or answered this call. Required unless the Device API key selects the slot.
           schema:
             type: string
         - in: query
@@ -4226,12 +4462,13 @@ paths:
         '401':
           description: Authentication required
         '403':
-          description: Browser origin is not trusted
+          description: Browser origin, device or scopes are not allowed.
         '426':
           description: A WebSocket upgrade is required
 
   /call/reject:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: rejectCall
       tags:
         - call
@@ -4296,6 +4533,7 @@ paths:
 
   /call/logs:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listCallLogs
       tags:
         - call
@@ -4344,6 +4582,7 @@ paths:
 
   /chats:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listChats
       tags:
         - chat
@@ -4402,6 +4641,7 @@ paths:
                 $ref: '#/components/schemas/ErrorUnauthorized'
   /chat/{chat_jid}/messages:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getChatMessages
       tags:
         - chat
@@ -4480,6 +4720,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/history:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: requestChatHistory
       tags:
         - chat
@@ -4543,6 +4784,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/pin:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: pinChat
       tags:
         - chat
@@ -4605,6 +4847,7 @@ paths:
 
   /chat/{chat_jid}/disappearing:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setDisappearingTimer
       tags:
         - chat
@@ -4655,6 +4898,7 @@ paths:
 
   /chat/{chat_jid}/archive:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: archiveChat
       tags:
         - chat
@@ -4717,6 +4961,7 @@ paths:
 
   /chat/{chat_jid}/delete:
     post:
+      x-device-scopes: [whatsapp:delete_chat]
       operationId: deleteChat
       tags:
         - chat
@@ -4756,6 +5001,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/read:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: markChatAsRead
       tags:
         - chat
@@ -4813,6 +5059,7 @@ paths:
 
   /chat/{chat_jid}/label:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: labelChat
       tags:
         - chat
@@ -4878,6 +5125,7 @@ paths:
 
   /labels:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listLabels
       tags:
         - chat
@@ -4911,6 +5159,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: createLabel
       tags:
         - chat
@@ -4960,6 +5209,7 @@ paths:
 
   /labels/{label_id}:
     patch:
+      x-device-scopes: [whatsapp:manage]
       operationId: updateLabel
       tags:
         - chat
@@ -5012,6 +5262,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     delete:
+      x-device-scopes: [whatsapp:delete]
       operationId: deleteLabel
       tags:
         - chat
@@ -5047,6 +5298,7 @@ paths:
 
   /chat/{chat_jid}/mute:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: muteChat
       tags:
         - chat
@@ -5110,6 +5362,7 @@ paths:
 
   /group/info:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: groupInfo
       tags:
         - group
@@ -5145,6 +5398,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: createGroup
       tags:
         - group
@@ -5195,6 +5449,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participants:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getGroupParticipants
       tags:
         - group
@@ -5233,6 +5488,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: addParticipantToGroup
       tags:
         - group
@@ -5276,6 +5532,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participants/export:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: exportGroupParticipants
       tags:
         - group
@@ -5314,6 +5571,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participants/remove:
     post:
+      x-device-scopes: [whatsapp:delete]
       operationId: removeParticipantFromGroup
       tags:
         - group
@@ -5348,6 +5606,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participants/promote:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: promoteParticipantToAdmin
       tags:
         - group
@@ -5382,6 +5641,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participants/demote:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: demoteParticipantToMember
       tags:
         - group
@@ -5416,6 +5676,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/join-with-link:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: joinGroupWithLink
       tags:
         - group
@@ -5454,6 +5715,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/info-from-link:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getGroupInfoFromLink
       tags:
         - group
@@ -5491,6 +5753,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participant-requests:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getGroupParticipantRequests
       tags:
         - group
@@ -5530,6 +5793,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participant-requests/approve:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: approveGroupParticipantRequest
       tags:
         - group
@@ -5578,6 +5842,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participant-requests/reject:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: rejectGroupParticipantRequest
       tags:
         - group
@@ -5626,6 +5891,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/leave:
     post:
+      x-device-scopes: [whatsapp:delete]
       operationId: leaveGroup
       tags:
         - group
@@ -5664,6 +5930,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/photo:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupPhoto
       tags:
         - group
@@ -5710,6 +5977,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/name:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupName
       tags:
         - group
@@ -5757,6 +6025,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/locked:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupLocked
       tags:
         - group
@@ -5804,6 +6073,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/member-add-mode:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupMemberAddMode
       tags:
         - group
@@ -5852,6 +6122,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/join-approval:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupJoinApproval
       tags:
         - group
@@ -5899,6 +6170,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/announce:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupAnnounce
       tags:
         - group
@@ -5946,6 +6218,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/topic:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupTopic
       tags:
         - group
@@ -5992,6 +6265,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/invite-link:
     get:
+      x-device-scopes: [whatsapp:manage]
       operationId: groupInviteLink
       tags:
         - group
@@ -6034,6 +6308,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/follow:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: followNewsletter
       tags:
         - newsletter
@@ -6073,6 +6348,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/unfollow:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: unfollowNewsletter
       tags:
         - newsletter
@@ -6111,6 +6387,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/create:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: createNewsletter
       tags:
         - newsletter
@@ -6158,6 +6435,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/mute:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: muteNewsletter
       tags:
         - newsletter
@@ -6199,6 +6477,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/unmute:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: unmuteNewsletter
       tags:
         - newsletter
@@ -6240,6 +6519,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/info:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getNewsletterInfo
       tags:
         - newsletter
@@ -6287,6 +6567,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/directory:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: searchNewsletterDirectory
       tags:
         - newsletter
@@ -6368,6 +6649,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/messages:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getNewsletterMessages
       tags:
         - newsletter
@@ -6428,6 +6710,7 @@ paths:
 
   /newsletter/message-updates:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getNewsletterMessageUpdates
       tags:
         - newsletter
@@ -6493,6 +6776,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/live-updates:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listNewsletterLiveUpdates
       tags:
         - newsletter
@@ -6527,6 +6811,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: subscribeNewsletterLiveUpdates
       tags:
         - newsletter
@@ -6571,6 +6856,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     delete:
+      x-device-scopes: [whatsapp:manage]
       operationId: unsubscribeNewsletterLiveUpdates
       tags:
         - newsletter
@@ -6607,6 +6893,7 @@ paths:
 
   /newsletter/messages/{server_id}/download:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: downloadNewsletterMessageMedia
       tags:
         - newsletter
@@ -6658,6 +6945,7 @@ paths:
 
   /chatwoot/sync:
     post:
+      security: [{ basicAuth: [] }]
       operationId: chatwootSyncHistory
       tags:
         - chatwoot
@@ -6666,6 +6954,7 @@ paths:
         Initiates a background sync of WhatsApp message history to Chatwoot.
         Messages from the configured number of days will be imported.
         This endpoint requires CHATWOOT_ENABLED=true in configuration.
+        A device with an active Device API key cannot be synced manually.
       requestBody:
         content:
           application/json:
@@ -6700,6 +6989,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '403':
+          description: The selected device is protected by a Device API key (ACCESS_DENIED).
         '409':
           description: Sync already in progress
           content:
@@ -6721,11 +7012,12 @@ paths:
 
   /chatwoot/sync/status:
     get:
+      security: [{ basicAuth: [] }]
       operationId: chatwootSyncStatus
       tags:
         - chatwoot
       summary: Get Chatwoot sync progress
-      description: Returns the current sync progress for a device
+      description: Returns the current sync progress for a device without a Device API key.
       parameters:
         - name: device_id
           in: query
@@ -6745,9 +7037,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '403':
+          description: The selected device is protected by a Device API key (ACCESS_DENIED).
 
   /chatwoot/webhook:
     post:
+      security: []
       operationId: chatwootWebhook
       tags:
         - chatwoot
@@ -6810,6 +7105,7 @@ paths:
 
   /chatwoot/webhook/{device_id}:
     post:
+      security: []
       operationId: chatwootDeviceWebhook
       tags:
         - chatwoot
@@ -6848,6 +7144,7 @@ paths:
 
   /chatwoot/configs:
     get:
+      security: [{ basicAuth: [] }]
       operationId: chatwootListConfigs
       tags:
         - chatwoot
@@ -6893,6 +7190,7 @@ paths:
 
   /devices/{device_id}/chatwoot/config:
     get:
+      security: [{ basicAuth: [] }]
       operationId: chatwootGetDeviceConfig
       tags:
         - chatwoot
@@ -6923,6 +7221,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
     put:
+      security: [{ basicAuth: [] }]
       operationId: chatwootUpsertDeviceConfig
       tags:
         - chatwoot
@@ -7035,6 +7334,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
     delete:
+      security: [{ basicAuth: [] }]
       operationId: chatwootDeleteDeviceConfig
       tags:
         - chatwoot
@@ -7068,6 +7368,7 @@ paths:
 
   /send/interactive:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendInteractive
       tags: [send]
       summary: Send an experimental interactive message
@@ -7120,6 +7421,32 @@ paths:
 
 components:
   responses:
+    DeviceApiKeyIssued:
+      description: Save results.api_key securely. This is the only response containing the secret.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, results]
+            properties:
+              code: { type: string, example: SUCCESS }
+              message: { type: string, example: Device API key updated }
+              results:
+                type: object
+                required: [device_id, api_key, scopes]
+                properties:
+                  device_id: { type: string, example: sales-1 }
+                  api_key: { type: string, example: 'gowa_dev_...' }
+                  scopes:
+                    $ref: '#/components/schemas/DeviceApiScopes'
+    DeviceApiKeyInvalidScopes:
+      description: INVALID_DEVICE_API_SCOPES for malformed input or empty, duplicate or unsupported scopes.
+    DeviceApiKeyForbidden:
+      description: DEVICE_API_NOT_CONFIGURED if required settings are missing, ACCESS_DENIED for a Device API credential, or CROSS_SITE_REQUEST_BLOCKED for an untrusted browser origin.
+    DeviceApiKeyConflict:
+      description: DEVICE_API_KEY_CONFLICT if a key already exists on generation, no key exists on rotation or revocation, or the device or key changed concurrently.
+    DeviceApiKeyUnavailable:
+      description: Device authorization storage is unavailable (DEVICE_API_UNAVAILABLE).
     DeviceNotReady:
       description: The selected device is not ready for this request, usually because it is disconnected or not paired (DEVICE_NOT_READY).
       content:
@@ -7149,12 +7476,15 @@ components:
           schema:
             $ref: '#/components/schemas/BlastValidationError'
     BlastUnauthorized:
-      description: Basic Auth credentials are missing or invalid.
+      description: Basic Auth credentials are missing or invalid, or the Device API key is invalid (INVALID_DEVICE_API_KEY).
       content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorUnauthorized'
         text/plain:
           schema: { type: string, example: Unauthorized }
     BlastForbidden:
-      description: The browser origin is not allowed (CROSS_SITE_REQUEST_BLOCKED).
+      description: The browser origin is not allowed (CROSS_SITE_REQUEST_BLOCKED), or the device or scopes are forbidden (ACCESS_DENIED).
       content:
         application/json:
           schema:
@@ -7234,6 +7564,12 @@ components:
           schema:
             $ref: '#/components/schemas/VoiceCallResponse'
   parameters:
+    DeviceKeySlot:
+      name: device_id
+      in: path
+      required: true
+      description: Exact registered device ID.
+      schema: { type: string, example: sales-1 }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -7306,9 +7642,10 @@ components:
       in: header
       required: false
       description: |
-        Device identifier for multi-device support. Required when multiple devices are registered.
-        If only one device is registered, it will be used as the default.
-        The header takes precedence over the `device_id` query parameter.
+        Device API keys select their slot automatically. Explicit selectors must
+        resolve to that slot. For Basic Auth, specify a device when multiple devices
+        are registered. The only registered device is the default. The header
+        takes precedence over the `device_id` query parameter.
         Use `%20` for a space and `%2B` for a plus in both the header and query.
         A raw `+` in the header means a space on existing REST routes and
         a literal plus on `/send/blasts` and its subroutes. Query strings
@@ -7369,7 +7706,34 @@ components:
     basicAuth:
       type: http
       scheme: basic
+      description: Global administrator credentials and fallback for devices without an active key.
+    deviceBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Device API key
+      description: Use the gowa_dev_ key for this device. OAuth access tokens only work on /mcp.
   schemas:
+    DeviceApiKeyRequest:
+      type: object
+      required: [scopes]
+      properties:
+        scopes:
+          $ref: '#/components/schemas/DeviceApiScopes'
+    DeviceApiScopes:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items:
+        type: string
+        enum:
+          - whatsapp:read
+          - whatsapp:send
+          - whatsapp:manage
+          - whatsapp:privacy
+          - whatsapp:delete
+          - whatsapp:delete_chat
+          - whatsapp:session
+      example: [whatsapp:read, whatsapp:send]
     DeviceProxySettings:
       type: object
       properties:
@@ -8544,7 +8908,7 @@ components:
               example: 'my-device-id'
             qr_link:
               type: string
-              description: QR image URL. Send Basic Auth when /app/info reports statics_require_auth as true.
+              description: Inline PNG data URL while any Device API key is active. Otherwise a QR image URL that requires Basic Auth when statics_require_auth is true.
               example: 'http://localhost:3000/statics/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
             qr_duration:
               type: integer
@@ -9125,7 +9489,7 @@ components:
               example: statics/media/120363024512399999/2026-08-28/image.jpg
             file_url:
               type: string
-              description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
+              description: Saved file URL under /statics. Unavailable while any Device API key is active. Otherwise send Basic Auth when statics_require_auth is true.
               example: http://localhost:3000/statics/media/120363024512399999/2026-08-28/image.jpg
             file_size:
               type: integer

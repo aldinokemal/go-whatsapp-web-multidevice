@@ -27,7 +27,7 @@ func init() {
 	}
 	doctor.Flags().Bool("check-postgres", false, "Ping configured PostgreSQL stores (five seconds total)")
 	doctor.Flags().String("server", "", "Probe an HTTPS base URL or literal loopback HTTP URL using GOWA_CLI_AUTH (user:password)")
-	doctor.Flags().String("device", "", "Check a specific device slot on --server")
+	doctor.Flags().String("device", "", "Check a specific device slot on --server using GOWA_CLI_DEVICE_API_KEY when provided")
 	doctor.Flags().Bool("local-auth", false, "Use local credentials only on a loopback --server matching the bind address, port and base path")
 	doctor.Flags().Duration("timeout", 5*time.Second, "Total --server probe timeout (maximum 30s)")
 	configureReportCommand(doctor, "doctor", "offline")
@@ -58,6 +58,9 @@ func runServerDoctor(cmd *cobra.Command) error {
 	local, _ := flags.GetBool("local-auth")
 	timeout, _ := flags.GetDuration("timeout")
 	target := doctor.ServerTarget{BaseURL: base, DeviceID: id, Credential: os.Getenv("GOWA_CLI_AUTH")}
+	if id != "" {
+		target.DeviceAPIKey = os.Getenv("GOWA_CLI_DEVICE_API_KEY")
+	}
 	if flags.Changed("check-postgres") || flags.Changed("basic-auth") || (local && target.Credential != "") ||
 		timeout <= 0 || timeout > 30*time.Second || (flags.Changed("device") && id == "") || !target.Valid() {
 		return errors.New("unsupported server options")

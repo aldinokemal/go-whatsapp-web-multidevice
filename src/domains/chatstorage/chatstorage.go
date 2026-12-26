@@ -190,6 +190,7 @@ type ChatwootForwardEvent struct {
 // pairing (the :NN suffix is only known once the socket authenticates).
 type DeviceRecord struct {
 	DeviceID                  string  `db:"device_id"`
+	HasAPIKey                 bool    `json:"-"` // Startup reconciliation must not guess a keyed slot's owner.
 	DisplayName               string  `db:"display_name"`
 	JID                       string  `db:"jid"`
 	ADJID                     string  `db:"ad_jid"`
@@ -202,6 +203,15 @@ type DeviceRecord struct {
 	PairedAt                  time.Time `db:"paired_at"`
 	CreatedAt                 time.Time `db:"created_at"`
 	UpdatedAt                 time.Time `db:"updated_at"`
+}
+
+// DeviceAPIKey belongs to one registry slot. CreatedAt identifies the slot
+// generation, so a delayed key change cannot affect a reused device ID.
+type DeviceAPIKey struct {
+	DeviceID  string
+	Hash      string `json:"-"`
+	Scopes    string
+	CreatedAt time.Time
 }
 
 // DeviceWebhookPatch distinguishes omitted fields from explicit empty values.

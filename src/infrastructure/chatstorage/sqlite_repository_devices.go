@@ -157,7 +157,7 @@ func (r *SQLRepository) UpdateDeviceSession(record *domainChatStorage.DeviceReco
 // ListDeviceRecords returns all registered devices.
 func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
 	rows, err := r.bind(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), last_paired_jid,
+		SELECT device_id, api_key_hash IS NOT NULL, display_name, jid, COALESCE(ad_jid, ''), last_paired_jid,
 			COALESCE(paired_at, created_at), created_at, ` + r.timeProjection("updated_at") + `
 		FROM devices
 		ORDER BY created_at ASC, device_id
@@ -170,7 +170,7 @@ func (r *SQLRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, 
 	var records []*domainChatStorage.DeviceRecord
 	for rows.Next() {
 		var rec domainChatStorage.DeviceRecord
-		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.LastPairedJID,
+		if err := rows.Scan(&rec.DeviceID, &rec.HasAPIKey, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.LastPairedJID,
 			scanTime(&rec.PairedAt), scanTime(&rec.CreatedAt), scanTime(&rec.UpdatedAt)); err != nil {
 			return nil, err
 		}

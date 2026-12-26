@@ -134,6 +134,8 @@ Confirm the version and help in the intended runtime before probing. Run `whatsa
 
 Offline Doctor reads settings, checks paths and looks for tools. It never opens a database, migrates files, starts clients or connects to a server. Required SQLite files can be absent only when the URI permits creation. With `mode=rw`, `mode=ro` or `immutable=true`, the file must already exist. Existing chat and OAuth SQLite files take precedence independently over a PostgreSQL default. Respect `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI`. Review queued uploads before changing stores.
 
+Device API keys live in the chat database. Offline Doctor cannot verify individual keys. Resolve `AUTH_REQUIRED`, `AUTH_UNPROTECTED` and `STATICS_PUBLIC` before issuing keys by configuring `APP_BASIC_AUTH` and enabling `APP_STATICS_REQUIRE_AUTH`.
+
 With authorization, run `whatsapp doctor --json --check-postgres` to check connectivity. Unset `PQGO_DEBUG` first. Doctor refuses a probe if driver tracing could print connection secrets. Doctor makes one connection attempt per distinct PostgreSQL connection string within a shared five-second limit. It skips host failover and treats `target_session_attrs=prefer-standby` as `any` for this probe only. The check cannot verify standby selection, schemas, grants or disk writes.
 
 Before upgrading, retain the previous artifact, configuration and consistent backups of every store and volume. Stop the new process before restoring. Replacing the executable alone cannot roll back migrations.
@@ -146,13 +148,19 @@ whatsapp doctor --json --server http://127.0.0.1:3000 --local-auth
 
 `--local-auth` requires one configured Basic Auth account and a literal loopback IP matching the effective host, port and base path. Match the address family of a wildcard bind. For `APP_HOST=localhost`, use `127.0.0.1`. For a remote server, inject **one** target-specific `user:password` via the process variable `GOWA_CLI_AUTH` and use `--server https://example.org/gowa` including the actual base path. Never combine these methods or forward local credentials. Basic Auth grants global administrator access. No credentials go to the root `/health` check. A successful public API check alone cannot verify a slot.
 
-**Stop for the operator** to select or create the intended device in the dashboard and pair if needed. Never collect pairing material, log out or reconnect automatically. After confirmation, repeat the probe with the exact slot ID. For Compose append `--device support` to the previous in-container probe.
+**Stop for the operator** to select or create the intended device and pair if needed. Never collect pairing material, log out or reconnect automatically. After confirmation, repeat the probe with the exact slot ID. For a slot without a Device API key, use the admin credentials. For Compose append `--device support` to the previous in-container probe.
 
 ```sh
 whatsapp doctor --json --server http://127.0.0.1:3000 --local-auth --device support
 ```
 
-`DEVICE_READY` means Doctor sent credentials and the server reported that the requested slot was connected and logged in. This check cannot establish whether the server enforces authentication. Check delivery separately. For MCP, connect the client to the public `/mcp` endpoint and **stop for operator [OAuth consent](mcp-oauth.md)** with only the necessary scopes and devices. Report actual tool execution separately.
+For a protected slot, inject its key with `whatsapp:read` via the process environment variable `GOWA_CLI_DEVICE_API_KEY`. Keep the key out of command arguments. Doctor sends it only to the requested device status endpoint. With this key alone, Doctor skips `/app/info`. If you also provide `GOWA_CLI_AUTH` or `--local-auth`, Doctor uses Basic Auth only on `/app/info`. A failed key check never retries with Basic Auth.
+
+```sh
+whatsapp doctor --json --server https://example.org/gowa --device support
+```
+
+`DEVICE_READY` means Doctor sent credentials and the server reported that the requested slot was connected and logged in. This check cannot establish whether the server enforces authentication. Check delivery separately. For MCP, use the device key for a protected slot. For other slots, **stop for operator [OAuth consent](mcp-oauth.md)** when using OAuth. Report actual tool execution separately.
 
 ## Test an isolated webhook receiver
 
@@ -204,9 +212,11 @@ Use the codes to decide how far the installation progressed. A skipped check pro
 | `OAUTH_URL_INVALID`, `WEBHOOK_URL_INVALID`, `MEDIA_CONFIG_INVALID`, `WEBHOOK_TEST_INVALID` | `review_config`. Check the affected integration privately. |
 | Offline or PostgreSQL checks passed | `verify_server`. Review warnings such as `SQLITE_RETAINED`, `UPLOADS_UNVERIFIED` or `TOOL_MISSING`. |
 | `HEALTH_OK` or `HEALTH_PATH_MISSING` | Check `API_OK` separately. A proxy may omit root health. |
+| `API_SKIPPED` | Device-only check. The global API still needs an administrator to verify it. |
 | `SERVER_UNAVAILABLE`, `API_AUTH_FAILED`, `API_INCOMPATIBLE` | `inspect_server`. Retry only transient startup failures with backoff for at most 30 seconds total. Stop immediately for auth or incompatible responses. |
 | `API_OK` and `DEVICE_SKIPPED` | `select_device` |
-| `DEVICE_NOT_FOUND`, `DEVICE_NOT_READY` | `inspect_device` with the operator |
+| `DEVICE_NOT_FOUND`, `DEVICE_NOT_READY`, `DEVICE_ACCESS_DENIED` | `inspect_device` with the operator. Verify the slot and its read permission. |
+| `DEVICE_API_KEY_INVALID` | `review_config` for a malformed key or `inspect_device` for a rejected key. Check `GOWA_CLI_DEVICE_API_KEY` privately. |
 | `WEBHOOK_REJECTED`, `WEBHOOK_UNREACHABLE` | `inspect_receiver` before any new attempt |
 | `DEVICE_READY`, `WEBHOOK_PREVIEW`, `WEBHOOK_ACCEPTED` | `none`. Report only the observed outcome. |
 

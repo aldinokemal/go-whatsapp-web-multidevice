@@ -120,7 +120,18 @@ type LabelStore interface {
 	ListChatLabels(deviceID string, chatJIDs []string) (map[string][]string, error)
 }
 
+type DeviceAPIKeyRepository interface {
+	// DeviceAPIKey returns nil only for a known slot without a key.
+	DeviceAPIKey(ctx context.Context, deviceID string) (*DeviceAPIKey, error)
+	DeviceAPIKeyByHash(ctx context.Context, hash string) (*DeviceAPIKey, error)
+	HasDeviceAPIKeys(ctx context.Context) (bool, error)
+	// SetDeviceAPIKey changes a key only if the slot and its previous hash
+	// still match. An empty previous hash generates, an empty new hash revokes.
+	SetDeviceAPIKey(ctx context.Context, key DeviceAPIKey, previousHash string) (bool, error)
+}
+
 type IChatStorageRepository interface {
+	DeviceAPIKeyRepository
 	BlastRepository
 	ScheduledSendRepository
 	LabelStore

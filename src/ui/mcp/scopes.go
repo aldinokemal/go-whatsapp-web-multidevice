@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -106,8 +107,17 @@ func scopeMiddleware(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 		if grant, ok := oauth.MCPGrant(ctx); ok {
 			action := request.GetString("action", "")
-			for _, scope := range []string{requiredScope(request.Params.Name, action), argumentScope(request)} {
+			_, keyed := deviceapi.Grant(ctx)
+			extra := argumentScope(request)
+			if keyed && request.Params.Name == "whatsapp_send" &&
+				(request.GetString("type", "") == "forward" || request.GetString("reply_message_id", "") != "") {
+				extra = oauth.ScopeRead
+			}
+			for _, scope := range []string{requiredScope(request.Params.Name, action), extra} {
 				if scope != "" && !grant.Allows(scope) {
+					if keyed {
+						return mcpg.NewToolResultError(denyAccess(ctx).Error()), nil
+					}
 					return mcpg.NewToolResultError(fmt.Sprintf(
 						"insufficient scope: %s %s requires %s; re-authorize this client with that permission",
 						request.Params.Name, action, scope)), nil
