@@ -351,11 +351,14 @@ paths:
         The default list omits `sender_ref` for compatibility with older clients.
         Request `GET /devices?include_sender_ref=true` to include it for paired slots,
         or use `GET /devices/{device_id}` to check one sender.
-        Request `GET /devices?include_api_key_scopes=true` to include `api_key_scopes`
-        for slots with an active Device API key. Slots without a key omit it.
       parameters:
         - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
+        - name: include_api_key_scopes
+          in: query
+          description: Include `api_key_scopes` for slots with an active Device API key. Off by default.
+          schema:
+            type: boolean
       responses:
         '200':
           description: OK
