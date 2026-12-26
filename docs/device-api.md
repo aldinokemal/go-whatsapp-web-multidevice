@@ -68,7 +68,9 @@ returns `409 DEVICE_API_KEY_CONFLICT`.
 ## WebSockets, QR codes and media
 
 Use the same Bearer header to open `/ws`, `/call/audio` or `/call/video`. In browsers,
-pass the key as the second WebSocket subprotocol over WSS.
+pass the key as the second WebSocket subprotocol over WSS. If your web app runs on
+another origin, add its exact origin to `APP_TRUSTED_ORIGINS` or
+`APP_CORS_ALLOWED_ORIGINS`. A CORS wildcard does not authorize WebSocket upgrades.
 
 ```js
 const url = "wss://gowa.example.com/ws?events=message,message.ack"

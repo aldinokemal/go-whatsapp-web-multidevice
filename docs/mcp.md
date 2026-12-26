@@ -87,8 +87,11 @@ A Device API key selects one slot. A conflicting `X-Device-Id` header returns HT
 For Basic Auth and MCP OAuth, the header supplies a default that a tool's `device_id`
 argument may override. The server can select the only registered device if both are
 omitted. `initialize` and `tools/list` work without access to that default. GOWA checks
-the selected device on each tool call, including for older tokens. A denied device
-selection returns a tool result with `isError: true` and `ACCESS_DENIED`.
+the selected device on each tool call, including for older tokens.
+
+If the selected device is outside the grant, the tool returns `isError: true`. While any
+Device API key is active, the error is `ACCESS_DENIED`. Otherwise an OAuth denial names
+the device and asks the user to authorize it again.
 
 ## Connect with Codex CLI or Claude Code
 
