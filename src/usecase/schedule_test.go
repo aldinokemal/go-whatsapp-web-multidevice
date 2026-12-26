@@ -225,6 +225,31 @@ func TestScheduleControlDoesNotWaitForLogin(t *testing.T) {
 	require.Nil(t, claimed)
 }
 
+func TestScheduleControlsSerializePerSlot(t *testing.T) {
+	service, repo := newScheduleTestService(t, nil)
+	ctx := scheduleTestContext()
+	job := newScheduleTestJob("daily", "daily", scheduleTestNow.Add(time.Hour))
+	job.Status = scheduleStatusPaused
+	require.NoError(t, repo.CreateScheduledSend(job))
+	other := newScheduleTestJob("other", "once", scheduleTestNow)
+	other.DeviceID = "device-b"
+	require.NoError(t, repo.CreateScheduledSend(other))
+
+	// A second Resume must not read the same paused occurrence. That stale
+	// next_run_at could overwrite a later occurrence after another Pause.
+	_, release, err := service.beginScheduleChange(ctx, job.ID)
+	require.NoError(t, err)
+	defer release()
+	otherCtx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance(other.DeviceID, nil, nil))
+	require.NoError(t, service.Cancel(otherCtx, other.ID))
+	wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, service.Resume(wait, job.ID), context.DeadlineExceeded)
+	stored, err := repo.GetScheduledSend(job.DeviceID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, scheduleStatusPaused, stored.Status)
+}
+
 func TestScheduledSendIdempotency(t *testing.T) {
 	service, repo := newScheduleTestService(t, &scheduleSendStub{sendFile: func(req domainSend.FileRequest) {
 		got, err := utils.ReadMultipartFile(req.File)

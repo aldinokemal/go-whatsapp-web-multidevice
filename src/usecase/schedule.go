@@ -321,19 +321,29 @@ func (s *ScheduleService) currentSlot(ctx context.Context, id string) bool {
 	return ok
 }
 
-// Reserve the slot before checking ownership. The worker keeps claiming jobs
-// during login or Chatwoot provisioning, so controls cannot wait on that gate.
+// Serialize schedule controls before reading next_run_at, separately from
+// login and inbox provisioning. The reservation also protects against purge.
 func (s *ScheduleService) beginScheduleChange(ctx context.Context, id string) (*domainChatStorage.ScheduledSend, func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
 	slot, _ := whatsapp.DeviceFromContext(ctx)
 	if slot == nil {
 		return nil, nil, pkgError.ErrDeviceNotFound
 	}
-	release, ok := slot.BeginScheduleChange()
+	unlock, err := sendIdempotency.acquire(ctx, "schedule-control:"+slot.ID())
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	unreserve, ok := slot.BeginScheduleChange()
 	if !ok {
+		unlock()
 		return nil, nil, pkgError.ErrDeviceNotFound
+	}
+	release := func() {
+		unreserve()
+		unlock()
 	}
 	job, err := s.scheduledSend(ctx, id)
 	if err != nil {

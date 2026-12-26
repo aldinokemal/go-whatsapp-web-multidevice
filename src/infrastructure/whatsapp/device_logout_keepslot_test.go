@@ -27,6 +27,7 @@ type keepSlotStubStorage struct {
 	saveErr        error
 	deleteDataErr  error
 	listRecordsErr error
+	keysActive     bool
 	savedRecords   []*domainChatStorage.DeviceRecord
 	deviceRecords  []*domainChatStorage.DeviceRecord
 	deletedData    []string
@@ -34,7 +35,7 @@ type keepSlotStubStorage struct {
 }
 
 func (s *keepSlotStubStorage) HasDeviceAPIKeys(context.Context) (bool, error) {
-	return false, nil
+	return s.keysActive, nil
 }
 
 // GetDeviceWebhookConfig reports no per-device webhook, so device events use the global one.
@@ -286,6 +287,24 @@ func TestPurgeDevice_SurfacesLocalCleanupFailure(t *testing.T) {
 	if _, ok := manager.GetDevice(slotID); !ok {
 		t.Fatal("expected slot to remain registered after failed purge so DELETE can be retried")
 	}
+}
+
+func TestDeviceAPIKeyPurgeRetryKeepsConfirmedPartition(t *testing.T) {
+	ctx := t.Context()
+	storage := &keepSlotStubStorage{keysActive: true, deleteDataErr: errors.New("chatstorage down")}
+	primary := newTestSQLStore(t)
+	manager := NewDeviceManager(primary, nil, storage)
+	zero := types.NewJID("12025550108", types.DefaultUserServer)
+	device := newTestStoreDevice(primary, zero, "fixture")
+	require.NoError(t, device.Save(ctx))
+	slot := NewDeviceInstance("sales", whatsmeow.NewClient(device, nil), nil)
+	require.NoError(t, manager.AddDevice(slot))
+
+	require.ErrorIs(t, manager.PurgeDevice(ctx, slot.ID()), storage.deleteDataErr)
+	require.Nil(t, slot.GetClient())
+	storage.deleteDataErr = nil
+	require.NoError(t, manager.PurgeDevice(ctx, slot.ID()))
+	require.Contains(t, storage.deletedData, zero.String())
 }
 
 func TestPurgeDevice_RetryAfterTransientCleanupFailure(t *testing.T) {

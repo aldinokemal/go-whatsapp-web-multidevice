@@ -328,9 +328,11 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	if err != nil {
 		return err
 	}
-	// Detaching clears the confirmed account. Capture it while it still
-	// distinguishes a stored Device-0 companion from an unconfirmed hint.
-	account, _, _ := inst.Identity()
+	// Detaching makes Identity hide the previous account. Keep the confirmed
+	// partition for a retry, without treating a registry hint as proof.
+	if account, _, _ := inst.Identity(); account != "" {
+		inst.purgeAccount = account
+	}
 	if cli := inst.GetClient(); cli != nil {
 		// Detach before unlinking. A local retry still needs the account identity,
 		// but must not reuse the old client or process its late logout events.
@@ -362,7 +364,7 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 		// account's history. Only the exact companion owns its partition.
 		if requireLink {
 			partitions = slices.DeleteFunc(partitions, func(partition string) bool {
-				return strings.Contains(partition, "@") && (jid == "" || partition != account)
+				return strings.Contains(partition, "@") && (jid == "" || partition != inst.purgeAccount)
 			})
 		}
 		if err := m.storage.PurgeDeviceData(resolvedID, partitions...); err != nil {
@@ -460,23 +462,7 @@ func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID strin
 		return pkgError.ErrDeviceNotFound
 	}
 
-	if cli := inst.GetClient(); cli != nil {
-		inst.VoiceCalls(cli).close()
-		// Attempt the unlink whenever the client is paired (Store.ID set), not only when
-		// IsLoggedIn: that is true only while connected, and skipping the attempt for a
-		// momentarily-offline client would leave the phone showing the linked device
-		// forever (the local session is deleted below, so it can never unlink later).
-		// The WhatsApp unlink is best-effort: a dead/expired session may fail
-		// here, but that must not block the local keep-slot cleanup below.
-		if inst.PairedSender() != nil {
-			if err := cli.Logout(ctx); err != nil {
-				logrus.WithError(err).Warnf("[DEVICE_MANAGER] remote unlink failed for device %s (best-effort)", deviceID)
-			}
-		}
-		cli.Disconnect()
-	}
-
-	return m.keepSlotLogout(ctx, deviceID)
+	return m.clearDeviceSession(ctx, inst, inst.GetClient(), true)
 }
 
 // keepSlotLogout resolves an ID for local cleanup. Remote logout callbacks
@@ -496,17 +482,26 @@ func (m *DeviceManager) keepSlotLogout(ctx context.Context, deviceID string) err
 			return pkgError.ErrDeviceNotFound
 		}
 	}
-	return m.clearDeviceSession(ctx, inst, inst.GetClient())
+	return m.clearDeviceSession(ctx, inst, inst.GetClient(), false)
 }
 
-func (m *DeviceManager) clearDeviceSession(ctx context.Context, inst *DeviceInstance, client *whatsmeow.Client) error {
-	// Resolve the identity before resetDeviceKeepSlot clears it, so we can delete the
-	// stored whatsmeow rows even when no live client is attached (slot loaded from
-	// storage). Always delete (don't rely on cli.Logout having done it): an orphan row
-	// would otherwise get matched back on restart. Idempotent when the row is already gone.
+func (m *DeviceManager) clearDeviceSession(ctx context.Context, inst *DeviceInstance, client *whatsmeow.Client, unlink bool) error {
+	// Logout can disconnect the client and delete its store. Resolve cleanup
+	// policy first so a failed lookup leaves an active session untouched.
 	jid, requireLink, err := m.cleanupIdentity(ctx, inst)
 	if err != nil {
 		return err
+	}
+	if unlink && client != nil {
+		inst.VoiceCalls(client).close()
+		// Attempt the unlink even for a temporarily disconnected pairing.
+		// A failed remote request must not prevent local cleanup.
+		if inst.PairedSender() != nil {
+			if err := client.Logout(ctx); err != nil {
+				logrus.WithError(err).Warnf("[DEVICE_MANAGER] remote unlink failed for device %s (best-effort)", inst.ID())
+			}
+		}
+		client.Disconnect()
 	}
 	newsletterLiveUpdates.stopDevice(inst.ID())
 

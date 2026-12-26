@@ -308,7 +308,7 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 
 	// Device management routes (no device_id required)
 	rest.InitRestDevice(apiGroup, svc.Device)
-	rest.InitDeviceAPI(apiGroup, keys, keyAdmin)
+	rest.InitRestDeviceAPI(apiGroup, keys, keyAdmin)
 
 	// App info (version, limits) for standalone UIs; no device required
 	rest.InitRestAppInfo(apiGroup, dm)

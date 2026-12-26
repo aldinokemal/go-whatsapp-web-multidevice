@@ -21,6 +21,29 @@ func (unavailableKeyRegistry) HasDeviceAPIKeys(context.Context) (bool, error) {
 	return false, errors.New("key lookup failed")
 }
 
+func TestDeviceAPIKeyLogoutChecksPolicyBeforeUnlink(t *testing.T) {
+	ctx := t.Context()
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	jid := types.NewADJID("12025550108", types.WhatsAppDomain, 9)
+	stored := newTestStoreDevice(primary, jid, "paired")
+	require.NoError(t, stored.Save(ctx))
+	client := whatsmeow.NewClient(stored, nil)
+	manager := NewDeviceManager(primary, nil, unavailableKeyRegistry{repo})
+	// A JID-shaped alias needs the key policy even for a paired client.
+	slot := NewDeviceInstance("sales@example.test", client, repo)
+	require.NoError(t, manager.AddDevice(slot))
+	require.False(t, client.DangerousInternals().IsExpectedDisconnect())
+
+	require.ErrorContains(t, manager.LogoutDeviceKeepSlot(ctx, slot.ID()), "key lookup failed")
+	// Disconnect sets this flag even on our offline fixture.
+	require.False(t, client.DangerousInternals().IsExpectedDisconnect())
+	require.Same(t, client, slot.GetClient())
+	require.Equal(t, jid.String(), slot.ADJID())
+	remaining, err := primary.GetDevice(ctx, jid)
+	require.NoError(t, err)
+	require.NotNil(t, remaining)
+}
+
 func TestDeviceAPIKeyCleanupLookupFailure(t *testing.T) {
 	ctx := t.Context()
 	primary, repo := newTestSQLStore(t), eventTestStore(t)

@@ -23,6 +23,7 @@ import (
 // DeviceInstance bundles a WhatsApp client with device metadata and scoped storage.
 type DeviceInstance struct {
 	ensureMu        sync.Mutex // serialize lazy client creation without blocking other slots
+	purgeAccount    string     // Confirmed partition for purge retries, guarded by ensureMu.
 	loginLock       chan struct{}
 	socketsDone     chan struct{}
 	mu              sync.RWMutex

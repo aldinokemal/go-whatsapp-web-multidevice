@@ -47,7 +47,7 @@ func authorizeDevicePath(c fiber.Ctx) error {
 	return deviceapi.CheckPath(c, pathDeviceID(c))
 }
 
-func InitDeviceAPI(app fiber.Router, keys *deviceapi.Policy, enabled bool) {
+func InitRestDeviceAPI(app fiber.Router, keys *deviceapi.Policy, enabled bool) {
 	keyHandler := func(rotate bool) fiber.Handler {
 		return func(c fiber.Ctx) error {
 			if !enabled {
