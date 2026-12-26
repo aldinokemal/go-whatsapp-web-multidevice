@@ -116,7 +116,7 @@ func (r *SQLRepository) GetReaction(ctx context.Context, target *domainChatStora
 	}
 	var stored domainChatStorage.Reaction
 	err := r.bind(r.selectReactions()+`
-		WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ?
+		WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ? AND emoji != ''
 	`).rowContext(ctx, r.db, target.MessageID, target.ChatJID, target.ReactorJID, target.DeviceID).Scan(
 		&stored.MessageID, &stored.ChatJID, &stored.DeviceID, &stored.ReactorJID,
 		&stored.Emoji, &stored.IsFromMe, scanTime(&stored.Timestamp), scanTime(&stored.CreatedAt), scanTime(&stored.UpdatedAt),

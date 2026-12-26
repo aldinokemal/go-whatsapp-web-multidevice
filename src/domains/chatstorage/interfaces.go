@@ -159,6 +159,7 @@ type IChatStorageRepository interface {
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
 	StoreReaction(reaction *Reaction) error
+	StoreHistoryReaction(ctx context.Context, reaction *Reaction) error
 	GetReaction(ctx context.Context, target *Reaction) (*Reaction, error)
 
 	// Poll definition operations

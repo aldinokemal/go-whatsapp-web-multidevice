@@ -9,6 +9,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
@@ -60,6 +61,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 	log.Infof("Processing %d conversations from history sync", len(conversations))
 
 	deviceID := StorageDeviceID(ctx, client)
+	lidToPN := historySyncLIDMap(data)
 
 	// The contact store is authoritative for chat names; the conversation's own
 	// DisplayName is not. The resolver caches contacts, so build it once.
@@ -79,7 +81,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		}
 
 		// Normalize JID (convert @lid to @s.whatsapp.net if possible)
-		jid = NormalizeJIDFromLID(ctx, jid, client)
+		jid = normalizeHistoryJID(ctx, jid, client, lidToPN)
 		chatJID := jid.String()
 
 		chatName := historyChatName(ctx, chatStorageRepo, chatNameResolver, deviceID, jid, conv)
@@ -91,8 +93,10 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		messages := conv.GetMessages()
 		log.Debugf("Processing %d messages for chat %s", len(messages), chatJID)
 
-		// Collect messages for batch processing
+		// Collect messages and reactions for batch processing
 		var messageBatch []*domainChatStorage.Message
+		var standaloneReactions []*domainChatStorage.Reaction
+		var embeddedReactions []*domainChatStorage.Reaction
 		var latestTimestamp time.Time
 
 		for _, histMsg := range messages {
@@ -112,21 +116,22 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			// WhatsApp history sync timestamps are in seconds, not milliseconds
 			timestamp := time.Unix(int64(msg.GetMessageTimestamp()), 0)
 
-			if msg.GetMessage().GetReactionMessage() != nil {
+			if reaction := utils.UnwrapMessage(msg.GetMessage()).GetReactionMessage(); reaction != nil {
 				if senderJID.IsEmpty() {
 					log.Warnf("Skipping reaction %s with invalid sender %q", sanitizeLogText(messageID), sender)
 					continue
 				}
 
-				reaction := msg.GetMessage().GetReactionMessage()
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
-					err := chatStorageRepo.StoreReaction(&domainChatStorage.Reaction{
-						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: senderJID.ToNonAD().String(),
-						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: timestamp,
-					})
-					if err != nil {
-						log.Warnf("Failed to store history reaction %s for chat %s: %v", messageID, chatJID, err)
+					reactorJID := normalizeHistoryJID(ctx, senderJID, client, lidToPN).ToNonAD()
+					reactionTS := timestamp
+					if tsMS := reaction.GetSenderTimestampMS(); tsMS > 0 {
+						reactionTS = time.UnixMilli(tsMS)
 					}
+					standaloneReactions = append(standaloneReactions, &domainChatStorage.Reaction{
+						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: reactorJID.String(),
+						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: reactionTS,
+					})
 				}
 				if timestamp.After(latestTimestamp) {
 					latestTimestamp = timestamp
@@ -146,6 +151,16 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				latestTimestamp = timestamp
 			}
 			messageBatch = append(messageBatch, message)
+			if rawReactions := msg.GetReactions(); len(rawReactions) > 0 {
+				embeddedReactions = append(embeddedReactions, historyEmbeddedReactions(ctx, client, deviceID, jid, messageID, timestamp, rawReactions, lidToPN)...)
+			}
+		}
+
+		// Ties go to the last write, so standalone events win over embedded snapshots.
+		for _, rec := range append(embeddedReactions, standaloneReactions...) {
+			if err := chatStorageRepo.StoreHistoryReaction(ctx, rec); err != nil {
+				log.Warnf("Failed to store history reaction on %s for chat %s: %v", sanitizeLogText(rec.MessageID), sanitizeLogText(chatJID), err)
+			}
 		}
 
 		if len(messageBatch) == 0 {
@@ -175,6 +190,124 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 	}
 
 	return nil
+}
+
+// historySyncLIDMap extracts @lid -> @s.whatsapp.net mappings shipped inside
+// the HistorySync payload itself, covering the window where whatsmeow's async
+// LID persistence has not finished writing them to its store yet.
+func historySyncLIDMap(data *waHistorySync.HistorySync) map[string]types.JID {
+	mappings := data.GetPhoneNumberToLidMappings()
+	if len(mappings) == 0 {
+		return nil
+	}
+	out := make(map[string]types.JID, len(mappings))
+	for _, m := range mappings {
+		if m == nil {
+			continue
+		}
+		lidJID, errL := types.ParseJID(m.GetLidJID())
+		pnJID, errP := types.ParseJID(m.GetPnJID())
+		if errL != nil || errP != nil || lidJID.User == "" || pnJID.User == "" {
+			continue
+		}
+		if pnJID.Server == types.LegacyUserServer {
+			pnJID.Server = types.DefaultUserServer
+		}
+		if lidJID.Server == types.HiddenUserServer && pnJID.Server == types.DefaultUserServer {
+			out[lidJID.ToNonAD().String()] = pnJID.ToNonAD()
+		}
+	}
+	return out
+}
+
+func normalizeHistoryJID(ctx context.Context, jid types.JID, client *whatsmeow.Client, lidToPN map[string]types.JID) types.JID {
+	if jid.Server == types.HiddenUserServer && len(lidToPN) > 0 {
+		if pn, ok := lidToPN[jid.ToNonAD().String()]; ok {
+			return pn
+		}
+	}
+	return NormalizeJIDFromLID(ctx, jid, client)
+}
+
+func isValidHistoryReactorJID(jid types.JID) bool {
+	return jid.User != "" && isPrivateChat(jid)
+}
+
+// historyEmbeddedReactions converts WebMessageInfo.Reactions attached to a
+// synced message into chatstorage Reaction records. WhatsApp history sync
+// primarily embeds historical reactions on the parent WebMessageInfo rather
+// than emitting standalone ReactionMessage entries.
+func historyEmbeddedReactions(
+	ctx context.Context,
+	client *whatsmeow.Client,
+	deviceID string,
+	chat types.JID,
+	messageID string,
+	fallbackTimestamp time.Time,
+	rawReactions []*waWeb.Reaction,
+	lidToPN map[string]types.JID,
+) []*domainChatStorage.Reaction {
+	chatJID := chat.String()
+	reactions := make([]*domainChatStorage.Reaction, 0, len(rawReactions))
+	for _, raw := range rawReactions {
+		if raw == nil {
+			continue
+		}
+		key := raw.GetKey()
+		if key == nil || (key.GetID() == "" && !key.GetFromMe() && key.GetParticipant() == "") {
+			log.Warnf("Skipping embedded reaction on %s in chat %s: incomplete key", sanitizeLogText(messageID), sanitizeLogText(chatJID))
+			continue
+		}
+		reactorJID, isFromMe := historyReactionSender(ctx, client, chat, key, lidToPN)
+		if !isValidHistoryReactorJID(reactorJID) {
+			log.Warnf("Skipping embedded reaction on %s in chat %s: reactor unavailable", sanitizeLogText(messageID), sanitizeLogText(chatJID))
+			continue
+		}
+		reactionTS := fallbackTimestamp
+		if tsMS := raw.GetSenderTimestampMS(); tsMS > 0 {
+			reactionTS = time.UnixMilli(tsMS)
+		}
+		reactions = append(reactions, &domainChatStorage.Reaction{
+			DeviceID:   deviceID,
+			ChatJID:    chatJID,
+			MessageID:  messageID,
+			ReactorJID: reactorJID.ToNonAD().String(),
+			IsFromMe:   isFromMe,
+			Emoji:      raw.GetText(),
+			Timestamp:  reactionTS,
+		})
+	}
+	return reactions
+}
+
+func historyReactionSender(ctx context.Context, client *whatsmeow.Client, chat types.JID, key *waCommon.MessageKey, lidToPN map[string]types.JID) (types.JID, bool) {
+	if key == nil {
+		return types.EmptyJID, false
+	}
+	if key.GetFromMe() {
+		if client == nil || client.Store == nil || client.Store.GetJID().IsEmpty() {
+			return types.EmptyJID, true
+		}
+		return client.Store.GetJID().ToNonAD(), true
+	}
+	participant := key.GetParticipant()
+	if participant == "" {
+		if !isValidHistoryReactorJID(chat) {
+			return types.EmptyJID, false
+		}
+		return chat.ToNonAD(), false
+	}
+	sender, err := types.ParseJID(participant)
+	if err != nil {
+		return types.EmptyJID, false
+	}
+	if sender.Server == types.LegacyUserServer {
+		sender.Server = types.DefaultUserServer
+	}
+	if !isValidHistoryReactorJID(sender) {
+		return types.EmptyJID, false
+	}
+	return normalizeHistoryJID(ctx, sender, client, lidToPN).ToNonAD(), false
 }
 
 // historySender keeps an unparsable participant as text for history, but
