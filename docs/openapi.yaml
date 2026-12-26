@@ -4435,12 +4435,12 @@ paths:
           schema:
             type: boolean
             default: false
-          description: Only return messages with media content
+          description: Set to `true` to return only messages with media, excluding call logs. Omit this filter or set it to `false` to include all message types.
         - name: is_from_me
           in: query
           schema:
             type: boolean
-          description: Filter messages by sender (true for messages sent by you, false for received messages). When both media_only=true and isFromMe=false are provided, media_only takes precedence and will return all media messages regardless of sender.
+          description: Set to `true` for sent messages or `false` for received messages. Omit this filter to include both. The filters apply together, so `media_only=true&is_from_me=false` returns only received media messages.
         - name: search
           in: query
           schema:
