@@ -204,7 +204,7 @@ func TestDeleteStoreRowsForJID_RefusesAmbiguousBareNumber(t *testing.T) {
 	}
 
 	manager := NewDeviceManager(container, nil, nil)
-	if err := manager.deleteStoreRowsForJID(ctx, nonAD); err != nil {
+	if err := manager.deleteStoreRowsForJID(ctx, nonAD, false); err != nil {
 		t.Fatalf("ambiguous delete should be a warn-and-skip, got error: %v", err)
 	}
 
@@ -228,7 +228,7 @@ func TestDeleteStoreRowsForJID_DeletesExactCompanionOnly(t *testing.T) {
 	}
 
 	manager := NewDeviceManager(container, nil, nil)
-	if err := manager.deleteStoreRowsForJID(ctx, adA.String()); err != nil {
+	if err := manager.deleteStoreRowsForJID(ctx, adA.String(), false); err != nil {
 		t.Fatalf("delete by AD JID: %v", err)
 	}
 
@@ -258,7 +258,7 @@ func TestDeleteStoreRowsForJID_ADTargetLeavesBareNumberRowAlone(t *testing.T) {
 	}
 
 	manager := NewDeviceManager(container, nil, nil)
-	if err := manager.deleteStoreRowsForJID(ctx, adJID.String()); err != nil {
+	if err := manager.deleteStoreRowsForJID(ctx, adJID.String(), false); err != nil {
 		t.Fatalf("delete by AD JID: %v", err)
 	}
 

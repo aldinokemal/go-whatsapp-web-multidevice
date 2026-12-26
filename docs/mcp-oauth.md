@@ -4,11 +4,39 @@ GOWA can embed an OAuth 2.1 authorization server for its streamable-HTTP MCP end
 
 OAuth is **disabled by default**. When it is enabled:
 
-- `/mcp` accepts either `Authorization: Bearer <token>` or the existing Basic Auth credentials.
-- Both authentication methods use the REST browser origin checks and pass validated `Idempotency-Key` headers to send operations.
+- Devices without a Device API key accept OAuth access tokens or the existing Basic Auth credentials at `/mcp`.
+- All authentication methods use the REST browser origin checks and pass validated `Idempotency-Key` headers to send operations.
 - The browser authorization page authenticates against the same `APP_BASIC_AUTH` accounts used by the REST API; there is no second user database.
 - GOWA keeps an existing `storages/oauth.db` on upgrade. A new OAuth store defaults to the PostgreSQL `DB_URI` or to `storages/oauth.db` in SQLite mode.
 - Existing REST/UI authentication is unchanged.
+
+## Device API keys
+
+For a device with an active [Device API key](../README.md#device-api), configure the MCP
+client with `Authorization: Bearer gowa_dev_...`. This works with OAuth enabled or disabled.
+The key selects its own device. A conflicting `X-Device-Id` header fails at the HTTP
+boundary with `403 ACCESS_DENIED`. The tool's `device_id` argument must also resolve
+to the key's slot. GOWA filters `tools/list` and checks the key's scopes on each call.
+Forwarding and quoting stored messages require both `whatsapp:read` and `whatsapp:send`.
+OAuth-only clients can use `download_media` with `return: "content"` for files up to 5 MiB.
+While any Device API key is active, `return: "path"` also supplies a signed `file_url`
+for [downloads from the same origin](mcp.md). The `/statics` endpoint requires the
+device key or, for an unprotected slot, separate Basic Auth credentials. It does
+not accept MCP OAuth tokens.
+
+OAuth consent hides protected devices and the **All devices** option while any registered
+device has a key. GOWA checks the selection again on submission. With Basic Auth or OAuth,
+`X-Device-Id` supplies a default that the tool's `device_id` argument can override.
+`initialize` and `tools/list` require no access to the default device. Each tool call
+checks the selected slot against its current policy. A protected slot stays off limits
+even through a JID alias or a previously issued or refreshed **All devices** token.
+Attempts to use a protected slot through Basic Auth or OAuth, or to exceed a Device API
+key's slot or action permissions, return a tool result with `isError: true` and
+`ACCESS_DENIED`.
+
+An administrator can rotate a key to invalidate the old credential and keep the device
+protected. **Revoking the key restores Basic Auth and any still-valid OAuth grants** for
+that device. Revoke unwanted OAuth grants [separately](#revoking-a-grant).
 
 ## Configuration
 
@@ -122,7 +150,7 @@ Existing `whatsapp:manage` grants cannot change privacy settings. To allow it, a
 
 GOWA v10.5.0 adds `whatsapp:delete_chat`. Existing grants keep their original permissions. To allow chat deletion, authorize the client again and select **Delete chats**.
 
-Authorization takes two steps. The first page asks only for an `APP_BASIC_AUTH` username and password. After they are verified, a consent page lists these permissions, pre-ticked from the client's request (read, send, and manage when the client asks for none it recognizes), and every registered device. `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` are never pre-ticked, even when requested; the user ticks them deliberately. The user unticks unneeded permissions and selects the devices the client may use, or ticks **All devices** to allow every current and future device. **All devices** is unticked by default, so a grant without a device is rejected.
+Authorization takes two steps. The first page asks only for an `APP_BASIC_AUTH` username and password. After verification, the consent page lists eligible devices and preselects permissions from the client's request. If it recognizes no permissions, it selects read, send and manage. The user must explicitly select `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` even if requested. The user can clear unneeded permissions and must select at least one device or, when available, choose **All devices**. That option is off by default and covers current and future devices while they have no Device API key.
 
 Device IDs appear only on the consent step, never to an unauthenticated visitor. The consent step does not resend the password: a single-use consent ticket, stored hashed in the OAuth database for 5 minutes, carries the sign-in and is bound to the request's client, redirect URI, PKCE challenge, and resource. An expired, reused, or mismatched ticket returns to the sign-in step. The token response returns the granted scope string; device limits appear as `device:<path-escaped id>` entries.
 
@@ -132,7 +160,7 @@ For a token with limited scopes:
 - A call to an action outside the grant returns a tool error naming the required scope, for example `insufficient scope: whatsapp_message revoke requires whatsapp:delete`. Re-authorize the client with that permission to use it.
 - A call that resolves, through `device_id` or `X-Device-Id`, to a device outside the grant returns a tool error.
 
-Basic Auth on `/mcp` keeps full access to every tool and device. Grants issued before permission scopes existed carried the all-access `mcp` scope; GOWA revokes them when the OAuth store opens, so those clients must authorize again.
+Basic Auth on `/mcp` keeps full tool access for devices without a Device API key. Grants issued before permission scopes existed carried the all-access `mcp` scope. GOWA revokes them when the OAuth store opens, so those clients must authorize again.
 
 GOWA v9 ignores these scopes and treats any valid token as full access. Before downgrading a v10 server to v9, stop GOWA and revoke the grants in every OAuth store that v9 will use. When PostgreSQL shares a database with other GOWA features, clear only OAuth grants. Deleting the database would also remove WhatsApp sessions and application data.
 

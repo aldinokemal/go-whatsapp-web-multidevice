@@ -23,7 +23,9 @@ import (
 // DeviceInstance bundles a WhatsApp client with device metadata and scoped storage.
 type DeviceInstance struct {
 	ensureMu        sync.Mutex // serialize lazy client creation without blocking other slots
+	purgeAccount    string     // Confirmed partition for purge retries, guarded by ensureMu.
 	loginLock       chan struct{}
+	socketsDone     chan struct{}
 	mu              sync.RWMutex
 	id              string
 	client          *whatsmeow.Client
@@ -67,6 +69,26 @@ func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRep
 	}
 	instance.refreshIdentityLocked()
 	return instance
+}
+
+// WatchSockets belongs to this slot generation. Subscribe before checking
+// credentials so a concurrent key change also closes a pending upgrade.
+func (d *DeviceInstance) WatchSockets() <-chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.socketsDone == nil {
+		d.socketsDone = make(chan struct{})
+	}
+	return d.socketsDone
+}
+
+func (d *DeviceInstance) InvalidateSockets() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.socketsDone != nil {
+		close(d.socketsDone)
+		d.socketsDone = nil
+	}
 }
 
 func (d *DeviceInstance) loginGate() chan struct{} {
@@ -455,13 +477,29 @@ func (d *DeviceInstance) BeginSend() (func(), bool) {
 	return d.beginSend(true)
 }
 
+// BeginScheduleChange reserves this slot against purge without waiting for
+// login or inbox provisioning. Schedule controls also work before pairing.
+// It fails only while a logout or purge drains the slot's sends.
+func (d *DeviceInstance) BeginScheduleChange() (release func(), ok bool) {
+	slot := cmp.Or(d.sendOwner, d)
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	// Pairing must not replace the client between the snapshot and reservation.
+	return slot.eventSnapshotLocked().reserveSendLocked(false)
+}
+
 func (d *DeviceInstance) beginSend(allowHandoff bool) (func(), bool) {
 	if d == nil || d.sendOwner == nil {
 		return nil, false
 	}
+	d.sendOwner.mu.Lock()
+	defer d.sendOwner.mu.Unlock()
+	return d.reserveSendLocked(allowHandoff)
+}
+
+// Caller holds the slot's mu, which guards the reservations of its snapshots.
+func (d *DeviceInstance) reserveSendLocked(allowHandoff bool) (func(), bool) {
 	slot := d.sendOwner
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
 	if slot.client != d.client || slot.jid != d.jid || (slot.sendDrain != nil && (!allowHandoff || slot.pendingSends[d] == 0)) {
 		return nil, false
 	}

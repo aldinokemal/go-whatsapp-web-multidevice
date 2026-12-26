@@ -120,7 +120,18 @@ type LabelStore interface {
 	ListChatLabels(deviceID string, chatJIDs []string) (map[string][]string, error)
 }
 
+type DeviceAPIKeyRepository interface {
+	// DeviceAPIKey returns nil only for a known slot without a key.
+	DeviceAPIKey(ctx context.Context, deviceID string) (*DeviceAPIKey, error)
+	DeviceAPIKeyByHash(ctx context.Context, hash string) (*DeviceAPIKey, error)
+	HasDeviceAPIKeys(ctx context.Context) (bool, error)
+	// SetDeviceAPIKey changes a key only if the slot and its previous hash
+	// still match. An empty previous hash generates, an empty new hash revokes.
+	SetDeviceAPIKey(ctx context.Context, key DeviceAPIKey, previousHash string) (bool, error)
+}
+
 type IChatStorageRepository interface {
+	DeviceAPIKeyRepository
 	BlastRepository
 	ScheduledSendRepository
 	LabelStore
@@ -210,6 +221,8 @@ type IChatStorageRepository interface {
 	// Chat summaries
 	GetFilteredChatCount(filter *ChatFilter) (int64, error)
 
+	// MarkDevicePurge records a confirmed account before unlinking its session.
+	MarkDevicePurge(ctx context.Context, id string, createdAt time.Time, account string) error
 	// PurgeDeviceData removes a slot and its unshared storage partitions atomically.
 	PurgeDeviceData(deviceID string, partitions ...string) error
 

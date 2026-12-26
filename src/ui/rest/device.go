@@ -1,15 +1,14 @@
 package rest
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/gofiber/fiber/v3"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -24,17 +23,17 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 	app.Get("/devices", rest.ListDevices)
 	app.Post("/devices", rest.AddDevice)
 
-	app.Get("/devices/:device_id", rest.GetDevice)
+	app.Get("/devices/:device_id", authorizeDevicePath, rest.GetDevice)
 	app.Delete("/devices/:device_id", rest.RemoveDevice)
 
-	app.Get("/devices/:device_id/login", rest.LoginDevice)
-	app.Post("/devices/:device_id/login/code", rest.LoginDeviceWithCode)
-	app.Post("/devices/:device_id/logout", rest.LogoutDevice)
-	app.Post("/devices/:device_id/reconnect", rest.ReconnectDevice)
-	app.Get("/devices/:device_id/status", rest.Status)
-	app.Get("/devices/:device_id/passkey", rest.PasskeyChallenge)
-	app.Post("/devices/:device_id/passkey/response", rest.PasskeyResponse)
-	app.Post("/devices/:device_id/passkey/confirm", rest.PasskeyConfirm)
+	app.Get("/devices/:device_id/login", authorizeDevicePath, rest.LoginDevice)
+	app.Post("/devices/:device_id/login/code", authorizeDevicePath, rest.LoginDeviceWithCode)
+	app.Post("/devices/:device_id/logout", authorizeDevicePath, rest.LogoutDevice)
+	app.Post("/devices/:device_id/reconnect", authorizeDevicePath, rest.ReconnectDevice)
+	app.Get("/devices/:device_id/status", authorizeDevicePath, rest.Status)
+	app.Get("/devices/:device_id/passkey", authorizeDevicePath, rest.PasskeyChallenge)
+	app.Post("/devices/:device_id/passkey/response", authorizeDevicePath, rest.PasskeyResponse)
+	app.Post("/devices/:device_id/passkey/confirm", authorizeDevicePath, rest.PasskeyConfirm)
 	app.Patch("/devices/:device_id/webhook", rest.UpdateDeviceWebhook)
 	app.Get("/devices/:device_id/webhook", rest.GetDeviceWebhook)
 	app.Get("/devices/:device_id/proxy", rest.GetDeviceProxy)
@@ -42,6 +41,24 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 	app.Post("/devices/:device_id/proxy/check", rest.CheckDeviceProxy)
 
 	return rest
+}
+
+func authorizeDevicePath(c fiber.Ctx) error {
+	return deviceapi.CheckPath(c, pathDeviceID(c))
+}
+
+func InitRestDeviceAPI(app fiber.Router, keys *deviceapi.Policy, enabled bool) {
+	keyHandler := func(rotate bool) fiber.Handler {
+		return func(c fiber.Ctx) error {
+			if !enabled {
+				return c.Status(403).JSON(utils.ResponseData{Status: 403, Code: "DEVICE_API_NOT_CONFIGURED", Message: "Device API requires APP_BASIC_AUTH and APP_STATICS_REQUIRE_AUTH=true"})
+			}
+			return keys.ChangeKey(c, pathDeviceID(c), rotate)
+		}
+	}
+	app.Post("/devices/:device_id/api-key", keyHandler(false))
+	app.Post("/devices/:device_id/api-key/rotate", keyHandler(true))
+	app.Delete("/devices/:device_id/api-key", keyHandler(false))
 }
 
 func (handler *Device) ListDevices(c fiber.Ctx) error {
@@ -123,6 +140,7 @@ func (handler *Device) LoginDevice(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
 	response, err := handler.Service.LoginDevice(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
+	c.Set(fiber.HeaderCacheControl, "no-store")
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
@@ -130,7 +148,7 @@ func (handler *Device) LoginDevice(c fiber.Ctx) error {
 		Message: "Login success",
 		Results: map[string]any{
 			"device_id":   deviceID,
-			"qr_link":     fmt.Sprintf("%s://%s%s/%s", c.Scheme(), c.Host(), config.AppBasePath, response.ImagePath),
+			"qr_link":     publicStaticFileURL(c, response.ImagePath),
 			"qr_duration": int(response.Duration.Seconds()),
 		},
 	})

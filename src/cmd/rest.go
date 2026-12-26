@@ -20,6 +20,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/helpers"
@@ -215,13 +216,24 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	if err != nil {
 		return nil, err
 	}
+	keys := deviceapi.New(svc.repo, dm)
+	keyAdmin := basicAuthComplete(config.AppBasicAuthCredential) && config.AppStaticsRequireAuth
+	if svc.repo != nil {
+		active, err := svc.repo.HasDeviceAPIKeys(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("check device API keys: %w", err)
+		}
+		if active && !keyAdmin {
+			return nil, errors.New("device API keys require complete APP_BASIC_AUTH credentials and APP_STATICS_REQUIRE_AUTH=true")
+		}
+	}
+	app.Use(middleware.RequestTimeout(middleware.DefaultRequestTimeout))
 	if config.AppStaticsRequireAuth {
-		app.Use(storedStaticPrefix(), newBasicAuthMiddleware(accounts))
+		app.Use(config.StaticPrefix(), keys.Authenticate(newBasicAuthMiddleware(accounts)), deviceapi.AuthorizeStatic)
 	}
 	registerStoredStatic(app)
 
 	app.Use(middleware.Recovery())
-	app.Use(middleware.RequestTimeout(middleware.DefaultRequestTimeout))
 	if config.AppDebug {
 		app.Use(logger.New())
 	}
@@ -265,7 +277,7 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	// OAuth discovery/login/token routes and the OAuth-protected MCP route must
 	// be registered before the global Basic Auth middleware. When OAuth is off,
 	// existing grants are reconciled and MCP is mounted in its historical location below.
-	oauthServer, err := registerMcpOAuth(app, dm, svc.Deps, accounts)
+	oauthServer, err := registerMcpOAuth(app, dm, svc.Deps, accounts, keys)
 	if err != nil {
 		return nil, fmt.Errorf("initialize MCP OAuth: %w", err)
 	}
@@ -273,10 +285,13 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 		app.Hooks().OnPostShutdown(func(error) error { return oauthServer.Close() })
 	}
 
+	var basic fiber.Handler
 	if len(accounts) > 0 {
 		app.Use(middleware.WebsocketQueryAuth())
-		app.Use(newBasicAuthMiddleware(accounts))
+		basic = newBasicAuthMiddleware(accounts)
 	}
+	app.Use(keys.Authenticate(basic))
+	app.Use(deviceapi.AuthorizeRoute)
 
 	// State-changing browser requests must come from a trusted origin. Routes
 	// registered above (health, stored files, Chatwoot webhooks, OAuth) are
@@ -293,6 +308,7 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 
 	// Device management routes (no device_id required)
 	rest.InitRestDevice(apiGroup, svc.Device)
+	rest.InitRestDeviceAPI(apiGroup, keys, keyAdmin)
 
 	// App info (version, limits) for standalone UIs; no device required
 	rest.InitRestAppInfo(apiGroup, dm)

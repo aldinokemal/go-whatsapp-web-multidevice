@@ -5,7 +5,7 @@
 set `MCP_ENABLED=false` or pass `--mcp-enabled=false`.
 
 The [MCP guide](https://docs.gowaoss.dev/integrations/mcp) has the arguments for each tool. For permissions
-and per-device access, see [MCP OAuth](mcp-oauth.md).
+and per-device access, see [Device API](device-api.md) and [MCP OAuth](mcp-oauth.md).
 
 ## Tools
 
@@ -40,9 +40,15 @@ number or phone JID, GOWA uses the known LID when available and falls back to th
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
 
-For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives a path under `statics/media/`. Fetch it from the GOWA base URL for either local or S3 storage.
-Remote clients can set `return: "content"` to receive media from the specified chat and message on the selected device.
-Content mode requires GOWA's built-in Basic Auth or MCP OAuth. Both use accounts configured in `APP_BASIC_AUTH`.
+For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` keeps
+the storage path in `file_path`. While any [Device API](device-api.md) key is active,
+`structuredContent.file_url` gives a signed download URL, including for files over 5 MiB.
+Resolve it against the MCP server's origin. It already includes `APP_BASE_PATH`.
+Keep its query string intact and send the device key or, for a device without a key,
+Basic Auth. An MCP OAuth token alone cannot authenticate to `/statics`.
+
+Use `return: "content"` to receive the file directly in the MCP response.
+Content mode requires Basic Auth, an authorized MCP OAuth token or a Device API key with `whatsapp:read`.
 The result's `content` array contains a text summary followed by an image, audio, or embedded binary resource block
 with its MIME type. Clients must support the corresponding block to use the file. `structuredContent` contains only
 metadata. The inline limit is 5 MiB before Base64 encoding. GOWA rejects larger files before downloading when
@@ -52,7 +58,7 @@ the media type and size, or a lower bound when the transfer stops early.
 ## Uploading a private document
 
 From a connected MCP client, call `whatsapp_send` with a local file's bytes in `content_base64`.
-Use the configured Basic Auth credentials or MCP OAuth token for the connection. These example
+Use the device's key with `whatsapp:send`, or Basic Auth or MCP OAuth for a device without a key. These example
 tool arguments send a text attachment containing `Hello!` and a newline. Replace the example
 recipient and device ID with your own.
 
@@ -81,9 +87,19 @@ a smaller limit. For larger private documents, use a multipart `file` upload to
 
 ## Device selection
 
-For multi-device deployments, the `X-Device-Id` header on the MCP client connection selects the device used by
-every tool call on that connection. If omitted, it falls back to the default device, just like REST. Any individual
-call can override it with an optional `device_id` argument.
+A Device API key selects one slot. A conflicting `X-Device-Id` header returns HTTP 403.
+For Basic Auth and MCP OAuth, the header supplies a default that a tool's `device_id`
+argument may override. The server can select the only registered device if both are
+omitted. `initialize` and `tools/list` work without access to that default. GOWA checks
+the selected device on each tool call, including for older tokens.
+
+Tools check action scopes before resolving the device. For example, an OAuth client
+with only `whatsapp:read` gets an `insufficient scope` error for `whatsapp_message`
+with `action: "react"` because it needs `whatsapp:send`.
+
+If the action is allowed but the selected device is outside the grant, the tool returns
+`isError: true`. While any Device API key is active, the error is `ACCESS_DENIED`.
+Otherwise an OAuth denial names the device and asks the user to authorize it again.
 
 ## Connect with Codex CLI or Claude Code
 
@@ -101,8 +117,9 @@ Run `codex mcp list` or `claude mcp list` to check that `gowa-local` is register
 
 ## Client headers
 
-Point your MCP client at the `/mcp` endpoint. It inherits the REST server's Basic Auth, so include the same
-`Authorization` header your REST calls use:
+Point your MCP client at `/mcp`. For a protected device, send `Authorization: Bearer gowa_dev_...`
+with the key issued for that device. This works with OAuth enabled or disabled. The following
+example uses Basic Auth for a device without a key.
 
 ```json
 {
@@ -118,9 +135,6 @@ Point your MCP client at the `/mcp` endpoint. It inherits the REST server's Basi
 }
 ```
 
-`headers` is optional: include `Authorization` only when Basic Auth is configured, and `X-Device-Id` only for
-multi-device setups.
-
 ## OAuth for remote MCP clients
 
 OAuth 2.1 is available for remote clients that cannot attach a Basic Auth header. It is disabled by default. A minimal
@@ -133,7 +147,7 @@ MCP_OAUTH_ENABLED=true
 MCP_OAUTH_ISSUER_URL=https://gowa.example.com
 ```
 
-When OAuth is enabled, `/mcp` accepts either a Bearer token or the configured Basic Auth credentials. OAuth does not
+For devices without a key, enabling OAuth lets `/mcp` accept OAuth tokens alongside Basic Auth. OAuth does not
 authenticate REST or UI routes. See [MCP OAuth](mcp-oauth.md) for client setup, reverse-proxy requirements,
 subpath behavior, and the security model.
 

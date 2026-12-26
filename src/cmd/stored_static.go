@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -27,13 +28,8 @@ var storedStaticRoot = "statics"
 // type. JPEG, PNG, GIF, and WebP are inline only on the image paths the
 // dashboard and QR screen use, and only when the bytes sniff as that image.
 func registerStoredStatic(app *fiber.App) {
-	prefix := storedStaticPrefix()
+	prefix := config.StaticPrefix()
 	app.Use(prefix, serveStoredStatic)
-}
-
-func storedStaticPrefix() string {
-	base := strings.TrimRight(strings.TrimSpace(config.AppBasePath), "/")
-	return base + "/statics"
 }
 
 func serveStoredStatic(c fiber.Ctx) error {
@@ -47,7 +43,9 @@ func serveStoredStatic(c fiber.Ctx) error {
 	if !ok {
 		return c.SendStatus(fiber.StatusNotFound)
 	}
-	file, err := mediastore.OpenStatic(c.Context(), storedStaticRoot, rel)
+	// The request deadline bounds the authorization queries. Fiber streams
+	// after the handler returns, so S3 uses its own connect and read timeouts.
+	file, err := mediastore.OpenStatic(context.WithoutCancel(c.Context()), storedStaticRoot, rel)
 	if err != nil {
 		if errors.Is(err, mediastore.ErrPublicReadLimit) {
 			c.Set(fiber.HeaderRetryAfter, "1")
@@ -93,7 +91,7 @@ func serveStoredStatic(c fiber.Ctx) error {
 }
 
 func storedStaticRelative(requestPath string) (string, bool) {
-	prefix := storedStaticPrefix()
+	prefix := config.StaticPrefix()
 	if requestPath != prefix && !strings.HasPrefix(requestPath, prefix+"/") {
 		return "", false
 	}

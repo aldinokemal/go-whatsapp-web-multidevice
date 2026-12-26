@@ -36,7 +36,7 @@ func TestMcpOAuthScopesLimitTools(t *testing.T) {
 	config.McpOAuthDBURI = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(t.TempDir(), "oauth.db"))}).String()
 
 	app := fiber.New()
-	srv, err := registerMcpOAuth(app, nil, uimcp.Deps{}, basicAuthAccounts{"user": "secret"})
+	srv, err := registerMcpOAuth(app, nil, uimcp.Deps{}, basicAuthAccounts{"user": "secret"}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, srv)
 	t.Cleanup(func() { require.NoError(t, srv.Close()) })

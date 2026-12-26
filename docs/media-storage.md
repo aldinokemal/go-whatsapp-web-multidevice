@@ -33,9 +33,18 @@ signing region and addressing style. With temporary credentials, also set
 the Compose container after changes.
 
 Set `APP_BASIC_AUTH` and `APP_STATICS_REQUIRE_AUTH=true` to protect downloads.
-Use the REST `file_url` or resolve a webhook or MCP `statics/media/…` path
-against the GOWA base URL, including `APP_BASE_PATH`. GOWA streams the file
-from the bucket. Clients never need S3 credentials. For example,
+Use the complete REST `file_url` with the same `Authorization` header. While any
+[Device API key](../README.md#device-api) is active, GOWA requires the signed
+`device_id` and `sig` parameters, including on devices using Basic Auth. A key
+needs `whatsapp:read` for media. Request a new link after a restart, key change
+or change of device or account. A webhook path alone lacks this signature.
+[MCP](mcp.md) `download_media` in path mode also returns a signed `file_url` while
+any key is active. Resolve it against the server origin and use the same device key
+or Basic Auth. OAuth-only clients can use `return: "content"` up to 5 MiB.
+With no active keys, you can still resolve `statics/media/…` against the base URL
+including `APP_BASE_PATH`.
+
+GOWA streams the file from the bucket. Clients never need S3 credentials. For example,
 `statics/media/123/2026-01-01/photo.jpg` maps to `gowa/media/123/2026-01-01/photo.jpg`
 with the default prefix. In S3 mode, `file_path` can name a file that exists
 only in the bucket.
@@ -82,8 +91,8 @@ inline downloads and Chatwoot attachments do not share this limit.
    overwriting any existing files.
 3. Verify the copied files and read permissions before restarting. Update the
    storage settings and remove `--media-storage` if the older build does not
-   support it. Start the server and check a previously issued media URL
-   before resuming traffic.
+   support it. Start the server and check a stored media file before resuming
+   traffic. Request a fresh signed URL if Device API keys are active.
 
 ## Storage locations
 

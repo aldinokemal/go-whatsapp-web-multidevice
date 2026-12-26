@@ -304,8 +304,9 @@ without its device-sent, ephemeral and view-once wrappers, for received and API-
 and WhatsApp, so their fields can change with a GOWA update.
 
 This setting applies to all devices. HTTP webhooks receive `raw` only for events that pass their event and JID filters.
-[WebSocket subscribers](#websocket-events) receive `raw` for their selected device and events, even when no webhook URL
-is set or `WHATSAPP_WEBHOOK_IGNORE_JIDS` excludes the chat from HTTP delivery.
+[WebSocket subscribers](#websocket-events) using Basic Auth receive `raw` for their selected
+device and events, even when no webhook URL is set or `WHATSAPP_WEBHOOK_IGNORE_JIDS` excludes
+the chat from HTTP delivery. GOWA omits `payload.raw` for Device API keys.
 
 Enable this option only if you trust all receiving webhooks and WebSocket subscribers. Raw messages can include media keys, direct paths and
 URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
@@ -1511,7 +1512,9 @@ can arrive late or out of order: ignore an expired code, and any `device.qr` or 
 than the highest one you handled for that device. Pairing codes (`POST /devices/{device_id}/login/code`) have no event.
 
 **Treat `qr_code` as a secret.** Until it expires, anyone who scans it links their own account to this device slot.
-Webhooks receive `device.qr` only when an event list names it. A WebSocket with `events=*` receives it too.
+Webhooks receive `device.qr` only when an event list names it. WebSockets can subscribe through
+`events=device.qr` or `events=*`. Device API subscribers need both `whatsapp:read` and
+`whatsapp:session` to receive it.
 
 ```json
 {
@@ -1555,10 +1558,17 @@ Webhooks receive `device.qr` only when an event list names it. A WebSocket with 
 
 ## Media Messages
 
-Resolve `statics/media/…` paths against your GOWA base URL. The payload is
-the same for [local and S3 storage](media-storage.md). With
-`APP_STATICS_REQUIRE_AUTH=true`, use the API's Basic Auth credentials when
-fetching a file over HTTPS. By default, anyone with the file URL can download it.
+Webhook payloads use the same relative `statics/media/…` paths for [local and S3 storage](media-storage.md).
+If the server has no [Device API keys](../README.md#device-api), resolve those paths against
+the GOWA base URL. Files are public by default. With `APP_STATICS_REQUIRE_AUTH=true`, send
+Basic Auth when fetching a file over HTTPS.
+
+While any Device API key is active, GOWA rejects bare paths for every device. Request
+the message through `GET /message/{message_id}/download` with the chat's `phone` parameter,
+then fetch the complete signed `results.file_url` with the same `Authorization` header.
+Use a Device API key with `whatsapp:read` for a protected slot or Basic Auth for an
+unprotected one. Never append credentials to the URL. Obtain a fresh link after a server
+restart, key change, device replacement or change of WhatsApp account.
 
 ### Image Message
 
@@ -2563,12 +2573,29 @@ Ensure your webhook endpoint:
 
 ## WebSocket Events
 
-Authenticated `/ws` clients can receive the same events without a webhook URL. Select one device slot with
-`device_id` and list the events with `events`, or use `events=*` for all of them:
+Authenticated `/ws` clients can subscribe without a webhook URL. With Basic Auth, select
+one device slot with `device_id` and list event names with `events`. Use `events=*` for
+all permitted events.
 
 ```
 /ws?device_id=org_2&events=message,message.ack
 ```
+
+A [Device API key](../README.md#device-api) with `whatsapp:read` selects its own slot.
+If supplied, `device_id` must be that slot's ID or a JID that resolves to it. Use the
+`Authorization: Bearer gowa_dev_...` header or, for browsers, offer the following
+WebSocket subprotocols over WSS.
+
+```js
+const url = "wss://gowa.example.com/ws?events=message,message.ack"
+const socket = new WebSocket(url, ["gowa.device", deviceApiKey])
+```
+
+GOWA echoes only `gowa.device`. The same authentication options apply to `/call/audio`
+and `/call/video`, which also need `whatsapp:send` and their own one-use call tokens.
+Never put a Device API key in a URL. The legacy `authorization` query parameter accepts
+only Base64-encoded Basic Auth credentials. Exclude `Authorization`, `Sec-WebSocket-Protocol`
+and credential-bearing queries from application and proxy logs.
 
 Each event arrives as a text frame:
 
@@ -2586,13 +2613,15 @@ Each event arrives as a text frame:
 }
 ```
 
-`result` is the webhook body, built once for both transports. A socket receives only the events of its exact
-`device_id`, and only those it listed. Names are case-insensitive and unknown names are ignored. Send one
+`result` contains the webhook body. GOWA omits `payload.raw` on Device API sockets and
+requires `whatsapp:session` for QR and passkey notifications, even with `events=*`.
+A socket receives only the events of its resolved device and only those it listed.
+Names are case-insensitive and unknown names are ignored. Send one
 comma-separated `events` parameter. Without `events` the socket keeps receiving only
 the existing device codes. Webhook URLs, `WHATSAPP_WEBHOOK_EVENTS`, device `webhook_events` and
 `WHATSAPP_WEBHOOK_IGNORE_JIDS` do not filter websocket delivery. Events that occur while the socket is disconnected are
-not replayed, and a socket that falls behind is disconnected. Browsers authenticate with the `authorization` query
-parameter as described in the OpenAPI document. `/app/info` reports `ws_events: true` when the server supports this.
+not replayed, and a socket that falls behind is disconnected. Issuing, rotating or revoking a key
+disconnects existing sockets for that device. `/app/info` reports `ws_events: true` when the server supports this.
 
 ## Configuration
 

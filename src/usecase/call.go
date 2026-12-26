@@ -166,7 +166,7 @@ func (service serviceCall) ListCallLogs(ctx context.Context, request domainCall.
 
 	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
-		return response, fmt.Errorf("device identification required")
+		return response, pkgError.DeviceStateError("device identification required")
 	}
 
 	if service.chatStorageRepo == nil {

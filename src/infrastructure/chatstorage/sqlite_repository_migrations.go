@@ -498,6 +498,12 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 68: stop maintaining indexes that no query needs.
 		dropUnusedIndexes,
+
+		// Migration 69: purging the slot also removes its API key.
+		deviceAPIKeys,
+
+		// Migration 70: retain confirmed ownership across an interrupted purge.
+		devicePurgeAccount,
 	}
 }
 
@@ -538,3 +544,13 @@ DROP INDEX IF EXISTS idx_chats_name`
 const devicePairingAge = `ALTER TABLE devices ADD COLUMN last_paired_jid TEXT NOT NULL DEFAULT '';
 ALTER TABLE devices ADD COLUMN paired_at TEXT;
 UPDATE devices SET last_paired_jid = jid, paired_at = created_at WHERE jid <> ''`
+
+// Shared with PostgreSQL. A slot either has both fields or neither.
+const deviceAPIKeys = `ALTER TABLE devices ADD COLUMN api_key_hash TEXT;
+ALTER TABLE devices ADD COLUMN api_key_scopes TEXT CHECK (
+	(api_key_hash IS NULL AND api_key_scopes IS NULL) OR
+	(COALESCE(api_key_hash, '') <> '' AND COALESCE(api_key_scopes, '') <> '')
+);
+CREATE UNIQUE INDEX devices_api_key_hash ON devices(api_key_hash) WHERE api_key_hash IS NOT NULL`
+
+const devicePurgeAccount = `ALTER TABLE devices ADD COLUMN purge_account TEXT NOT NULL DEFAULT ''`

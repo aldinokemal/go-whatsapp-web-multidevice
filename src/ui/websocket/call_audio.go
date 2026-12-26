@@ -25,18 +25,23 @@ func callSocket(open openStream, video bool) fiber.Handler {
 		if !websocket.IsWebSocketUpgrade(c) {
 			return c.SendStatus(fiber.StatusUpgradeRequired)
 		}
+		access, _ := c.Locals(accessKey{}).(socketAccess)
 		resolved, _ := c.Locals("device_id").(string)
-		if resolved == "" || resolved != c.Query("device_id") || c.Query("call_id") == "" {
+		selected := c.Query("device_id")
+		if access.keyed && (resolved == "" || (selected != "" && selected != resolved)) {
+			return socketDenied(c)
+		}
+		if resolved == "" || (!access.keyed && resolved != selected) || c.Query("call_id") == "" {
 			return c.SendStatus(fiber.StatusBadRequest)
 		}
 
 		// The request timeout ends when Fiber hands the connection to the upgrader.
 		ctx := context.WithoutCancel(c.Context())
-		return upgrade(c, func(conn *websocket.Conn) {
+		return access.upgrade(c, func(conn *websocket.Conn) {
 			conn.SetReadLimit(128)
 			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 			kind, token, err := conn.ReadMessage()
-			if err != nil || kind != websocket.TextMessage || len(token) == 0 || len(token) > 128 {
+			if err != nil || access.expired() || kind != websocket.TextMessage || len(token) == 0 || len(token) > 128 {
 				return
 			}
 			stream, err := open(ctx, conn.Query("call_id"), string(token))
@@ -44,14 +49,14 @@ func callSocket(open openStream, video bool) fiber.Handler {
 				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Media unavailable"), time.Now().Add(time.Second))
 				return
 			}
-			serveCallStream(conn, stream, video)
+			access.serveCallStream(conn, stream, video)
 		})
 	}
 }
 
 // Only the writer touches outgoing frames. Closing either side unblocks the
 // other one before Fiber releases the connection.
-func serveCallStream(conn *websocket.Conn, stream *call.MediaStream, video bool) {
+func (a socketAccess) serveCallStream(conn *websocket.Conn, stream *call.MediaStream, video bool) {
 	var ping <-chan time.Time
 	if video {
 		// Pausing the camera is valid. Check the transport independently.
@@ -68,6 +73,9 @@ func serveCallStream(conn *websocket.Conn, stream *call.MediaStream, video bool)
 		defer close(writerDone)
 		defer conn.Close()
 		write := func(kind int, data []byte) error {
+			if a.expired() {
+				return context.Canceled
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			return conn.WriteMessage(kind, data)
 		}
@@ -96,6 +104,9 @@ func serveCallStream(conn *websocket.Conn, stream *call.MediaStream, video bool)
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		kind, data, err := conn.ReadMessage()
+		if a.expired() {
+			break
+		}
 		if err == nil && video && kind == websocket.TextMessage && string(data) == "keyframe" {
 			// The browser lost its decoder state and needs an IDR from the peer.
 			stream.RequestKeyframe()

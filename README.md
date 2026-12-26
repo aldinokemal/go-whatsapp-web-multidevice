@@ -94,6 +94,12 @@ Calls are experimental and off by default. The official Docker images already in
 
 For larger setups, GOWA also supports [PostgreSQL](docs/neon.md), [S3-compatible media storage](docs/media-storage.md), [Prometheus metrics](https://docs.gowaoss.dev/api-reference/metrics) and [daily send limits](https://docs.gowaoss.dev/configuration#send-pacing) for new numbers.
 
+### Device API
+
+Give a client or AI agent access to one device and choose which actions it can perform over REST, WebSocket and MCP. Once a device has a key, its WhatsApp operations require that key. Administrators still use Basic Auth to manage devices and keys.
+
+[Issue, rotate or revoke a Device API key →](docs/device-api.md)
+
 ## Documentation
 
 | I want to | Read |
