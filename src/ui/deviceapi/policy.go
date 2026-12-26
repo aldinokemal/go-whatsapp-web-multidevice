@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,6 +21,12 @@ import (
 )
 
 const Prefix = "gowa_dev_"
+
+var (
+	ErrAccessDenied = errors.New("ACCESS_DENIED")
+	// ErrUnavailable is a temporary server fault, not a verdict on the caller.
+	ErrUnavailable = errors.New("DEVICE_API_UNAVAILABLE")
+)
 
 type Policy struct {
 	repo    chatstorage.DeviceAPIKeyRepository
@@ -84,6 +92,14 @@ func Forbidden(c fiber.Ctx) error {
 	return c.Status(403).JSON(utils.ResponseData{Status: 403, Code: "ACCESS_DENIED", Message: "Access denied"})
 }
 
+// Refuse answers a failed CheckDevice.
+func Refuse(c fiber.Ctx, err error) error {
+	if errors.Is(err, ErrUnavailable) {
+		return Unavailable(c)
+	}
+	return Forbidden(c)
+}
+
 func Unavailable(c fiber.Ctx) error {
 	return c.Status(503).JSON(utils.ResponseData{Status: 503, Code: "DEVICE_API_UNAVAILABLE", Message: "Device authorization unavailable"})
 }
@@ -142,8 +158,8 @@ func CheckPath(c fiber.Ctx, id string) error {
 		missing := pkgError.ErrDeviceNotFound
 		return c.Status(missing.StatusCode()).JSON(utils.ResponseData{Status: missing.StatusCode(), Code: missing.ErrCode(), Message: missing.Error()})
 	}
-	if !AllowsDevice(ctx, inst) {
-		return Forbidden(c)
+	if err := CheckDevice(ctx, inst); err != nil {
+		return Refuse(c, err)
 	}
 	if keyed {
 		// A lifecycle request can carry selectors in addition to its path.
@@ -189,34 +205,40 @@ func Active(ctx context.Context) bool {
 	return active || err != nil
 }
 
+type accountKey struct{}
+
 // Bind limits account history on both sides of the key boundary. A different,
 // unprotected slot may itself have an alias equal to the protected account JID.
+// It also names the account for file links, even if the slot pairs another one.
 func Bind(ctx context.Context, inst *whatsapp.DeviceInstance) context.Context {
 	if Active(ctx) {
 		ctx = whatsapp.WithConfirmedStorage(ctx)
+		ctx = context.WithValue(ctx, accountKey{}, inst.JID())
 	}
 	return whatsapp.ContextWithDevice(ctx, inst)
 }
 
-// AllowsDevice compares the resolved slot, never the supplied ID or JID.
-// Recheck the hash in case a key changed during authentication.
-func AllowsDevice(ctx context.Context, inst *whatsapp.DeviceInstance) bool {
+// CheckDevice compares the resolved slot, never the supplied ID or JID.
+// Recheck the hash in case a key changed during authentication. An unreadable
+// registry cannot prove that a slot has no key, so access stays closed.
+func CheckDevice(ctx context.Context, inst *whatsapp.DeviceInstance) error {
 	a := from(ctx)
 	if a.policy == nil {
-		return true
+		return nil
 	}
 	if inst == nil || (a.key != nil && !a.grant.AllowsDevice(inst.ID())) {
-		return false
+		return ErrAccessDenied
 	}
 	if registered, _ := a.policy.dm.GetDevice(inst.ID()); registered != inst {
-		return false
+		return ErrAccessDenied
 	}
 	current, err := a.policy.repo.DeviceAPIKey(ctx, inst.ID())
-	if err != nil {
-		return false
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ErrUnavailable
 	}
-	if a.key == nil {
-		return current == nil
+	if err != nil || (a.key == nil && current != nil) || (a.key != nil &&
+		(current == nil || current.Hash != a.key.Hash || !current.CreatedAt.Equal(inst.CreatedAt()))) {
+		return ErrAccessDenied
 	}
-	return current != nil && current.Hash == a.key.Hash && current.CreatedAt.Equal(inst.CreatedAt())
+	return nil
 }

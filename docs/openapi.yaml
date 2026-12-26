@@ -25,7 +25,8 @@ info:
     - An invalid Device API key returns 401 `INVALID_DEVICE_API_KEY`. A valid key
       used outside its slot or scopes returns 403 `ACCESS_DENIED`, including for
       nonexistent device IDs. Basic Auth callers still receive 404 for unknown
-      slots. Failed authorization never falls back to Basic Auth.
+      slots. Failed authorization never falls back to Basic Auth. If the device
+      registry cannot be read, device operations return 503 `DEVICE_API_UNAVAILABLE`.
     - While any device has a key, REST signs each `qr_link` and `file_url` under
       `/statics` for the exact file, current slot registration, paired account and
       credentials. Keep both `device_id` and `sig`. Unsigned paths are blocked.

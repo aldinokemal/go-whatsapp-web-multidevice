@@ -62,6 +62,17 @@ func (messageDownload) DownloadMedia(context.Context, message.DownloadMediaReque
 	return message.DownloadMediaResponse{FilePath: "statics/media/test image.jpg"}, nil
 }
 
+// A phone can unlink the slot and pair another account during a download.
+type repairedDownload struct {
+	messageDownload
+	repair func()
+}
+
+func (d repairedDownload) DownloadMedia(ctx context.Context, req message.DownloadMediaRequest) (message.DownloadMediaResponse, error) {
+	d.repair()
+	return d.messageDownload.DownloadMedia(ctx, req)
+}
+
 type newsletterDownload struct{ newsletter.INewsletterUsecase }
 
 func (newsletterDownload) DownloadMedia(context.Context, newsletter.DownloadMediaRequest) (newsletter.DownloadMediaResponse, error) {
@@ -359,6 +370,20 @@ func TestDeviceAPI(t *testing.T) {
 	request(otherKey, "GET", "/call/logs", "", "", 409)
 	request(otherKey, "GET", "/devices/"+alias+"/status", "", "", 200)
 	request(key, "GET", "/chats", alias, "", 403)
+	// A link names the account that was authorized, not one paired meanwhile.
+	next := types.JID{User: "15550000009", Server: types.DefaultUserServer, Device: 4}
+	paired, _ := dm.GetDevice("one")
+	svc.Message = repairedDownload{repair: func() {
+		paired.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &next}})
+	}}
+	server = build()
+	var stale struct{ Results map[string]any }
+	require.NoError(t, json.Unmarshal([]byte(request(key, "GET", "/message/id/download", "", "", 200)), &stale))
+	require.Equal(t, next.ToNonAD().String(), paired.JID())
+	request(key, "GET", stale.Results["file_url"].(string), "", "", 403)
+	svc.Message = messageDownload{}
+	server = build()
+	fileURL(key, "/message/id/download", "one", "file_url")
 	// A committed key rotation can lose its database acknowledgement.
 	svc.repo = keyWriteLostAck{repo}
 	server = build()
@@ -372,6 +397,9 @@ func TestDeviceAPI(t *testing.T) {
 		t.Fatal("uncertain key write left old sockets authorized")
 	}
 	require.NoError(t, db.Close())
-	request(admin, "GET", "/devices/one/status", "", "", 403)
+	// An unreadable registry cannot prove that Basic Auth may use a slot.
+	for _, path := range []string{"/devices/one/status", "/chats?device_id=two"} {
+		require.Contains(t, request(admin, "GET", path, "", "", 503), "DEVICE_API_UNAVAILABLE")
+	}
 	request(key, "GET", "/devices/one/status", "", "", 503)
 }

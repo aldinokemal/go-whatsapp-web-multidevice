@@ -18,8 +18,6 @@ type deviceResolver interface {
 	ResolveDevice(deviceID string) (*whatsapp.DeviceInstance, string, error)
 }
 
-var errAccessDenied = errors.New("ACCESS_DENIED")
-
 // Resolve the effective selector only for tools. A Basic or OAuth client's
 // default header must not obstruct discovery or an explicit device_id.
 func resolveDeviceContext(ctx context.Context, request mcpg.CallToolRequest, resolver deviceResolver) (context.Context, *whatsapp.DeviceInstance, error) {
@@ -37,7 +35,7 @@ func resolveDeviceContext(ctx context.Context, request mcpg.CallToolRequest, res
 		inst, _, err = resolver.ResolveDevice(id)
 		if err != nil && id != "" {
 			if scoped && deviceapi.Active(ctx) {
-				return ctx, nil, errAccessDenied
+				return ctx, nil, deviceapi.ErrAccessDenied
 			}
 			return ctx, nil, err
 		}
@@ -46,12 +44,12 @@ func resolveDeviceContext(ctx context.Context, request mcpg.CallToolRequest, res
 		return ctx, nil, errors.New("device identification required: set the X-Device-Id header or pass device_id")
 	}
 	// Recheck even the key-pinned slot in case credentials changed in flight.
-	if !deviceapi.AllowsDevice(ctx, inst) {
-		return ctx, nil, errAccessDenied
+	if err := deviceapi.CheckDevice(ctx, inst); err != nil {
+		return ctx, nil, err
 	}
 	if scoped && !grant.AllowsDevice(inst.ID()) {
 		if deviceapi.Active(ctx) {
-			return ctx, nil, errAccessDenied
+			return ctx, nil, deviceapi.ErrAccessDenied
 		}
 		return ctx, nil, fmt.Errorf("device %s is not allowed for this OAuth client; re-authorize it with that device", inst.ID())
 	}

@@ -34,7 +34,8 @@ its device automatically. Any supplied device ID or JID must resolve to that sam
 On REST, an invalid key returns `401 INVALID_DEVICE_API_KEY`. A valid key gets the same
 `403 ACCESS_DENIED` for an unknown device, another device or insufficient scope. Neither
 failure falls back to Basic Auth. An administrator using Basic Auth still gets `404` for
-an unknown device.
+an unknown device. If GOWA cannot read the device registry, it cannot tell whether a slot
+has a key and answers `503 DEVICE_API_UNAVAILABLE` for either credential.
 
 | Scope | Device API permissions |
 | --- | --- |
