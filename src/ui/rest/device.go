@@ -73,6 +73,14 @@ func (handler *Device) ListDevices(c fiber.Ctx) error {
 			devices.Data[i].SenderRef = ""
 		}
 	}
+	if c.Query("include_api_key_scopes") == "true" {
+		for i := range devices.Data {
+			devices.Data[i].APIKeyScopes, err = deviceapi.ActiveScopes(c.Context(), devices.Data[i].ID)
+			if err != nil {
+				return deviceapi.Unavailable(c)
+			}
+		}
+	}
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,

@@ -311,7 +311,7 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	rest.InitRestDeviceAPI(apiGroup, keys, keyAdmin)
 
 	// App info (version, limits) for standalone UIs; no device required
-	rest.InitRestAppInfo(apiGroup, dm)
+	rest.InitRestAppInfo(apiGroup, dm, keyAdmin)
 
 	// MCP endpoint — same usecase instances as REST, so both surfaces share
 	// one whatsmeow session. With OAuth disabled it keeps the existing global

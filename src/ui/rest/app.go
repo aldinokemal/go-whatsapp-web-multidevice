@@ -14,8 +14,8 @@ import (
 
 // InitRestAppInfo registers /app/info outside the device-scoped group so
 // standalone UIs can read server metadata before any device exists.
-func InitRestAppInfo(app fiber.Router, dm *whatsapp.DeviceManager) {
-	app.Get("/app/info", AppInfo)
+func InitRestAppInfo(app fiber.Router, dm *whatsapp.DeviceManager, deviceAPIKeys bool) {
+	app.Get("/app/info", func(c fiber.Ctx) error { return appInfo(c, deviceAPIKeys) })
 	app.Get("/app/metrics", func(c fiber.Ctx) error { return appMetrics(c, dm) })
 	app.Get("/metrics", func(c fiber.Ctx) error { return prometheusMetrics(c, dm) })
 }
@@ -104,7 +104,7 @@ func appMetrics(c fiber.Ctx, dm *whatsapp.DeviceManager) error {
 	})
 }
 
-func AppInfo(c fiber.Ctx) error {
+func appInfo(c fiber.Ctx, deviceAPIKeys bool) error {
 	voice := voip.Status(config.WhatsappVoIPEnabled)
 	return c.JSON(utils.ResponseData{
 		Status:  200,
@@ -132,6 +132,7 @@ func AppInfo(c fiber.Ctx) error {
 			"status_styling":              true,
 			"custom_link_preview":         true,
 			"device_proxy":                true,
+			"device_api_keys":             deviceAPIKeys, // complete Basic Auth and protected statics
 			"webhook_headers":             true,
 			"login_code_body":             true,
 			"labels":                      true,

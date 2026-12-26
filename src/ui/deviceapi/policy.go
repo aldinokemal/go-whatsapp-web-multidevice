@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"net/url"
 	"slices"
 	"strings"
@@ -174,6 +176,22 @@ func (p *Policy) Protected(ctx context.Context, id string) (bool, error) {
 	}
 	key, err := p.repo.DeviceAPIKey(ctx, id)
 	return key != nil, err
+}
+
+// ActiveScopes returns nil for a slot without a key, or one deleted since listing.
+func ActiveScopes(ctx context.Context, id string) ([]string, error) {
+	p := from(ctx).policy
+	if p == nil {
+		return nil, nil
+	}
+	key, err := p.repo.DeviceAPIKey(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || key == nil {
+		return nil, err
+	}
+	return strings.Fields(key.Scopes), nil
 }
 
 // Active is used for legacy responses that would otherwise disclose slot IDs.
