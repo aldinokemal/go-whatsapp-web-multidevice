@@ -1,6 +1,6 @@
 # Install and check GOWA
 
-Use this procedure only with a [pinned release](https://github.com/aldinokemal/go-whatsapp-web-multidevice/releases) that includes the commands you need. Check the actual binary or image. If a command or flag is missing, report that check as unsupported and follow the [manual quickstart](../README.md#how-to-use) at the installed tag. Never upgrade implicitly.
+Use this procedure only with a [pinned release](https://github.com/aldinokemal/go-whatsapp-web-multidevice/releases) that includes the commands you need. Check the actual binary or image. If a command or flag is missing, report that check as unsupported and follow the [manual quickstart](../README.md#quick-start) at the installed tag. Never upgrade implicitly.
 
 **Already running GOWA?** Skip setup and [inspect the existing installation](#existing-installations). Use the same steps whether working manually, with an agent or with the optional [gowaoss skill](https://docs.gowaoss.dev/skill.md).
 
@@ -28,7 +28,7 @@ awk -v zip="$archive" '$2 == zip' checksums.txt | sha256sum -c - &&
   export PATH="$bindir:$PATH"
 ```
 
-On macOS substitute the matching archive, member and checksum list and use `shasum -a 256 -c -`. On Windows compare `Get-FileHash -Algorithm SHA256` with the exact archive entry before extracting into a new user-only directory. Rename the executable to `whatsapp.exe`. Check [media dependencies](../README.md#requirements).
+On macOS substitute the matching archive, member and checksum list and use `shasum -a 256 -c -`. On Windows compare `Get-FileHash -Algorithm SHA256` with the exact archive entry before extracting into a new user-only directory. Rename the executable to `whatsapp.exe`. Check [media dependencies](https://docs.gowaoss.dev/installation#requirements).
 
 `whatsapp` is the executable used below. On Unix an optional `ln -s whatsapp "$bindir/gowa"` adds a local alias if the name is free. Only use `gowa` when you have verified the link.
 

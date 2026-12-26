@@ -8,8 +8,10 @@ The existing [call webhooks](webhook-payload.md#call-events),
 
 Use consenting test accounts and protect the REST API with authentication.
 GOWA reuses each paired device and supports one live call per device.
-It needs direct UDP access to the WhatsApp media relay. Devices using a proxy
-keep regular messaging and native call signaling, with direct calls disabled.
+It needs direct UDP access to the WhatsApp media relay. Allow outbound UDP to
+port 3478, and to port 3480 for workers newer than v0.2.0. No inbound port or
+port mapping is needed. Devices using a proxy keep regular messaging and native
+call signaling, with direct calls disabled.
 Group offers and unsupported video offers stay on the native path.
 Auto-reject takes precedence over manual answering.
 
@@ -17,7 +19,7 @@ Auto-reject takes precedence over manual answering.
 The server returns `true` only when both it and the verified worker support
 video. GOWA v10.6.0 pins worker v0.2.0. A missing or false flag means video
 is unavailable. Use gowa-ui v1.19.0 or later, or build a REST client with
-WebSockets. MCP has no video call tool. Test both directions on the devices
+WebSockets. MCP has no call tools. Test both directions on the devices
 and browsers you plan to support.
 
 If you poll `GET /call/status` with the Go SDK, upgrade to the Go SDK for OpenAPI 10.6.0 before enabling video. Go SDK v10.5.0 rejects video status fields, even after the call ends.
@@ -33,12 +35,14 @@ or fork can use the same binary as long as it implements the
 [public contract](voice-plugin.md). There is no account registration,
 activation service, license key or required telemetry.
 
-On native installations the loader checks its verified cache first. If it
-finds a previous working version such as v0.1.0, voice remains available
-without a download. To enable video in that case, install the signed v0.2.0
-bundle using the override below and restart. With no compatible cache,
-the loader requests the pinned v0.2.0 files from
+On native installations the loader checks its verified cache for the pinned
+v0.2.0 first. If that version is missing, it requests the files from
 [gowa-voip-releases](https://github.com/aldinokemal/gowa-voip-releases/releases).
+A previous working version, such as v0.1.0, serves calls until the new worker
+is installed, without a restart. If the download fails or the new worker does
+not start, the loader keeps the previous version and logs a warning with both
+versions. It tries the download again on the next restart. Without a previous
+version, voice is not available while the download runs, for at most 45 seconds.
 A download failure leaves the other GOWA services available.
 
 For offline installations set `WHATSAPP_VOIP_PLUGIN_PATH` or
@@ -134,7 +138,8 @@ under the same base path. Keep the call tokens out of URLs, logs and storage.
    webhook may include `payload.video: true` even for an unsupported offer.
    Check `GET /call/status` on the ringing device. The answer's `video` flag
    must match `results.video` exactly. An omitted flag means `false`. Decline
-   an unsupported video offer with `POST /call/reject`.
+   an unsupported video offer with `POST /call/reject`, unless
+   `payload.is_call_ended` is true.
 2. After getting user permission, send one of the following JSON bodies
    with `X-Device-Id`. Leave `test_tone` off.
 
@@ -179,6 +184,7 @@ Use the same `X-Device-Id` and credentials throughout. Send JSON bodies with
 For an outgoing call, take `results.call_id` from the start response. For an
 incoming call, match `payload.call_id` from `call.offer` to the ringing call in
 `/call/status`. Use the webhook's `payload.from` as `caller_jid` when declining.
+Skip an offer with `payload.is_call_ended: true`, because that call is already over.
 GOWA never auto-answers. Automatic retries of `/call/start` can place another
 call after the previous call ends. Check the device status first.
 
@@ -247,8 +253,76 @@ means zero. Neither `active` nor this counter confirms that the browser
 decoded and displayed the video or that the peer saw your camera.
 `audio_detected` becomes true when a sample exceeds 1% of full scale in
 either direction. Noise can trigger it. Only the peer can confirm playback.
-Calls that have not reached `active` within one minute of registration expire.
-An unanswered incoming call expires locally so other devices can keep ringing.
+A call that nobody answers within one minute expires. An answered call gets
+another minute to reach `active`. An unanswered incoming call expires locally so
+other devices can keep ringing.
+
+### Find out why a call ended
+
+Send `GET /call/status?details=true` to add a `details` object. It is opt-in
+because published Go SDKs reject unknown fields in this response. The SDK
+methods have no argument for it, so call the endpoint directly. No other
+call endpoint returns it. The object is absent while the state is `idle`.
+
+```json
+{
+  "end_reason": "server_error",
+  "end_code": "463",
+  "media": {
+    "packets_sent": 0,
+    "packets_received": 0,
+    "auth_failures": 0,
+    "unknown_payloads": 0,
+    "late_audio": 0,
+    "decode_failures": 0
+  }
+}
+```
+
+`end_reason` appears once the call has ended. The first cause wins. A worker
+timeout reports `worker_failed` only if GOWA has no earlier cause. A local
+hangup, rejection, call expiry or browser disconnect keeps its own reason
+even if the worker times out during cleanup. Late replies cannot change it.
+Treat a value you do not know like `unknown`, since later versions can add more.
+
+| `end_reason` | Meaning |
+| --- | --- |
+| `local_hangup` | Ended through `POST /call/hangup`. |
+| `local_reject` | Declined through `POST /call/reject`. |
+| `no_answer` | Nobody answered within one minute. |
+| `no_media` | The call was answered, but no audio or video arrived before the one-minute deadline or an earlier end reported by a legacy worker. |
+| `browser_disconnected` | The browser never attached, or its audio or video socket closed. |
+| `signaling_failed` | GOWA could not send call signaling to WhatsApp. |
+| `worker_failed` | The voice worker crashed, stalled or broke the protocol. |
+| `peer_ended` | The other party or WhatsApp ended the call. |
+| `declined` | The callee declined an outgoing call. |
+| `server_error` | WhatsApp refused the call, for example with 463. |
+| `relay_refused` | The media relay rejected the call's allocation. |
+| `relay_timeout` | No media relay answered in time. |
+| `media_lost` | The media connection went silent or closed. |
+| `unsupported_media` | The other party chose a codec the worker lacks. |
+| `unknown` | The call ended without a known cause. |
+
+`end_code` is WhatsApp's own reason or error code, when there is one. For
+`peer_ended` it can be `timeout`, `accepted_elsewhere` or `rejected_elsewhere`,
+as in the [call webhooks](webhook-payload.md#call-events). GOWA keeps up to 64
+letters, digits, dots, dashes and underscores of it.
+
+`media` holds counters from the worker. It updates about every ten seconds
+during a call and once more when the call ends. Worker v0.2.0 and earlier send no
+counters, so `media` is absent. They send no end reason either, so GOWA infers
+one from the last call event and never reports `relay_refused`, `relay_timeout`
+or `unsupported_media`. If an older worker ends an answered call without a
+final signaling event, GOWA reports `no_media` until it receives the first
+audio or video frame after the answer. After that it reports `media_lost`.
+
+The details of the last call stay readable while the worker is unavailable,
+for example after a crash. A disconnect or logout clears them together with
+the last call.
+
+The server log has one `Voice call ended` line per call with the call ID, reason,
+code and counters. A call that could not be placed logs its cause as
+`Could not place voice call`, while the API keeps its general error message.
 
 The plugin routes are absent when disabled. Using `video: true` without
 `browser_audio: true` or with `test_tone: true` returns HTTP 400. A missing

@@ -4302,13 +4302,18 @@ paths:
         Requires WHATSAPP_VOIP_ENABLED=true. Returns idle when no call
         is known. Check video before answering. Call state and media counters
         are cleared on device disconnect. Status never includes attach tokens.
+
+        Add the optional query `?details=true` to receive `results.details` with
+        the end reason and media counters.
+      # Keep details out of this list. A new optional parameter moves the options
+      # argument of the generated Node and PHP methods and breaks their callers.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       responses:
         '200':
           $ref: '#/components/responses/VoiceCallStatus'
         '400':
-          description: Missing device selection
+          description: Missing device selection or an invalid details value
         '409':
           description: Device unavailable for calls
 
@@ -4488,9 +4493,10 @@ paths:
         based on your application logic (e.g., time-of-day rules, caller whitelists, agent availability).
 
         The call must still be ringing — rejection will fail if the call has already ended or been answered.
+        Skip a `call.offer` with `payload.is_call_ended`, because that call is already over.
 
         This is complementary to the auto-reject feature (`WHATSAPP_AUTO_REJECT_CALL=true`) which rejects
-        all incoming calls globally. Use this API for fine-grained control.
+        all ringing calls globally. Use this API for fine-grained control.
 
         **Required fields from webhook:**
         - `caller_jid`: Use `payload.from` from the `call.offer` webhook event
@@ -4685,12 +4691,12 @@ paths:
           schema:
             type: boolean
             default: false
-          description: Only return messages with media content
+          description: Set to `true` to return only messages with media, excluding call logs. Omit this filter or set it to `false` to include all message types.
         - name: is_from_me
           in: query
           schema:
             type: boolean
-          description: Filter messages by sender (true for messages sent by you, false for received messages). When both media_only=true and isFromMe=false are provided, media_only takes precedence and will return all media messages regardless of sender.
+          description: Set to `true` for sent messages or `false` for received messages. Omit this filter to include both. The filters apply together, so `media_only=true&is_from_me=false` returns only received media messages.
         - name: search
           in: query
           schema:
@@ -9887,6 +9893,68 @@ components:
             audio_detected:
               type: boolean
               description: A sample exceeded 1% of full scale. Background noise can also trigger this.
+            details:
+              $ref: '#/components/schemas/VoiceCallDetails'
+    VoiceCallDetails:
+      type: object
+      description: Only returned by GET /call/status with details=true. Absent while idle.
+      properties:
+        end_reason:
+          type: string
+          example: server_error
+          description: |
+            Why the call ended. Set once it has ended. Treat a new value like unknown.
+            Known values are local_hangup, local_reject, no_answer, no_media, browser_disconnected,
+            signaling_failed, worker_failed, peer_ended, declined, server_error, relay_refused,
+            relay_timeout, media_lost, unsupported_media and unknown.
+        end_code:
+          type: string
+          maxLength: 64
+          example: '463'
+          description: WhatsApp's own reason or error code, when there is one
+        media:
+          type: object
+          description: Cumulative counters from the voice worker. Absent with worker v0.2.0 and earlier.
+          required: [packets_sent, packets_received, auth_failures, unknown_payloads, late_audio, decode_failures]
+          properties:
+            relay_port:
+              type: integer
+              example: 3478
+              description: Relay port that completed the handshake
+            codec:
+              type: string
+              example: mlow
+              description: Outbound audio codec
+            packets_sent:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio and video RTP packets sent
+            packets_received:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Authenticated RTP packets received
+            auth_failures:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Media packets that failed authentication
+            unknown_payloads:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Authenticated RTP packets with an unsupported payload type
+            late_audio:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio dropped as late or duplicate
+            decode_failures:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio packets the codec could not decode
 
     CallLogListResponse:
       type: object

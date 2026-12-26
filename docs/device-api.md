@@ -1,0 +1,94 @@
+# Device API
+
+Use a Device API key to give a client access to one registered device. A device without a key
+keeps its existing authentication behavior. Once you issue a key, GOWA refuses Basic Auth and
+MCP OAuth for that device's WhatsApp operations, including login, logout and reconnect.
+
+Keep `APP_BASIC_AUTH` credentials with trusted administrators. Every account can manage keys,
+list, create and delete devices, configure webhooks, proxies and Chatwoot, and access the
+dashboard and metrics. Device API keys cannot perform those tasks. Manual Chatwoot history
+sync and its status are unavailable for protected devices. Different slots linked to the
+same WhatsApp account can share chat history. Use separate numbers for separate clients.
+
+## Issue and use a key
+
+Configure `APP_BASIC_AUTH` with a nonempty username and password for each account and set
+`APP_STATICS_REQUIRE_AUTH=true`. GOWA also checks these settings on startup while keys exist.
+In this example, `admin` is the Basic Auth username and `sales-1` is an existing device ID.
+Include `APP_BASE_PATH` in the base URL if configured. The example uses `jq` to capture
+the key without printing it. Enter the admin password at the curl prompt.
+
+```bash
+GOWA_URL=https://gowa.example.com
+DEVICE_API_KEY=$(curl -fsS --user admin \
+  -H 'Content-Type: application/json' \
+  -d '{"scopes":["whatsapp:read","whatsapp:send"]}' \
+  "$GOWA_URL/devices/sales-1/api-key" | jq -er '.results.api_key')
+
+printf 'Authorization: Bearer %s\n' "$DEVICE_API_KEY" | curl -fsS -H @- "$GOWA_URL/chats"
+```
+
+Store `results.api_key` securely. GOWA returns the secret once and saves its hash and scopes
+in the device registry in the application database (SQLite or PostgreSQL). The key selects
+its device automatically. Any supplied device ID or JID must resolve to that same slot.
+On REST, an invalid key returns `401 INVALID_DEVICE_API_KEY`. A valid key gets the same
+`403 ACCESS_DENIED` for an unknown device, another device or insufficient scope. Neither
+failure falls back to Basic Auth. An administrator using Basic Auth still gets `404` for
+an unknown device.
+
+| Scope | Device API permissions |
+| --- | --- |
+| `whatsapp:read` | Device detail and status, chats, messages, media downloads, contacts, labels, groups, channels, account settings, schedules, Blasts, call logs and status, and `/ws` |
+| `whatsapp:send` | Send or schedule messages, preview and create Blasts, send presence, react, edit and vote in polls |
+| `whatsapp:manage` | Change chat settings and message flags, request history, manage labels, groups, invite links, channels and profile, subscribe to presence, pause, resume or cancel schedules and Blasts |
+| `whatsapp:privacy` | Change privacy settings, block or unblock users |
+| `whatsapp:delete` | Revoke or delete messages, delete labels, leave groups and remove participants |
+| `whatsapp:delete_chat` | Delete a chat and its local history |
+| `whatsapp:session` | Pair by QR code, phone code or passkey, log out and reconnect |
+
+Forwarding or quoting a stored message, controlling calls and accessing call media require
+both `whatsapp:read` and `whatsapp:send`. Call media still requires the corresponding call
+token. Adding participants with `send_invite=true` requires `whatsapp:manage` and `whatsapp:send`.
+
+## Rotate or revoke a key
+
+Only one key can be active per device. Use Basic Auth for all three operations.
+
+| Request | Effect |
+| --- | --- |
+| `POST /devices/{device_id}/api-key` | Generate a key. Supply a nonempty `scopes` array of unique names from the table above. |
+| `POST /devices/{device_id}/api-key/rotate` | Replace the current key. Omit the body to keep its scopes or provide a new `scopes` array to replace them. |
+| `DELETE /devices/{device_id}/api-key` | Revoke the key and restore Basic Auth and any applicable MCP OAuth access. |
+
+Key changes take effect without a restart and disconnect the device's existing WebSockets.
+Rotate a leaked key to keep the device protected. Logging out keeps the key. Deleting the
+device removes it. Generating a second key or rotating or revoking a missing key
+returns `409 DEVICE_API_KEY_CONFLICT`.
+
+## WebSockets, QR codes and media
+
+Use the same Bearer header to open `/ws`, `/call/audio` or `/call/video`. In browsers,
+pass the key as the second WebSocket subprotocol over WSS.
+
+```js
+const url = "wss://gowa.example.com/ws?events=message,message.ack"
+const socket = new WebSocket(url, ["gowa.device", deviceApiKey])
+```
+
+GOWA echoes only `gowa.device`. A Device API key automatically selects its slot. If you
+supply `device_id`, use the same slot ID or a JID that resolves to it. Never put a Device
+API key in the URL. The legacy `authorization` query parameter accepts only Basic Auth.
+Exclude `Authorization`, `Sec-WebSocket-Protocol` and credential-bearing queries from
+application and proxy logs. The event socket requires `whatsapp:read`. QR and passkey
+notifications also require `whatsapp:session`, even with `events=*`. Device API subscribers
+never receive `payload.raw`.
+
+Use the complete `qr_link` or `file_url` returned by REST to fetch a QR image or media.
+While any Device API key is active, preserve the `device_id` and `sig` query parameters
+on these `/statics` URLs. The signature binds the file path to the device registration,
+paired account and current credentials. This applies to devices without a key too.
+GOWA rejects unsigned paths. Send the original credentials in the `Authorization`
+header, never in the URL. A Device API key needs `whatsapp:session` for a QR image
+or `whatsapp:read` for media. Request a fresh link after a restart, key change,
+device replacement or change of WhatsApp account. Keep the backing directory or
+S3 bucket private.

@@ -39,8 +39,10 @@ Never install untrusted code, even for a local override.
 The executable limit is 32 MiB. The manifest limit is 4 KiB. The installer
 allows 45 seconds for locking and download. It probes the candidate before
 promoting its staged directory in `storages/voip/{os}-{arch}/{version}`.
-After a cache miss the loader also checks the last known working version
-before making an online request. There is no latest-version polling.
+After a cache miss the loader downloads the pinned version. The last known
+working version serves new calls until the pinned one is promoted. It stays in
+use when the download, its verification or its probe fails. There is no
+latest-version polling.
 A signed local override accepts another compatible version and uses no download.
 To replace a cached version deliberately, use a new signed path and restart.
 
@@ -77,13 +79,13 @@ is discarded. Never write diagnostic text to stdout or log frame contents.
 | Direction | Op | Meaning |
 | --- | --- | --- |
 | Child to host | `hello` | First reply includes Protocol and Version matching the verified manifest. Optional Video advertises video support. |
-| Both | `ping`, `pong` | Handshake must finish within three seconds. Health checks continue during a call. |
-| Host to child | `outgoing`, `incoming` | Bind ID, Self, Peer, From and a single 32-byte ephemeral Key. Outgoing provides Devices. Incoming includes a filtered offer Part. Video selects a video call at setup. |
+| Both | `ping`, `pong` | Handshake must finish within three seconds. Health checks continue during a call. A `pong` may carry Stats. |
+| Host to child | `outgoing`, `incoming` | Bind ID, Self, Peer, From and a single 32-byte ephemeral Key. Outgoing provides Devices, the callee devices that ring. Incoming includes a filtered offer Part. Video selects a video call at setup. |
 | Host to child | `event` | Only a scoped offer notice, ACK, preaccept, accept, relay timing, transport, reject or terminate. |
 | Host to child | `answer`, `reject`, `hangup` | Explicit authorized control. One control at a time. |
 | Child to host | `signal` | Propose a direct-call action in Part to a known peer endpoint in To. |
 | Child to host | `ok` | Control completed after the host has handled its required signal. |
-| Child to host | `accepted`, `ended` | Peer acceptance and terminal state. Receipt of decoded audio or an H.264 access unit establishes an active call. |
+| Child to host | `accepted`, `ended` | Peer acceptance and terminal state. `ended` may carry Reason, Code and Stats. Receipt of decoded audio or an H.264 access unit establishes an active call. |
 | Child to host | `pull`, `speaker` | Request a microphone or playback frame, or deliver decoded remote PCM. |
 | Host to child | `pcm` | Return one 1920-byte mono PCM16LE block at 16 kHz, 60 ms. Send silence when no source is available. |
 | Both | `video` | One H.264 Annex B access unit in Frame with a separate Orientation. Only for video calls. |
@@ -109,6 +111,19 @@ In a `video` message, `Frame` holds up to 184,320 bytes before base64 encoding.
 The browser handles H.264 encoding and decoding at 15 fps. The host maps the
 [browser framing](voice-calls.md#browser-video-protocol) to these fields and
 forwards `keyframe` requests. Recording and playback use PCM only.
+
+`Reason`, `Code` and `Stats` are optional diagnostics in protocol 1. `Reason`
+is one of the `Reason` constants in `wire.go`. The host reports any other value
+as `unknown`. `Code` is WhatsApp's own reason or error code. `Stats` holds
+cumulative counters for the call, the relay port and the outbound codec, never
+addresses, identities or keys. A host or worker without these fields keeps
+working. The host exposes them through
+[`GET /call/status?details=true`](voice-calls.md#find-out-why-a-call-ended).
+
+Both sides ignore JSON fields they do not know, so an optional field can be
+added without a new protocol version. An unknown `Op` is a protocol violation
+and ends the call. Never send a new operation unless the other side advertised
+support for it in the handshake.
 
 The original whatsmeow call handler always receives its events. The optional
 pre-connect observer reads unmatched call ACKs and wrapper age on the pinned
