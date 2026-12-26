@@ -89,9 +89,13 @@ argument may override. The server can select the only registered device if both 
 omitted. `initialize` and `tools/list` work without access to that default. GOWA checks
 the selected device on each tool call, including for older tokens.
 
-If the selected device is outside the grant, the tool returns `isError: true`. While any
-Device API key is active, the error is `ACCESS_DENIED`. Otherwise an OAuth denial names
-the device and asks the user to authorize it again.
+Tools check action scopes before resolving the device. For example, an OAuth client
+with only `whatsapp:read` gets an `insufficient scope` error for `whatsapp_message`
+with `action: "react"` because it needs `whatsapp:send`.
+
+If the action is allowed but the selected device is outside the grant, the tool returns
+`isError: true`. While any Device API key is active, the error is `ACCESS_DENIED`.
+Otherwise an OAuth denial names the device and asks the user to authorize it again.
 
 ## Connect with Codex CLI or Claude Code
 

@@ -68,14 +68,19 @@ returns `409 DEVICE_API_KEY_CONFLICT`.
 ## WebSockets, QR codes and media
 
 Use the same Bearer header to open `/ws`, `/call/audio` or `/call/video`. In browsers,
-pass the key as the second WebSocket subprotocol over WSS. If your web app runs on
-another origin, add its exact origin to `APP_TRUSTED_ORIGINS` or
-`APP_CORS_ALLOWED_ORIGINS`. A CORS wildcard does not authorize WebSocket upgrades.
+pass the key as the second WebSocket subprotocol over WSS.
 
 ```js
 const url = "wss://gowa.example.com/ws?events=message,message.ack"
 const socket = new WebSocket(url, ["gowa.device", deviceApiKey])
 ```
+
+For a cross-origin web app, add its exact origin to `APP_TRUSTED_ORIGINS` to keep
+REST CORS settings unchanged. Trust only sites you control. If a browser sends cached
+Basic Auth credentials, a trusted site can use them to open a socket for a device
+without a key. Specific origins in `APP_CORS_ALLOWED_ORIGINS` are also trusted.
+Setting that list replaces the default `*`, so include every required REST origin.
+The wildcard alone does not authorize WebSocket upgrades.
 
 GOWA echoes only `gowa.device`. A Device API key automatically selects its slot. If you
 supply `device_id`, use the same slot ID or a JID that resolves to it. Never put a Device
