@@ -177,6 +177,13 @@ func TestVoiceOfferACKScope(t *testing.T) {
 	require.NotContains(t, untyped.Attrs, "type")
 	require.Empty(t, c.cause)
 
+	// Nor is an error for a stanza the call no longer remembers, when the ACK
+	// names the call itself and has no error child.
+	v.rawCall(&b.Node{Tag: "ack", Attrs: b.Attrs{"id": "forgotten", "error": "500", "call-id": "A"}})
+	require.Len(t, p.sent, 1)
+	require.Empty(t, (<-p.sent).Part.Children)
+	require.Empty(t, c.cause)
+
 	ack.Content = nil
 	delete(ack.Attrs, "type")
 	v.rawCall(ack)

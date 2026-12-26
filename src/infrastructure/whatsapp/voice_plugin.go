@@ -191,8 +191,9 @@ func (c *pluginCall) finalEvent(n *b.Node) (reason, code string) {
 	case "ack":
 		code = a.OptionalString("error")
 		typ := a.OptionalString("type")
-		child := n.GetChildByTag("error")
-		if code != "" && code != "0" && (typ == "offer" || typ == "" && child.Attrs["call-id"] == c.id) {
+		// Without an error child whatsmeow returns the ACK itself.
+		child, ok := n.GetOptionalChildByTag("error")
+		if code != "" && code != "0" && (typ == "offer" || typ == "" && ok && child.Attrs["call-id"] == c.id) {
 			return wire.ReasonServerError, code
 		}
 	}
