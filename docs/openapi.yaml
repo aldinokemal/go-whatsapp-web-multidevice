@@ -286,6 +286,9 @@ paths:
                       device_proxy:
                         type: boolean
                         description: Whether devices accept their own proxy (proxy_url on POST /devices and the /devices/{device_id}/proxy routes). Absent before v10.
+                      device_api_keys:
+                        type: boolean
+                        description: Whether administrators can issue Device API keys. True only with complete APP_BASIC_AUTH credentials and APP_STATICS_REQUIRE_AUTH=true. Older servers omit this field.
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
@@ -352,6 +355,11 @@ paths:
       parameters:
         - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
+        - name: include_api_key_scopes
+          in: query
+          description: Set to true to include `api_key_scopes` for slots with an active key. Other device responses omit this field.
+          schema:
+            type: boolean
       responses:
         '200':
           description: OK
@@ -371,6 +379,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/DeviceApiKeyUnavailable'
     post:
       security: [{ basicAuth: [] }]
       operationId: addDevice
@@ -8974,6 +8984,8 @@ components:
             Opaque reference to the confirmed sending account in this slot.
             Matches the full Blast preview and survives restarts. Omitted when
             the sender is unconfirmed. Deleting the slot invalidates the reference.
+        api_key_scopes:
+          $ref: '#/components/schemas/DeviceApiScopes'
         created_at:
           type: string
           format: date-time

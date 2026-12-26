@@ -49,7 +49,7 @@ func (s *addDeviceStubUsecase) LoginDevice(_ context.Context, _ string) (domainA
 func newAddDeviceTestApp(service domainDevice.IDeviceUsecase) *fiber.App {
 	app := fiber.New()
 	app.Use(middleware.Recovery())
-	InitRestDevice(app, service)
+	InitRestDevice(app, service, nil)
 	return app
 }
 

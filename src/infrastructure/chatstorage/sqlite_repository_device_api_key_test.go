@@ -66,6 +66,14 @@ func checkDeviceAPIKey(t *testing.T, r *SQLRepository) {
 	next.Hash, next.Scopes = "hash2", "whatsapp:read whatsapp:send"
 	set(next, first.Hash, true)
 	byHash(first.Hash, nil)
+	keys, err := r.ListDeviceAPIKeyScopes(ctx, []string{"sales", "support", "missing"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]domain.DeviceAPIKey{
+		"sales": {DeviceID: "sales", CreatedAt: created, Scopes: next.Scopes},
+	}, keys)
+	keys, err = r.ListDeviceAPIKeyScopes(ctx, []string{"support"})
+	require.NoError(t, err)
+	require.Empty(t, keys)
 	revoke := domain.DeviceAPIKey{DeviceID: first.DeviceID, CreatedAt: created}
 	set(revoke, first.Hash, false)
 	got, err := r.DeviceAPIKey(ctx, first.DeviceID)

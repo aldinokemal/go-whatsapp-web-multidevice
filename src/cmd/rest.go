@@ -217,13 +217,16 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 		return nil, err
 	}
 	keys := deviceapi.New(svc.repo, dm)
-	keyAdmin := basicAuthComplete(config.AppBasicAuthCredential) && config.AppStaticsRequireAuth
+	var keyAdmin *deviceapi.Policy
+	if basicAuthComplete(config.AppBasicAuthCredential) && config.AppStaticsRequireAuth {
+		keyAdmin = keys
+	}
 	if svc.repo != nil {
 		active, err := svc.repo.HasDeviceAPIKeys(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("check device API keys: %w", err)
 		}
-		if active && !keyAdmin {
+		if active && keyAdmin == nil {
 			return nil, errors.New("device API keys require complete APP_BASIC_AUTH credentials and APP_STATICS_REQUIRE_AUTH=true")
 		}
 	}
@@ -307,11 +310,10 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 	}
 
 	// Device management routes (no device_id required)
-	rest.InitRestDevice(apiGroup, svc.Device)
-	rest.InitRestDeviceAPI(apiGroup, keys, keyAdmin)
+	rest.InitRestDevice(apiGroup, svc.Device, keyAdmin)
 
 	// App info (version, limits) for standalone UIs; no device required
-	rest.InitRestAppInfo(apiGroup, dm)
+	rest.InitRestAppInfo(apiGroup, dm, keyAdmin != nil)
 
 	// MCP endpoint — same usecase instances as REST, so both surfaces share
 	// one whatsmeow session. With OAuth disabled it keeps the existing global

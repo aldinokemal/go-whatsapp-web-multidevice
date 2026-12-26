@@ -3,6 +3,7 @@ package chatstorage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -38,6 +39,29 @@ func (r *SQLRepository) deviceAPIKey(ctx context.Context, where sqlTemplate, val
 	}
 	key.Hash, key.Scopes = hash.String, scopes.String
 	return &key, nil
+}
+
+func (r *SQLRepository) ListDeviceAPIKeyScopes(ctx context.Context, deviceIDs []string) (map[string]domain.DeviceAPIKey, error) {
+	keys := make(map[string]domain.DeviceAPIKey)
+	if len(deviceIDs) == 0 {
+		return keys, nil
+	}
+	ids, _ := json.Marshal(deviceIDs) // []string always encodes
+	query := `SELECT device_id, ` + r.timeProjection("created_at") + `, api_key_scopes FROM devices
+		WHERE api_key_hash IS NOT NULL AND device_id IN (` + r.jsonArrayValues() + `)`
+	rows, err := r.bind(query).queryContext(ctx, r.db, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key domain.DeviceAPIKey
+		if err := rows.Scan(&key.DeviceID, scanTime(&key.CreatedAt), &key.Scopes); err != nil {
+			return nil, err
+		}
+		keys[key.DeviceID] = key
+	}
+	return keys, rows.Err()
 }
 
 func (r *SQLRepository) HasDeviceAPIKeys(ctx context.Context) (bool, error) {

@@ -66,6 +66,11 @@ Rotate a leaked key to keep the device protected. Logging out keeps the key. Del
 device removes it. Generating a second key or rotating or revoking a missing key
 returns `409 DEVICE_API_KEY_CONFLICT`.
 
+To see which devices have a key, request `GET /devices?include_api_key_scopes=true` with
+Basic Auth. Protected devices include `api_key_scopes`. Other devices omit it. The secret
+and its hash are never returned. `/app/info` reports `device_api_keys: true` when the
+server is configured to issue keys.
+
 ## Pairing recovery
 
 WhatsApp can save a session before GOWA records which device owns it. While any Device API
