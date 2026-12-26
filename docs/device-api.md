@@ -65,6 +65,18 @@ Rotate a leaked key to keep the device protected. Logging out keeps the key. Del
 device removes it. Generating a second key or rotating or revoking a missing key
 returns `409 DEVICE_API_KEY_CONFLICT`.
 
+## Pairing recovery
+
+WhatsApp can save a session before GOWA records which device owns it. While any Device API
+key is active, GOWA restores only sessions with a matching companion ID in the device
+registry. An unlinked session stays in storage and GOWA skips it on startup. This also
+applies to older registry entries that contain only a phone number.
+
+If a pairing write failed, fix the database error first. Check Linked Devices on the
+phone, unlink the affected session and pair the original slot again. Keep its key active
+and use `whatsapp:session` for pairing. Removing the last key restores legacy session
+discovery and may expose an unlinked session to Basic Auth.
+
 ## WebSockets, QR codes and media
 
 Use the same Bearer header to open `/ws`, `/call/audio` or `/call/video`. In browsers,
@@ -82,7 +94,9 @@ without a key. Specific origins in `APP_CORS_ALLOWED_ORIGINS` are also trusted.
 Setting that list replaces the default `*`, so include every required REST origin.
 The wildcard alone does not authorize WebSocket upgrades.
 
-GOWA echoes only `gowa.device`. A Device API key automatically selects its slot. If you
+GOWA echoes only `gowa.device`. The explicit key takes precedence over a Basic Auth
+header that the browser sends automatically. If the key is invalid, the handshake fails.
+A Device API key automatically selects its slot. If you
 supply `device_id`, use the same slot ID or a JID that resolves to it. Never put a Device
 API key in the URL. The legacy `authorization` query parameter accepts only Basic Auth.
 Exclude `Authorization`, `Sec-WebSocket-Protocol` and credential-bearing queries from

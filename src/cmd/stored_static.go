@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -42,7 +43,9 @@ func serveStoredStatic(c fiber.Ctx) error {
 	if !ok {
 		return c.SendStatus(fiber.StatusNotFound)
 	}
-	file, err := mediastore.OpenStatic(c.Context(), storedStaticRoot, rel)
+	// The request deadline bounds the authorization queries. Fiber streams
+	// after the handler returns, so S3 uses its own connect and read timeouts.
+	file, err := mediastore.OpenStatic(context.WithoutCancel(c.Context()), storedStaticRoot, rel)
 	if err != nil {
 		if errors.Is(err, mediastore.ErrPublicReadLimit) {
 			c.Set(fiber.HeaderRetryAfter, "1")

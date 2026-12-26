@@ -3,10 +3,7 @@ package rest
 import (
 	"fmt"
 	"net/url"
-	"path/filepath"
-	"strings"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -270,28 +267,10 @@ func (controller *Message) DownloadMedia(c fiber.Ctx) error {
 }
 
 func publicStaticFileURL(c fiber.Ctx, filePath string) string {
-	staticPath := publicStaticPath(filePath)
+	staticPath := deviceapi.StoredFilePath(c.Context(), filePath)
 	if staticPath == "" {
 		return ""
 	}
 	// Host() keeps the port, Hostname() drops it.
-	return fmt.Sprintf("%s://%s%s", c.Scheme(), c.Host(), deviceapi.StaticPath(c.Context(), staticPath))
-}
-
-func publicStaticPath(filePath string) string {
-	if filePath == "" {
-		return ""
-	}
-
-	normalizedPath := filepath.FromSlash(strings.ReplaceAll(filePath, "\\", "/"))
-	rel, err := filepath.Rel("statics", normalizedPath)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return ""
-	}
-
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	for i, part := range parts {
-		parts[i] = url.PathEscape(part)
-	}
-	return config.StaticPrefix() + "/" + strings.Join(parts, "/")
+	return fmt.Sprintf("%s://%s%s", c.Scheme(), c.Host(), staticPath)
 }

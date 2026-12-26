@@ -40,10 +40,14 @@ number or phone JID, GOWA uses the known LID when available and falls back to th
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
 
-For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives a
-storage path under `statics/media/`. A path alone lacks the signature required while any
-[Device API](device-api.md) key is active. Remote clients should use `return: "content"` to
-receive media from the specified chat and message on the selected device.
+For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` keeps
+the storage path in `file_path`. While any [Device API](device-api.md) key is active,
+`structuredContent.file_url` gives a signed download URL, including for files over 5 MiB.
+Resolve it against the MCP server's origin. It already includes `APP_BASE_PATH`.
+Keep its query string intact and send the device key or, for a device without a key,
+Basic Auth. An MCP OAuth token alone cannot authenticate to `/statics`.
+
+Use `return: "content"` to receive the file directly in the MCP response.
 Content mode requires Basic Auth, an authorized MCP OAuth token or a Device API key with `whatsapp:read`.
 The result's `content` array contains a text summary followed by an image, audio, or embedded binary resource block
 with its MIME type. Clients must support the corresponding block to use the file. `structuredContent` contains only

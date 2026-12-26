@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -27,7 +28,24 @@ func (a access) fileMAC(slot *whatsapp.DeviceInstance, path string) []byte {
 	return mac.Sum(nil)
 }
 
-func StaticPath(ctx context.Context, path string) string {
+// StoredFilePath converts a server-returned storage path into a same-origin
+// URL for REST and MCP, escaping each segment before signing it.
+func StoredFilePath(ctx context.Context, filePath string) string {
+	if filePath == "" {
+		return ""
+	}
+
+	normalizedPath := filepath.FromSlash(strings.ReplaceAll(filePath, "\\", "/"))
+	rel, err := filepath.Rel("statics", normalizedPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	path := config.StaticPrefix() + "/" + strings.Join(parts, "/")
 	if !Active(ctx) {
 		return path
 	}

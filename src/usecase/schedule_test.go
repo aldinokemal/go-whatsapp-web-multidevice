@@ -190,7 +190,39 @@ func TestScheduleRejectsReusedSlot(t *testing.T) {
 	_, err = service.Get(ctx, receipt.ScheduleID)
 	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
 	require.ErrorIs(t, service.Cancel(ctx, receipt.ScheduleID), pkgError.ErrDeviceNotFound)
+
+	// Purge cannot replace the slot between the ownership check and update.
+	_, release, err := service.beginScheduleChange(replacement, receipt.ScheduleID)
+	require.NoError(t, err)
+	purge, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	err = service.manager.PurgeDevice(purge, next.ID())
+	release()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.NoError(t, service.Cancel(replacement, receipt.ScheduleID))
+	require.NoError(t, service.manager.PurgeDevice(t.Context(), next.ID()))
+}
+
+func TestScheduleControlDoesNotWaitForLogin(t *testing.T) {
+	service, repo := newScheduleTestService(t, nil)
+	service.manager = whatsapp.NewDeviceManager(nil, nil, nil)
+	slot := whatsapp.NewDeviceInstance("device-a", nil, nil)
+	require.NoError(t, service.manager.AddDevice(slot))
+	job := newScheduleTestJob("job", "once", scheduleTestNow)
+	require.NoError(t, repo.CreateScheduledSend(job))
+
+	// Chatwoot inbox provisioning can hold this gate while a job comes due.
+	unlock, err := slot.LockLogin(t.Context())
+	require.NoError(t, err)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(t.Context(), slot), time.Second)
+	defer cancel()
+	require.NoError(t, service.Pause(ctx, job.ID))
+	require.NoError(t, service.Resume(ctx, job.ID))
+	require.NoError(t, service.Cancel(ctx, job.ID))
+	claimed, err := repo.ClaimNextScheduledSend(scheduleTestNow, scheduleTestNow.Add(time.Minute), "lease")
+	require.NoError(t, err)
+	require.Nil(t, claimed)
 }
 
 func TestScheduledSendIdempotency(t *testing.T) {

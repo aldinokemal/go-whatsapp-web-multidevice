@@ -63,12 +63,16 @@ func (p *Policy) ChangeKey(c fiber.Ctx, id string, rotate bool) error {
 		result["api_key"], result["scopes"] = token, body.Scopes
 	}
 	changed, err := p.repo.SetDeviceAPIKey(ctx, key, previous)
+	// A failed acknowledgement may follow a successful commit. Make
+	// existing sockets authenticate again in either case.
+	if changed || err != nil {
+		slot.InvalidateSockets()
+	}
 	if err != nil {
 		return Unavailable(c)
 	}
 	if !changed {
 		return conflict()
 	}
-	slot.InvalidateSockets()
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Device API key updated", Results: result})
 }

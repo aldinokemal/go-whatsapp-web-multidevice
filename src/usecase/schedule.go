@@ -261,20 +261,20 @@ func (s *ScheduleService) Get(ctx context.Context, id string) (*domainSend.Sched
 }
 
 func (s *ScheduleService) Pause(ctx context.Context, id string) error {
-	job, unlock, err := s.lockedSchedule(ctx, id)
+	job, release, err := s.beginScheduleChange(ctx, id)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer release()
 	return s.changeStatus(job, "paused", []string{scheduleStatusActive}, scheduleStatusPaused, nil)
 }
 
 func (s *ScheduleService) Resume(ctx context.Context, id string) error {
-	job, unlock, err := s.lockedSchedule(ctx, id)
+	job, release, err := s.beginScheduleChange(ctx, id)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer release()
 	next := job.NextRunAt
 	if !next.After(s.now()) {
 		next = s.now()
@@ -301,11 +301,11 @@ func (s *ScheduleService) Resume(ctx context.Context, id string) error {
 }
 
 func (s *ScheduleService) Cancel(ctx context.Context, id string) error {
-	job, unlock, err := s.lockedSchedule(ctx, id)
+	job, release, err := s.beginScheduleChange(ctx, id)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer release()
 	if err := s.changeStatus(job, "cancelled", []string{scheduleStatusActive, scheduleStatusPaused, scheduleStatusFailed}, scheduleStatusCancelled, nil); err != nil {
 		return err
 	}
@@ -321,23 +321,26 @@ func (s *ScheduleService) currentSlot(ctx context.Context, id string) bool {
 	return ok
 }
 
-// A replacement slot can reuse the same idempotency key and schedule ID.
-// Keep the login gate from the ownership check through the status change.
-func (s *ScheduleService) lockedSchedule(ctx context.Context, id string) (*domainChatStorage.ScheduledSend, func(), error) {
+// Reserve the slot before checking ownership. The worker keeps claiming jobs
+// during login or Chatwoot provisioning, so controls cannot wait on that gate.
+func (s *ScheduleService) beginScheduleChange(ctx context.Context, id string) (*domainChatStorage.ScheduledSend, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	slot, _ := whatsapp.DeviceFromContext(ctx)
 	if slot == nil {
 		return nil, nil, pkgError.ErrDeviceNotFound
 	}
-	unlock, err := slot.LockLogin(ctx)
-	if err != nil {
-		return nil, nil, err
+	release, ok := slot.BeginScheduleChange()
+	if !ok {
+		return nil, nil, pkgError.ErrDeviceNotFound
 	}
 	job, err := s.scheduledSend(ctx, id)
 	if err != nil {
-		unlock()
+		release()
 		return nil, nil, err
 	}
-	return job, unlock, nil
+	return job, release, nil
 }
 
 func (s *ScheduleService) scheduledSend(ctx context.Context, id string) (*domainChatStorage.ScheduledSend, error) {

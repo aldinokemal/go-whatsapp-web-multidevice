@@ -29,13 +29,17 @@ func WebsocketQueryAuth() fiber.Handler {
 			return deviceapi.Forbidden(c)
 		}
 		header := c.Get(fiber.HeaderAuthorization)
+		scheme, _, _ := strings.Cut(header, " ")
 		// Only the protocol name may be echoed to the browser.
 		offer := c.Get(fiber.HeaderSecWebSocketProtocol)
 		protocol, key, _ := strings.Cut(offer, ",")
 		deviceOffer := strings.TrimSpace(protocol) == sockets.DeviceProtocol
 		if deviceOffer || strings.Contains(offer, deviceapi.Prefix) {
 			key = strings.TrimSpace(key)
-			if header != "" || q != "" || !deviceOffer ||
+			// A browser may attach cached Basic credentials automatically.
+			// The explicit key replaces them, even when verification fails.
+			if len(h.PeekAll(fiber.HeaderAuthorization)) > 1 || (header != "" && !strings.EqualFold(scheme, "Basic")) ||
+				q != "" || !deviceOffer ||
 				!strings.HasPrefix(key, deviceapi.Prefix) || strings.Contains(key, ",") {
 				return deviceapi.Forbidden(c)
 			}
@@ -47,7 +51,6 @@ func WebsocketQueryAuth() fiber.Handler {
 			return c.Next()
 		}
 		if header != "" {
-			scheme, _, _ := strings.Cut(header, " ")
 			if !strings.EqualFold(scheme, "Basic") {
 				return deviceapi.Forbidden(c)
 			}

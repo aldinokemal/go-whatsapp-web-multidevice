@@ -476,6 +476,15 @@ func (d *DeviceInstance) BeginSend() (func(), bool) {
 	return d.beginSend(true)
 }
 
+// BeginScheduleChange reserves this slot against purge without waiting for
+// login or inbox provisioning. Schedule controls also work before pairing.
+func (d *DeviceInstance) BeginScheduleChange() (release func(), ok bool) {
+	d.mu.RLock()
+	snapshot := d.eventSnapshotLocked()
+	d.mu.RUnlock()
+	return snapshot.beginSend(false)
+}
+
 func (d *DeviceInstance) beginSend(allowHandoff bool) (func(), bool) {
 	if d == nil || d.sendOwner == nil {
 		return nil, false

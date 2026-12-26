@@ -227,13 +227,13 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 			return nil, errors.New("device API keys require complete APP_BASIC_AUTH credentials and APP_STATICS_REQUIRE_AUTH=true")
 		}
 	}
+	app.Use(middleware.RequestTimeout(middleware.DefaultRequestTimeout))
 	if config.AppStaticsRequireAuth {
 		app.Use(config.StaticPrefix(), keys.Authenticate(newBasicAuthMiddleware(accounts)), deviceapi.AuthorizeStatic)
 	}
 	registerStoredStatic(app)
 
 	app.Use(middleware.Recovery())
-	app.Use(middleware.RequestTimeout(middleware.DefaultRequestTimeout))
 	if config.AppDebug {
 		app.Use(logger.New())
 	}

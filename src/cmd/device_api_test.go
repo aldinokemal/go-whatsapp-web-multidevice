@@ -18,6 +18,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
+	storage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
@@ -67,6 +68,24 @@ func (newsletterDownload) DownloadMedia(context.Context, newsletter.DownloadMedi
 	return newsletter.DownloadMediaResponse{FilePath: "statics/media/test image.jpg"}, nil
 }
 
+type keyWriteLostAck struct{ storage.IChatStorageRepository }
+
+func (r keyWriteLostAck) SetDeviceAPIKey(ctx context.Context, key storage.DeviceAPIKey, previous string) (bool, error) {
+	if changed, err := r.IChatStorageRepository.SetDeviceAPIKey(ctx, key, previous); !changed || err != nil {
+		return changed, err
+	}
+	return false, io.ErrUnexpectedEOF
+}
+
+type boundedKeyLookup struct{ storage.IChatStorageRepository }
+
+func (r boundedKeyLookup) DeviceAPIKeyByHash(ctx context.Context, hash string) (*storage.DeviceAPIKey, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, context.DeadlineExceeded
+	}
+	return r.IChatStorageRepository.DeviceAPIKeyByHash(ctx, hash)
+}
+
 func TestDeviceAPI(t *testing.T) {
 	auth, ui, base, statics := config.AppBasicAuthCredential, config.AppUIEnabled, config.AppBasePath, config.AppStaticsRequireAuth
 	chatwoot, voice := config.ChatwootEnabled, config.WhatsappVoIPEnabled
@@ -96,7 +115,7 @@ func TestDeviceAPI(t *testing.T) {
 	jid := types.JID{User: "15550000001", Server: types.DefaultUserServer, Device: 3}
 	client := &whatsmeow.Client{Store: &store.Device{ID: &jid}}
 	require.NoError(t, dm.AddDevice(whatsapp.NewDeviceInstance("one", client, repo)))
-	svc := services{dm: dm, repo: repo, Call: usecase.NewCallService(repo)}
+	svc := services{dm: dm, repo: boundedKeyLookup{repo}, Call: usecase.NewCallService(repo)}
 	svc.App = usecase.NewAppService(dm, nil)
 	probe := &sessionProbe{IDeviceUsecase: usecase.NewDeviceService(dm, svc.App, nil)}
 	svc.Device = probe
@@ -273,12 +292,19 @@ func TestDeviceAPI(t *testing.T) {
 		resp.Body.Close()
 		require.Equal(t, 403, resp.StatusCode, "read alone cannot open a call")
 		dialer.Subprotocols[1] = issue(endpoint+"/rotate", `{"scopes":["whatsapp:read","whatsapp:send"]}`)
-		conn, resp, err := dialer.Dial(addr, nil)
+		cached := http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("admin:secret"))}}
+		conn, resp, err := dialer.Dial(addr, cached)
 		require.NoError(t, err)
 		defer conn.Close()
 		resp.Body.Close()
 		require.Equal(t, "gowa.device", conn.Subprotocol())
 		require.Equal(t, []string{"gowa.device"}, resp.Header.Values("Sec-WebSocket-Protocol"))
+		dialer.Subprotocols[1] = "gowa_dev_invalid"
+		_, resp, err = dialer.Dial(addr, cached)
+		require.Error(t, err)
+		require.NotNil(t, resp)
+		resp.Body.Close()
+		require.Equal(t, 401, resp.StatusCode, "never fall back to cached Basic Auth")
 	})
 
 	sendKey := issue(endpoint+"/rotate", `{"scopes":["whatsapp:send","whatsapp:manage"]}`)
@@ -328,6 +354,18 @@ func TestDeviceAPI(t *testing.T) {
 	request(otherKey, "GET", "/call/logs", "", "", 409)
 	request(otherKey, "GET", "/devices/"+alias+"/status", "", "", 200)
 	request(key, "GET", "/chats", alias, "", 403)
+	// A committed key rotation can lose its database acknowledgement.
+	svc.repo = keyWriteLostAck{repo}
+	server = build()
+	slot, _ := dm.GetDevice("one")
+	invalidated := slot.WatchSockets()
+	request(admin, "POST", endpoint+"/rotate", "", "", 503)
+	request(key, "GET", "/devices/one/status", "", "", 401)
+	select {
+	case <-invalidated:
+	default:
+		t.Fatal("uncertain key write left old sockets authorized")
+	}
 	require.NoError(t, db.Close())
 	request(admin, "GET", "/devices/one/status", "", "", 403)
 	request(key, "GET", "/devices/one/status", "", "", 503)

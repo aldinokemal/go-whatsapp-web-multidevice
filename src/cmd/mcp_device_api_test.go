@@ -8,14 +8,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
@@ -35,6 +38,12 @@ func TestMcpDeviceAPI(t *testing.T) {
 	config.AppBasicAuthCredential, config.AppUIEnabled, config.AppStaticsRequireAuth = []string{"user:secret"}, false, true
 	config.McpOAuthIssuerURL, config.McpOAuthResourceURL = "https://issuer.example", "https://issuer.example/mcp"
 
+	oldRoot := storedStaticRoot
+	storedStaticRoot = t.TempDir()
+	t.Cleanup(func() { storedStaticRoot = oldRoot })
+	require.NoError(t, os.Mkdir(filepath.Join(storedStaticRoot, "media"), 0700))
+	const size = utils.InlineMediaMaxBytes + 1
+	require.NoError(t, os.WriteFile(filepath.Join(storedStaticRoot, "media", "test image.jpg"), make([]byte, size), 0600))
 	for _, oauth := range []bool{false, true} {
 		t.Run(fmt.Sprintf("oauth=%t", oauth), func(t *testing.T) {
 			config.McpEnabled, config.McpOAuthEnabled = true, oauth
@@ -50,7 +59,7 @@ func TestMcpDeviceAPI(t *testing.T) {
 			require.NoError(t, dm.AddDevice(whatsapp.NewDeviceInstance("sales", client, repo)))
 			probe := &documentSendProbe{}
 			svc := services{dm: dm, repo: repo}
-			svc.App, svc.Send = usecase.NewAppService(dm, nil), probe
+			svc.App, svc.Send, svc.Message = usecase.NewAppService(dm, nil), probe, messageDownload{}
 			svc.Device = usecase.NewDeviceService(dm, svc.App, nil)
 			app, err := buildApp(t.Context(), svc)
 			require.NoError(t, err)
@@ -121,6 +130,8 @@ func TestMcpDeviceAPI(t *testing.T) {
 			for _, token := range legacy {
 				require.Contains(t, rpc(token, "", status(""), 200), "connected=false")
 			}
+			const download = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whatsapp_message","arguments":{"action":"download_media","message_id":"M1","phone":"628"}}}`
+			require.NotContains(t, rpc("", "sales", download, 200), `"file_url"`)
 			key := issue("sales", "read")
 			for _, token := range legacy {
 				denied(token, "", status(""))
@@ -153,6 +164,54 @@ func TestMcpDeviceAPI(t *testing.T) {
 			denied(key, "sales", status("missing"))
 			denied(key, "sales", status("desk"))
 			rpc("gowa_dev_invalid", "", status("sales"), 401)
+
+			// The default MCP result must also work for files too large to inline.
+			media := func(token, slot string) string {
+				t.Helper()
+				raw := rpc(token, slot, download, 200)
+				if _, data, ok := strings.Cut(raw, "data:"); ok {
+					raw = strings.SplitN(strings.TrimSpace(data), "\n", 2)[0]
+				}
+				var envelope struct {
+					Result struct {
+						Media message.DownloadMediaResponse `json:"structuredContent"`
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(raw), &envelope))
+				item := envelope.Result.Media
+				require.Equal(t, "statics/media/test image.jpg", item.FilePath)
+				require.Contains(t, item.FileURL, "/statics/media/test%20image.jpg?device_id="+slot+"&sig=")
+				return item.FileURL
+			}
+			fetch := func(link, token string, want int) {
+				t.Helper()
+				req := httptest.NewRequest("GET", link, nil)
+				if token == "" {
+					req.SetBasicAuth("user", "secret")
+				} else {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				resp, err := app.Test(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				require.Equal(t, want, resp.StatusCode)
+				if want == 200 {
+					n, err := io.Copy(io.Discard, resp.Body)
+					require.NoError(t, err)
+					require.EqualValues(t, size, n)
+				}
+			}
+			link := media(key, "sales")
+			fetch(link, key, 200)
+			fetch(link, "", 403)
+			link = media("", "desk")
+			fetch(link, "", 200)
+			fetch(link, key, 403)
+			if oauth {
+				link = media(all, "desk")
+				fetch(link, all, 401)
+				fetch(link, "", 200)
+			}
 
 			send := issue("desk", "send")
 			const document = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whatsapp_send","arguments":{"type":"document","phone":"628","file_url":"https://example.org/file.pdf"}}}`

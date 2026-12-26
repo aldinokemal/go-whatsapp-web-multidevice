@@ -18,8 +18,11 @@ The key selects its own device. A conflicting `X-Device-Id` header fails at the 
 boundary with `403 ACCESS_DENIED`. The tool's `device_id` argument must also resolve
 to the key's slot. GOWA filters `tools/list` and checks the key's scopes on each call.
 Forwarding and quoting stored messages require both `whatsapp:read` and `whatsapp:send`.
-For message media, use `download_media` with `return: "content"`. While any key is
-active, a storage path alone lacks the signed grant in a REST `file_url`.
+OAuth-only clients can use `download_media` with `return: "content"` for files up to 5 MiB.
+While any Device API key is active, `return: "path"` also supplies a signed `file_url`
+for [downloads from the same origin](mcp.md). The `/statics` endpoint requires the
+device key or, for an unprotected slot, separate Basic Auth credentials. It does
+not accept MCP OAuth tokens.
 
 OAuth consent hides protected devices and the **All devices** option while any registered
 device has a key. GOWA checks the selection again on submission. With Basic Auth or OAuth,

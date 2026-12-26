@@ -109,7 +109,7 @@ const messageSchema = `{
     "action": {"type": "string", "enum": ["react","poll_vote","edit","revoke","delete","mark_read","mark_played","star","unstar","pin","unpin","download_media"], "description": "Operation on an existing message. revoke = delete for everyone (destructive); delete = delete for me only; mark_played sends the played receipt for an incoming audio message; pin/unpin requests a change for everyone in the chat"},
     "phone": {"type": "string", "description": "Phone number or group JID of the chat containing the message"},
     "message_id": {"type": "string", "description": "The WhatsApp message ID"},
-    "return": {"type": "string", "enum": ["path","content"], "default": "path", "description": "download_media: return the GOWA statics path or include media up to 5 MiB in an authenticated MCP response"},
+    "return": {"type": "string", "enum": ["path","content"], "default": "path", "description": "download_media: path returns file_path and, while Device API keys are active, a signed file_url to fetch with Basic Auth or the device key. content includes media up to 5 MiB in the authenticated MCP response"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "options": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true, "description": "poll_vote: exact option names. Send [] to withdraw a vote."},
     "emoji": {"type": "string", "description": "action=react: emoji to react with; empty string removes the reaction"},
