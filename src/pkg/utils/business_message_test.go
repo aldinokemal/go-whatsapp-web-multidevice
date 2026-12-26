@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -320,6 +321,20 @@ func TestExtractMediaInfoUnwrapsWrappers(t *testing.T) {
 	mediaType, _, _, directPath, _, _, _, _ := ExtractMediaInfo(msg)
 	if mediaType != "image" || directPath != "/v/t62/abc" {
 		t.Fatalf("wrapped image lost its media info: type=%q direct_path=%q", mediaType, directPath)
+	}
+}
+
+func TestUnwrapMessageUnwrapsAssociatedChild(t *testing.T) {
+	video := &waE2E.VideoMessage{DirectPath: proto.String("/v/t62/clip")}
+	msg := &waE2E.Message{
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  waE2E.MessageAssociation_MOTION_PHOTO.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: proto.String("PHOTO1")},
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{VideoMessage: video}},
+	}
+	if got := UnwrapMessage(msg).GetVideoMessage(); got != video {
+		t.Fatalf("associated child not unwrapped: %v", UnwrapMessage(msg))
 	}
 }
 

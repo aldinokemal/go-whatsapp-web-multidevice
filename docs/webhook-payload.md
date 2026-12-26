@@ -300,7 +300,8 @@ which leaves payloads unchanged.
 
 `payload.raw.info` is whatsmeow's `types.MessageInfo` with its Go field names (`Chat`, `Sender`, `IsFromMe`, `ID`,
 `PushName`, `Timestamp`, ...). `payload.raw.message` is the `waE2E.Message` as protojson with lowerCamelCase names,
-without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
+without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. The
+`associatedChildMessage` envelope of a [linked message](#linked-messages) is kept. Bytes fields are base64. Both follow whatsmeow
 and WhatsApp, so their fields can change with a GOWA update.
 
 This setting applies to all devices. HTTP webhooks receive `raw` only for events that pass their event and JID filters.
@@ -2145,6 +2146,47 @@ Each item carries `album_id`, the `id` of its header, so the items can be groupe
 ```
 
 The header is not forwarded to Chatwoot, since it has no content of its own.
+
+### Linked Messages
+
+Some messages belong to another message that was sent just before them. For example, the video clip of a motion photo
+follows the photo as a separate message with its own `id`. Such a message carries an `association` object:
+
+| **Field**   | **Type** | **Description**                                                                             |
+|-------------|----------|---------------------------------------------------------------------------------------------|
+| `type`      | string   | Kind of link, as WhatsApp's `MessageAssociation.AssociationType` in lower case, e.g. `media_album`, `motion_photo`, `hd_image_dual_upload`, `hd_video_dual_upload` |
+| `parent_id` | string   | `id` of the message this one belongs to                                                     |
+
+```json
+{
+  "event": "message",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
+  "payload": {
+    "id": "3EB0D4C3B2A1F0E9D8C7",
+    "chat_id": "120363012345678901@g.us",
+    "from": "628123456789@s.whatsapp.net",
+    "from_name": "John Doe",
+    "timestamp": "2023-10-15T11:42:02Z",
+    "video": "statics/media/1752405122-video.mp4",
+    "association": {
+      "type": "motion_photo",
+      "parent_id": "3EB0A9B8C7D6E5F4A3B2"
+    }
+  }
+}
+```
+
+Use `parent_id` to attach the message to its parent, or `type` to skip kinds you don't need. Album items carry both
+`association` (with `type` `media_album`) and `album_id`. `association` is omitted when WhatsApp sends no parent ID.
+
+Types ending in `_dual_upload` (such as `hd_image_dual_upload`) are a second, higher-quality copy of the parent's media,
+and repeat its caption. They are not forwarded to Chatwoot, live or by history sync, since the parent was already
+posted there. The stored message's `context_metadata` carries the same `association` object.
+
+An HD photo or video, or a motion photo, sent with a caption gives two `message` webhooks with the same `body`: one for
+the parent and one for the linked message. A bot that answers on `body` should check `association.type`, or it will
+answer twice.
 
 ### Forwarded Message
 

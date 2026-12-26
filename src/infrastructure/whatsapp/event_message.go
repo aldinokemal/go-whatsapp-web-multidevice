@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -35,24 +36,24 @@ type webhookContactPayload struct {
 	PhoneNumber string `json:"phone_number,omitempty"`
 }
 
-// WhatsApp sends the HD copy separately. The parent already carries the
-// photo and caption, so only ordinary webhooks need the child event.
-func isHDImageChild(msg *waE2E.Message) bool {
-	a := msg.GetMessageContextInfo().GetMessageAssociation()
-	return a.GetAssociationType() == waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD &&
-		a.GetParentMessageKey().GetID() != "" &&
-		msg.GetAssociatedChildMessage().GetMessage().GetImageMessage() != nil &&
-		// Only messageContextInfo and associatedChildMessage may be set.
-		len(populatedMessageFields(msg)) == 2
+// isDualUploadCopy reports whether msg is the second copy WhatsApp sends for an
+// HD photo or video (association types ending in _dual_upload). The parent
+// already carries the media and caption, so only ordinary webhooks need the
+// copy, not Chatwoot. msg is the event's message as whatsmeow delivers it: the
+// copy may be wrapped in associatedChildMessage or sent as plain media. An
+// envelope that also carries content of its own is not treated as a copy.
+func isDualUploadCopy(msg *waE2E.Message) bool {
+	a := utils.ExtractMessageAssociation(msg)
+	return a != nil && utils.IsDualUploadAssociation(a.Type) &&
+		// Beside an envelope, only messageContextInfo may be set.
+		(msg.GetAssociatedChildMessage() == nil || len(populatedMessageFields(msg)) == 2)
 }
 
 // forwardMessageToWebhook is a helper function to forward message event to webhook url
 func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt *events.Message, preparedPoll ...*webhookPollPayload) error {
 	webhookEvent := createWebhookEvent(ctx, client, evt, preparedPoll...)
 
-	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{
-		skipChatwoot: isHDImageChild(utils.UnwrapMessage(evt.Message)),
-	})
+	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{skipChatwoot: isDualUploadCopy(evt.Message)})
 }
 
 // ForwardSentMessage sends a message this device sent through the API to the
@@ -136,6 +137,11 @@ func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *even
 func rawMessagePayload(evt *events.Message) map[string]any {
 	raw := map[string]any{"info": evt.Info}
 	msg := utils.UnwrapMessage(evt.Message)
+	// Keep the associatedChildMessage envelope: it holds the full link to the
+	// parent (messageAssociation, with messageIndex).
+	if evt.Message.GetAssociatedChildMessage() != nil {
+		msg = evt.Message
+	}
 	// A sender-key distribution is the group's Signal key, never message content.
 	if msg.GetSenderKeyDistributionMessage() != nil || msg.GetFastRatchetKeySenderKeyDistributionMessage() != nil {
 		msg = proto.Clone(msg).(*waE2E.Message)
@@ -224,7 +230,7 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 		}
 	}
 
-	if !recognized && payload["body"] == nil && !isHDImageChild(msg) {
+	if !recognized && payload["body"] == nil {
 		// Field names identify unsupported kinds without disclosing message
 		// contents, media URLs or decryption keys.
 		logrus.Warnf("Unrecognized message type from %s (id=%s): populated proto fields=%v", sanitizeLogText(evt.Info.Sender.String()), sanitizeLogText(evt.Info.ID), populatedMessageFields(msg))
@@ -435,25 +441,25 @@ func buildMessageContent(ctx context.Context, client *whatsmeow.Client, evt *eve
 		payload["referral"] = referral
 	}
 
-	addAlbumAssociation(evt, msg, payload)
+	addMessageAssociation(evt, msg, payload)
 	addMessageMetadataFields(ctx, client, msg, payload)
 	return recognized
 }
 
-// Each album item carries its parent ID separately from the album header.
-func addAlbumAssociation(evt *events.Message, msg *waE2E.Message, payload map[string]any) {
+// A message tied to another one (an album item, a motion photo's clip, an HD
+// copy, ...) carries the parent's ID and the kind of link, so consumers can
+// pair or drop it. Album items also keep their historical album_id field.
+func addMessageAssociation(evt *events.Message, msg *waE2E.Message, payload map[string]any) {
 	if msg.GetAlbumMessage() != nil {
 		return
 	}
-	association := evt.Message.GetMessageContextInfo().GetMessageAssociation()
+	association := utils.ExtractMessageAssociation(evt.Message)
 	if association == nil {
-		association = msg.GetMessageContextInfo().GetMessageAssociation()
-	}
-	if association.GetAssociationType() != waE2E.MessageAssociation_MEDIA_ALBUM {
 		return
 	}
-	if parentID := association.GetParentMessageKey().GetID(); parentID != "" {
-		payload["album_id"] = parentID
+	payload["association"] = map[string]any{"type": association.Type, "parent_id": association.ParentID}
+	if association.Type == strings.ToLower(waE2E.MessageAssociation_MEDIA_ALBUM.String()) {
+		payload["album_id"] = association.ParentID
 	}
 }
 
