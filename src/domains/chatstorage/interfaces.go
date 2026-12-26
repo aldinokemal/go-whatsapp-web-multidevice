@@ -124,6 +124,8 @@ type DeviceAPIKeyRepository interface {
 	// DeviceAPIKey returns nil only for a known slot without a key.
 	DeviceAPIKey(ctx context.Context, deviceID string) (*DeviceAPIKey, error)
 	DeviceAPIKeyByHash(ctx context.Context, hash string) (*DeviceAPIKey, error)
+	// ListDeviceAPIKeyScopes returns active keys for the listed slots without their hashes.
+	ListDeviceAPIKeyScopes(ctx context.Context, deviceIDs []string) (map[string]DeviceAPIKey, error)
 	HasDeviceAPIKeys(ctx context.Context) (bool, error)
 	// SetDeviceAPIKey changes a key only if the slot and its previous hash
 	// still match. An empty previous hash generates, an empty new hash revokes.

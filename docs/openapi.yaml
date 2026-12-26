@@ -356,7 +356,7 @@ paths:
         - $ref: '#/components/parameters/PageOffset'
         - name: include_api_key_scopes
           in: query
-          description: Include `api_key_scopes` for slots with an active Device API key. Off by default.
+          description: Set to true to include `api_key_scopes` for slots with an active key. Other device responses omit this field.
           schema:
             type: boolean
       responses:
@@ -8983,13 +8983,7 @@ components:
             Matches the full Blast preview and survives restarts. Omitted when
             the sender is unconfirmed. Deleting the slot invalidates the reference.
         api_key_scopes:
-          type: array
-          items:
-            type: string
-          description: |
-            Scopes of the slot's active Device API key. Only returned by
-            `GET /devices?include_api_key_scopes=true`. Omitted when the slot has no key.
-          example: ['whatsapp:read', 'whatsapp:send']
+          $ref: '#/components/schemas/DeviceApiScopes'
         created_at:
           type: string
           format: date-time

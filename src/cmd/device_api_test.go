@@ -77,9 +77,17 @@ func (r keyWriteLostAck) SetDeviceAPIKey(ctx context.Context, key storage.Device
 	return false, io.ErrUnexpectedEOF
 }
 
-type boundedKeyLookup struct{ storage.IChatStorageRepository }
+type boundedKeyLookup struct {
+	storage.IChatStorageRepository
+	scopeBatches [][]string
+}
 
-func (r boundedKeyLookup) DeviceAPIKeyByHash(ctx context.Context, hash string) (*storage.DeviceAPIKey, error) {
+func (r *boundedKeyLookup) ListDeviceAPIKeyScopes(ctx context.Context, ids []string) (map[string]storage.DeviceAPIKey, error) {
+	r.scopeBatches = append(r.scopeBatches, ids)
+	return r.IChatStorageRepository.ListDeviceAPIKeyScopes(ctx, ids)
+}
+
+func (r *boundedKeyLookup) DeviceAPIKeyByHash(ctx context.Context, hash string) (*storage.DeviceAPIKey, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return nil, context.DeadlineExceeded
 	}
@@ -103,7 +111,7 @@ func TestDeviceAPI(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(file)), 0700))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte("fixture"), 0600))
 	}
-	config.AppBasicAuthCredential, config.AppUIEnabled, config.AppBasePath, config.AppStaticsRequireAuth = []string{"admin:secret"}, false, "/Gowa/", true
+	config.AppBasicAuthCredential, config.AppUIEnabled, config.AppBasePath, config.AppStaticsRequireAuth = []string{"admin:secret"}, false, "/Gowa/", false
 	config.ChatwootEnabled, config.WhatsappVoIPEnabled = true, true
 	config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI = false, false, "file:"+filepath.Join(dir, "oauth.db")
 	db, err := sql.Open(sqlite.DriverName, filepath.Join(dir, "chat.db"))
@@ -115,7 +123,8 @@ func TestDeviceAPI(t *testing.T) {
 	jid := types.JID{User: "15550000001", Server: types.DefaultUserServer, Device: 3}
 	client := &whatsmeow.Client{Store: &store.Device{ID: &jid}}
 	require.NoError(t, dm.AddDevice(whatsapp.NewDeviceInstance("one", client, repo)))
-	svc := services{dm: dm, repo: boundedKeyLookup{repo}, Call: usecase.NewCallService(repo)}
+	lookup := &boundedKeyLookup{IChatStorageRepository: repo}
+	svc := services{dm: dm, repo: lookup, Call: usecase.NewCallService(repo)}
 	svc.App = usecase.NewAppService(dm, nil)
 	probe := &sessionProbe{IDeviceUsecase: usecase.NewDeviceService(dm, svc.App, nil)}
 	svc.Device = probe
@@ -184,6 +193,11 @@ func TestDeviceAPI(t *testing.T) {
 		return envelope.Results.Key
 	}
 
+	require.Contains(t, request(admin, "GET", "/app/info", "", "", 200), `"device_api_keys":false`)
+	request(admin, "GET", "/devices?include_api_key_scopes=true", "", "", 200)
+	require.Empty(t, lookup.scopeBatches)
+	config.AppStaticsRequireAuth = true
+	server = build()
 	request(admin, "GET", "/devices/one/status", "", "", 200)
 	request("", "POST", endpoint, "", read, 401)
 	for _, invalid := range []string{"", "{}", `{"scopes":[]}`, `{"scopes":["whatsapp:reed"]}`, `{"scopes":["whatsapp:read","device:*"]}`, `{"scopes":["whatsapp:send","whatsapp:send"]}`} {
@@ -211,6 +225,7 @@ func TestDeviceAPI(t *testing.T) {
 	require.NotContains(t, inventory, stored.Hash)
 	require.NotContains(t, inventory, "api_key_scopes")
 	inventory = request(admin, "GET", "/devices?include_api_key_scopes=true", "", "", 200)
+	require.Equal(t, [][]string{{"one", "two"}}, lookup.scopeBatches)
 	require.Contains(t, inventory, `"api_key_scopes":["whatsapp:read"]`)
 	require.Equal(t, 1, strings.Count(inventory, "api_key_scopes"), "omitted for a slot without a key")
 	require.NotContains(t, inventory, key)
@@ -321,6 +336,8 @@ func TestDeviceAPI(t *testing.T) {
 	})
 
 	sendKey := issue(endpoint+"/rotate", `{"scopes":["whatsapp:send","whatsapp:manage"]}`)
+	require.Contains(t, request(admin, "GET", "/devices?include_api_key_scopes=true&limit=1", "", "", 200), `"api_key_scopes":["whatsapp:send","whatsapp:manage"]`)
+	require.Equal(t, []string{"one"}, lookup.scopeBatches[len(lookup.scopeBatches)-1])
 	request(key, "GET", "/devices/one/status", "", "", 401)
 	request(sendKey, "GET", "/chats", "", "", 403)
 	for _, kind := range []string{"message", "image", "file", "video", "audio", "sticker"} {
@@ -351,6 +368,7 @@ func TestDeviceAPI(t *testing.T) {
 	rotated = issue(endpoint+"/rotate", "")
 	request(rotated, "GET", login, "", "", 403)
 	request(admin, "DELETE", endpoint, "", "", 200)
+	require.NotContains(t, request(admin, "GET", "/devices?include_api_key_scopes=true", "", "", 200), "api_key_scopes")
 	request(rotated, "POST", "/devices/one/logout", "", "", 401)
 	request(admin, "GET", "/devices/one/status", "", "", 200)
 	request(admin, "POST", "/devices/one/reconnect", "", "", 200)
@@ -379,8 +397,22 @@ func TestDeviceAPI(t *testing.T) {
 	default:
 		t.Fatal("uncertain key write left old sockets authorized")
 	}
+	// The registry can replace a slot after the manager took its list snapshot.
+	old, _ := dm.GetDevice("two")
+	replacement := old.CreatedAt().Add(time.Nanosecond)
+	require.NoError(t, repo.PurgeDeviceData("two"))
+	require.NoError(t, repo.CreateDeviceRecord(t.Context(), "two", replacement, nil, ""))
+	changed, err := repo.SetDeviceAPIKey(t.Context(), storage.DeviceAPIKey{
+		DeviceID: "two", CreatedAt: replacement, Hash: "fixture", Scopes: "whatsapp:session",
+	}, "")
+	require.NoError(t, err)
+	require.True(t, changed)
+	inventory = request(admin, "GET", "/devices?include_api_key_scopes=true&offset=1&limit=1", "", "", 200)
+	require.Contains(t, inventory, `"id":"two"`)
+	require.NotContains(t, inventory, "api_key_scopes")
 	require.NoError(t, db.Close())
 	request(admin, "GET", "/devices/one/status", "", "", 403)
 	request(key, "GET", "/devices/one/status", "", "", 503)
 	request(admin, "GET", "/devices?include_api_key_scopes=true", "", "", 503)
+	request(admin, "GET", "/devices?include_api_key_scopes=true&offset=99", "", "", 200)
 }

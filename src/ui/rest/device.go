@@ -14,11 +14,12 @@ import (
 )
 
 type Device struct {
-	Service device.IDeviceUsecase
+	Service  device.IDeviceUsecase
+	keyAdmin *deviceapi.Policy
 }
 
-func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
-	rest := Device{Service: service}
+func InitRestDevice(app fiber.Router, service device.IDeviceUsecase, keyAdmin *deviceapi.Policy) Device {
+	rest := Device{Service: service, keyAdmin: keyAdmin}
 
 	app.Get("/devices", rest.ListDevices)
 	app.Post("/devices", rest.AddDevice)
@@ -40,25 +41,22 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 	app.Put("/devices/:device_id/proxy", rest.SetDeviceProxy)
 	app.Post("/devices/:device_id/proxy/check", rest.CheckDeviceProxy)
 
-	return rest
-}
-
-func authorizeDevicePath(c fiber.Ctx) error {
-	return deviceapi.CheckPath(c, pathDeviceID(c))
-}
-
-func InitRestDeviceAPI(app fiber.Router, keys *deviceapi.Policy, enabled bool) {
 	keyHandler := func(rotate bool) fiber.Handler {
 		return func(c fiber.Ctx) error {
-			if !enabled {
+			if keyAdmin == nil {
 				return c.Status(403).JSON(utils.ResponseData{Status: 403, Code: "DEVICE_API_NOT_CONFIGURED", Message: "Device API requires APP_BASIC_AUTH and APP_STATICS_REQUIRE_AUTH=true"})
 			}
-			return keys.ChangeKey(c, pathDeviceID(c), rotate)
+			return keyAdmin.ChangeKey(c, pathDeviceID(c), rotate)
 		}
 	}
 	app.Post("/devices/:device_id/api-key", keyHandler(false))
 	app.Post("/devices/:device_id/api-key/rotate", keyHandler(true))
 	app.Delete("/devices/:device_id/api-key", keyHandler(false))
+	return rest
+}
+
+func authorizeDevicePath(c fiber.Ctx) error {
+	return deviceapi.CheckPath(c, pathDeviceID(c))
 }
 
 func (handler *Device) ListDevices(c fiber.Ctx) error {
@@ -73,12 +71,9 @@ func (handler *Device) ListDevices(c fiber.Ctx) error {
 			devices.Data[i].SenderRef = ""
 		}
 	}
-	if c.Query("include_api_key_scopes") == "true" {
-		for i := range devices.Data {
-			devices.Data[i].APIKeyScopes, err = deviceapi.ActiveScopes(c.Context(), devices.Data[i].ID)
-			if err != nil {
-				return deviceapi.Unavailable(c)
-			}
+	if handler.keyAdmin != nil && c.Query("include_api_key_scopes") == "true" {
+		if err := handler.keyAdmin.AddScopes(c.Context(), devices.Data); err != nil {
+			return deviceapi.Unavailable(c)
 		}
 	}
 

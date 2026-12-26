@@ -1,16 +1,37 @@
 package deviceapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/basicauth"
 )
+
+// AddScopes joins one page of the admin inventory to its active keys.
+func (p *Policy) AddScopes(ctx context.Context, devices []device.Device) error {
+	ids := make([]string, len(devices))
+	for i := range devices {
+		ids[i] = devices[i].ID
+	}
+	keys, err := p.repo.ListDeviceAPIKeyScopes(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i, slot := range devices {
+		// A replacement can reuse the ID between listing and reading the keys.
+		if key, ok := keys[slot.ID]; ok && key.CreatedAt.Equal(slot.CreatedAt) {
+			devices[i].APIKeyScopes = strings.Fields(key.Scopes)
+		}
+	}
+	return nil
+}
 
 // ChangeKey is available only to a verified global administrator. The slot
 // creation time and prior hash are both part of the atomic update.
