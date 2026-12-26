@@ -11,7 +11,7 @@ preserve newer writes before restoring the backup.
 Existing paired slots use their creation time because earlier versions did not record
 pairing time. GOWA keeps the last paired number and pairing time across logout so the
 same number keeps its age. A first pairing or a different number starts both
-[send pacing schedules](../README.md#configuration) on day 1.
+[send pacing schedules](https://docs.gowaoss.dev/configuration#send-pacing) on day 1.
 
 ## Chat labels and notifications in v10.7.0
 
@@ -151,7 +151,7 @@ For message history, use the same full chat JID on both transports (for example,
 
 All three return every row if you omit `limit` or set it to `0`. Set `limit` to 1 through 100 to request a page. For groups, `search` matches part of a name or JID regardless of case. Keep the device and `search` unchanged across pages. For members and join requests, keep the same `group_id` and device.
 
-Starting in v10.4.0, use `GET /user/my/groups?participants=true` or pass `{"action":"my_groups","participants":true}` to `whatsapp_user`. Each returned group includes a `participants` array without `display_name`. Pagination applies to groups, not members. An empty array means WhatsApp returned no members for that group. See the [SDK upgrade guide](sdk/readme.md#joined-groups) if you pass optional arguments by position.
+Starting in v10.4.0, use `GET /user/my/groups?participants=true` or pass `{"action":"my_groups","participants":true}` to `whatsapp_user`. Each returned group includes a `participants` array without `display_name`. Pagination applies to groups, not members. An empty array means WhatsApp returned no members for that group. WhatsApp has capped this query at 500 groups ([#553](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/553)), so `pagination.total` counts the groups it returned. See the [SDK upgrade guide](sdk/readme.md#joined-groups) if you pass optional arguments by position.
 
 For earlier v10 builds, display names or member pagination, use the group `jid` to request its members. For a group with 26 members, `GET /group/participants?group_id=120363000000000000@g.us` returns all 26. With `limit=25`, the first page contains 25 members and `limit=25&offset=25` returns the last one. The equivalent MCP request for page two uses these arguments.
 
