@@ -147,7 +147,10 @@ Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield**
           <img src="gallery/snyk.svg" alt="Snyk" width="50">
         </a>
       </td>
-      <td><a href="https://snyk.io"><strong>Snyk</strong></a> helps developers find and fix vulnerabilities in code, dependencies, containers and infrastructure as code. It supports GOWA through its open source program.</td>
+      <td>
+        <strong>Snyk</strong> helps developers find and fix vulnerabilities in code, dependencies, containers and infrastructure as code. It supports GOWA through its open source program.
+        <a href="https://snyk.io"><strong>Try&nbsp;now&nbsp;→</strong></a>
+      </td>
     </tr>
     <tr>
       <td align="center">
@@ -155,7 +158,10 @@ Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield**
           <img src="gallery/navicat.png" alt="Navicat" width="150">
         </a>
       </td>
-      <td><strong>Navicat Premium</strong> lets developers manage MySQL, PostgreSQL, MongoDB and other databases in one application.</td>
+      <td>
+        <strong>Navicat Premium</strong> lets developers manage MySQL, PostgreSQL, MongoDB and other databases in one application.
+        <a href="https://www.navicat.com"><strong>Try&nbsp;now&nbsp;→</strong></a>
+      </td>
     </tr>
     <tr>
       <td align="center">
