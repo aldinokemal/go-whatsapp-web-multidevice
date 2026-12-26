@@ -24,13 +24,23 @@ info:
       Adding participants with `send_invite=true` also requires `whatsapp:send`.
     - An invalid Device API key returns 401 `INVALID_DEVICE_API_KEY`. A valid key
       used outside its slot or scopes returns 403 `ACCESS_DENIED`, including for
-      nonexistent device IDs. Failed authorization never falls back to Basic Auth.
-    - Shared `/statics` URLs are unavailable across the server while any key is active.
+      nonexistent device IDs. Basic Auth callers still receive 404 for unknown
+      slots. Failed authorization never falls back to Basic Auth.
+    - While any device has a key, REST signs each `qr_link` and `file_url` under
+      `/statics` for the exact file, current slot registration, paired account and
+      credentials. Keep both `device_id` and `sig`. Unsigned paths are blocked.
+      Use the complete URL with the same Authorization
+      header. Device API keys need `whatsapp:session` for QR codes and `whatsapp:read`
+      for media. Request a new link after a restart, key change, slot replacement
+      or change of WhatsApp account.
+      Never append credentials to the URL.
     - If the selected device needs pairing or a reconnect, handle HTTP 409
       `DEVICE_NOT_READY` by checking its status. HTTP 401 indicates API authentication failure.
-    - For WebSocket upgrades only, browsers can use `authorization=gowa_dev_...`
-      or `authorization=<base64(user:pass)>` in the query string when they cannot
-      set an Authorization header. Use WSS and redact credentials in access logs.
+    - For `/ws`, `/call/audio` and `/call/video`, send the Bearer header or use
+      `new WebSocket(url, ["gowa.device", deviceApiKey])` over WSS in browsers.
+      Only `gowa.device` is echoed. The legacy `authorization` query parameter is
+      for Basic Auth only. Never put a Device API key in a URL. Exclude Authorization,
+      Sec-WebSocket-Protocol and credential-bearing queries from all logs.
 servers:
   - url: http://localhost:3000
 tags:
@@ -213,7 +223,7 @@ paths:
                       statics_require_auth:
                         type: boolean
                         default: false
-                        description: When true, /statics requires Basic Auth. While any Device API key is active GOWA blocks shared file URLs for everyone. Older servers omit this field.
+                        description: When true, /statics requires authentication. While any device has a key, use the signed URL from REST and send the same Authorization header. Older servers omit this field.
                       max_file_size:
                         type: integer
                         format: int64
@@ -516,7 +526,7 @@ paths:
         Requires a nonempty username and password for every APP_BASIC_AUTH account
         and APP_STATICS_REQUIRE_AUTH=true. One key can be active per device. GOWA
         stores the key hash and scopes in the application database. Generation
-        disconnects existing WebSockets for this slot and blocks shared /statics
+        disconnects existing WebSockets for this slot and requires signed /statics
         URLs across the server. Logout keeps the key. Deleting the slot removes it.
       requestBody:
         required: true
@@ -617,8 +627,8 @@ paths:
       summary: Login a device with QR code
       description: >-
         Start QR pairing for a specific device slot and return a link to the QR
-        image to scan. While any Device API key is active, qr_link is an inline
-        PNG data URL. Treat it as a pairing credential.
+        image to scan. While any Device API key is active, fetch the signed
+        qr_link using the same Authorization header. Treat it as a pairing credential.
       parameters:
         - name: device_id
           in: path
@@ -4103,7 +4113,7 @@ paths:
                         example: statics/media/6289685028129/2026-06-09/audio.ogg
                       file_url:
                         type: string
-                        description: Saved file URL under /statics. Unavailable while any Device API key is active. Otherwise send Basic Auth when statics_require_auth is true.
+                        description: Saved file URL under /statics. While any key is active, use the full signed URL with the same Authorization header. A Device API key needs whatsapp:read. Otherwise send Basic Auth when statics_require_auth is true.
                         example: http://localhost:3000/statics/media/6289685028129/2026-06-09/audio.ogg
                       file_size:
                         type: integer
@@ -4144,7 +4154,7 @@ paths:
       parameters:
         - in: query
           name: device_id
-          description: Exact device slot ID. If a key is supplied this must be its own slot.
+          description: Exact slot ID for Basic Auth. A Device API key also accepts a JID resolving to its own slot.
           schema: { type: string }
         - in: query
           name: events
@@ -4401,7 +4411,7 @@ paths:
         - in: query
           name: device_id
           required: false
-          description: Exact device slot that started or answered this call. Required unless the Device API key selects the slot.
+          description: Exact device slot that started or answered this call. With a Device API key, omit this parameter or supply the key's slot ID or a JID resolving to it.
           schema:
             type: string
         - in: query
@@ -4446,7 +4456,7 @@ paths:
         - in: query
           name: device_id
           required: false
-          description: Exact device slot that started or answered this call. Required unless the Device API key selects the slot.
+          description: Exact device slot that started or answered this call. With a Device API key, omit this parameter or supply the key's slot ID or a JID resolving to it.
           schema:
             type: string
         - in: query
@@ -8908,7 +8918,7 @@ components:
               example: 'my-device-id'
             qr_link:
               type: string
-              description: Inline PNG data URL while any Device API key is active. Otherwise a QR image URL that requires Basic Auth when statics_require_auth is true.
+              description: QR image URL under /statics. While any key is active, use the full signed URL with the same Authorization header. A Device API key needs whatsapp:session. Otherwise send Basic Auth when statics_require_auth is true.
               example: 'http://localhost:3000/statics/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
             qr_duration:
               type: integer
@@ -9489,7 +9499,7 @@ components:
               example: statics/media/120363024512399999/2026-08-28/image.jpg
             file_url:
               type: string
-              description: Saved file URL under /statics. Unavailable while any Device API key is active. Otherwise send Basic Auth when statics_require_auth is true.
+              description: Saved file URL under /statics. While any key is active, use the full signed URL with the same Authorization header. A Device API key needs whatsapp:read. Otherwise send Basic Auth when statics_require_auth is true.
               example: http://localhost:3000/statics/media/120363024512399999/2026-08-28/image.jpg
             file_size:
               type: integer

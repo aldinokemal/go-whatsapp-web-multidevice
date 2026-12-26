@@ -24,6 +24,7 @@ import (
 type DeviceInstance struct {
 	ensureMu        sync.Mutex // serialize lazy client creation without blocking other slots
 	loginLock       chan struct{}
+	socketsDone     chan struct{}
 	mu              sync.RWMutex
 	id              string
 	client          *whatsmeow.Client
@@ -67,6 +68,26 @@ func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRep
 	}
 	instance.refreshIdentityLocked()
 	return instance
+}
+
+// WatchSockets belongs to this slot generation. Subscribe before checking
+// credentials so a concurrent key change also closes a pending upgrade.
+func (d *DeviceInstance) WatchSockets() <-chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.socketsDone == nil {
+		d.socketsDone = make(chan struct{})
+	}
+	return d.socketsDone
+}
+
+func (d *DeviceInstance) InvalidateSockets() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.socketsDone != nil {
+		close(d.socketsDone)
+		d.socketsDone = nil
+	}
 }
 
 func (d *DeviceInstance) loginGate() chan struct{} {

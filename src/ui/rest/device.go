@@ -1,14 +1,10 @@
 package rest
 
 import (
-	"encoding/base64"
-	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -129,10 +125,8 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 
 func (handler *Device) RemoveDevice(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
-	slotID := deviceapi.SlotID(c.Context(), deviceID)
 	err := handler.Service.RemoveDevice(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
-	deviceapi.Invalidate(c.Context(), slotID)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
@@ -146,16 +140,7 @@ func (handler *Device) LoginDevice(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
 	response, err := handler.Service.LoginDevice(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
-	link := fmt.Sprintf("%s://%s%s/%s", c.Scheme(), c.Host(), config.AppBasePath, response.ImagePath)
-	if deviceapi.Active(c.Context()) {
-		// A shared /statics URL cannot authorize the requesting slot.
-		image, err := os.ReadFile(response.ImagePath)
-		if err != nil {
-			return deviceapi.Unavailable(c)
-		}
-		link = "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)
-		c.Set(fiber.HeaderCacheControl, "no-store")
-	}
+	c.Set(fiber.HeaderCacheControl, "no-store")
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
@@ -163,7 +148,7 @@ func (handler *Device) LoginDevice(c fiber.Ctx) error {
 		Message: "Login success",
 		Results: map[string]any{
 			"device_id":   deviceID,
-			"qr_link":     link,
+			"qr_link":     publicStaticFileURL(c, response.ImagePath),
 			"qr_duration": int(response.Duration.Seconds()),
 		},
 	})

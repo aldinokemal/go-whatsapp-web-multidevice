@@ -97,6 +97,9 @@ func (s *ScheduleService) Create(ctx context.Context, messageType, phone, summar
 			return domainSend.GenericResponse{}, err
 		}
 		if prior != nil {
+			if !s.currentSlot(ctx, deviceID) {
+				return domainSend.GenericResponse{}, pkgError.ErrDeviceNotFound
+			}
 			return replayScheduledSend(prior, phone)
 		}
 		// Keep uploads private to this attempt if another process wins the insert.
@@ -153,6 +156,17 @@ func (s *ScheduleService) Create(ctx context.Context, messageType, phone, summar
 		EndAt:           spec.EndAt,
 		OccurrenceLimit: spec.OccurrenceLimit,
 		Status:          scheduleStatusActive,
+	}
+	// An upload can outlive its device. Serialize just the insert with purge,
+	// after the attachment has been copied and before the slot can be reused.
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	unlock, err := slot.LockLogin(ctx)
+	if err != nil {
+		return domainSend.GenericResponse{}, err
+	}
+	defer unlock()
+	if !s.currentSlot(ctx, deviceID) {
+		return domainSend.GenericResponse{}, pkgError.ErrDeviceNotFound
 	}
 	if err := s.repo.CreateScheduledSend(job); err != nil {
 		if key != "" || upload != nil {
@@ -219,6 +233,9 @@ func (s *ScheduleService) List(ctx context.Context, filter domainSend.ScheduleFi
 	if err != nil {
 		return response, err
 	}
+	if !s.currentSlot(ctx, scope.DeviceID) {
+		return domainSend.ScheduleListResponse{}, pkgError.ErrDeviceNotFound
+	}
 	result := make([]domainSend.Schedule, 0, len(jobs))
 	for _, job := range jobs {
 		view, err := scheduleView(job)
@@ -244,18 +261,20 @@ func (s *ScheduleService) Get(ctx context.Context, id string) (*domainSend.Sched
 }
 
 func (s *ScheduleService) Pause(ctx context.Context, id string) error {
-	job, err := s.scheduledSend(ctx, id)
+	job, unlock, err := s.lockedSchedule(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	return s.changeStatus(job, "paused", []string{scheduleStatusActive}, scheduleStatusPaused, nil)
 }
 
 func (s *ScheduleService) Resume(ctx context.Context, id string) error {
-	job, err := s.scheduledSend(ctx, id)
+	job, unlock, err := s.lockedSchedule(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	next := job.NextRunAt
 	if !next.After(s.now()) {
 		next = s.now()
@@ -282,10 +301,11 @@ func (s *ScheduleService) Resume(ctx context.Context, id string) error {
 }
 
 func (s *ScheduleService) Cancel(ctx context.Context, id string) error {
-	job, err := s.scheduledSend(ctx, id)
+	job, unlock, err := s.lockedSchedule(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	if err := s.changeStatus(job, "cancelled", []string{scheduleStatusActive, scheduleStatusPaused, scheduleStatusFailed}, scheduleStatusCancelled, nil); err != nil {
 		return err
 	}
@@ -293,13 +313,44 @@ func (s *ScheduleService) Cancel(ctx context.Context, id string) error {
 	return nil
 }
 
+func (s *ScheduleService) currentSlot(ctx context.Context, id string) bool {
+	if s.manager == nil {
+		return true
+	}
+	_, ok := s.manager.GetDeviceForRequest(ctx, id)
+	return ok
+}
+
+// A replacement slot can reuse the same idempotency key and schedule ID.
+// Keep the login gate from the ownership check through the status change.
+func (s *ScheduleService) lockedSchedule(ctx context.Context, id string) (*domainChatStorage.ScheduledSend, func(), error) {
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	if slot == nil {
+		return nil, nil, pkgError.ErrDeviceNotFound
+	}
+	unlock, err := slot.LockLogin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	job, err := s.scheduledSend(ctx, id)
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return job, unlock, nil
+}
+
 func (s *ScheduleService) scheduledSend(ctx context.Context, id string) (*domainChatStorage.ScheduledSend, error) {
-	if strings.TrimSpace(scheduleDeviceID(ctx)) == "" {
+	deviceID := scheduleDeviceID(ctx)
+	if strings.TrimSpace(deviceID) == "" {
 		return nil, fmt.Errorf("device identification required")
 	}
-	job, err := s.repo.GetScheduledSend(scheduleDeviceID(ctx), id)
+	job, err := s.repo.GetScheduledSend(deviceID, id)
 	if err != nil {
 		return nil, err
+	}
+	if !s.currentSlot(ctx, deviceID) {
+		return nil, pkgError.ErrDeviceNotFound
 	}
 	if job == nil {
 		return nil, pkgError.ErrScheduledSendNotFound

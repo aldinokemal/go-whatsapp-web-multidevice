@@ -99,6 +99,12 @@ func TestMcpDeviceAPI(t *testing.T) {
 				}
 				return string(raw)
 			}
+			denied := func(token, header, body string) {
+				t.Helper()
+				result := rpc(token, header, body, 200)
+				require.Contains(t, result, `"isError":true`)
+				require.Contains(t, result, `"text":"ACCESS_DENIED"`)
+			}
 			status := func(id string) string {
 				return fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whatsapp_app","arguments":{"action":"status","device_id":%q}}}`, id)
 			}
@@ -106,36 +112,52 @@ func TestMcpDeviceAPI(t *testing.T) {
 			// Basic and both kinds of pre-existing OAuth grants lose access as
 			// soon as this slot gets a key, including the sole-device fallback.
 			legacy := []string{""}
+			var all, salesOnly string
 			if oauth {
-				legacy = append(legacy,
-					grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:read"}, "all_devices": {"1"}}, "whatsapp:read"),
-					grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:read"}, "grant_device": {"sales"}}, "whatsapp:read device:sales"))
+				all = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:read"}, "all_devices": {"1"}}, "whatsapp:read")
+				salesOnly = grantAccessToken(t, app, url.Values{"grant_scope": {"whatsapp:read"}, "grant_device": {"sales"}}, "whatsapp:read device:sales")
+				legacy = append(legacy, all, salesOnly)
 			}
 			for _, token := range legacy {
 				require.Contains(t, rpc(token, "", status(""), 200), "connected=false")
 			}
 			key := issue("sales", "read")
 			for _, token := range legacy {
-				rpc(token, "", status(""), 403)
-				rpc(token, jid.String(), status(""), 403)
-				rpc(token, "", status(jid.ToNonAD().String()), 403)
+				denied(token, "", status(""))
+				denied(token, jid.String(), status(""))
+				denied(token, "", status(jid.ToNonAD().String()))
+				require.Contains(t, rpc(token, "sales", initializeRPC, 200), `"protocolVersion"`)
+				require.Contains(t, rpc(token, "sales", toolsListRPC, 200), `"name":"whatsapp_app"`)
 			}
 			require.NoError(t, dm.AddDevice(whatsapp.NewDeviceInstance("desk", nil, repo)))
-			require.Contains(t, rpc("", "", status("desk"), 200), "connected=false")
+			for _, header := range []string{"sales", "missing"} {
+				require.Contains(t, rpc("", header, status("desk"), 200), "connected=false")
+				if oauth {
+					require.Contains(t, rpc(all, header, status("desk"), 200), "connected=false")
+					denied(salesOnly, header, status("desk"))
+				}
+			}
+			require.Contains(t, rpc("", "missing", status(""), 200), "device missing not found")
+			if oauth {
+				denied(all, "missing", status(""))
+				denied(all, "", status("missing"))
+			}
 			require.Contains(t, rpc(key, "", status(""), 200), "connected=false")
 			require.Contains(t, rpc(key, jid.String(), status("sales"), 200), "connected=false")
 			list := rpc(key, "", toolsListRPC, 200)
 			require.Contains(t, list, `"name":"whatsapp_app"`)
 			require.NotContains(t, list, `"name":"whatsapp_send"`)
 			rpc(key, "desk", status("sales"), 403)
-			rpc(key, "", strings.Replace(status("sales"), "status", "logout", 1), 403)
-			require.Equal(t, rpc(key, "sales", status("missing"), 403), rpc(key, "sales", status("desk"), 403))
+			rpc(key, "missing", status("sales"), 403)
+			denied(key, "", strings.Replace(status("sales"), "status", "logout", 1))
+			denied(key, "sales", status("missing"))
+			denied(key, "sales", status("desk"))
 			rpc("gowa_dev_invalid", "", status("sales"), 401)
 
 			send := issue("desk", "send")
 			const document = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whatsapp_send","arguments":{"type":"document","phone":"628","file_url":"https://example.org/file.pdf"}}}`
-			rpc(send, "", strings.Replace(document, `"type"`, `"reply_message_id":"M","type"`, 1), 403)
-			rpc(send, "", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whatsapp_send","arguments":{"type":"forward","message_id":"M","phone":"628","scheduled_at":"2031-01-01T00:00:00Z","timezone":"UTC"}}}`, 403)
+			denied(send, "", strings.Replace(document, `"type"`, `"reply_message_id":"M","type"`, 1))
+			denied(send, "", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whatsapp_send","arguments":{"type":"forward","message_id":"M","phone":"628","scheduled_at":"2031-01-01T00:00:00Z","timezone":"UTC"}}}`)
 			require.Nil(t, probe.device)
 			require.Contains(t, rpc(send, "", document, 200), "fixture")
 			require.Equal(t, "desk", probe.device.ID())

@@ -27,13 +27,8 @@ var storedStaticRoot = "statics"
 // type. JPEG, PNG, GIF, and WebP are inline only on the image paths the
 // dashboard and QR screen use, and only when the bytes sniff as that image.
 func registerStoredStatic(app *fiber.App) {
-	prefix := storedStaticPrefix()
+	prefix := config.StaticPrefix()
 	app.Use(prefix, serveStoredStatic)
-}
-
-func storedStaticPrefix() string {
-	base := strings.TrimRight(strings.TrimSpace(config.AppBasePath), "/")
-	return base + "/statics"
 }
 
 func serveStoredStatic(c fiber.Ctx) error {
@@ -93,7 +88,7 @@ func serveStoredStatic(c fiber.Ctx) error {
 }
 
 func storedStaticRelative(requestPath string) (string, bool) {
-	prefix := storedStaticPrefix()
+	prefix := config.StaticPrefix()
 	if requestPath != prefix && !strings.HasPrefix(requestPath, prefix+"/") {
 		return "", false
 	}

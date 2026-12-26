@@ -314,7 +314,8 @@ For CSV Blast, use package v4.2.0 or later and workflow node version 2. Check th
   `"source": "api"`. Skip `is_from_me: true` in bots that reply to every message.
 - **Raw message in webhooks** — Set `--webhook-include-raw=true` or `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (default `false`)
   to add whatsmeow's message info and protojson message as `payload.raw` to message events. This setting applies to all
-  devices. Only enable it if you trust every receiving webhook and WebSocket subscriber with media keys, URLs and message secrets.
+  devices. Only enable it if you trust receiving webhooks and Basic Auth WebSocket
+  subscribers with media keys, URLs and message secrets. Device API sockets omit `payload.raw`.
   See [Raw Message](./docs/webhook-payload.md#raw-message).
 - **Webhook events over WebSocket** — Connect to `/ws?device_id=<id>&events=message,message.ack` (or `events=*`) to
   receive that device's webhook events without a webhook URL. See [WebSocket Events](./docs/webhook-payload.md#websocket-events).
@@ -433,7 +434,7 @@ To use environment variables:
 | `APP_OS`                                | Full name for newly linked devices (`--os` overrides env)      | `GOWA <version>` when empty                  | `APP_OS=MyApp`                                |
 | `APP_TIMEZONE`                          | IANA timezone for chat, message and newsletter timestamps in REST and MCP responses, as RFC3339 with that offset. `TZ` is not used; storage, webhooks and other responses stay in UTC. Flag: `--timezone` | `UTC`                                        | `APP_TIMEZONE=Europe/Paris`                   |
 | `APP_BASIC_AUTH`                        | Global admin accounts. Required on a non-loopback bind by default, and always required with Device API keys. Each entry needs a username and password. | - | `APP_BASIC_AUTH=user1:pass1,user2:pass2` |
-| `APP_STATICS_REQUIRE_AUTH`              | Require Basic Auth for `/statics` (`--statics-require-auth`). Set to `true` before issuing a [Device API](#device-api) key. While any key is active, GOWA blocks shared file URLs for everyone. | `false` | `APP_STATICS_REQUIRE_AUTH=true` |
+| `APP_STATICS_REQUIRE_AUTH`              | Require authentication for `/statics` (`--statics-require-auth`). Set to `true` before issuing a [Device API](#device-api) key. While any key is active, fetch the signed URL returned by REST with the same credentials. | `false` | `APP_STATICS_REQUIRE_AUTH=true` |
 | `APP_ALLOW_UNAUTHENTICATED`             | Expose the API with no Basic Auth on a non-loopback bind (insecure; for reverse proxies) | `false`                       | `APP_ALLOW_UNAUTHENTICATED=true`              |
 | `APP_TRUSTED_ORIGINS`                   | Extra browser origins for state-changing requests (request host and specific CORS origins are included). A reverse proxy that rewrites `Host` needs `proxy_set_header Host $host`, or `APP_TRUSTED_PROXIES` with `X-Forwarded-Host`, or the public origin listed here. App and extension origins such as `capacitor://localhost` are matched as written. `null` is never trusted: gowa-ui opened from a `file://` URL cannot make changes or open `/ws`, so serve it from gowa (the default) or from an http(s) origin listed here | -          | `APP_TRUSTED_ORIGINS=https://ui.example.com`  |
 | `APP_BASE_PATH`                         | Base path for subpath deployment                              | -                                            | `APP_BASE_PATH=/gowa`                         |
@@ -664,8 +665,10 @@ printf 'Authorization: Bearer %s\n' "$DEVICE_API_KEY" | curl -fsS -H @- "$GOWA_U
 Store `results.api_key` securely. GOWA returns the secret once and saves its hash and scopes
 in the device registry in the application database (SQLite or PostgreSQL). The key selects
 its device automatically. Any supplied device ID or JID must resolve to that same slot.
-An invalid key returns `401 INVALID_DEVICE_API_KEY`. A forbidden device or insufficient
-permission returns `403 ACCESS_DENIED`. Neither failure falls back to Basic Auth.
+On REST, an invalid key returns `401 INVALID_DEVICE_API_KEY`. A valid key gets the same
+`403 ACCESS_DENIED` for an unknown device, another device or insufficient scope. Neither
+failure falls back to Basic Auth. An administrator using Basic Auth still gets `404` for
+an unknown device.
 
 | Scope | Device API permissions |
 | --- | --- |
@@ -698,17 +701,31 @@ returns `409 DEVICE_API_KEY_CONFLICT`.
 
 #### WebSockets, QR codes and media
 
-Send the same Bearer header when opening a WebSocket. Browser clients that cannot set
-headers may use `?authorization=gowa_dev_...` on the upgrade over WSS. Redact query strings
-in access logs. The event socket requires `whatsapp:read`. Pairing events additionally
-require `whatsapp:session`, even with `events=*`. Device API subscribers never receive
-`payload.raw`.
+Use the same Bearer header to open `/ws`, `/call/audio` or `/call/video`. In browsers,
+pass the key as the second WebSocket subprotocol over WSS.
 
-Shared `/statics` paths do not identify the owning device. **While any Device API key is
-active, GOWA blocks these URLs across the server**, including URLs for devices without a
-key. Keep the backing directory or S3 bucket private. QR login returns a data URL in
-`qr_link`. To retrieve message media through MCP,
-use `download_media` with `return: "content"` and `whatsapp:read`.
+```js
+const url = "wss://gowa.example.com/ws?events=message,message.ack"
+const socket = new WebSocket(url, ["gowa.device", deviceApiKey])
+```
+
+GOWA echoes only `gowa.device`. A Device API key automatically selects its slot. If you
+supply `device_id`, use the same slot ID or a JID that resolves to it. Never put a Device
+API key in the URL. The legacy `authorization` query parameter accepts only Basic Auth.
+Exclude `Authorization`, `Sec-WebSocket-Protocol` and credential-bearing queries from
+application and proxy logs. The event socket requires `whatsapp:read`. QR and passkey
+notifications also require `whatsapp:session`, even with `events=*`. Device API subscribers
+never receive `payload.raw`.
+
+Use the complete `qr_link` or `file_url` returned by REST to fetch a QR image or media.
+While any Device API key is active, preserve the `device_id` and `sig` query parameters
+on these `/statics` URLs. The signature binds the file path to the device registration,
+paired account and current credentials. This applies to devices without a key too.
+GOWA rejects unsigned paths. Send the original credentials in the `Authorization`
+header, never in the URL. A Device API key needs `whatsapp:session` for a QR image
+or `whatsapp:read` for media. Request a fresh link after a restart, key change,
+device replacement or change of WhatsApp account. Keep the backing directory or
+S3 bucket private.
 
 ### MCP Server (Model Context Protocol)
 
@@ -751,8 +768,10 @@ number or phone JID, GOWA uses the known LID when available and falls back to th
 `whatsapp_send` also accepts `scheduled_at`, `timezone`, `recurrence`, `weekdays`, `day_of_month`, `end_at`, and
 `occurrence_limit` to schedule the message instead of sending it now (except `interactive`, `chat_presence`, and `presence`); manage the result with `whatsapp_schedule`.
 
-For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives a path under `statics/media/`. File URLs are unavailable while [Device API](#device-api) keys are active.
-Remote clients can set `return: "content"` to receive media from the specified chat and message on the selected device.
+For `whatsapp_message` with `action: "download_media"`, the default `return: "path"` gives a
+storage path under `statics/media/`. A path alone lacks the signature required while any
+[Device API](#device-api) key is active. Remote clients should use `return: "content"` to
+receive media from the specified chat and message on the selected device.
 Content mode requires Basic Auth, an authorized MCP OAuth token or a Device API key with `whatsapp:read`.
 The result's `content` array contains a text summary followed by an image, audio, or embedded binary resource block
 with its MIME type. Clients must support the corresponding block to use the file. `structuredContent` contains only
@@ -792,9 +811,12 @@ a smaller limit. For larger private documents, use a multipart `file` upload to
 
 #### Device selection
 
-A Device API key selects one slot. Both `X-Device-Id` and the tool's `device_id` argument must
-match that slot if supplied. For devices without a key, the tool argument overrides the header
-and the server can select the only registered device if both are omitted.
+A Device API key selects one slot. A conflicting `X-Device-Id` header returns HTTP 403.
+For Basic Auth and MCP OAuth, the header supplies a default that a tool's `device_id`
+argument may override. The server can select the only registered device if both are
+omitted. `initialize` and `tools/list` work without access to that default. GOWA checks
+the selected device on each tool call, including for older tokens. A denied device
+selection returns a tool result with `isError: true` and `ACCESS_DENIED`.
 
 ### MCP Configuration
 

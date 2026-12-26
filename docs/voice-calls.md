@@ -102,6 +102,13 @@ call only. Playback and recording handle audio only, even during video calls.
 
 ### Browser audio protocol
 
+For devices with a [Device API key](../README.md#device-api), call controls and
+media require both `whatsapp:read` and `whatsapp:send`. Open audio and video
+sockets with the Bearer header or `new WebSocket(url, ["gowa.device", deviceApiKey])`
+in browsers. Only `gowa.device` is echoed. Omit `device_id` or use the key's
+slot ID or a JID resolving to it. Keep the key out of URLs and redact
+`Authorization` and `Sec-WebSocket-Protocol` in logs.
+
 1. Send `browser_audio: true` with `/call/start` or `/call/answer`. The response
    contains a one-use `audio_token` for that call. Keep it in memory only.
    The selected device's notification socket emits `CALL_INCOMING` to prompt

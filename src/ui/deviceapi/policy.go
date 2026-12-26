@@ -3,16 +3,16 @@ package deviceapi
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/gofiber/fiber/v3"
@@ -23,15 +23,14 @@ const Prefix = "gowa_dev_"
 type Policy struct {
 	repo    chatstorage.DeviceAPIKeyRepository
 	dm      *whatsapp.DeviceManager
-	mu      sync.Mutex
-	sockets map[string]chan struct{}
+	fileKey []byte
 }
 
 func New(repo chatstorage.DeviceAPIKeyRepository, dm *whatsapp.DeviceManager) *Policy {
 	if repo == nil {
 		return nil
 	}
-	return &Policy{repo: repo, dm: dm, sockets: make(map[string]chan struct{})}
+	return &Policy{repo: repo, dm: dm, fileKey: []byte(rand.Text())}
 }
 
 type accessKey struct{}
@@ -134,17 +133,19 @@ func CheckPath(c fiber.Ctx, id string) error {
 	if p == nil {
 		return c.Next()
 	}
+	_, keyed := Grant(ctx)
 	inst, _, err := p.dm.ResolveDevice(id)
 	if err != nil || id == "" {
-		if Active(ctx) {
+		if keyed {
 			return Forbidden(c)
 		}
-		return c.Next()
+		missing := pkgError.ErrDeviceNotFound
+		return c.Status(missing.StatusCode()).JSON(utils.ResponseData{Status: missing.StatusCode(), Code: missing.ErrCode(), Message: missing.Error()})
 	}
-	if Check(ctx, inst) != nil {
+	if !AllowsDevice(ctx, inst) {
 		return Forbidden(c)
 	}
-	if _, keyed := Grant(ctx); keyed {
+	if keyed {
 		// A lifecycle request can carry selectors in addition to its path.
 		// Reject an ambiguous target before entering any pairing operation.
 		header, err := url.QueryUnescape(c.Get("X-Device-Id"))
@@ -161,9 +162,9 @@ func CheckPath(c fiber.Ctx, id string) error {
 			}
 		}
 		c.Locals("device_id", inst.ID())
-		c.SetContext(whatsapp.ContextWithDevice(ctx, inst))
 		c.Set(fiber.HeaderCacheControl, "no-store")
 	}
+	c.SetContext(whatsapp.ContextWithDevice(ctx, inst))
 	return c.Next()
 }
 
@@ -197,67 +198,25 @@ func Bind(ctx context.Context, inst *whatsapp.DeviceInstance) context.Context {
 	return whatsapp.ContextWithDevice(ctx, inst)
 }
 
-var errDenied = errors.New("ACCESS_DENIED")
-
-// Check must run on the resolved slot, never on a client-supplied ID or JID.
-// Recheck the hash at admission in case a key changed during authentication.
-func Check(ctx context.Context, inst *whatsapp.DeviceInstance) error {
+// AllowsDevice compares the resolved slot, never the supplied ID or JID.
+// Recheck the hash in case a key changed during authentication.
+func AllowsDevice(ctx context.Context, inst *whatsapp.DeviceInstance) bool {
 	a := from(ctx)
 	if a.policy == nil {
-		return nil
+		return true
 	}
 	if inst == nil || (a.key != nil && !a.grant.AllowsDevice(inst.ID())) {
-		return errDenied
+		return false
+	}
+	if registered, _ := a.policy.dm.GetDevice(inst.ID()); registered != inst {
+		return false
 	}
 	current, err := a.policy.repo.DeviceAPIKey(ctx, inst.ID())
 	if err != nil {
-		return errDenied
+		return false
 	}
-	if a.key == nil && current == nil {
-		return nil
+	if a.key == nil {
+		return current == nil
 	}
-	if a.key != nil && current != nil && current.Hash == a.key.Hash && current.CreatedAt.Equal(inst.CreatedAt()) {
-		return nil
-	}
-	return errDenied
-}
-
-// Watch before Check so a change racing the upgrade either closes the socket
-// or is observed by the authorization query. One REST process owns the store.
-func Watch(ctx context.Context, id string) <-chan struct{} {
-	p := from(ctx).policy
-	if p == nil {
-		return nil
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.sockets[id] == nil {
-		p.sockets[id] = make(chan struct{})
-	}
-	return p.sockets[id]
-}
-
-func Invalidate(ctx context.Context, id string) {
-	p := from(ctx).policy
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if ch := p.sockets[id]; ch != nil {
-		close(ch)
-		delete(p.sockets, id)
-	}
-}
-
-// Device deletion accepts JID aliases. Invalidate subscriptions to the slot,
-// even when the request named the account rather than its registry ID.
-func SlotID(ctx context.Context, id string) string {
-	p := from(ctx).policy
-	if p != nil {
-		if inst, _, err := p.dm.ResolveDevice(id); err == nil {
-			return inst.ID()
-		}
-	}
-	return id
+	return current != nil && current.Hash == a.key.Hash && current.CreatedAt.Equal(inst.CreatedAt())
 }

@@ -63,7 +63,7 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 
 		instance, resolvedID, err := dm.ResolveDevice(deviceID)
 		if err != nil {
-			if deviceID != "" && deviceapi.Active(c.Context()) {
+			if keyed {
 				return deviceapi.Forbidden(c)
 			}
 			// ResolveDevice returns an ID when provided but missing; use it for payload clarity.
@@ -95,9 +95,14 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 			}
 		}
 		if ws.IsWebSocketUpgrade(c) {
-			websocket.SetAccess(c, keyed, grant.Allows(oauth.ScopeSession), deviceapi.Watch(c.Context(), instance.ID()))
+			if keyed && c.Query("device_id") != "" {
+				// Any header/query disagreement was rejected above. Pass the
+				// canonical slot to the socket's exact-match check, even for a JID.
+				c.Request().URI().QueryArgs().Set("device_id", instance.ID())
+			}
+			websocket.SetAccess(c, keyed, grant.Allows(oauth.ScopeSession), instance.WatchSockets())
 		}
-		if deviceapi.Check(c.Context(), instance) != nil {
+		if !deviceapi.AllowsDevice(c.Context(), instance) {
 			return deviceapi.Forbidden(c)
 		}
 		c.Locals("device_id", resolvedID)

@@ -20,6 +20,9 @@ import (
 	"github.com/gofiber/fiber/v3"
 )
 
+// DeviceProtocol is the only protocol we negotiate from a browser's offer.
+const DeviceProtocol = "gowa.device"
+
 type accessKey struct{}
 
 type socketAccess struct {
@@ -409,6 +412,7 @@ func (a socketAccess) upgrade(c fiber.Ctx, handler func(*websocket.Conn)) error 
 		}
 		handler(conn)
 	}, websocket.Config{
+		Subprotocols:     []string{DeviceProtocol},
 		Origins:          origins,
 		AllowEmptyOrigin: true,
 	})(c)

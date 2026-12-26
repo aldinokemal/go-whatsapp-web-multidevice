@@ -1015,22 +1015,19 @@ func (h *ChatwootHandler) handleAttachment(ctx context.Context, phone string, at
 
 // Manual sync reads account history. Once keys are in use, neither an
 // unconfirmed registry identity nor a slot name can authorize a partition.
-func syncStorageID(c fiber.Ctx, instance *whatsapp.DeviceInstance, resolvedID string) (string, bool) {
+func syncStorageID(c fiber.Ctx, instance *whatsapp.DeviceInstance) (string, bool) {
 	ctx := c.Context()
 	if instance == nil {
 		return "", !deviceapi.Active(ctx)
 	}
-	if deviceapi.Check(ctx, instance) != nil {
+	if !deviceapi.AllowsDevice(ctx, instance) {
 		return "", false
 	}
 	if deviceapi.Active(ctx) {
 		jid, _, _ := instance.Identity()
 		return jid, jid != ""
 	}
-	if jid := instance.JID(); jid != "" {
-		return jid, true
-	}
-	return strings.Clone(resolvedID), true
+	return chatwootStorageDeviceID(instance, instance.ID()), true
 }
 
 // SyncHistory triggers a message history sync to Chatwoot
@@ -1052,7 +1049,7 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 
 	// Resolve device
 	instance, resolvedID, err := h.DeviceManager.ResolveDevice(req.DeviceID)
-	storageDeviceID, allowed := syncStorageID(c, instance, resolvedID)
+	storageDeviceID, allowed := syncStorageID(c, instance)
 	if !allowed {
 		return deviceapi.Forbidden(c)
 	}
@@ -1140,7 +1137,7 @@ func (h *ChatwootHandler) SyncStatus(c fiber.Ctx) error {
 	deviceID := c.Query("device_id", config.ChatwootDeviceID)
 
 	instance, resolvedID, err := h.DeviceManager.ResolveDevice(deviceID)
-	storageDeviceID, allowed := syncStorageID(c, instance, resolvedID)
+	storageDeviceID, allowed := syncStorageID(c, instance)
 	if !allowed {
 		return deviceapi.Forbidden(c)
 	}

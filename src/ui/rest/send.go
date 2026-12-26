@@ -1,6 +1,8 @@
 package rest
 
 import (
+	"context"
+
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -47,6 +49,15 @@ func canSendReply(c fiber.Ctx, id *string) bool {
 	return id == nil || *id == "" || deviceapi.Allows(c.Context(), oauth.ScopeRead)
 }
 
+// Only immediate sends use a Chatwoot sender snapshot. Enqueue must lock
+// the original registry slot so it cannot race device deletion.
+func restSendContext(c fiber.Ctx, scheduled bool) context.Context {
+	if scheduled {
+		return c.Context()
+	}
+	return whatsapp.ContextForChatwootRESTSend(c.Context())
+}
+
 func (controller *Send) SendText(c fiber.Ctx) error {
 	var request domainSend.MessageRequest
 	err := c.Bind().Body(&request)
@@ -57,7 +68,7 @@ func (controller *Send) SendText(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendText(whatsapp.ContextForChatwootRESTSend(c.Context()), request)
+	response, err := controller.Service.SendText(restSendContext(c, request.IsScheduled()), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
@@ -112,7 +123,7 @@ func (controller *Send) SendFile(c fiber.Ctx) error {
 
 	utils.SanitizePhone(&request.Phone)
 
-	response, err := controller.Service.SendFile(whatsapp.ContextForChatwootRESTSend(c.Context()), request)
+	response, err := controller.Service.SendFile(restSendContext(c, request.IsScheduled()), request)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{

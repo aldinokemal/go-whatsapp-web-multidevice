@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,15 +14,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
+	"github.com/fasthttp/websocket"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
@@ -32,13 +37,12 @@ import (
 // The session probe never connects a WhatsApp client.
 type sessionProbe struct {
 	device.IDeviceUsecase
-	qr string
 	id string
 }
 
 func (s *sessionProbe) LoginDevice(_ context.Context, id string) (app.LoginResponse, error) {
 	s.id = id
-	return app.LoginResponse{ImagePath: s.qr}, nil
+	return app.LoginResponse{ImagePath: "statics/qrcode/test.png"}, nil
 }
 
 func (s *sessionProbe) LogoutDevice(_ context.Context, id string) error {
@@ -51,6 +55,18 @@ func (s *sessionProbe) ReconnectDevice(_ context.Context, id string) error {
 	return nil
 }
 
+type messageDownload struct{ message.IMessageUsecase }
+
+func (messageDownload) DownloadMedia(context.Context, message.DownloadMediaRequest) (message.DownloadMediaResponse, error) {
+	return message.DownloadMediaResponse{FilePath: "statics/media/test image.jpg"}, nil
+}
+
+type newsletterDownload struct{ newsletter.INewsletterUsecase }
+
+func (newsletterDownload) DownloadMedia(context.Context, newsletter.DownloadMediaRequest) (newsletter.DownloadMediaResponse, error) {
+	return newsletter.DownloadMediaResponse{FilePath: "statics/media/test image.jpg"}, nil
+}
+
 func TestDeviceAPI(t *testing.T) {
 	auth, ui, base, statics := config.AppBasicAuthCredential, config.AppUIEnabled, config.AppBasePath, config.AppStaticsRequireAuth
 	chatwoot, voice := config.ChatwootEnabled, config.WhatsappVoIPEnabled
@@ -61,7 +77,14 @@ func TestDeviceAPI(t *testing.T) {
 		config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI = mcp, oauth, uri
 	})
 	dir := t.TempDir()
-	config.AppBasicAuthCredential, config.AppUIEnabled, config.AppBasePath, config.AppStaticsRequireAuth = []string{"admin:secret"}, false, "/Gowa", true
+	oldRoot := storedStaticRoot
+	storedStaticRoot = dir
+	t.Cleanup(func() { storedStaticRoot = oldRoot })
+	for _, file := range []string{"qrcode/test.png", "media/test image.jpg"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(file)), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte("fixture"), 0600))
+	}
+	config.AppBasicAuthCredential, config.AppUIEnabled, config.AppBasePath, config.AppStaticsRequireAuth = []string{"admin:secret"}, false, "/Gowa/", true
 	config.ChatwootEnabled, config.WhatsappVoIPEnabled = true, true
 	config.McpEnabled, config.McpOAuthEnabled, config.McpOAuthDBURI = false, false, "file:"+filepath.Join(dir, "oauth.db")
 	db, err := sql.Open(sqlite.DriverName, filepath.Join(dir, "chat.db"))
@@ -75,9 +98,9 @@ func TestDeviceAPI(t *testing.T) {
 	require.NoError(t, dm.AddDevice(whatsapp.NewDeviceInstance("one", client, repo)))
 	svc := services{dm: dm, repo: repo, Call: usecase.NewCallService(repo)}
 	svc.App = usecase.NewAppService(dm, nil)
-	probe := &sessionProbe{IDeviceUsecase: usecase.NewDeviceService(dm, svc.App, nil), qr: filepath.Join(dir, "test.png")}
-	require.NoError(t, os.WriteFile(probe.qr, []byte("fixture"), 0600))
+	probe := &sessionProbe{IDeviceUsecase: usecase.NewDeviceService(dm, svc.App, nil)}
 	svc.Device = probe
+	svc.Message, svc.Newsletter = messageDownload{}, newsletterDownload{}
 	svc.Chat = usecase.NewChatService(repo)
 	send := &documentSendProbe{}
 	svc.Send = send
@@ -94,7 +117,11 @@ func TestDeviceAPI(t *testing.T) {
 	const read = `{"scopes":["whatsapp:read"]}`
 	request := func(auth, method, path, header, body string, want int) string {
 		t.Helper()
-		req := httptest.NewRequest(method, "/gOWa"+path, strings.NewReader(body))
+		target := "/gOWa" + path
+		if strings.HasPrefix(path, "http://") {
+			target = path
+		}
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		if strings.HasPrefix(body, "reply_message_id=") {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -157,6 +184,8 @@ func TestDeviceAPI(t *testing.T) {
 	require.NoError(t, dm.AddDevice(whatsapp.NewDeviceInstance("two", nil, repo)))
 	request(admin, "GET", "/devices/two/status", "", "", 200)
 	request(admin, "GET", "/devices/one/status", "", "", 403)
+	request(admin, "GET", "/devices/unknown/status", "", "", 404)
+	request(admin, "GET", "/chats", "unknown", "", 404)
 	inventory := request(admin, "GET", "/devices?limit=1", "", "", 200)
 	require.Contains(t, inventory, `"total":2`)
 	require.NotContains(t, inventory, key)
@@ -194,16 +223,63 @@ func TestDeviceAPI(t *testing.T) {
 		}
 	}
 	require.Empty(t, probe.id)
+	fileURL := func(auth, path, slot, field string) string {
+		t.Helper()
+		var data struct{ Results map[string]any }
+		body := request(auth, "GET", path, slot, "", 200)
+		require.NoError(t, json.Unmarshal([]byte(body), &data))
+		link := data.Results[field].(string)
+		require.Contains(t, link, "/Gowa/statics/")
+		require.NotContains(t, link, deviceapi.Prefix)
+		require.Equal(t, "fixture", request(auth, "GET", link, "", "", 200))
+		return link
+	}
+	qr := fileURL(admin, "/devices/two/login", "", "qr_link")
+	request(key, "GET", qr, "", "", 403)
+	for _, path := range []string{"/message/id/download", "/newsletter/messages/123/download"} {
+		media := fileURL(key, path, "one", "file_url")
+		request("", "GET", media, "", "", 401)
+		request(admin, "GET", media, "", "", 403)
+		request(key, "GET", strings.Replace(media, "test%20image", "other", 1), "", "", 403)
+		request(key, "GET", strings.Replace(media, "device_id=one", "device_id=two", 1), "", "", 403)
+		other := fileURL(admin, path, "two", "file_url")
+		request(key, "GET", other, "", "", 403)
+	}
 	basicQuery := url.QueryEscape(base64.StdEncoding.EncodeToString([]byte("admin:secret")))
 	for _, socket := range []string{"/ws", "/call/audio", "/call/video"} {
 		request("", "GET", socket+"?device_id=one&authorization="+basicQuery, "", "", 403)
-		request("", "GET", socket+"?device_id=two&authorization="+key, "", "", 403)
-		request("", "GET", socket+"?device_id=one&authorization=gowa_dev_invalid", "", "", 401)
+		request("", "GET", socket+"?device_id=one&authorization="+key, "", "", 403)
 		request(admin, "GET", socket+"?device_id=one&authorization="+key, "", "", 403)
+		request(key, "GET", socket+"?device_id=two", "", "", 403)
 	}
-	request("", "GET", "/call/audio?device_id=one&authorization="+key, "", "", 403)
-	request("", "GET", "/call/video?device_id=one&authorization="+key, "", "", 403)
+	request(key, "GET", "/call/audio?device_id=one", "", "", 403)
+	request(key, "GET", "/call/video?device_id=one", "", "", 403)
 	request("", "GET", "/devices/one/status?authorization="+key, "", "", 401)
+
+	// Use a real handshake so the browser sees only the negotiated protocol.
+	t.Run("browser socket", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer ln.Close()
+		socketApp, err := buildApp(t.Context(), svc)
+		require.NoError(t, err)
+		go socketApp.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true})
+		defer socketApp.Shutdown()
+		dialer := websocket.Dialer{HandshakeTimeout: 3 * time.Second, Subprotocols: []string{"gowa.device", key}}
+		addr := "ws://" + ln.Addr().String() + "/Gowa/call/audio?call_id=test&device_id=" + jid.String()
+		_, resp, err := dialer.Dial(addr, nil)
+		require.Error(t, err)
+		require.NotNil(t, resp)
+		resp.Body.Close()
+		require.Equal(t, 403, resp.StatusCode, "read alone cannot open a call")
+		dialer.Subprotocols[1] = issue(endpoint+"/rotate", `{"scopes":["whatsapp:read","whatsapp:send"]}`)
+		conn, resp, err := dialer.Dial(addr, nil)
+		require.NoError(t, err)
+		defer conn.Close()
+		resp.Body.Close()
+		require.Equal(t, "gowa.device", conn.Subprotocol())
+		require.Equal(t, []string{"gowa.device"}, resp.Header.Values("Sec-WebSocket-Protocol"))
+	})
 
 	sendKey := issue(endpoint+"/rotate", `{"scopes":["whatsapp:send","whatsapp:manage"]}`)
 	request(key, "GET", "/devices/one/status", "", "", 401)
@@ -231,9 +307,10 @@ func TestDeviceAPI(t *testing.T) {
 		request(rotated, "POST", "/devices/one/"+op, "", "", 200)
 		require.Equal(t, "one", probe.id)
 	}
-	login := request(rotated, "GET", "/devices/one/login", "", "", 200)
-	require.Contains(t, login, "data:image/png;base64,")
-	require.NotContains(t, login, probe.qr)
+	login := fileURL(rotated, "/devices/one/login", "", "qr_link")
+	request(admin, "GET", login, "", "", 403)
+	rotated = issue(endpoint+"/rotate", "")
+	request(rotated, "GET", login, "", "", 403)
 	request(admin, "DELETE", endpoint, "", "", 200)
 	request(rotated, "POST", "/devices/one/logout", "", "", 401)
 	request(admin, "GET", "/devices/one/status", "", "", 200)

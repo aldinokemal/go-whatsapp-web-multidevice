@@ -116,7 +116,7 @@ func scopeMiddleware(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 			for _, scope := range []string{requiredScope(request.Params.Name, action), extra} {
 				if scope != "" && !grant.Allows(scope) {
 					if keyed {
-						return mcpg.NewToolResultError(denyAccess(ctx).Error()), nil
+						return mcpg.NewToolResultError(errAccessDenied.Error()), nil
 					}
 					return mcpg.NewToolResultError(fmt.Sprintf(
 						"insufficient scope: %s %s requires %s; re-authorize this client with that permission",

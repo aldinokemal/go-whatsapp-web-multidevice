@@ -69,6 +69,6 @@ func (p *Policy) ChangeKey(c fiber.Ctx, id string, rotate bool) error {
 	if !changed {
 		return conflict()
 	}
-	Invalidate(ctx, id)
+	slot.InvalidateSockets()
 	return c.JSON(utils.ResponseData{Status: 200, Code: "SUCCESS", Message: "Device API key updated", Results: result})
 }

@@ -65,6 +65,16 @@ func (m *DeviceManager) GetDevice(id string) (*DeviceInstance, bool) {
 	return instance, ok
 }
 
+// GetDeviceForRequest rejects a replacement slot if the original was purged
+// after authorization. Startup callers have no request selection.
+func (m *DeviceManager) GetDeviceForRequest(ctx context.Context, id string) (*DeviceInstance, bool) {
+	inst, ok := m.GetDevice(id)
+	if selected, bound := DeviceFromContext(ctx); bound && selected != inst {
+		return nil, false
+	}
+	return inst, ok
+}
+
 func (m *DeviceManager) getDeviceByJID(jid string) (*DeviceInstance, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -198,6 +208,7 @@ func (m *DeviceManager) RemoveDevice(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if inst := m.devices[id]; inst != nil {
+		inst.InvalidateSockets()
 		inst.VoiceCalls(inst.GetClient()).close()
 	}
 	delete(m.devices, id)
@@ -394,7 +405,7 @@ func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID strin
 		return fmt.Errorf("device id is required")
 	}
 
-	inst, ok := m.GetDevice(deviceID)
+	inst, ok := m.GetDeviceForRequest(ctx, deviceID)
 	if !ok || inst == nil {
 		return pkgError.ErrDeviceNotFound
 	}
@@ -826,7 +837,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 
 	// Only CreateDevice and startup reconciliation may register slots. Resolving
 	// by a bare JID here would also let a login target a sibling companion.
-	inst, ok := m.GetDevice(deviceID)
+	inst, ok := m.GetDeviceForRequest(ctx, deviceID)
 	if !ok || inst == nil {
 		return nil, pkgError.ErrDeviceNotFound
 	}

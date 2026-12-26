@@ -14,17 +14,22 @@ OAuth is **disabled by default**. When it is enabled:
 
 For a device with an active [Device API key](../README.md#device-api), configure the MCP
 client with `Authorization: Bearer gowa_dev_...`. This works with OAuth enabled or disabled.
-The key selects its own device. Any `X-Device-Id` header and any `device_id` tool argument
-must resolve to that same slot. GOWA filters `tools/list` and checks the key's scopes on
-each call. Forwarding and quoting stored messages require both `whatsapp:read` and
-`whatsapp:send`. For message media, use `download_media` with `return: "content"` because
-the shared `/statics` URLs are blocked while any key is active.
+The key selects its own device. A conflicting `X-Device-Id` header fails at the HTTP
+boundary with `403 ACCESS_DENIED`. The tool's `device_id` argument must also resolve
+to the key's slot. GOWA filters `tools/list` and checks the key's scopes on each call.
+Forwarding and quoting stored messages require both `whatsapp:read` and `whatsapp:send`.
+For message media, use `download_media` with `return: "content"`. While any key is
+active, a storage path alone lacks the signed grant in a REST `file_url`.
 
 OAuth consent hides protected devices and the **All devices** option while any registered
-device has a key. GOWA checks the selection again on submission. Every MCP request checks
-the current device policy, including requests with a previously issued or refreshed OAuth
-token that covers all devices. Basic Auth and OAuth cannot operate a protected device,
-including through a JID alias. Attempts return `403 ACCESS_DENIED`.
+device has a key. GOWA checks the selection again on submission. With Basic Auth or OAuth,
+`X-Device-Id` supplies a default that the tool's `device_id` argument can override.
+`initialize` and `tools/list` require no access to the default device. Each tool call
+checks the selected slot against its current policy. A protected slot stays off limits
+even through a JID alias or a previously issued or refreshed **All devices** token.
+Attempts to use a protected slot through Basic Auth or OAuth, or to exceed a Device API
+key's slot or action permissions, return a tool result with `isError: true` and
+`ACCESS_DENIED`.
 
 An administrator can rotate a key to invalidate the old credential and keep the device
 protected. **Revoking the key restores Basic Auth and any still-valid OAuth grants** for

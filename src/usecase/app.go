@@ -214,12 +214,12 @@ func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, p
 	return loginCode, nil
 }
 
-func (service *serviceApp) PasskeyChallenge(_ context.Context, deviceID string) (response domainApp.PasskeyChallengeResponse, err error) {
+func (service *serviceApp) PasskeyChallenge(ctx context.Context, deviceID string) (response domainApp.PasskeyChallengeResponse, err error) {
 	if service.deviceManager == nil {
 		return response, fmt.Errorf("device manager not initialized")
 	}
 
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok || instance == nil {
 		return response, pkgError.ErrDeviceNotFound
 	}
@@ -246,7 +246,7 @@ func (service *serviceApp) PasskeyResponse(ctx context.Context, deviceID string,
 		return fmt.Errorf("device manager not initialized")
 	}
 
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok || instance == nil {
 		return pkgError.ErrDeviceNotFound
 	}
@@ -280,7 +280,7 @@ func (service *serviceApp) PasskeyConfirm(ctx context.Context, deviceID string) 
 		return fmt.Errorf("device manager not initialized")
 	}
 
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok || instance == nil {
 		return pkgError.ErrDeviceNotFound
 	}
@@ -351,12 +351,12 @@ func (service *serviceApp) Reconnect(ctx context.Context, deviceID string) (err 
 	return err
 }
 
-func (service *serviceApp) Status(_ context.Context, deviceID string) (domainApp.StatusResponse, error) {
+func (service *serviceApp) Status(ctx context.Context, deviceID string) (domainApp.StatusResponse, error) {
 	if service.deviceManager == nil {
 		return domainApp.StatusResponse{}, fmt.Errorf("device manager not initialized")
 	}
 
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok || instance == nil {
 		return domainApp.StatusResponse{}, pkgError.ErrDeviceNotFound
 	}
@@ -411,7 +411,7 @@ func (service *serviceApp) lockLogin(ctx context.Context, deviceID string) (func
 	if service.deviceManager == nil {
 		return nil, fmt.Errorf("device manager not initialized")
 	}
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok {
 		return nil, pkgError.ErrDeviceNotFound
 	}

@@ -228,13 +228,7 @@ func buildApp(ctx context.Context, svc services) (*fiber.App, error) {
 		}
 	}
 	if config.AppStaticsRequireAuth {
-		app.Use(storedStaticPrefix(), keys.Authenticate(newBasicAuthMiddleware(accounts)), func(c fiber.Ctx) error {
-			// Shared paths have no trustworthy slot owner, even for QR codes.
-			if deviceapi.Active(c.Context()) {
-				return deviceapi.Forbidden(c)
-			}
-			return c.Next()
-		})
+		app.Use(config.StaticPrefix(), keys.Authenticate(newBasicAuthMiddleware(accounts)), deviceapi.AuthorizeStatic)
 	}
 	registerStoredStatic(app)
 

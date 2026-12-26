@@ -145,6 +145,54 @@ func TestScheduledSendStoresUserFacingDeviceID(t *testing.T) {
 	require.Equal(t, "text", created.MessageType)
 }
 
+func TestScheduleRejectsReusedSlot(t *testing.T) {
+	service, repo := newScheduleTestService(t, nil)
+	service.manager = whatsapp.NewDeviceManager(nil, nil, repo.(domainChatStorage.IChatStorageRepository))
+	old := whatsapp.NewDeviceInstance("sales", nil, nil)
+	require.NoError(t, service.manager.AddDevice(old))
+	ctx := whatsapp.ContextWithDevice(t.Context(), old)
+	file, cleanup, err := utils.NewMultipartFile("file", "report.txt", "text/plain", bytes.NewBufferString("private"))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	req := domainSend.FileRequest{BaseRequest: domainSend.BaseRequest{Phone: "12025550101"}, File: file}
+	options := domainSend.ScheduleOptions{ScheduledAt: scheduleTestNow.Add(time.Hour).Format(time.RFC3339), Timezone: "UTC"}
+
+	// Replace the slot after initial admission, while the upload is prepared.
+	next := whatsapp.NewDeviceInstance(old.ID(), nil, nil)
+	op := service.operations["file"]
+	validate := op.validate
+	op.validate = func(ctx context.Context, v any) error {
+		require.NoError(t, service.manager.PurgeDevice(t.Context(), old.ID()))
+		require.NoError(t, service.manager.AddDevice(next))
+		return validate(ctx, v)
+	}
+	service.operations["file"] = op
+	_, err = service.Create(ctx, "file", req.Phone, "report", options, req, file)
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	ids, err := repo.ListScheduledSendIDs()
+	require.NoError(t, err)
+	require.Empty(t, ids)
+	assets, err := os.ReadDir(filepath.Join(service.mediaRoot, "scheduled"))
+	require.NoError(t, err)
+	require.Empty(t, assets)
+
+	// The old request cannot replay, read or cancel the new owner's job.
+	ctx = whatsapp.ContextWithIdempotencyKey(ctx, "shared-key")
+	send := NewScheduledSendService(nil, service)
+	msg := domainSend.MessageRequest{BaseRequest: domainSend.BaseRequest{Phone: req.Phone, ScheduleOptions: options}, Message: "hello"}
+	replacement := whatsapp.ContextWithDevice(ctx, next)
+	receipt, err := send.SendText(replacement, msg)
+	require.NoError(t, err)
+	_, err = send.SendText(ctx, msg)
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	_, err = service.List(ctx, domainSend.ScheduleFilter{})
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	_, err = service.Get(ctx, receipt.ScheduleID)
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, service.Cancel(ctx, receipt.ScheduleID), pkgError.ErrDeviceNotFound)
+	require.NoError(t, service.Cancel(replacement, receipt.ScheduleID))
+}
+
 func TestScheduledSendIdempotency(t *testing.T) {
 	service, repo := newScheduleTestService(t, &scheduleSendStub{sendFile: func(req domainSend.FileRequest) {
 		got, err := utils.ReadMultipartFile(req.File)

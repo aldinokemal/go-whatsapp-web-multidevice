@@ -10,6 +10,7 @@ import (
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -274,7 +275,7 @@ func publicStaticFileURL(c fiber.Ctx, filePath string) string {
 		return ""
 	}
 	// Host() keeps the port, Hostname() drops it.
-	return fmt.Sprintf("%s://%s%s%s", c.Scheme(), c.Host(), config.AppBasePath, staticPath)
+	return fmt.Sprintf("%s://%s%s", c.Scheme(), c.Host(), deviceapi.StaticPath(c.Context(), staticPath))
 }
 
 func publicStaticPath(filePath string) string {
@@ -292,5 +293,5 @@ func publicStaticPath(filePath string) string {
 	for i, part := range parts {
 		parts[i] = url.PathEscape(part)
 	}
-	return "/statics/" + strings.Join(parts, "/")
+	return config.StaticPrefix() + "/" + strings.Join(parts, "/")
 }

@@ -133,7 +133,7 @@ func doUntrusted(client *http.Client, req *http.Request) (*http.Response, error)
 type staticTransport struct{}
 
 func (staticTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	rel, ok := strings.CutPrefix(req.URL.Path, config.AppBasePath+"/statics/")
+	rel, ok := strings.CutPrefix(req.URL.Path, config.StaticPrefix()+"/")
 	if !ok || req.Method != http.MethodGet {
 		return nil, errNonPublicAddress
 	}
