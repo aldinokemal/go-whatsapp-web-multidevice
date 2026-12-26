@@ -369,6 +369,10 @@ func (s *BlastService) Action(ctx context.Context, id, action string) (send.Blas
 	if !changed {
 		return send.Blast{}, pkgError.ValidationError("cannot " + action + " this blast in its current state")
 	}
+	if action == "cancel" {
+		// Do not depend on the read below. A repeated cancel is rejected.
+		s.releaseUpload(slot, b.AssetJSON)
+	}
 	result, err := s.Get(ctx, id)
 	if err == nil && action == "cancel" && result.Sending == 0 && b.AssetJSON != "" {
 		s.removeAsset(slot, b.ID, b.AssetJSON)

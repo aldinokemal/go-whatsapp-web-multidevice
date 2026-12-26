@@ -19,11 +19,15 @@ func BlastAssetCleanup(mediaRoot string) func(id, assetJSON string) {
 	return func(id, assetJSON string) { removeBlastAsset(root, id, assetJSON) }
 }
 
-func (s *BlastService) removeAsset(slot *whatsapp.DeviceInstance, id, assetJSON string) {
+func (s *BlastService) releaseUpload(slot *whatsapp.DeviceInstance, assetJSON string) {
 	// Cancelling a queued blast must not evict another blast's upload.
 	if saved, ok := s.uploads.Load(slot); ok && saved.(*blastUpload).asset == assetJSON {
 		s.uploads.CompareAndDelete(slot, saved)
 	}
+}
+
+func (s *BlastService) removeAsset(slot *whatsapp.DeviceInstance, id, assetJSON string) {
+	s.releaseUpload(slot, assetJSON)
 	removeBlastAsset(s.root, id, assetJSON)
 }
 
