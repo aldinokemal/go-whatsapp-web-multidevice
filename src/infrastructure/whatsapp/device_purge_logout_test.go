@@ -65,6 +65,26 @@ func TestPurgeQueuedBehindLogoutKeepsHistory(t *testing.T) {
 	})
 }
 
+// A cancelled delete leaves a working device. Its next logout from the phone is
+// an ordinary one and must not block pairing the slot again.
+func TestLogoutAfterCancelledPurgeResetsSlot(t *testing.T) {
+	manager := NewDeviceManager(newTestSQLStore(t), nil, eventTestStore(t))
+	slot := companionInstance("sales", "12025550101", 7)
+	require.NoError(t, manager.AddDevice(slot))
+	finish, ok := slot.PairedSender().BeginSend()
+	require.True(t, ok)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, manager.PurgeDevice(ctx, slot.ID()), context.DeadlineExceeded)
+	finish()
+	require.NotNil(t, slot.PairedSender())
+
+	slot.TriggerLoggedOut()
+	require.Empty(t, slot.JID())
+	_, err := manager.EnsureClient(t.Context(), slot.ID())
+	require.NoError(t, err)
+}
+
 // phoneLogoutAt ends the session from the phone at one storage step of a purge.
 type phoneLogoutAt struct {
 	domainChatStorage.IChatStorageRepository

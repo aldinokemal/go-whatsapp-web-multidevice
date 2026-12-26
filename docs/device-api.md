@@ -91,6 +91,9 @@ still paired if its history must go too. If the phone ends the session while the
 running, the history is still removed. If that delete fails, send it again. Until then the
 device cannot log in without another logout, which keeps the history.
 
+A failed delete can also leave the device paired and usable. A logout after that is an
+ordinary logout and keeps the history.
+
 After a logout, the device no longer proves which account it had. Deleting it then keeps
 that account's chats and messages and still returns success. The exception is a device
 whose ID is the account JID itself, such as `628123456789@s.whatsapp.net`. GOWA removes
