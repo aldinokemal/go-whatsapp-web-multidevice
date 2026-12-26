@@ -131,7 +131,7 @@ Use an SDK version that matches your server. The [SDK guide](docs/sdk/readme.md)
 
 If GOWA saves you time or runs part of your business, please consider [sponsoring it on GitHub](https://github.com/sponsors/aldinokemal). Sponsorship makes time for fixing bugs, keeping up with WhatsApp changes, and reviewing contributions.
 
-Thanks to **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield** for sponsoring this project!
+Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield** for sponsoring this project!
 
 <table>
   <thead>
@@ -141,6 +141,14 @@ Thanks to **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield** for spons
     </tr>
   </thead>
   <tbody>
+    <tr>
+      <td align="center">
+        <a href="https://snyk.io">
+          <img src="gallery/snyk.svg" alt="Snyk" width="50">
+        </a>
+      </td>
+      <td><a href="https://snyk.io"><strong>Snyk</strong></a> helps developers find and fix vulnerabilities in code, dependencies, containers and infrastructure as code. It supports GOWA through its open source program.</td>
+    </tr>
     <tr>
       <td align="center">
         <a href="https://www.navicat.com">
