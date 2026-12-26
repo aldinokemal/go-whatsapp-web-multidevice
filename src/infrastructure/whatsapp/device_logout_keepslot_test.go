@@ -33,6 +33,10 @@ type keepSlotStubStorage struct {
 	deletedRecords []string
 }
 
+func (s *keepSlotStubStorage) HasDeviceAPIKeys(context.Context) (bool, error) {
+	return false, nil
+}
+
 // GetDeviceWebhookConfig reports no per-device webhook, so device events use the global one.
 func (s *keepSlotStubStorage) GetDeviceWebhookConfig(context.Context, string) (*domainChatStorage.DeviceWebhookConfig, error) {
 	return nil, nil
@@ -426,7 +430,7 @@ func TestDeleteStoreRowsForJID_EmptyJIDIsNoOp(t *testing.T) {
 	}
 
 	manager := NewDeviceManager(primaryStore, nil, nil)
-	if err := manager.deleteStoreRowsForJID(ctx, ""); err != nil {
+	if err := manager.deleteStoreRowsForJID(ctx, "", false); err != nil {
 		t.Fatalf("expected empty-jid no-op, got error: %v", err)
 	}
 

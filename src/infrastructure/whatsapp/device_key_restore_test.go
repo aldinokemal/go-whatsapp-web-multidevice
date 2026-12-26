@@ -1,14 +1,207 @@
 package whatsapp
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 )
+
+type unavailableKeyRegistry struct {
+	chatstorage.IChatStorageRepository
+}
+
+func (unavailableKeyRegistry) HasDeviceAPIKeys(context.Context) (bool, error) {
+	return false, errors.New("key lookup failed")
+}
+
+func TestDeviceAPIKeyCleanupLookupFailure(t *testing.T) {
+	ctx := t.Context()
+	primary, repo := newTestSQLStore(t), eventTestStore(t)
+	jid := types.NewADJID("12025550106", types.WhatsAppDomain, 7)
+	require.NoError(t, newTestStoreDevice(primary, jid, "pending").Save(ctx))
+	manager := NewDeviceManager(primary, nil, unavailableKeyRegistry{repo})
+	slot := &DeviceInstance{id: "stale", jid: jid.ToNonAD().String(), registryOnly: true}
+	require.NoError(t, manager.AddDevice(slot))
+	require.ErrorContains(t, manager.LogoutDeviceKeepSlot(ctx, slot.ID()), "key lookup failed")
+	require.ErrorContains(t, manager.PurgeDevice(ctx, slot.ID()), "key lookup failed")
+	remaining, err := primary.GetDevice(ctx, jid)
+	require.NoError(t, err)
+	require.NotNil(t, remaining)
+	require.Equal(t, jid.ToNonAD().String(), slot.JID())
+}
+
+type failedPairRegistry struct {
+	chatstorage.IChatStorageRepository
+}
+
+func (failedPairRegistry) UpdateDeviceSession(*chatstorage.DeviceRecord) (bool, error) {
+	return false, errors.New("failed pairing write")
+}
+
+func TestDeviceAPIKeyCleanupExactDeviceZero(t *testing.T) {
+	for _, action := range []string{"logout", "purge"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			primary, keys, repo := newTestSQLStore(t), newTestSQLStore(t), eventTestStore(t)
+			sibling := types.NewADJID("12025550107", types.WhatsAppDomain, 7)
+			zero := sibling.ToNonAD()
+			for _, db := range []*sqlstore.Container{primary, keys} {
+				require.NoError(t, newTestStoreDevice(db, zero, "zero").Save(ctx))
+				require.NoError(t, newTestStoreDevice(db, sibling, "sibling").Save(ctx))
+			}
+			record := &chatstorage.DeviceRecord{DeviceID: "zero", JID: zero.String(), ADJID: zero.String()}
+			require.NoError(t, repo.SaveDeviceRecord(record))
+			changed, err := repo.SetDeviceAPIKey(ctx, chatstorage.DeviceAPIKey{
+				DeviceID: record.DeviceID, CreatedAt: record.CreatedAt, Hash: "fixture", Scopes: "whatsapp:session",
+			}, "")
+			require.NoError(t, err)
+			require.True(t, changed)
+			dm := NewDeviceManager(primary, keys, repo)
+			require.NoError(t, dm.LoadExistingDevices(ctx))
+			if action == "logout" {
+				require.NoError(t, dm.LogoutDeviceKeepSlot(ctx, record.DeviceID))
+			} else {
+				require.NoError(t, dm.PurgeDevice(ctx, record.DeviceID))
+			}
+			for _, db := range []*sqlstore.Container{primary, keys} {
+				rows, err := db.GetAllDevices(ctx)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.Equal(t, sibling, *rows[0].ID)
+			}
+		})
+	}
+}
+
+func TestDeviceAPIKeyCleanupPreservesUnlinkedSessions(t *testing.T) {
+	for _, action := range []string{"logout", "purge", "purge-jid-alias", "bare-companion"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			primary, keys, repo := newTestSQLStore(t), newTestSQLStore(t), eventTestStore(t)
+			jid := types.NewADJID("12025550104", types.WhatsAppDomain, 7)
+			account := jid.ToNonAD().String()
+			require.NoError(t, newTestStoreDevice(primary, jid, "pending").Save(ctx))
+			require.NoError(t, newTestStoreDevice(keys, jid, "pending").Save(ctx))
+			manager := NewDeviceManager(primary, keys, repo)
+			protected, err := manager.CreateDevice(ctx, device.AddRequest{DeviceID: "sales"})
+			require.NoError(t, err)
+			changed, err := repo.SetDeviceAPIKey(ctx, chatstorage.DeviceAPIKey{
+				DeviceID: protected.ID(), CreatedAt: protected.CreatedAt(), Hash: "fixture", Scopes: "whatsapp:session",
+			}, "")
+			require.NoError(t, err)
+			require.True(t, changed)
+			stale := &chatstorage.DeviceRecord{DeviceID: "stale", JID: account}
+			if action == "purge-jid-alias" {
+				stale.DeviceID, stale.JID = account, ""
+			} else if action == "bare-companion" {
+				stale.ADJID = account
+			}
+			require.NoError(t, repo.SaveDeviceRecord(stale))
+			const peer = "12025550105@s.whatsapp.net"
+			require.NoError(t, repo.StoreChat(&chatstorage.Chat{DeviceID: account, JID: peer, Name: "pending"}))
+			reloaded := NewDeviceManager(primary, keys, repo)
+			require.NoError(t, reloaded.LoadExistingDevices(ctx))
+			if action == "bare-companion" {
+				instance, err := reloaded.EnsureClient(ctx, stale.DeviceID)
+				require.NoError(t, err)
+				require.Nil(t, instance.GetClient().Store.ID)
+			}
+			if action == "logout" {
+				require.NoError(t, reloaded.LogoutDeviceKeepSlot(ctx, stale.DeviceID))
+			} else {
+				require.NoError(t, reloaded.PurgeDevice(ctx, stale.DeviceID))
+			}
+			chat, err := repo.GetChatByDevice(account, peer)
+			require.NoError(t, err)
+			require.NotNil(t, chat)
+			remaining, err := primary.GetDevice(ctx, jid)
+			require.NoError(t, err)
+			require.NotNil(t, remaining)
+			remaining, err = keys.GetDevice(ctx, jid)
+			require.NoError(t, err)
+			require.NotNil(t, remaining)
+		})
+	}
+}
+
+func TestDeviceAPIKeyQuarantinesUnlinkedSessions(t *testing.T) {
+	for _, startup := range []bool{true, false} {
+		name := "orphan"
+		if startup {
+			name = "preloaded"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			container, repo := newTestSQLStore(t), eventTestStore(t)
+			first := NewDeviceManager(container, nil, failedPairRegistry{repo})
+			slot, err := first.CreateDevice(ctx, device.AddRequest{DeviceID: "sales"})
+			require.NoError(t, err)
+			changed, err := repo.SetDeviceAPIKey(ctx, chatstorage.DeviceAPIKey{
+				DeviceID: slot.ID(), CreatedAt: slot.CreatedAt(), Hash: "fixture", Scopes: "whatsapp:session",
+			}, "")
+			require.NoError(t, err)
+			require.True(t, changed)
+
+			// whatsmeow commits the session before dispatching PairSuccess.
+			// The slot write fails, so only the WhatsApp store knows the new JID.
+			jid := types.NewADJID("12025550102", types.WhatsAppDomain, 4)
+			stored := newTestStoreDevice(container, jid, "pending")
+			require.NoError(t, stored.Save(ctx))
+			first.applyStoreJID(slot, jid)
+			_, err = first.storage.UpdateDeviceSession(slot.deviceRecord())
+			require.Error(t, err)
+			_, err = first.CreateDevice(ctx, device.AddRequest{DeviceID: "other"})
+			require.NoError(t, err)
+			confirmed := types.NewADJID("12025550103", types.WhatsAppDomain, 5)
+			require.NoError(t, newTestStoreDevice(container, confirmed, "linked").Save(ctx))
+			require.NoError(t, repo.SaveDeviceRecord(&chatstorage.DeviceRecord{
+				DeviceID: "linked", JID: confirmed.ToNonAD().String(), ADJID: confirmed.String(),
+			}))
+
+			reloaded := NewDeviceManager(container, nil, repo)
+			if startup {
+				reloaded.EnsureDefault(NewDeviceInstance(jid.String(), whatsmeow.NewClient(stored, nil), repo))
+			}
+			require.NoError(t, reloaded.LoadExistingDevices(ctx))
+			for _, alias := range []string{jid.String(), jid.ToNonAD().String()} {
+				_, _, err := reloaded.ResolveDevice(alias)
+				require.Error(t, err, "orphan session accessible using %s", alias)
+			}
+			records, err := repo.ListDeviceRecords()
+			require.NoError(t, err)
+			require.Len(t, records, 3)
+			for _, rec := range records {
+				if rec.DeviceID == "linked" {
+					continue
+				}
+				require.Empty(t, rec.ADJID)
+				require.Empty(t, rec.JID)
+			}
+			stillStored, err := container.GetDevice(ctx, jid)
+			require.NoError(t, err)
+			require.NotNil(t, stillStored)
+			linked, err := reloaded.EnsureClient(ctx, "linked")
+			require.NoError(t, err)
+			require.Equal(t, confirmed, linked.GetClient().Store.GetJID())
+			for _, id := range []string{"other", jid.String(), jid.ToNonAD().String()} {
+				if id != "other" {
+					_, err = reloaded.CreateDevice(ctx, device.AddRequest{DeviceID: id})
+					require.NoError(t, err)
+				}
+				attached, err := reloaded.EnsureClient(ctx, id)
+				require.NoError(t, err)
+				require.Nil(t, attached.GetClient().Store.ID)
+			}
+		})
+	}
+}
 
 func TestDeviceAPIKeyDoesNotAdoptUnclaimedSession(t *testing.T) {
 	jid := types.NewADJID("12025550101", types.WhatsAppDomain, 3)

@@ -87,7 +87,7 @@ func (m *DeviceManager) attachClientLocked(instance *DeviceInstance, client *wha
 			instance.ResetClient()
 			m.transient = nil
 			m.mu.Unlock()
-			if err := m.deleteStoreRowsForJID(context.Background(), jid); err != nil {
+			if err := m.deleteStoreRowsForJID(context.Background(), jid, true); err != nil {
 				logrus.WithError(err).Warn("[REMOTE_LOGOUT] transient cleanup failed")
 			}
 			return
