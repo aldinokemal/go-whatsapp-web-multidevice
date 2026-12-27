@@ -236,6 +236,7 @@ func storeEditedMessage(ctx context.Context, repo domainChatStorage.MessageEvent
 		return nil
 	}
 	edited := protocol.GetEditedMessage()
+	message.Timestamp = editTimestamp(protocol, message.Timestamp)
 	message.Content = utils.ExtractMessageTextFromProto(edited)
 	messageMetadata(message, edited)
 	applied, err := repo.ApplyMessageEdit(ctx, message, eventID, rawSender)
@@ -244,4 +245,12 @@ func storeEditedMessage(ctx context.Context, repo domainChatStorage.MessageEvent
 	}
 	NoteMessageEventAuthorization(message.DeviceID, eventID, applied)
 	return nil
+}
+
+// Live envelopes only carry seconds. Compare the same revision time as history.
+func editTimestamp(protocol *waE2E.ProtocolMessage, fallback time.Time) time.Time {
+	if ms := protocol.GetTimestampMS(); ms > 0 {
+		return time.UnixMilli(ms)
+	}
+	return fallback
 }

@@ -97,10 +97,11 @@ func TestHistorySyncEditedMessages(t *testing.T) {
 			if tc.kind == waHistorySync.HistorySync_FULL {
 				require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{
 					JID: group.String(), DeviceID: device, Name: "Test group", Archived: true,
-					LastMessageTime: time.Unix(sent+120, 0), EphemeralExpiration: 86400,
+					LastMessageTime: time.Unix(sent+120, 0),
 				}))
 			}
 			conv := &waHistorySync.Conversation{ID: proto.String(group.String()), Name: proto.String("Test group"), Messages: tc.messages}
+			conv.EphemeralExpiration = proto.Uint32(86400)
 			data := &waHistorySync.HistorySync{SyncType: tc.kind.Enum(), Conversations: []*waHistorySync.Conversation{conv}}
 			for range 2 {
 				require.NoError(t, processHistorySync(ctx, data, repo, client))
@@ -113,6 +114,14 @@ func TestHistorySyncEditedMessages(t *testing.T) {
 			require.EqualValues(t, sent, row.Timestamp.Unix())
 			require.Equal(t, peer.String(), row.Sender)
 			require.False(t, row.IsFromMe)
+			require.NoError(t, StoreMessageEvent(ctx, repo, &events.Message{
+				Info: types.MessageInfo{ID: "original", Timestamp: time.Unix(sent, 0),
+					MessageSource: types.MessageSource{Chat: group, Sender: peer, IsGroup: true}},
+				Message: original.GetMessage().GetMessage(),
+			}))
+			row, err = repo.GetMessageByIDChatAndDevice(device, group.String(), "original")
+			require.NoError(t, err)
+			require.Equal(t, "after", row.Content, "late live original must not erase the imported edit")
 			edits, err := repo.GetMessageEdits("original", device)
 			require.NoError(t, err)
 			require.Len(t, edits, 1)
@@ -125,7 +134,7 @@ func TestHistorySyncEditedMessages(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, chat.Archived)
 				require.EqualValues(t, sent+120, chat.LastMessageTime.Unix())
-				require.EqualValues(t, 86400, chat.EphemeralExpiration)
+				require.Zero(t, chat.EphemeralExpiration, "old history must not re-enable a disabled timer")
 			}
 
 			// Replaying the original and an older edit must not undo a live edit.
@@ -139,6 +148,59 @@ func TestHistorySyncEditedMessages(t *testing.T) {
 			require.Equal(t, "latest", row.Content)
 		})
 	}
+}
+
+func TestHistorySyncOrdersEditsWithinOneSecond(t *testing.T) {
+	old := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = old })
+	repo := eventTestStore(t)
+	peer := types.NewJID("15550101140", types.DefaultUserServer)
+	client, ctx := historyNameTestDevice(t, peer, types.ContactInfo{})
+	const id = "historical-message"
+	const second = 1788249615
+	edit := func(text string, ms int64) *waE2E.Message {
+		raw := client.BuildEdit(peer, id, &waE2E.Message{Conversation: proto.String(text)})
+		raw.GetEditedMessage().GetMessage().ProtocolMessage.TimestampMS = proto.Int64(second*1000 + ms)
+		return raw
+	}
+	syncEdit := func(text string, ms int64) {
+		data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, peer.String(), edit(text, ms))
+		require.NoError(t, processHistorySync(ctx, data, repo, client))
+	}
+	syncEdit("initial", 100)
+	live := (&events.Message{Info: types.MessageInfo{
+		ID: "live", Timestamp: time.Unix(second, 0), MessageSource: types.MessageSource{Chat: peer, Sender: peer},
+	}, RawMessage: edit("live", 900)}).UnwrapRaw()
+	require.NoError(t, StoreMessageEvent(ctx, repo, live))
+	for _, tc := range []struct {
+		ms   int64
+		want string
+	}{{234, "live"}, {950, "history"}} {
+		syncEdit("history", tc.ms)
+		row, err := repo.GetMessageByIDChatAndDevice(StorageDeviceID(ctx, client), peer.String(), id)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		require.Equal(t, tc.want, row.Content)
+	}
+	live.Info.ID = "late"
+	require.NoError(t, StoreMessageEvent(ctx, repo, live))
+	row, err := repo.GetMessageByIDChatAndDevice(StorageDeviceID(ctx, client), peer.String(), id)
+	require.NoError(t, err)
+	require.Equal(t, "history", row.Content)
+}
+
+func TestHistorySyncFullImportsArchivedChat(t *testing.T) {
+	old := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = old })
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("device", nil, nil))
+	repo := &historyMessageBatchRepoSpy{}
+	data := historySyncWithContextMessage(waHistorySync.HistorySync_FULL, "42@s.whatsapp.net", &waE2E.Message{Conversation: proto.String("message")})
+	data.Conversations[0].Archived = proto.Bool(true)
+	require.NoError(t, processHistorySync(ctx, data, repo, nil))
+	require.NotNil(t, repo.lastStoredChat)
+	require.True(t, repo.lastStoredChat.Archived)
 }
 
 func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
@@ -200,6 +262,16 @@ func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 	if got := repo.lastReaction.MessageID; got != "msg-1" {
 		t.Fatalf("expected target message id msg-1, got %q", got)
 	}
+
+	// A newest-first batch must not re-add a reaction after its removal.
+	conv := data.Conversations[0]
+	remove := proto.Clone(conv.Messages[0]).(*waHistorySync.HistorySyncMsg)
+	remove.Message.Key.ID = proto.String("removal")
+	remove.Message.MessageTimestamp = proto.Uint64(reactionTimestamp + 1)
+	remove.Message.Message.ReactionMessage.Text = proto.String("")
+	conv.Messages = []*waHistorySync.HistorySyncMsg{remove, conv.Messages[0]}
+	require.NoError(t, processConversationMessages(ctx, data, repo, nil))
+	require.Empty(t, repo.lastReaction.Emoji)
 }
 
 // Interleave cleanup after decoding the poll and before storing its message.

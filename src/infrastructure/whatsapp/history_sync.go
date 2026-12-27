@@ -94,6 +94,8 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		// Collect messages for batch processing
 		var messageBatch []*domainChatStorage.Message
 		var edits []*domainChatStorage.HistoryEdit
+		type reactionKey struct{ messageID, reactor string }
+		reactions := make(map[reactionKey]*domainChatStorage.Reaction)
 		var latestTimestamp time.Time
 
 		for _, histMsg := range messages {
@@ -121,12 +123,14 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 				reaction := msg.GetMessage().GetReactionMessage()
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
-					err := chatStorageRepo.StoreReaction(&domainChatStorage.Reaction{
-						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: sender,
-						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: timestamp,
-					})
-					if err != nil {
-						log.Warnf("Failed to store history reaction %s for chat %s: %v", messageID, chatJID, err)
+					// A removal deletes the row. Keep only the latest change
+					// so a newest-first batch cannot add it back.
+					key := reactionKey{targetID, sender}
+					if current := reactions[key]; current == nil || timestamp.After(current.Timestamp) {
+						reactions[key] = &domainChatStorage.Reaction{
+							DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: sender,
+							IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: timestamp,
+						}
 					}
 				}
 				if timestamp.After(latestTimestamp) {
@@ -138,7 +142,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			// ParseWebMessage replaces the outer ID and discards the edit
 			// protocol. Keep both so we can distinguish snapshots from events.
 			body := msg.GetMessage()
-			protocol := (&events.Message{RawMessage: body}).UnwrapRaw().Message.GetProtocolMessage()
+			protocol := events.UnwrapMessage(body).GetProtocolMessage()
 			isEdit := protocol.GetType() == waE2E.ProtocolMessage_MESSAGE_EDIT
 			if isEdit {
 				body = protocol.GetEditedMessage()
@@ -157,10 +161,8 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			if isEdit {
 				message.ID = protocol.GetKey().GetID()
 				edit := &domainChatStorage.HistoryEdit{
-					Message: *message, EventID: messageID, EditedAt: timestamp, SenderAlias: rawSender.ToNonAD().String(),
-				}
-				if ms := protocol.GetTimestampMS(); ms > 0 {
-					edit.EditedAt = time.UnixMilli(ms)
+					Message: *message, EventID: messageID, SenderAlias: rawSender.ToNonAD().String(),
+					EditedAt: editTimestamp(protocol, timestamp),
 				}
 				edits = append(edits, edit)
 				if message.ID != messageID {
@@ -174,6 +176,11 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 		}
 
+		for _, reaction := range reactions {
+			if err := chatStorageRepo.StoreReaction(reaction); err != nil {
+				log.Warnf("Failed to store history reaction for %s: %v", sanitizeLogText(reaction.MessageID), err)
+			}
+		}
 		if len(messageBatch) == 0 && len(edits) == 0 {
 			continue
 		}
@@ -182,6 +189,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			JID:                 chatJID,
 			Name:                chatName,
 			LastMessageTime:     latestTimestamp,
+			Archived:            conv.GetArchived(),
 			EphemeralExpiration: ephemeralExpiration,
 		}
 
@@ -249,10 +257,11 @@ func mergeHistoryChat(repo domainChatStorage.IChatStorageRepository, chat *domai
 	if existing != nil {
 		if existing.LastMessageTime.After(chat.LastMessageTime) {
 			chat.LastMessageTime = existing.LastMessageTime
+			chat.EphemeralExpiration = existing.EphemeralExpiration
+		} else if chat.EphemeralExpiration == 0 {
+			chat.EphemeralExpiration = existing.EphemeralExpiration
 		}
 		chat.Archived = existing.Archived
-		// A zero expiration in an older batch means the setting was omitted.
-		chat.EphemeralExpiration = cmp.Or(chat.EphemeralExpiration, existing.EphemeralExpiration)
 	}
 	return true
 }

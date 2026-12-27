@@ -40,14 +40,21 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 
 	// A history snapshot is the original with its final content. A separate
 	// edit event cannot establish the original author's identity.
-	snapshot := !historyEditAt.IsZero() && eventID == message.ID
-	if snapshot {
-		// Snapshots reuse the original ID across revisions.
-		eventID = fmt.Sprintf("history:%d", historyEditAt.UnixMilli())
+	history := !historyEditAt.IsZero()
+	snapshot := history && eventID == message.ID
+	newsletter := strings.HasSuffix(message.ChatJID, "@newsletter")
+	editedAt := message.Timestamp
+	if history {
+		editedAt = historyEditAt
+	}
+	if snapshot || (newsletter && eventID == message.ID) {
+		// Snapshots and newsletter edits reuse the original ID. The edit
+		// primary key omits the chat, so include it in generated IDs.
+		eventID = fmt.Sprintf("edit:%s:%d", message.ChatJID, editedAt.UnixMilli())
 	}
 	var lock sqlTemplate = `UPDATE messages SET updated_at = ? WHERE id = ? AND chat_jid = ? AND device_id = ?`
 	args := []any{now, message.ID, message.ChatJID, message.DeviceID}
-	if snapshot || (historyEditAt.IsZero() && message.IsFromMe) {
+	if snapshot || (!history && message.IsFromMe) {
 		stub := *message
 		stub.Content = ""
 		lock = messageInsert + messageValues + `
@@ -56,7 +63,8 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	}
 	var storedSender, previousContent string
 	var storedFromMe bool
-	err = r.bind(lock+" RETURNING sender, is_from_me, content").row(tx, args...).Scan(&storedSender, &storedFromMe, &previousContent)
+	var storedAt time.Time
+	err = r.bind(lock+" RETURNING sender, is_from_me, content, timestamp").row(tx, args...).Scan(&storedSender, &storedFromMe, &previousContent, scanTime(&storedAt))
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -66,26 +74,36 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	if !domainChatStorage.MessageAuthorMatches(storedSender, storedFromMe, message.Sender, senderAlias, message.IsFromMe) {
 		return false, nil
 	}
-	editedAt := message.Timestamp
-	if !historyEditAt.IsZero() {
-		editedAt = historyEditAt
-		var latest time.Time
-		err := r.bind(`SELECT `+r.timeProjection("edited_at")+` FROM message_edits
-			WHERE original_message_id = ? AND chat_jid = ? AND device_id = ?
-			ORDER BY edited_at DESC LIMIT 1`).row(tx, message.ID, message.ChatJID, message.DeviceID).Scan(scanTime(&latest))
-		if err != nil && err != sql.ErrNoRows {
-			return false, fmt.Errorf("failed to check previous edit: %w", err)
+	edit := &domainChatStorage.MessageEdit{
+		OriginalMessageID: message.ID, EditEventID: eventID, ChatJID: message.ChatJID,
+		DeviceID: message.DeviceID, Editor: message.Sender, PreviousContent: previousContent,
+		NewContent: message.Content, EditedAt: editedAt, CreatedAt: now,
+	}
+	skip, err := r.skipMessageEdit(tx, edit, history)
+	if err != nil {
+		return false, err
+	}
+	// A self-edit may have created a stub with the edit time. The snapshot
+	// still supplies its send time even when the text is stale.
+	if snapshot && message.Timestamp.Unix() > 0 && (storedAt.Unix() <= 0 || message.Timestamp.Before(storedAt)) {
+		if _, err := r.bind(`UPDATE messages SET timestamp = ? WHERE id = ? AND chat_jid = ? AND device_id = ?`).
+			exec(tx, formatMessageTime(message.Timestamp), message.ID, message.ChatJID, message.DeviceID); err != nil {
+			return false, err
 		}
-		// Live timestamps have second precision, history has milliseconds.
-		if !editedAt.After(latest) || (editedAt.Unix() == latest.Unix() && previousContent == message.Content) {
-			return false, nil
+		if skip {
+			err = tx.Commit()
+			return err == nil, err
 		}
+	}
+	if skip {
+		// The live event can still be the first delivery to Chatwoot.
+		return !history && previousContent == message.Content, nil
 	}
 	var update sqlTemplate = `UPDATE messages SET content = ?, context_metadata = COALESCE(NULLIF(?, ''), context_metadata, '')`
 	updateArgs := []any{message.Content, message.ContextMetadata}
 	// A channel edit replaces the whole post, so its media replaces the stored
 	// media. Other edits change only the text and keep the original media.
-	if strings.HasSuffix(message.ChatJID, "@newsletter") {
+	if newsletter {
 		update += ", media_type = ?, filename = ?, url = ?, direct_path = ?, media_key = ?, file_sha256 = ?, file_enc_sha256 = ?, file_length = ?"
 		updateArgs = append(updateArgs, message.MediaType, message.Filename, message.URL, message.DirectPath,
 			message.MediaKey, message.FileSHA256, message.FileEncSHA256, message.FileLength)
@@ -98,11 +116,6 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	if _, err := r.bind(update).exec(tx, updateArgs...); err != nil {
 		return false, fmt.Errorf("failed to update original message %s: %w", message.ID, err)
 	}
-	edit := &domainChatStorage.MessageEdit{
-		OriginalMessageID: message.ID, EditEventID: eventID, ChatJID: message.ChatJID,
-		DeviceID: message.DeviceID, Editor: message.Sender, PreviousContent: previousContent,
-		NewContent: message.Content, EditedAt: editedAt, CreatedAt: now,
-	}
 	if err := r.storeMessageEditExec(tx, edit); err != nil {
 		return false, fmt.Errorf("failed to store edit history for %s: %w", message.ID, err)
 	}
@@ -110,6 +123,37 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 		return false, err
 	}
 	return true, nil
+}
+
+// SQLite stores legacy offsets in different text formats. Compare instants
+// after decoding the edits for this message, while its row is locked.
+func (r *SQLRepository) skipMessageEdit(tx *sql.Tx, edit *domainChatStorage.MessageEdit, history bool) (bool, error) {
+	// An acknowledgement without a timestamp cannot be ordered against
+	// history. Apply the edit and let storeMessageEditExec set its time.
+	if edit.EditedAt.IsZero() {
+		return false, nil
+	}
+	rows, err := r.bind(`SELECT edit_event_id, `+r.timeProjection("edited_at")+` FROM message_edits
+		WHERE original_message_id = ? AND chat_jid = ? AND device_id = ?`).query(tx, edit.OriginalMessageID, edit.ChatJID, edit.DeviceID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	sameText := edit.PreviousContent == edit.NewContent && !strings.HasSuffix(edit.ChatJID, "@newsletter")
+	for rows.Next() {
+		var id string
+		var at time.Time
+		if err := rows.Scan(&id, scanTime(&at)); err != nil {
+			return false, err
+		}
+		// Keep delivery order for distinct live edits tied at second precision.
+		// Equal captions alone cannot identify channel media replacements.
+		if id == edit.EditEventID || edit.EditedAt.Before(at) || (history && edit.EditedAt.Equal(at)) ||
+			(sameText && edit.EditedAt.Unix() == at.Unix()) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (r *SQLRepository) storeMessageEditExec(execer sqlRunner, edit *domainChatStorage.MessageEdit) error {
