@@ -1329,6 +1329,11 @@ A shared receiver can get offers for several devices. Map each registered
 Use the original ID for the lookup and percent-encode it for `X-Device-Id`
 so a literal `+` arrives as `%2B`.
 
+For this synchronous example, set `WHATSAPP_WEBHOOK_TIMEOUT=15s` on GOWA.
+The receiver waits up to 12 seconds for the API, allowing for the native
+rejection timeout of 10 seconds and the round trip. The default webhook
+timeout of 10 seconds could trigger a retry while the request is in flight.
+
 ```javascript
 const axios = require('axios');
 const deviceKeys = new Map([
@@ -1359,10 +1364,14 @@ app.post('/webhook', async (req, res) => {
         'X-Device-Id': encodeURIComponent(device_id)
       },
       maxRedirects: 0,
-      timeout: 5000
+      timeout: 12000
     });
     res.sendStatus(200);
-  } catch {
+  } catch (error) {
+    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+      console.warn('Call rejection timed out. Outcome unknown.');
+      return res.sendStatus(202);
+    }
     res.sendStatus(502);
   }
 });
@@ -1372,7 +1381,7 @@ app.post('/webhook', async (req, res) => {
 
 - **Timing:** The call must still be ringing. Rejection will fail if the call has already ended or been answered.
 - **Device selection:** If you supply `X-Device-Id` with a key, it must resolve to the same device.
-- **Error handling:** A missing key or a failed request returns a non-2xx response so GOWA can retry delivery. A retry may arrive after the call ends.
+- **Error handling:** A timeout leaves the rejection outcome unknown. The receiver returns 202 to acknowledge the webhook without repeating the rejection. Check that the same call is still ringing before trying again. A missing key or other request error returns a non-2xx response so GOWA can retry delivery.
 - **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all ringing calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
 
 **Webhook Integration Pattern:**
