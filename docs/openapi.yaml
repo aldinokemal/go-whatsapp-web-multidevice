@@ -4560,6 +4560,14 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
         '504':
           description: Call rejection unconfirmed (GATEWAY_TIMEOUT). Check that the same call is still ringing before retrying.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message]
+                properties:
+                  code: { type: string, example: GATEWAY_TIMEOUT }
+                  message: { type: string, example: Request timed out waiting for WhatsApp server response }
 
   /call/logs:
     get:
