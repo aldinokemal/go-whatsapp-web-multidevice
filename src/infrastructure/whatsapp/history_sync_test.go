@@ -10,6 +10,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -41,6 +42,52 @@ func TestHistorySyncImportsWithoutPlaintextDump(t *testing.T) {
 	if err != nil || len(files) != 0 {
 		t.Fatalf("history sync should leave storage directory empty, got %v (%v)", files, err)
 	}
+}
+
+// whatsmeow saves a sync's own LID mappings in the background, so on a new
+// pairing none of them may be stored yet when the conversations are read.
+func TestHistorySyncUsesItsOwnLIDMappings(t *testing.T) {
+	originalLog := log
+	t.Cleanup(func() { log = originalLog })
+	log = waLog.Noop
+
+	device := newTestStoreDevice(newTestSQLStore(t), types.NewJID("628111111111", types.DefaultUserServer), "own")
+	require.NoError(t, device.Save(t.Context()))
+
+	const lid, phone = "123456789012345@lid", "628222222222@s.whatsapp.net"
+	repo := &historyMessageBatchRepoSpy{}
+	handleHistorySync(t.Context(), &events.HistorySync{Data: &waHistorySync.HistorySync{
+		SyncType:                 waHistorySync.HistorySync_INITIAL_BOOTSTRAP.Enum(),
+		PhoneNumberToLidMappings: []*waHistorySync.PhoneNumberToLIDMapping{{PnJID: proto.String(phone), LidJID: proto.String(lid)}},
+		Conversations: []*waHistorySync.Conversation{{ID: proto.String(lid), Messages: []*waHistorySync.HistorySyncMsg{{
+			Message: &waWeb.WebMessageInfo{
+				Key:              &waCommon.MessageKey{ID: proto.String("H1"), RemoteJID: proto.String(lid)},
+				MessageTimestamp: proto.Uint64(1700000000),
+				Message:          &waE2E.Message{Conversation: proto.String("hi")},
+			},
+		}}}},
+	}}, repo, whatsmeow.NewClient(device, nil))
+
+	require.NotNil(t, repo.lastStoredChat)
+	assert.Equal(t, phone, repo.lastStoredChat.JID)
+	require.Len(t, repo.lastBatch, 1)
+	assert.Equal(t, phone, repo.lastBatch[0].ChatJID)
+	assert.Equal(t, phone, repo.lastBatch[0].Sender)
+}
+
+// Messages from this contact go to the phone chat once the number is known,
+// so a chat created here would stay empty.
+func TestPushNameSyncSkipsUnresolvedLIDs(t *testing.T) {
+	originalLog := log
+	t.Cleanup(func() { log = originalLog })
+	log = waLog.Noop
+
+	repo := &historyMessageBatchRepoSpy{}
+	handleHistorySync(t.Context(), &events.HistorySync{Data: &waHistorySync.HistorySync{
+		SyncType:  waHistorySync.HistorySync_PUSH_NAME.Enum(),
+		Pushnames: []*waHistorySync.Pushname{{ID: proto.String("123456789012345@lid"), Pushname: proto.String("Alice")}},
+	}}, repo, clientWithID(types.NewJID("628111111111", types.DefaultUserServer)))
+	assert.Nil(t, repo.lastStoredChat)
 }
 
 func TestHistorySenderUsesParticipantForGroupsAndBareJIDForSelf(t *testing.T) {
