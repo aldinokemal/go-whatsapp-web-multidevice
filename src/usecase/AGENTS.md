@@ -20,7 +20,9 @@ to drain pending writes before shutdown.
 - `SendForward` reuses stored media by default. `force_reupload` recovers media
   before sending. Newsletter media always needs a fresh upload and its handle.
   Never resend after an ambiguous WhatsApp acknowledgement.
-- `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
+- `wrapSendMessage` calls `whatsapp.SendMessage` and normalizes errors. It sends channel
+  polls itself because whatsmeow omits their `polltype`. Channel reactions go through
+  `SendChannelReaction` with the post's server ID. Both wait for WhatsApp's answer. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
   Persist the acknowledged poll with its options before releasing the idempotency key.
   On a failed transaction, keep the message ID and warn that local voting data is

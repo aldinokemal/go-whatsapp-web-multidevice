@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -51,6 +52,8 @@ type serviceMessage struct {
 	markReadFn      markReadFunc
 	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error)
 	sendAppStateFn  func(ctx context.Context, client *whatsmeow.Client, patch appstate.PatchInfo) error
+	// sendChannelReactionFn reacts to a channel post; nil uses whatsapp.SendChannelReaction.
+	sendChannelReactionFn func(ctx context.Context, client *whatsmeow.Client, channel types.JID, serverID types.MessageServerID, emoji string) (whatsmeow.SendResponse, error)
 	// newsletterMessagesFn lists a channel's latest messages; nil uses whatsmeow.
 	newsletterMessagesFn func(ctx context.Context, client *whatsmeow.Client, channel types.JID) ([]*types.NewsletterMessage, error)
 
@@ -456,6 +459,10 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 		return response, err
 	}
 
+	if dataWaRecipient.Server == types.NewsletterServer {
+		return service.reactToChannelMessage(ctx, client, dataWaRecipient, request)
+	}
+
 	// Determine the sender of the original message for BuildReaction.
 	// BuildReaction uses BuildMessageKey internally, which correctly sets the
 	// Participant field for group chats — required by the WhatsApp protocol.
@@ -487,6 +494,32 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 		return response, err
 	}
 
+	response.MessageID = ts.ID
+	response.Status = fmt.Sprintf("Reaction sent to %s (server timestamp: %s)", request.Phone, ts.Timestamp)
+	return response, nil
+}
+
+// reactToChannelMessage names the post by its server ID. WhatsApp rejects the
+// ordinary reaction message in a channel with error 479.
+func (service serviceMessage) reactToChannelMessage(ctx context.Context, client *whatsmeow.Client, channel types.JID, request domainMessage.ReactionRequest) (response domainMessage.GenericResponse, err error) {
+	posts, err := service.latestNewsletterMessages(ctx, client, channel)
+	if err != nil {
+		return response, err
+	}
+	i := slices.IndexFunc(posts, func(post *types.NewsletterMessage) bool {
+		return post != nil && string(post.MessageID) == request.MessageID
+	})
+	if i < 0 {
+		return response, newsletterMessageNotFound(request.MessageID)
+	}
+	react := whatsapp.SendChannelReaction
+	if service.sendChannelReactionFn != nil {
+		react = service.sendChannelReactionFn
+	}
+	ts, err := react(ctx, client, channel, posts[i].MessageServerID, request.Emoji)
+	if err != nil {
+		return response, err
+	}
 	response.MessageID = ts.ID
 	response.Status = fmt.Sprintf("Reaction sent to %s (server timestamp: %s)", request.Phone, ts.Timestamp)
 	return response, nil
@@ -752,9 +785,25 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	return response, nil
 }
 
-// newsletterEditLookback is how many of a channel's latest messages an edit
-// searches for its target. It is the largest page GOWA requests elsewhere.
-const newsletterEditLookback = 100
+// newsletterLookback is how many of a channel's latest messages an edit or
+// reaction searches for its target. It is the largest page GOWA requests elsewhere.
+const newsletterLookback = 100
+
+func (service serviceMessage) latestNewsletterMessages(ctx context.Context, client *whatsmeow.Client, channel types.JID) (messages []*types.NewsletterMessage, err error) {
+	if service.newsletterMessagesFn != nil {
+		messages, err = service.newsletterMessagesFn(ctx, client, channel)
+	} else {
+		messages, err = client.GetNewsletterMessages(ctx, channel, &whatsmeow.GetNewsletterMessagesParams{Count: newsletterLookback})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get channel messages: %w", err)
+	}
+	return messages, nil
+}
+
+func newsletterMessageNotFound(messageID string) error {
+	return pkgError.ValidationError(fmt.Sprintf("message_id: %s is not among the channel's latest %d messages.", messageID, newsletterLookback))
+}
 
 // newsletterEdit returns the content of a channel edit. whatsmeow sends it as a
 // plaintext stanza with edit="3", the target's ID and no edit key, and WhatsApp
@@ -762,17 +811,9 @@ const newsletterEditLookback = 100
 // and a Conversation turns an image or link preview into plain text. The edit
 // copies the original from the channel and replaces only its text or caption.
 func (service serviceMessage) newsletterEdit(ctx context.Context, client *whatsmeow.Client, channel types.JID, messageID, text string) (*waE2E.Message, error) {
-	var (
-		messages []*types.NewsletterMessage
-		err      error
-	)
-	if service.newsletterMessagesFn != nil {
-		messages, err = service.newsletterMessagesFn(ctx, client, channel)
-	} else {
-		messages, err = client.GetNewsletterMessages(ctx, channel, &whatsmeow.GetNewsletterMessagesParams{Count: newsletterEditLookback})
-	}
+	messages, err := service.latestNewsletterMessages(ctx, client, channel)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get channel messages: %w", err)
+		return nil, err
 	}
 	for _, original := range messages {
 		if original == nil || string(original.MessageID) != messageID || original.Message == nil {
@@ -799,7 +840,7 @@ func (service serviceMessage) newsletterEdit(ctx context.Context, client *whatsm
 		}
 		return msg, nil
 	}
-	return nil, pkgError.ValidationError(fmt.Sprintf("message_id: %s is not among the channel's latest %d messages.", messageID, newsletterEditLookback))
+	return nil, newsletterMessageNotFound(messageID)
 }
 
 // containsLinkToken reports whether link already appears in text as a complete

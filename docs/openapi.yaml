@@ -3586,6 +3586,9 @@ paths:
       tags:
         - message
       summary: Send reaction to message
+      description: >-
+        Send an empty emoji to remove your reaction. In a channel, the message
+        must be among its latest 100.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path

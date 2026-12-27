@@ -282,7 +282,7 @@ type serviceSend struct {
 
 func NewSendService(chatStorageRepo sendStore) *serviceSend {
 	service := &serviceSend{
-		sendMessage:     (*whatsmeow.Client).SendMessage,
+		sendMessage:     whatsapp.SendMessage,
 		chatStorageRepo: chatStorageRepo,
 		pacing:          whatsapp.Pacing,
 	}
