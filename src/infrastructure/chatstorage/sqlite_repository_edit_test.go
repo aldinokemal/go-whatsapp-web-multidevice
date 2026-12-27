@@ -176,6 +176,16 @@ func testHistoryEdit(t *testing.T, repo *SQLRepository) {
 	require.NoError(t, err)
 	require.Len(t, edits, 2)
 
+	// A duplicate snapshot can be the first copy carrying the quoted parent.
+	reply := *edit
+	reply.ContextMetadata = replyContextJSON
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &reply))
+	reply.ContextMetadata = `{"replied_to_id":"stale"}`
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &reply))
+	quoted, err := repo.GetMessageByIDChatAndDevice(edit.DeviceID, edit.ChatJID, edit.ID)
+	require.NoError(t, err)
+	require.Equal(t, replyContextJSON, quoted.ContextMetadata)
+
 	// Live delivery has second precision. The phone later sends the same
 	// edit as a snapshot with a millisecond timestamp and no event ID.
 	live := edit.Message

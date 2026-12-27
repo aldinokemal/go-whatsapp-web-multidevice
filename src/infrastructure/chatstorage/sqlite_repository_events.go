@@ -55,13 +55,17 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	var lock sqlTemplate = `UPDATE messages SET updated_at = ? WHERE id = ? AND chat_jid = ? AND device_id = ?`
 	args := []any{now, message.ID, message.ChatJID, message.DeviceID}
 	fillMedia := snapshot && !newsletter && message.MediaType != ""
+	fillContext := snapshot && message.ContextMetadata != ""
 	if snapshot || (!history && message.IsFromMe) {
 		stub := *message
 		stub.Content = ""
 		lock = messageInsert + messageValues + `
 			ON CONFLICT(id, chat_jid, device_id) DO UPDATE SET updated_at = excluded.updated_at`
-		// A caption edit can arrive before the file. Fill only missing fields
-		// and roll back the entire upsert if the author check below fails.
+		// Edits can arrive before the file or quoted parent. Fill only missing
+		// fields and roll back the upsert if the author check below fails.
+		if fillContext {
+			lock += `, context_metadata = COALESCE(NULLIF(messages.context_metadata, ''), excluded.context_metadata)`
+		}
 		if fillMedia {
 			lock += `,
 				media_type = COALESCE(NULLIF(messages.media_type, ''), excluded.media_type),
@@ -107,7 +111,7 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 		}
 	}
 	if skip {
-		if restoreTime || fillMedia {
+		if restoreTime || fillMedia || fillContext {
 			err = tx.Commit()
 			return err == nil, err
 		}
