@@ -127,6 +127,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.
   Map live, sent and imported poll options onto the same storage message.
   Webhook preparation only formats creation data. Never dump raw history to disk.
+  Store a sync's own LID mappings before reading its chats. An `@lid` row written
+  earlier is not moved to the phone chat later.
 
 Tests commonly exercise unexported helpers and replace package globals. Restore
 replacements and keep scheduler tests serial; use fake clients/clocks and bounded
