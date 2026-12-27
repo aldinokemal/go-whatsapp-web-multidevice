@@ -73,7 +73,8 @@ func requiredScope(tool, action string) string {
 	return "unmapped:" + tool + "/" + action
 }
 
-// scopeToolFilter hides tools the token cannot use for any action.
+// scopeToolFilter hides tools the token cannot use for any action and marks
+// the ones it can only read with as read-only.
 // shortcut: a visible tool still lists every action in its schema; the
 // middleware rejects the ungranted ones. Narrow the enum if clients need it.
 func scopeToolFilter(ctx context.Context, tools []mcpg.Tool) []mcpg.Tool {
@@ -83,12 +84,21 @@ func scopeToolFilter(ctx context.Context, tools []mcpg.Tool) []mcpg.Tool {
 	}
 	visible := tools[:0:0]
 	for _, tool := range tools {
+		granted, readOnly := false, true
 		for _, scope := range toolScopes[tool.Name] {
 			if grant.Allows(scope) {
-				visible = append(visible, tool)
-				break
+				granted = true
+				readOnly = readOnly && scope == oauth.ScopeRead
 			}
 		}
+		if !granted {
+			continue
+		}
+		if readOnly {
+			tool.Annotations.ReadOnlyHint = mcpg.ToBoolPtr(true)
+			tool.Annotations.DestructiveHint = mcpg.ToBoolPtr(false)
+		}
+		visible = append(visible, tool)
 	}
 	return visible
 }
