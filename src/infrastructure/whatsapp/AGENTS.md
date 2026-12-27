@@ -114,6 +114,10 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   waiting for it; `media_recovery.go` is the recovery shared by stored-media
   download paths. It waits up to `DefaultMediaRetryTimeout` for the phone, so call
   it from request or worker goroutines, never from an event handler.
+- App state: change chat settings, stars and the push name through `SendAppState`
+  in `app_state_send.go`, never `client.SendAppState`. Patches of one account and
+  collection take turns there. whatsmeow's own conflict resend writes the session's
+  app state without its sync lock and corrupts it when a fetch runs at the same time.
 - Labels: `labels.go` reads existing labels by decoding `WAPatchRegular` through an
   in-memory store. Never touch the session's app state versions or MACs in
   `client.Store.AppState`. Writes hold `LockLabels`, which first applies newer

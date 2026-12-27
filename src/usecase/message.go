@@ -91,7 +91,7 @@ func (service serviceMessage) sendAppState(ctx context.Context, client *whatsmeo
 	if service.sendAppStateFn != nil {
 		return service.sendAppStateFn(ctx, client, patch)
 	}
-	return client.SendAppState(ctx, patch)
+	return whatsapp.SendAppState(ctx, client, patch)
 }
 
 func (service serviceMessage) deleteStoredMessage(deviceID, messageID, chatJID string) error {
