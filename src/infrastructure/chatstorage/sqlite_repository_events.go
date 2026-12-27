@@ -54,11 +54,25 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	}
 	var lock sqlTemplate = `UPDATE messages SET updated_at = ? WHERE id = ? AND chat_jid = ? AND device_id = ?`
 	args := []any{now, message.ID, message.ChatJID, message.DeviceID}
+	fillMedia := snapshot && !newsletter && message.MediaType != ""
 	if snapshot || (!history && message.IsFromMe) {
 		stub := *message
 		stub.Content = ""
 		lock = messageInsert + messageValues + `
 			ON CONFLICT(id, chat_jid, device_id) DO UPDATE SET updated_at = excluded.updated_at`
+		// A caption edit can arrive before the file. Fill only missing fields
+		// and roll back the entire upsert if the author check below fails.
+		if fillMedia {
+			lock += `,
+				media_type = COALESCE(NULLIF(messages.media_type, ''), excluded.media_type),
+				filename = COALESCE(NULLIF(messages.filename, ''), excluded.filename),
+				url = COALESCE(NULLIF(messages.url, ''), excluded.url),
+				direct_path = COALESCE(NULLIF(messages.direct_path, ''), excluded.direct_path),
+				media_key = CASE WHEN length(messages.media_key) > 0 THEN messages.media_key ELSE excluded.media_key END,
+				file_sha256 = CASE WHEN length(messages.file_sha256) > 0 THEN messages.file_sha256 ELSE excluded.file_sha256 END,
+				file_enc_sha256 = CASE WHEN length(messages.file_enc_sha256) > 0 THEN messages.file_enc_sha256 ELSE excluded.file_enc_sha256 END,
+				file_length = COALESCE(NULLIF(messages.file_length, 0), excluded.file_length)`
+		}
 		args = messageArgs(&stub, now)
 	}
 	var storedSender, previousContent string
@@ -85,17 +99,18 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	}
 	// A self-edit may have created a stub with the edit time. The snapshot
 	// still supplies its send time even when the text is stale.
-	if snapshot && message.Timestamp.Unix() > 0 && (storedAt.Unix() <= 0 || message.Timestamp.Before(storedAt)) {
+	restoreTime := snapshot && message.Timestamp.Unix() > 0 && (storedAt.Unix() <= 0 || message.Timestamp.Before(storedAt))
+	if restoreTime {
 		if _, err := r.bind(`UPDATE messages SET timestamp = ? WHERE id = ? AND chat_jid = ? AND device_id = ?`).
 			exec(tx, formatMessageTime(message.Timestamp), message.ID, message.ChatJID, message.DeviceID); err != nil {
 			return false, err
 		}
-		if skip {
+	}
+	if skip {
+		if restoreTime || fillMedia {
 			err = tx.Commit()
 			return err == nil, err
 		}
-	}
-	if skip {
 		// The live event can still be the first delivery to Chatwoot.
 		return !history && previousContent == message.Content, nil
 	}

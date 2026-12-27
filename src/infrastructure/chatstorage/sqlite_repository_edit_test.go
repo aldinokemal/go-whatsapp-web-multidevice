@@ -202,6 +202,28 @@ func testHistoryEdit(t *testing.T, repo *SQLRepository) {
 	edits, err = repo.GetMessageEdits("original", "a")
 	require.NoError(t, err)
 	require.Len(t, edits, 3)
+
+	// A caption-only live edit can create a stub without a downloadable file.
+	caption := domainChatStorage.Message{ID: "image", DeviceID: "a", ChatJID: "chat", IsFromMe: true,
+		Sender: "me", Content: "new caption", MediaType: "image", Timestamp: sent.Add(time.Minute)}
+	applied, err = repo.ApplyMessageEdit(ctx, &caption, "caption", "")
+	require.NoError(t, err)
+	require.True(t, applied)
+	snapshot := domainChatStorage.HistoryEdit{Message: caption, EventID: caption.ID, EditedAt: caption.Timestamp}
+	snapshot.Timestamp = sent
+	snapshot.URL, snapshot.MediaKey = "image.jpg", []byte{1, 2}
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &snapshot))
+	snapshot.URL, snapshot.MediaKey = "stale.jpg", []byte{3, 4}
+	snapshot.EditedAt = sent.Add(time.Second)
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &snapshot))
+	row, err = repo.GetMessageByIDChatAndDevice("a", "chat", caption.ID)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.Equal(t, "image.jpg", row.URL)
+	require.Equal(t, []byte{1, 2}, row.MediaKey)
+	edits, err = repo.GetMessageEdits(caption.ID, "a")
+	require.NoError(t, err)
+	require.Len(t, edits, 1)
 }
 
 func TestHistoryRestoresSendTime(t *testing.T) {
