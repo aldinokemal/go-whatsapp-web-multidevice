@@ -11,13 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestWebhookIncludeConfigPrecedence(t *testing.T) {
+func TestBoolSettingPrecedence(t *testing.T) {
 	settings := []struct {
 		flag, env string
 		target    *bool
 	}{
 		{"webhook-include-outgoing", "WHATSAPP_WEBHOOK_INCLUDE_OUTGOING", &config.WhatsappWebhookIncludeOutgoing},
 		{"webhook-include-raw", "WHATSAPP_WEBHOOK_INCLUDE_RAW", &config.WhatsappWebhookIncludeRaw},
+		{"send-exact-number", "WHATSAPP_SEND_EXACT_NUMBER", &config.WhatsappSendExactNumber},
 	}
 	// Each process isolates Viper and the other globals changed by initEnvConfig.
 	if os.Getenv("GOWA_OUTGOING_CONFIG_HELPER") == "1" {
@@ -36,7 +37,12 @@ func TestWebhookIncludeConfigPrecedence(t *testing.T) {
 
 	// The child keeps the first of duplicate entries, so drop inherited values.
 	inherited := slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, settings[0].env+"=") || strings.HasPrefix(entry, settings[1].env+"=")
+		for _, setting := range settings {
+			if strings.HasPrefix(entry, setting.env+"=") {
+				return true
+			}
+		}
+		return false
 	})
 	for i, setting := range settings {
 		for _, tc := range []struct {
@@ -59,4 +65,11 @@ func TestWebhookIncludeConfigPrecedence(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A typo must not start the server with the protection off.
+func TestSendExactNumberRejectsMalformedValue(t *testing.T) {
+	_, stderr, rc := runVersionHelper(t, t.TempDir(), []string{"WHATSAPP_SEND_EXACT_NUMBER=yes please"}, "rest")
+	require.NotZero(t, rc)
+	require.Contains(t, stderr, "WHATSAPP_SEND_EXACT_NUMBER must be true or false")
 }

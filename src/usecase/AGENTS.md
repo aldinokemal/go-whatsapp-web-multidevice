@@ -30,6 +30,8 @@ to drain pending writes before shutdown.
   policy later changes or cannot be confirmed. Do not log endpoint URLs.
   Use the paired sender snapshot for idempotency, poll secrets and scheduled
   IDs. Resolve unique mentions within the parent send deadline.
+  Resolve recipients through `lookupForSend`: `WHATSAPP_SEND_EXACT_NUMBER` skips
+  the phone-number lookup there, so sends never switch spelling.
   After HTTP requests and the scheduler finish, drain the base sender with
   `Wait` before closing storage.
   `sendAndStore` also applies an `Idempotency-Key` from the context

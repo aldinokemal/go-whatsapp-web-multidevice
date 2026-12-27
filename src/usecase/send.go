@@ -1789,12 +1789,27 @@ func (service *serviceSend) registerRecipient(ctx context.Context, client *whats
 	if service.validateRecipient != nil {
 		return jid, nil
 	}
-	return registeredRecipient(ctx, client.Store.LIDs, client, jid)
+	return registeredRecipient(ctx, client.Store.LIDs, lookupForSend(client), jid)
 }
 
 type recipientLookup interface {
 	IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
 	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
+}
+
+// exactLookup leaves out the phone-number lookup, the only one that can answer
+// with another spelling.
+type exactLookup struct{ recipientLookup }
+
+func (exactLookup) IsOnWhatsApp(context.Context, []string) ([]types.IsOnWhatsAppResponse, error) {
+	return nil, nil
+}
+
+func lookupForSend(lookup recipientLookup) recipientLookup {
+	if config.WhatsappSendExactNumber {
+		return exactLookup{lookup}
+	}
+	return lookup
 }
 
 // registeredRecipient returns the phone JID WhatsApp delivers to. Sending looks
