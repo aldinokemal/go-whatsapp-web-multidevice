@@ -20,7 +20,6 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
-	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // DeviceManager keeps a registry of active device instances.
@@ -992,14 +991,11 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		return nil, fmt.Errorf("failed to configure keys store: %w", err)
 	}
 
-	baseLogger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
-	client := whatsmeow.NewClient(storeDevice, newFilteredLogger(baseLogger))
+	client := newClient(storeDevice, "Client-"+deviceID)
 	calls := m.registerHandlers(client)
 	if err := m.applyClientProxy(client, deviceID, calls); err != nil {
 		return nil, err
 	}
-	client.EnableAutoReconnect = true
-	client.AutoTrustIdentity = true
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -105,7 +105,7 @@ project root into `/app/storages` and `/app/statics`.
 | --- | --- |
 | `statics/media/` | Local webhook downloads and explicit downloads, including chat and date subdirectories. |
 | `storages/<timestamp>-<uuid>-<name>` | Private status and broadcast images, plus any older image copies. |
-| `storages/whatsapp.db` | Default SQLite store for WhatsApp sessions and keys. |
+| `storages/whatsapp.db` | Default SQLite store for WhatsApp sessions and keys. Also keeps sent messages, so a recipient that cannot decrypt one can ask for it again. Copies older than 7 days are removed on the next send. Deleting a chat or message does not remove them; logging out or deleting the device does. |
 | `storages/chatstorage.db` | Default SQLite store for the device registry, chat history, schedules, Blast and other application records. |
 | `storages/oauth.db` | Default SQLite store for MCP OAuth when enabled. |
 | `storages/scheduled/` | Attachments retained for scheduled sends. Let the scheduler manage these files. |
