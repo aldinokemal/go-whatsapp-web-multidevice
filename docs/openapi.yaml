@@ -4558,6 +4558,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '504':
+          description: Call rejection unconfirmed (GATEWAY_TIMEOUT). Check that the same call is still ringing before retrying.
 
   /call/logs:
     get:

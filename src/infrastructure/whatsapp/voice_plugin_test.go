@@ -111,6 +111,11 @@ func TestVoiceControlTimeoutKeepsFirstCause(t *testing.T) {
 			}
 			_, err := v.control(domainCall.AnswerCallRequest{CallID: c.id}, action)
 			require.Error(t, err)
+			if action == "reject" {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			} else {
+				require.NotErrorIs(t, err, context.DeadlineExceeded)
+			}
 			require.Equal(t, endWorkerFailed, c.Details().EndReason)
 			status, err := v.StatusDetails()
 			require.NoError(t, err)
@@ -118,6 +123,44 @@ func TestVoiceControlTimeoutKeepsFirstCause(t *testing.T) {
 			require.Equal(t, &domainCall.CallDetails{EndReason: want}, status.Details, action)
 		}
 	})
+}
+
+func TestRejectWithoutWorkerConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		send    func(context.Context, b.Node) error
+		unknown bool
+	}{
+		{"send failed", func(context.Context, b.Node) error { return errVoiceScope }, false},
+		{"send timed out", func(ctx context.Context, _ b.Node) error { <-ctx.Done(); return ctx.Err() }, true},
+		{"worker exited after send", func(context.Context, b.Node) error { return nil }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				peer := types.NewJID("2", "lid")
+				wa := whatsmeow.NewClient(&store.Device{LID: types.NewJID("1", "lid")}, nil)
+				c := newPluginCall(wa, "A", peer, peer, peer)
+				p := newFakeProcess()
+				c.proc, c.send = p, tc.send
+				v := &VoiceCalls{direct: true}
+				v.incoming(c, peer.String())
+				go c.read(p)
+				go func() {
+					<-p.sent
+					p.events <- wire.Message{Op: "signal", ID: c.id, To: peer.String(), Part: &wire.Part{Tag: "reject"}}
+					close(p.events)
+				}()
+				handled, err := v.RejectIfManaged(t.Context(), wa, peer, c.id)
+				require.True(t, handled)
+				require.Error(t, err)
+				if tc.unknown {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					require.NotErrorIs(t, err, context.DeadlineExceeded)
+				}
+			})
+		})
+	}
 }
 
 func TestVoiceSenderUsesCallAddressing(t *testing.T) {

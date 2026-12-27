@@ -5,8 +5,9 @@ GOWA v10 changes 17 list operations. Check client and SDK compatibility before u
 ## Upgrading from v10.9.0 to v10.10.0
 
 Back up all databases and the `storages` and `statics` volumes together before starting
-the new server. Startup upgrades the application schema from 4 to 7 on PostgreSQL
-and from 67 to 70 on SQLite, even if you never issue a Device API key.
+the new server. Startup migrates both [PostgreSQL](../src/infrastructure/chatstorage/postgres_migrations.go)
+and [SQLite](../src/infrastructure/chatstorage/sqlite_repository_migrations.go) application
+storage, even if you never issue a Device API key.
 GOWA v10.9.0 rejects the new PostgreSQL schema. It can open the upgraded SQLite
 file but does not enforce Device API keys. To roll back, stop the server, preserve
 newer writes and restore a consistent pre-upgrade backup. Check access before

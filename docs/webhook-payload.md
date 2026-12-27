@@ -1368,8 +1368,8 @@ app.post('/webhook', async (req, res) => {
     });
     res.sendStatus(200);
   } catch (error) {
-    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
-      console.warn('Call rejection timed out. Outcome unknown.');
+    if (error.response?.status === 504 || error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+      console.warn('Call rejection unconfirmed. Outcome unknown.');
       return res.sendStatus(202);
     }
     res.sendStatus(502);
@@ -1381,7 +1381,7 @@ app.post('/webhook', async (req, res) => {
 
 - **Timing:** The call must still be ringing. Rejection will fail if the call has already ended or been answered.
 - **Device selection:** If you supply `X-Device-Id` with a key, it must resolve to the same device.
-- **Error handling:** A timeout leaves the rejection outcome unknown. The receiver returns 202 to acknowledge the webhook without repeating the rejection. Check that the same call is still ringing before trying again. A missing key or other request error returns a non-2xx response so GOWA can retry delivery.
+- **Error handling:** HTTP 504 (`GATEWAY_TIMEOUT`) or a client timeout leaves the outcome unknown. The worker or WhatsApp may have received the rejection. The receiver returns 202 to acknowledge the webhook without repeating the request. Check that the same call is still ringing before trying again. A missing key or other request error returns a non-2xx response so GOWA can retry delivery.
 - **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all ringing calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
 
 **Webhook Integration Pattern:**
