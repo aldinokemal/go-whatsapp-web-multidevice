@@ -8,6 +8,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -57,6 +58,87 @@ func TestHistorySenderUsesParticipantForGroupsAndBareJIDForSelf(t *testing.T) {
 	jid, sender := historySender(t.Context(), clientWithID(own), group, msg)
 	assert.Equal(t, own.ToNonAD(), jid)
 	assert.Equal(t, jid.String(), sender)
+}
+
+func TestHistorySyncEditedMessages(t *testing.T) {
+	originalLog := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = originalLog })
+
+	group := types.NewJID("120363000000001140", types.GroupServer)
+	peer := types.NewJID("15550101140", types.DefaultUserServer)
+	client, ctx := historyNameTestDevice(t, peer, types.ContactInfo{})
+	device := StorageDeviceID(ctx, client)
+	const sent = 1788249600
+	const edited = sent*1000 + 15234
+	item := func(id string, ts uint64, body *waE2E.Message) *waHistorySync.HistorySyncMsg {
+		return &waHistorySync.HistorySyncMsg{Message: &waWeb.WebMessageInfo{
+			Key:              &waCommon.MessageKey{ID: proto.String(id), Participant: proto.String(peer.String())},
+			MessageTimestamp: proto.Uint64(ts), Message: body,
+		}}
+	}
+	wrapped := client.BuildEdit(group, "original", &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String("after"), ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("parent")},
+	}})
+	protocol := wrapped.GetEditedMessage().GetMessage()
+	protocol.ProtocolMessage.TimestampMS = proto.Int64(edited)
+	original := item("original", sent, &waE2E.Message{Conversation: proto.String("before")})
+	for _, tc := range []struct {
+		name     string
+		kind     waHistorySync.HistorySync_HistorySyncType
+		messages []*waHistorySync.HistorySyncMsg
+		previous string
+	}{
+		{"snapshot", waHistorySync.HistorySync_RECENT, []*waHistorySync.HistorySyncMsg{item("original", sent, wrapped)}, ""},
+		{"edit before original", waHistorySync.HistorySync_FULL, []*waHistorySync.HistorySyncMsg{item("event", sent+15, protocol), original}, "before"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := eventTestStore(t).(*chatstorage.SQLRepository)
+			if tc.kind == waHistorySync.HistorySync_FULL {
+				require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{
+					JID: group.String(), DeviceID: device, Name: "Test group", Archived: true,
+					LastMessageTime: time.Unix(sent+120, 0), EphemeralExpiration: 86400,
+				}))
+			}
+			conv := &waHistorySync.Conversation{ID: proto.String(group.String()), Name: proto.String("Test group"), Messages: tc.messages}
+			data := &waHistorySync.HistorySync{SyncType: tc.kind.Enum(), Conversations: []*waHistorySync.Conversation{conv}}
+			for range 2 {
+				require.NoError(t, processHistorySync(ctx, data, repo, client))
+			}
+			row, err := repo.GetMessageByIDChatAndDevice(device, group.String(), "original")
+			require.NoError(t, err)
+			require.NotNil(t, row)
+			require.Equal(t, "after", row.Content)
+			require.JSONEq(t, `{"replied_to_id":"parent"}`, row.ContextMetadata)
+			require.EqualValues(t, sent, row.Timestamp.Unix())
+			require.Equal(t, peer.String(), row.Sender)
+			require.False(t, row.IsFromMe)
+			edits, err := repo.GetMessageEdits("original", device)
+			require.NoError(t, err)
+			require.Len(t, edits, 1)
+			require.Equal(t, tc.previous, edits[0].PreviousContent)
+			require.Equal(t, "after", edits[0].NewContent)
+			require.EqualValues(t, edited, edits[0].EditedAt.UnixMilli())
+			if tc.kind == waHistorySync.HistorySync_FULL {
+				require.Equal(t, "event", edits[0].EditEventID)
+				chat, err := repo.GetChatByDevice(device, group.String())
+				require.NoError(t, err)
+				require.True(t, chat.Archived)
+				require.EqualValues(t, sent+120, chat.LastMessageTime.Unix())
+				require.EqualValues(t, 86400, chat.EphemeralExpiration)
+			}
+
+			// Replaying the original and an older edit must not undo a live edit.
+			row.Content, row.Timestamp = "latest", time.Unix(sent+60, 0)
+			applied, err := repo.ApplyMessageEdit(ctx, row, "live", "")
+			require.NoError(t, err)
+			require.True(t, applied)
+			require.NoError(t, processHistorySync(ctx, data, repo, client))
+			row, err = repo.GetMessageByIDChatAndDevice(device, group.String(), "original")
+			require.NoError(t, err)
+			require.Equal(t, "latest", row.Content)
+		})
+	}
 }
 
 func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {

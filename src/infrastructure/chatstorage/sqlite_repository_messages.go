@@ -173,7 +173,8 @@ func (r *SQLRepository) UpdateMessageMedia(deviceID, chatJID, messageID string, 
 }
 
 func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message) error {
-	err := r.storeMessages(context.Background(), messages, false)
+	// History can replay the original after a live edit.
+	err := r.storeMessages(context.Background(), messages, true)
 	if err == nil {
 		for _, message := range messages {
 			r.notePhoneMessage(message)

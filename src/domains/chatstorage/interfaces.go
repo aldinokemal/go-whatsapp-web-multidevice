@@ -146,6 +146,7 @@ type IChatStorageRepository interface {
 
 	// Message operations
 	StoreMessagesBatch(messages []*Message) error
+	StoreHistoryEdit(ctx context.Context, edit *HistoryEdit) error
 	GetMessageByIDAndDevice(deviceID, id string) (*Message, error)
 	GetMessages(filter *MessageFilter) ([]*Message, error)
 	GetFilteredMessageCount(filter *MessageFilter) (int64, error)

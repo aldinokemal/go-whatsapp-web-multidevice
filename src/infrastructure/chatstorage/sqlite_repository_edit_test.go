@@ -141,6 +141,51 @@ func TestSQLiteRepositoryEditTestSuite(t *testing.T) {
 	suite.Run(t, new(SQLiteRepositoryEditTestSuite))
 }
 
+func TestHistoryEdit(t *testing.T) { testHistoryEdit(t, newTestSQLiteRepository(t)) }
+
+func TestPostgresHistoryEdit(t *testing.T) { testHistoryEdit(t, newPostgresTestRepository(t)) }
+
+func testHistoryEdit(t *testing.T, repo *SQLRepository) {
+	ctx := t.Context()
+	sent := time.Unix(1788249600, 0)
+	edit := &domainChatStorage.HistoryEdit{
+		Message: domainChatStorage.Message{
+			ID: "original", DeviceID: "a", ChatJID: "chat", Sender: "me", IsFromMe: true, Timestamp: sent, Content: "first",
+		},
+		EventID: "original", EditedAt: sent.Add(time.Second),
+	}
+	revision := repo.OutgoingRevision("a")
+	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+	require.Greater(t, repo.OutgoingRevision("a"), revision)
+
+	// Live delivery has second precision. The phone later sends the same
+	// edit as a snapshot with a millisecond timestamp and no event ID.
+	live := edit.Message
+	live.Content, live.Timestamp = "second", sent.Add(5*time.Second)
+	applied, err := repo.ApplyMessageEdit(ctx, &live, "live", "")
+	require.NoError(t, err)
+	require.True(t, applied)
+	edit.Content, edit.EditedAt = live.Content, live.Timestamp.Add(123*time.Millisecond)
+	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+
+	// A different author cannot overwrite a stored snapshot or create an
+	// original by naming a missing target in a separate event.
+	edit.IsFromMe, edit.Sender, edit.Content = false, "other", "invalid"
+	edit.EditedAt = sent.Add(10 * time.Second)
+	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+	edit.EventID, edit.DeviceID = "event", "b"
+	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+	other, err := repo.GetMessageByIDChatAndDevice("b", "chat", "original")
+	require.NoError(t, err)
+	require.Nil(t, other)
+	row, err := repo.GetMessageByIDChatAndDevice("a", "chat", "original")
+	require.NoError(t, err)
+	require.Equal(t, "second", row.Content)
+	edits, err := repo.GetMessageEdits("original", "a")
+	require.NoError(t, err)
+	require.Len(t, edits, 2)
+}
+
 func TestCreateMessageEditRejectsOtherAuthor(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewStorageRepository(db).(*SQLiteRepository)

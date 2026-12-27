@@ -76,6 +76,15 @@ func MessageAuthorMatches(storedSender string, storedFromMe bool, eventSender, e
 	return false
 }
 
+// HistoryEdit keeps the message's send time separate from the edit time.
+// A snapshot has the same outer event ID as the original message.
+type HistoryEdit struct {
+	Message
+	EventID     string
+	SenderAlias string
+	EditedAt    time.Time
+}
+
 // MessageEdit represents a single edit applied to an existing WhatsApp message.
 type MessageEdit struct {
 	OriginalMessageID string    `db:"original_message_id"`
