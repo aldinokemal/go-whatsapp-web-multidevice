@@ -436,6 +436,9 @@ func (v *VoiceCalls) control(request domainCall.AnswerCallRequest, action string
 	defer v.mu.Unlock()
 	s.busy = false
 	if err != nil {
+		if action == "reject" && err == context.DeadlineExceeded {
+			return domainCall.CallStatus{}, err
+		}
 		return domainCall.CallStatus{}, pkgError.InternalServerError("could not signal voice call action")
 	}
 	return v.responseLocked(s, request.BrowserAudio, request.MediaControl), nil

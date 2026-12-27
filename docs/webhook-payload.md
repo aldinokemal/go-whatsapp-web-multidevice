@@ -1277,15 +1277,10 @@ WHATSAPP_AUTO_REJECT_CALL=true
 
 ### Reject Call via API
 
-In addition to auto-rejecting all calls, you can programmatically reject specific calls using the REST API. This is useful when you want to apply custom logic (e.g., time-of-day rules, caller whitelists, or agent availability checks).
-
-**Endpoint:** `POST /call/reject`
-
-**Headers:**
-```http
-X-Device-Id: <device_id>
-Content-Type: application/json
-```
+Use `POST /call/reject` to decline a ringing call. A [Device API key](device-api.md)
+requires both `whatsapp:read` and `whatsapp:send`. It selects the device automatically.
+For a device without a key, use the server's usual authentication and select the
+device that received the offer with `X-Device-Id`.
 
 **Request Body:**
 ```json
@@ -1319,8 +1314,7 @@ When you receive a `call.offer` webhook event, extract the values from the paylo
 **Example (curl):**
 
 ```bash
-curl -X POST http://localhost:3000/call/reject \
-  -H "X-Device-Id: 628123456789@s.whatsapp.net" \
+printf 'Authorization: Bearer %s\n' "$DEVICE_API_KEY" | curl -fsS -H @- http://localhost:3000/call/reject \
   -H "Content-Type: application/json" \
   -d '{
     "caller_jid": "628987654321@s.whatsapp.net",
@@ -1330,44 +1324,64 @@ curl -X POST http://localhost:3000/call/reject \
 
 **Example (JavaScript/Node.js):**
 
+A shared receiver can get offers for several devices. Map each registered
+`device_id` to its own key and verify the webhook signature before dispatch.
+Use the original ID for the lookup and percent-encode it for `X-Device-Id`
+so a literal `+` arrives as `%2B`.
+
+For this synchronous example, set `WHATSAPP_WEBHOOK_TIMEOUT=15s` on GOWA.
+The receiver waits up to 12 seconds for the API, allowing for the native
+rejection timeout of 10 seconds and the round trip. The default webhook
+timeout of 10 seconds could trigger a retry while the request is in flight.
+
 ```javascript
 const axios = require('axios');
+const deviceKeys = new Map([
+  ['my-device', process.env.DEVICE_API_KEY],
+  ['sales+east', process.env.SALES_EAST_API_KEY],
+]);
 
-// When you receive a call.offer webhook event
 app.post('/webhook', async (req, res) => {
   const { event, payload, device_id } = req.body;
 
-  if (event === 'call.offer' && !payload.auto_rejected && !payload.is_call_ended) {
-    // Apply your custom logic here
-    const shouldReject = checkBusinessHours() || isBlacklisted(payload.from);
-
-    if (shouldReject) {
-      try {
-        await axios.post('http://localhost:3000/call/reject', {
-          caller_jid: payload.from,
-          call_id: payload.call_id
-        }, {
-          headers: {
-            'X-Device-Id': device_id,
-            'Content-Type': 'application/json'
-          }
-        });
-        console.log(`Rejected call from ${payload.from}`);
-      } catch (error) {
-        console.error('Failed to reject call:', error.message);
-      }
-    }
+  if (event !== 'call.offer' || payload.auto_rejected || payload.is_call_ended) {
+    return res.sendStatus(200);
+  }
+  if (!checkBusinessHours() && !isBlacklisted(payload.from)) {
+    return res.sendStatus(200);
   }
 
-  res.sendStatus(200);
+  const key = deviceKeys.get(device_id);
+  if (!key) return res.sendStatus(503);
+
+  try {
+    await axios.post('http://localhost:3000/call/reject', {
+      caller_jid: payload.from,
+      call_id: payload.call_id
+    }, {
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'X-Device-Id': encodeURIComponent(device_id)
+      },
+      maxRedirects: 0,
+      timeout: 12000
+    });
+    res.sendStatus(200);
+  } catch (error) {
+    if (error.response?.status === 504 || error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+      console.warn('Call rejection unconfirmed. Outcome unknown.');
+      return res.sendStatus(202);
+    }
+    res.sendStatus(502);
+  }
 });
 ```
 
 **Important Notes:**
 
 - **Timing:** The call must still be ringing. Rejection will fail if the call has already ended or been answered.
-- **Device-scoped:** The `X-Device-Id` header is required and must match the device that received the call.
-- **Error handling:** If the call has already ended, the API will return an error. Handle this gracefully in your application.
+- **Device selection:** If you supply `X-Device-Id` with a key, it must resolve to the same device.
+- **Error handling:** HTTP 504 (`GATEWAY_TIMEOUT`) or a client timeout leaves the outcome unknown. The worker or WhatsApp may have received the rejection. The receiver returns 202 to acknowledge the webhook without repeating the request. Check that the same call is still ringing before trying again. A missing key or other request error returns a non-2xx response so GOWA can retry delivery.
 - **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all ringing calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
 
 **Webhook Integration Pattern:**
@@ -1376,7 +1390,7 @@ app.post('/webhook', async (req, res) => {
 2. Set up a webhook receiver endpoint in your application
 3. When a `call.offer` event arrives, apply your business logic
 4. If the call should be rejected, call `POST /call/reject` with the values from the webhook payload
-5. The call is rejected on WhatsApp, and the caller sees a "declined" status
+5. A successful API response means GOWA sent the rejection. It does not confirm what the caller saw.
 
 ## Device Events
 

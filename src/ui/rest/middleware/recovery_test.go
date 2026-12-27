@@ -10,7 +10,6 @@ import (
 
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/gofiber/fiber/v3"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 )
@@ -38,8 +37,12 @@ func TestRecoveryMapsWrappedDeadlineToGatewayTimeout(t *testing.T) {
 	})
 
 	resp, err := app.Test(httptest.NewRequest("GET", "/slow", nil))
-	assert.NoError(t, err)
-	assert.Equal(t, 504, resp.StatusCode)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, fiber.StatusGatewayTimeout, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"code":"GATEWAY_TIMEOUT","message":"Request timed out waiting for WhatsApp server response"}`, string(body))
 }
 
 func TestRecoveryMapsUnregisteredRecipientToInvalidJID(t *testing.T) {

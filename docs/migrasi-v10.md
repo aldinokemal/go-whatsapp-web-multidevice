@@ -2,6 +2,28 @@
 
 GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
+## Upgrading from v10.9.0 to v10.10.0
+
+Back up all databases and the `storages` and `statics` volumes together before starting
+the new server. Startup migrates both [PostgreSQL](../src/infrastructure/chatstorage/postgres_migrations.go)
+and [SQLite](../src/infrastructure/chatstorage/sqlite_repository_migrations.go) application
+storage, even if you never issue a Device API key.
+GOWA v10.9.0 rejects the new PostgreSQL schema. It can open the upgraded SQLite
+file but does not enforce Device API keys. To roll back, stop the server, preserve
+newer writes and restore a consistent pre-upgrade backup. Check access before
+reopening the service.
+
+Review `WHATSAPP_WEBHOOK` and replace any sample administrator credentials in
+existing installations. The new `.env.example` leaves both settings empty and
+sets `APP_STATICS_REQUIRE_AUTH=true`, so set `APP_BASIC_AUTH` before starting.
+The runtime default for static file authentication remains off when unset.
+
+Before issuing a [Device API key](device-api.md), check that the device's clients
+support Bearer authentication. Basic Auth and MCP OAuth lose access to that device's
+WhatsApp operations immediately. While any key exists, every device must use the
+complete signed `qr_link` or `file_url` with the original credentials.
+Review the [SDK changes](sdk/readme.md#device-access-in-v10100) before regenerating clients.
+
 ## Send pacing
 
 Back up chat storage before upgrading. Startup adds two columns to `devices` even when
@@ -265,9 +287,11 @@ Every webhook now includes a top-level `timestamp`, including `message`, `messag
 
 ## MCP OAuth permissions
 
-OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. Only then does the consent page show the registered devices and let users deselect individual permissions.
+OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. The consent page then lists devices without a Device API key and lets users deselect individual permissions.
 
-The page leaves `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` unchecked even when the client requests them. Users must select devices individually or explicitly check **All devices**, which starts unchecked. Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error. Basic Auth retains full access.
+The page leaves `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` unchecked even when the client requests them. If any registered device has a key, the page hides **All devices** and users must select eligible devices individually. Otherwise, **All devices** is available and starts unchecked. Neither Basic Auth nor an existing **All devices** grant can operate a protected device.
+
+Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error.
 
 When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Clients such as the Claude connector must authorize again after the upgrade. See [MCP OAuth](mcp-oauth.md#permissions-and-devices).
 

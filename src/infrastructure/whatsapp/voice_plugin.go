@@ -61,6 +61,7 @@ type pluginCall struct {
 
 	details          domainCall.CallDetails
 	receivedMedia    bool   // a valid speaker or video frame after acceptance
+	rejectPending    bool   // a reject write may have reached WhatsApp before the worker replied
 	cause, causeCode string // last event that makes a worker end the call
 }
 
@@ -279,6 +280,7 @@ func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
 		c.fail()
 		return err
 	}
+	timedOut := false
 	select {
 	case <-c.reply:
 		return nil
@@ -286,7 +288,10 @@ func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
 	case <-c.ctx.Done():
 	case <-time.After(5 * time.Second):
 		c.fail()
-		return errVoiceScope
+		if m.Op != "reject" {
+			return errVoiceScope
+		}
+		timedOut = true
 	}
 	// The reader can process "ok" and "ended" before this goroutine runs.
 	// Cancellation must not turn an acknowledged command into an HTTP 500.
@@ -296,6 +301,13 @@ func (c *pluginCall) control(ctx context.Context, m wire.Message) error {
 	default:
 	}
 	c.Abort()
+	if m.Op == "reject" {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if timedOut || c.rejectPending {
+			return context.DeadlineExceeded
+		}
+	}
 	return errVoiceScope
 }
 
@@ -506,6 +518,12 @@ func (c *pluginCall) signal(m wire.Message) error {
 	ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
 	defer cancel()
 	if err = c.send(ctx, *node); err != nil {
+		// A canceled whatsmeow socket write may still finish.
+		if m.Part.Tag == "reject" && ctx.Err() == nil {
+			c.mu.Lock()
+			c.rejectPending = false
+			c.mu.Unlock()
+		}
 		if !c.Ended() {
 			logrus.WithError(err).Warn("Could not send voice call signaling")
 			c.because(endSignalingFailed, "")
@@ -553,6 +571,9 @@ func (c *pluginCall) wrapSignal(to types.JID, part *wire.Part) (*b.Node, error) 
 		clear(c.sent)
 	}
 	c.sent[id] = tag
+	if tag == "reject" {
+		c.rejectPending = true
+	}
 	node := b.Node{Tag: "call", Attrs: b.Attrs{"id": id, "to": to}, Content: []b.Node{child}}
 	return &node, nil
 }
