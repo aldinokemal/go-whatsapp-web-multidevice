@@ -33,6 +33,21 @@ func TestChannelPollNodeNamesThePollType(t *testing.T) {
 	require.True(t, proto.Equal(poll, &sent))
 }
 
+// Voting reads the poll's secret, which client.SendMessage stores before sending.
+func TestSendMessageKeepsTheSecretOfAChannelPoll(t *testing.T) {
+	me := types.JID{User: "628123456789", Device: 3, Server: types.DefaultUserServer}
+	client := newPollCryptoClient(t, "channel-poll", me)
+	poll := client.BuildPollCreation("Lunch?", []string{"Pizza", "Sushi"}, 1)
+
+	_, err := SendMessage(client, t.Context(), channelTestJID, poll, whatsmeow.SendRequestExtra{ID: "POLL1"})
+	require.ErrorIs(t, err, whatsmeow.ErrNotConnected)
+
+	secret, sender, err := client.Store.MsgSecrets.GetMessageSecret(t.Context(), channelTestJID, me.ToNonAD(), "POLL1")
+	require.NoError(t, err)
+	require.Equal(t, poll.GetMessageContextInfo().GetMessageSecret(), secret)
+	require.Equal(t, me.ToNonAD(), sender.ToNonAD())
+}
+
 func TestAwaitChannelAck(t *testing.T) {
 	const id = "SEND1"
 	client := whatsmeow.NewClient(&store.Device{}, nil)

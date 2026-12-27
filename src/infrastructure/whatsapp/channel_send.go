@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -34,6 +35,10 @@ func SendMessage(client *whatsmeow.Client, ctx context.Context, to types.JID, ms
 	node, err := channelPollNode(to, id, msg)
 	if err != nil {
 		return whatsmeow.SendResponse{}, err
+	}
+	// Voting needs the secret. client.SendMessage stores it before sending too.
+	if err := client.Store.MsgSecrets.PutMessageSecret(ctx, to, client.Store.GetJID(), id, msg.GetMessageContextInfo().GetMessageSecret()); err != nil {
+		logrus.WithError(err).Warnf("Failed to store the secret of channel poll %s", id)
 	}
 	return awaitChannelAck(ctx, client, to, id, func() error {
 		return client.DangerousInternals().SendNode(ctx, node)

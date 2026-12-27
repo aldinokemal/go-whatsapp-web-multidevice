@@ -100,10 +100,11 @@ to drain pending writes before shutdown.
   Preserve the poll creator in the original message key. For a group poll
   created under a phone JID, refresh group info before voting. Use the
   current group addressing mode for the voter, including withdrawals.
-  Direct votes use the paired LID. Only whatsmeow writes the actual poll ID in the
-  message secret store. Reserve keyed retries under `gowa-poll-retry:` so
-  a phone alias cannot mask the original LID. An explicit empty option
-  list withdraws a vote. Never infer a missing list.
+  Direct votes use the paired LID. Only whatsmeow, and `whatsapp.SendMessage` for
+  channel polls, write the actual poll ID in the message secret store. Reserve
+  keyed retries under `gowa-poll-retry:` so a phone alias cannot mask the
+  original LID. An explicit empty option list withdraws a vote. Never infer a
+  missing list.
   Chat deletion uses the latest message across phone and LID aliases. Clean up
   only the acknowledged range, after `SendAppState` succeeds.
 - `group.go` handles participant JIDs and group settings, `user.go` account/contact
