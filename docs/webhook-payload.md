@@ -1277,15 +1277,10 @@ WHATSAPP_AUTO_REJECT_CALL=true
 
 ### Reject Call via API
 
-In addition to auto-rejecting all calls, you can programmatically reject specific calls using the REST API. This is useful when you want to apply custom logic (e.g., time-of-day rules, caller whitelists, or agent availability checks).
-
-**Endpoint:** `POST /call/reject`
-
-**Headers:**
-```http
-X-Device-Id: <device_id>
-Content-Type: application/json
-```
+Use `POST /call/reject` to decline a ringing call. A [Device API key](device-api.md)
+requires both `whatsapp:read` and `whatsapp:send`. It selects the device automatically.
+For a device without a key, use the server's usual authentication and select the
+device that received the offer with `X-Device-Id`.
 
 **Request Body:**
 ```json
@@ -1319,8 +1314,7 @@ When you receive a `call.offer` webhook event, extract the values from the paylo
 **Example (curl):**
 
 ```bash
-curl -X POST http://localhost:3000/call/reject \
-  -H "X-Device-Id: 628123456789@s.whatsapp.net" \
+printf 'Authorization: Bearer %s\n' "$DEVICE_API_KEY" | curl -fsS -H @- http://localhost:3000/call/reject \
   -H "Content-Type: application/json" \
   -d '{
     "caller_jid": "628987654321@s.whatsapp.net",
@@ -1333,7 +1327,7 @@ curl -X POST http://localhost:3000/call/reject \
 ```javascript
 const axios = require('axios');
 
-// When you receive a call.offer webhook event
+// Verify the webhook signature before running this handler.
 app.post('/webhook', async (req, res) => {
   const { event, payload, device_id } = req.body;
 
@@ -1348,6 +1342,7 @@ app.post('/webhook', async (req, res) => {
           call_id: payload.call_id
         }, {
           headers: {
+            'Authorization': `Bearer ${process.env.DEVICE_API_KEY}`,
             'X-Device-Id': device_id,
             'Content-Type': 'application/json'
           }
@@ -1366,7 +1361,7 @@ app.post('/webhook', async (req, res) => {
 **Important Notes:**
 
 - **Timing:** The call must still be ringing. Rejection will fail if the call has already ended or been answered.
-- **Device-scoped:** The `X-Device-Id` header is required and must match the device that received the call.
+- **Device selection:** If you supply `X-Device-Id` with a key, it must resolve to the same device.
 - **Error handling:** If the call has already ended, the API will return an error. Handle this gracefully in your application.
 - **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all ringing calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
 
