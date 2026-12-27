@@ -260,7 +260,7 @@ func TestResetDeviceKeepSlot_PropagatesSaveError(t *testing.T) {
 	const slotID = "slot-persist-err"
 	manager.devices[slotID] = &DeviceInstance{id: slotID, jid: "6281999999993@s.whatsapp.net", createdAt: time.Now()}
 
-	if err := manager.resetDeviceKeepSlot(manager.devices[slotID], nil); err == nil || !strings.Contains(err.Error(), "disk full") {
+	if err := manager.resetDeviceKeepSlot(manager.devices[slotID], nil, false); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("expected resetDeviceKeepSlot to propagate save error, got %v", err)
 	}
 

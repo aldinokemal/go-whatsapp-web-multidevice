@@ -87,7 +87,12 @@ discovery and may expose an unlinked session to Basic Auth.
 
 `DELETE /devices/{device_id}` removes the chat history of the WhatsApp account the device
 is paired with, unless another device uses the same account. Delete a device while it is
-still paired if its history must go too.
+still paired if its history must go too. If the phone ends the session while the delete is
+running, the history is still removed. If that delete fails, send it again. Until then the
+device cannot log in without another logout, which keeps the history.
+
+A failed delete can also leave the device paired and usable. A logout after that is an
+ordinary logout and keeps the history.
 
 After a logout, the device no longer proves which account it had. Deleting it then keeps
 that account's chats and messages and still returns success. The exception is a device

@@ -40,6 +40,7 @@ type DeviceInstance struct {
 	jid             string // bare-number (NonAD) JID: chat storage / webhook partition key
 	adJID           string // full AD JID (number:NN@s.whatsapp.net): pins the exact companion session
 	logoutPending   bool   // Guarded by DeviceManager.mu to serialize cleanup with client attachment.
+	purges          int    // Deletes waiting or running, guarded by DeviceManager.mu.
 	registryOnly    bool   // Stored JID is a routing hint until a WhatsApp session confirms it.
 	createdAt       time.Time
 	lastPairedJID   string // Pacing only. Logout clears the active identity but keeps this number's age.
