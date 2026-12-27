@@ -308,6 +308,9 @@ func (service serviceMessage) PollVote(ctx context.Context, request domainMessag
 	if err != nil {
 		return response, err
 	}
+	if chat.Server == types.NewsletterServer {
+		return response, pkgError.ValidationError("phone: voting in a channel poll is not supported.")
+	}
 	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chat, request.MessageID)
 	if err != nil {
 		return response, err

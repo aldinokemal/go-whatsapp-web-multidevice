@@ -36,7 +36,7 @@ func SendMessage(client *whatsmeow.Client, ctx context.Context, to types.JID, ms
 	if err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
-	// Voting needs the secret. client.SendMessage stores it before sending too.
+	// Like client.SendMessage, keep the secret of the poll before sending it.
 	if err := client.Store.MsgSecrets.PutMessageSecret(ctx, to, client.Store.GetJID(), id, msg.GetMessageContextInfo().GetMessageSecret()); err != nil {
 		logrus.WithError(err).Warnf("Failed to store the secret of channel poll %s", id)
 	}

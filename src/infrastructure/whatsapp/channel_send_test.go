@@ -33,7 +33,7 @@ func TestChannelPollNodeNamesThePollType(t *testing.T) {
 	require.True(t, proto.Equal(poll, &sent))
 }
 
-// Voting reads the poll's secret, which client.SendMessage stores before sending.
+// client.SendMessage stores a poll's secret before sending it.
 func TestSendMessageKeepsTheSecretOfAChannelPoll(t *testing.T) {
 	me := types.JID{User: "628123456789", Device: 3, Server: types.DefaultUserServer}
 	client := newPollCryptoClient(t, "channel-poll", me)

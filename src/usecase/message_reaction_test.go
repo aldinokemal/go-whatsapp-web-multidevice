@@ -133,3 +133,13 @@ func TestReactMessageOnChannelUsesTheServerID(t *testing.T) {
 	assert.Len(t, reactions, 2)
 	assert.Nil(t, sent())
 }
+
+// No known way to vote in a channel poll works yet, see tulir/whatsmeow#908.
+func TestPollVoteRejectsChannels(t *testing.T) {
+	service, ctx, _, sent := channelEditTestService(t)
+	_, err := service.PollVote(ctx, domainMessage.PollVoteRequest{MessageID: "poll-1", Phone: testChannel.String(), Options: []string{"Yes"}})
+	var validation pkgError.ValidationError
+	require.ErrorAs(t, err, &validation)
+	require.ErrorContains(t, err, "channel")
+	assert.Nil(t, sent())
+}
