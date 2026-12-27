@@ -16,41 +16,48 @@ import (
 
 const appStateRoundTrip = time.Second
 
+type appStateCollection struct {
+	account string
+	name    appstate.WAPatchName
+}
+
 // appStateServer keeps WhatsApp's version of each collection next to the
 // session's. Like WhatsApp, it rejects a patch built on an older version.
 type appStateServer struct {
 	mu              sync.Mutex
-	server, session map[appstate.WAPatchName]int
+	server, session map[appStateCollection]int
 	sent, fetched   int
 }
 
 // stubAppStateServer replaces the WhatsApp calls behind SendAppState.
 func stubAppStateServer(t *testing.T) *appStateServer {
 	t.Helper()
-	state := &appStateServer{server: map[appstate.WAPatchName]int{}, session: map[appstate.WAPatchName]int{}}
+	state := &appStateServer{server: map[appStateCollection]int{}, session: map[appStateCollection]int{}}
 	appStateTurns.Clear() // synctest channels belong to one bubble
 	oldSend, oldFetch := sendAppStatePatch, fetchAppStateChanges
 	t.Cleanup(func() { sendAppStatePatch, fetchAppStateChanges = oldSend, oldFetch })
-	sendAppStatePatch = func(_ context.Context, _ *whatsmeow.Client, patch appstate.PatchInfo) error {
+	sendAppStatePatch = func(ctx context.Context, client *whatsmeow.Client, patch appstate.PatchInfo) error {
+		collection := appStateCollection{StorageDeviceID(ctx, client), patch.Type}
 		state.mu.Lock()
 		state.sent++
-		base := state.session[patch.Type]
+		base := state.session[collection]
 		state.mu.Unlock()
 		time.Sleep(appStateRoundTrip)
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		if base != state.server[patch.Type] {
+		if base != state.server[collection] {
 			return fmt.Errorf("%w (%s): conflict", whatsmeow.ErrAppStateUpdate, patch.Type)
 		}
-		state.server[patch.Type]++
-		state.session[patch.Type] = state.server[patch.Type]
+		state.server[collection]++
+		state.session[collection] = state.server[collection]
 		return nil
 	}
-	fetchAppStateChanges = func(_ context.Context, _ *whatsmeow.Client, name appstate.WAPatchName) error {
+	fetchAppStateChanges = func(ctx context.Context, client *whatsmeow.Client, name appstate.WAPatchName) error {
+		collection := appStateCollection{StorageDeviceID(ctx, client), name}
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.fetched++
-		state.session[name] = state.server[name]
+		state.session[collection] = state.server[collection]
 		return nil
 	}
 	return state
@@ -89,7 +96,7 @@ func TestSendAppStateDoesNotWaitForOtherCollectionsOrAccounts(t *testing.T) {
 		}{
 			{"628802@s.whatsapp.net", appstate.WAPatchRegularHigh},
 			{"628802@s.whatsapp.net", appstate.WAPatchRegularLow},
-			{"628803@s.whatsapp.net", appstate.WAPatchCriticalBlock},
+			{"628803@s.whatsapp.net", appstate.WAPatchRegularHigh},
 		} {
 			wg.Go(func() {
 				require.NoError(t, SendAppState(appStateAccount(send.account), nil, appstate.PatchInfo{Type: send.collection}))
@@ -101,9 +108,9 @@ func TestSendAppStateDoesNotWaitForOtherCollectionsOrAccounts(t *testing.T) {
 }
 
 func TestSendAppStateResendsOnceAfterConflict(t *testing.T) {
-	const collection = appstate.WAPatchRegularLow
-	ctx := appStateAccount("628804@s.whatsapp.net")
-	patch := appstate.PatchInfo{Type: collection}
+	collection := appStateCollection{"628804@s.whatsapp.net", appstate.WAPatchRegularLow}
+	ctx := appStateAccount(collection.account)
+	patch := appstate.PatchInfo{Type: collection.name}
 
 	t.Run("a change from the phone is fetched before the resend", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
