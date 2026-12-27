@@ -65,6 +65,7 @@ var (
 	WhatsappAutoMarkRead      = false // Auto-mark incoming messages as read
 	WhatsappAutoDownloadMedia = true  // Auto-download media from incoming messages
 	WhatsappIgnoreStatusMedia = false // Ignore downloading status media
+	WhatsappSendExactNumber   = false // Reject a number registered under another spelling instead of sending to that spelling
 	WhatsappWebhook           []string
 	// WhatsappWebhookSecret signs outbound webhooks. Empty, and the published
 	// default "secret", are replaced at startup with a random per-process key

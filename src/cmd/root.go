@@ -366,6 +366,14 @@ func applyEnvSettings() error {
 	envBool("auto-mark-read", "whatsapp_auto_mark_read", &config.WhatsappAutoMarkRead)
 	envBool("auto-download-media", "whatsapp_auto_download_media", &config.WhatsappAutoDownloadMedia)
 	envBool("ignore-status-media", "whatsapp_ignore_status_media", &config.WhatsappIgnoreStatusMedia)
+	if raw := viper.GetString("whatsapp_send_exact_number"); raw != "" && !flags.Changed("send-exact-number") {
+		// A typo must not silently allow sends to another spelling.
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_SEND_EXACT_NUMBER must be true or false")
+		}
+		config.WhatsappSendExactNumber = enabled
+	}
 	envList("webhook", "whatsapp_webhook", &config.WhatsappWebhook)
 	envString("webhook-secret", "whatsapp_webhook_secret", &config.WhatsappWebhookSecret)
 	envBool("webhook-insecure-skip-verify", "whatsapp_webhook_insecure_skip_verify", &config.WhatsappWebhookInsecureSkipVerify)
@@ -595,6 +603,12 @@ func initFlags() {
 		"ignore-status-media", "",
 		config.WhatsappIgnoreStatusMedia,
 		`ignore downloading status media --ignore-status-media <true/false> | example: --ignore-status-media=true`,
+	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.WhatsappSendExactNumber,
+		"send-exact-number", "",
+		config.WhatsappSendExactNumber,
+		`send only to the exact number given, and reject one that WhatsApp registered under another spelling --send-exact-number <true/false> | example: --send-exact-number=true`,
 	)
 	rootCmd.PersistentFlags().StringSliceVarP(
 		&config.WhatsappWebhook,
