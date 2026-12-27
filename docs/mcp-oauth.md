@@ -156,7 +156,7 @@ Device IDs appear only on the consent step, never to an unauthenticated visitor.
 
 For a token with limited scopes:
 
-- `tools/list` omits tools that have no permitted action. A listed tool still documents all its actions.
+- `tools/list` omits tools that have no permitted action. A listed tool still documents all its actions. A tool the token can only read with has `readOnlyHint: true`, so clients that ask before writes or deletes can call it without asking.
 - A call to an action outside the grant returns a tool error naming the required scope, for example `insufficient scope: whatsapp_message revoke requires whatsapp:delete`. Re-authorize the client with that permission to use it.
 - A call that resolves, through `device_id` or `X-Device-Id`, to a device outside the grant returns a tool error.
 
