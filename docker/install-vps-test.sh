@@ -1,0 +1,230 @@
+#!/bin/sh
+# Run only in a disposable container, never on a host:
+#   docker run --rm -v "$PWD/docker:/src:ro" ubuntu:24.04 sh /src/install-vps-test.sh
+# Every command that would change the server is a fake that records its arguments.
+# shellcheck disable=SC2016,SC2329 # Literal $ in passwords. check() calls helpers by name.
+set -u
+[ -f /.dockerenv ] && [ ! -e /opt/gowa ] || { echo "Use a disposable container" >&2; exit 1; }
+
+bin=/tmp/bin
+root=/opt/gowa
+failed=0
+mkdir -p "$bin"
+PATH=$bin:$PATH
+export PATH
+
+fake() {
+	cat >"$bin/$1"
+	chmod 755 "$bin/$1"
+}
+fake docker <<'EOF'
+#!/bin/sh
+echo "docker $*" >>/tmp/calls
+[ "$1 $2" != "compose version" ] || exec test -e /tmp/compose
+case " $* " in
+*" setup "*)
+	for arg; do case "$arg" in *:/work) dir=${arg%:/work} ;; esac; done
+	echo 'APP_BASIC_AUTH=admin:generated-secret' >"$dir/.env"
+	echo 'services:' >"$dir/compose.gowa.yaml"
+	;;
+esac
+EOF
+cp "$bin/docker" /tmp/docker
+fake curl <<'EOF'
+#!/bin/sh
+echo "curl $*" >>/tmp/calls
+case "$*" in
+*get.docker.com*)
+	while [ "$1" != -o ]; do shift; done
+	echo 'cp /tmp/docker /tmp/bin/docker' >"$2"
+	;;
+*/health) [ -e /tmp/healthy ] ;;
+*) exit 9 ;;
+esac
+EOF
+fake ss <<'EOF'
+#!/bin/sh
+cat /tmp/listen
+EOF
+fake ip <<'EOF'
+#!/bin/sh
+echo "1.1.1.1 via 203.0.113.1 dev eth0 src $(cat /tmp/address) uid 0"
+EOF
+fake sleep <<'EOF'
+#!/bin/sh
+EOF
+
+reset() {
+	rm -rf "$root"
+	: >/tmp/calls
+	: >/tmp/listen
+	echo 203.0.113.5 >/tmp/address
+	touch /tmp/compose
+	echo 'ID=ubuntu' >/etc/os-release
+	touch /tmp/healthy
+	cp /tmp/docker "$bin/docker"
+}
+install() {
+	sh /src/install-vps.sh "$@" >/tmp/out 2>&1 </dev/null
+	code=$?
+}
+check() {
+	name=$1
+	shift
+	if "$@"; then echo "ok   $name"; else
+		echo "FAIL $name"
+		sed 's/^/     | /' /tmp/out
+		failed=1
+	fi
+}
+has() { grep -Fq -- "$2" "$1"; }
+lacks() { ! grep -Fq -- "$2" "$1"; }
+exits() { [ "$code" -eq "$1" ]; }
+mode() { [ "$(stat -c %a "$2")" = "$1" ]; }
+# A refused run must not touch the server.
+untouched() { [ "$code" -eq 1 ] && [ ! -e "$root" ] && ! grep -q '^docker\|get.docker.com' /tmp/calls; }
+
+reset
+install
+check 'address: succeeds' exits 0
+check 'address: serves the IP over HTTPS' has $root/Caddyfile 'https://203.0.113.5 {'
+check 'address: asks for a short-lived certificate' has $root/Caddyfile 'profile shortlived'
+check 'address: proxies the loopback port' has $root/Caddyfile 'reverse_proxy 127.0.0.1:3000'
+check 'address: keeps the generated login' [ ! -s $root/admin.env ]
+check 'address: shows the dashboard' has /tmp/out 'https://203.0.113.5'
+check 'address: explains how to read the password' has /tmp/out "$root/app/.env"
+check 'address: never prints the password' lacks /tmp/out generated-secret
+check 'address: restarts after a reboot' has $root/compose.vps.yaml 'restart: unless-stopped'
+check 'address: private folder' mode 700 $root
+check 'address: private project' mode 700 $root/app
+check 'address: setup has no network' has /tmp/calls '--network none'
+
+reset
+install --domain WA.example.com
+check 'domain: succeeds' exits 0
+check 'domain: serves it in lowercase' has $root/Caddyfile 'https://wa.example.com {'
+check 'domain: uses the standard certificate' lacks $root/Caddyfile shortlived
+
+reset
+install --admin-user boss@example.com --admin-password 'p#a$s";w@rd'
+check 'login: succeeds' exits 0
+check 'login: stored literally' [ "$(cat $root/admin.env)" = "APP_BASIC_AUTH='boss@example.com:p#a\$s\";w@rd'" ]
+check 'login: private file' mode 600 $root/admin.env
+check 'login: never printed' lacks /tmp/out 'p#a$s'
+check 'login: not passed to Docker' lacks /tmp/calls 'p#a$s'
+
+for password in 'a,bcdefgh' "a'bcdefgh" 'a\bcdefgh' 'a bcdefgh' short 'pässwörd1' 'abcdefgh
+ijkl'; do
+	reset
+	install --admin-password "$password"
+	check "password refused: $password" untouched
+done
+for user in 'a:b' 'a,b' "a'b" ''; do
+	reset
+	install --admin-user "$user" --admin-password abcdefgh
+	check "user refused: $user" untouched
+done
+reset
+install --admin-user boss
+check 'user without a password refused' untouched
+
+for domain in 'x;reboot' -bad.com 203.0.113.5 localhost 'https://wa.example.com' '' 'wa.example.com
+evil'; do
+	reset
+	install --domain "$domain"
+	check "domain refused: $domain" untouched
+done
+for flag in --domain --unknown; do
+	reset
+	install "$flag"
+	check "incomplete or unknown option refused: $flag" untouched
+done
+
+for port in 80 443 3000; do
+	reset
+	echo "LISTEN 0 511 0.0.0.0:$port 0.0.0.0:*" >/tmp/listen
+	install
+	check "port $port in use refused" untouched
+	check "port $port named" has /tmp/out "$port"
+done
+reset
+echo 'LISTEN 0 511 0.0.0.0:8080 0.0.0.0:*' >/tmp/listen
+install
+check 'port 8080 is not port 80' exits 0
+
+for address in 10.0.0.4 172.20.0.2 192.168.1.9 100.64.0.7 ''; do
+	reset
+	echo "$address" >/tmp/address
+	install
+	check "private address refused: $address" untouched
+	check "private address asks for a domain: $address" has /tmp/out --domain
+done
+reset
+echo 10.0.0.4 >/tmp/address
+install --domain wa.example.com
+check 'private address works with a domain' exits 0
+
+reset
+echo 'ID=fedora' >/etc/os-release
+install
+check 'other systems refused' untouched
+reset
+setpriv --reuid=65534 --clear-groups sh /src/install-vps.sh >/tmp/out 2>&1 </dev/null
+code=$?
+check 'other users refused' untouched
+
+reset
+rm "$bin/docker"
+install
+check 'installs Docker when it is missing' exits 0
+reset
+rm /tmp/compose
+install
+check 'Docker without Compose refused' exits 1
+check 'Docker without Compose changes nothing' [ ! -e $root ]
+
+# Later runs keep the data and the login.
+reset
+install
+before=$(cat $root/app/.env $root/app/compose.gowa.yaml $root/admin.env | cksum)
+: >/tmp/calls
+echo 'LISTEN 0 511 *:443 *:*' >/tmp/listen
+install --domain wa.example.com
+check 'rerun: succeeds while its own Caddy listens' exits 0
+check 'rerun: changes the address' has $root/Caddyfile 'https://wa.example.com {'
+check 'rerun: keeps the project and login' [ "$before" = "$(cat $root/app/.env $root/app/compose.gowa.yaml $root/admin.env | cksum)" ]
+check 'rerun: does not set up again' lacks /tmp/calls ' setup '
+install
+check 'rerun: keeps the domain without options' has $root/Caddyfile 'https://wa.example.com {'
+before=$(cat $root/admin.env $root/Caddyfile | cksum)
+install --admin-password abcdefgh
+check 'rerun: refuses to replace the login' exits 1
+check 'rerun: leaves the files alone' [ "$before" = "$(cat $root/admin.env $root/Caddyfile | cksum)" ]
+
+reset
+install
+echo 203.0.113.77 >/tmp/address
+install
+check 'rerun: follows a new server address' has $root/Caddyfile 'https://203.0.113.77 {'
+
+reset
+rm /tmp/healthy
+install --domain wa.example.com
+check 'unreachable: fails' exits 1
+check 'unreachable: points to the logs' has /tmp/out 'logs caddy'
+check 'unreachable: never offers plain HTTP' lacks /tmp/out 'http://'
+touch /tmp/healthy
+install --domain wa.example.com
+check 'unreachable: the same command continues' exits 0
+
+# A download that stops halfway must not run anything.
+reset
+total=$(wc -l </src/install-vps.sh)
+for lines in $((total / 2)) $((total * 3 / 4)) $((total - 1)); do
+	head -n "$lines" /src/install-vps.sh >/tmp/partial.sh
+	sh /tmp/partial.sh >/tmp/out 2>&1 </dev/null
+	check "cut after $lines lines runs nothing" [ ! -s /tmp/calls ]
+done
+
+[ "$failed" -eq 0 ] && echo 'All installer checks passed'
+exit "$failed"
