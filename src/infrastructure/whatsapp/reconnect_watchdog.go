@@ -19,23 +19,37 @@ const reconnectWatchdogInterval = time.Minute
 func (m *DeviceManager) RunReconnectWatchdog(ctx context.Context) {
 	ticker := time.NewTicker(reconnectWatchdogInterval)
 	defer ticker.Stop()
+	var checks reconnectChecks
+	// Shutdown interrupts the dials. Return once they have stopped.
+	defer checks.wg.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.reconnectDropped(ctx)
+			m.reconnectDropped(ctx, &checks)
 		}
 	}
 }
 
-// Each device dials on its own so a slow proxy cannot hold up the others.
-func (m *DeviceManager) reconnectDropped(ctx context.Context) {
-	var wg sync.WaitGroup
+// reconnectChecks runs one check per slot at a time.
+type reconnectChecks struct {
+	running sync.Map // *DeviceInstance
+	wg      sync.WaitGroup
+}
+
+// Each device is checked on its own, and a slot is skipped while its previous
+// check is still running. A dial that never returns holds up only that slot.
+func (m *DeviceManager) reconnectDropped(ctx context.Context, checks *reconnectChecks) {
 	for _, inst := range m.ListDevices() {
-		wg.Go(func() { inst.reconnectIfDropped(ctx) })
+		if _, busy := checks.running.LoadOrStore(inst, struct{}{}); busy {
+			continue
+		}
+		checks.wg.Go(func() {
+			defer checks.running.Delete(inst)
+			inst.reconnectIfDropped(ctx)
+		})
 	}
-	wg.Wait()
 }
 
 func (d *DeviceInstance) reconnectIfDropped(ctx context.Context) {

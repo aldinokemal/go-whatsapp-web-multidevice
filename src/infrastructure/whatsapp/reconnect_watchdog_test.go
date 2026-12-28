@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,8 +60,11 @@ func TestReconnectWatchdog(t *testing.T) {
 				tt.setup(t, inst)
 			}
 
-			manager.reconnectDropped(t.Context())
-			manager.reconnectDropped(t.Context())
+			var checks reconnectChecks
+			for range 2 {
+				manager.reconnectDropped(t.Context(), &checks)
+				checks.wg.Wait()
+			}
 
 			require.Equal(t, tt.dials, dialer.dials)
 		})
@@ -86,7 +90,9 @@ func TestReconnectWatchdogStopsDialingOnShutdown(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		manager.reconnectDropped(ctx)
+		var checks reconnectChecks
+		manager.reconnectDropped(ctx, &checks)
+		checks.wg.Wait()
 	}()
 	<-dialer.started
 	cancel()
@@ -95,4 +101,37 @@ func TestReconnectWatchdogStopsDialingOnShutdown(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("shutdown did not interrupt the dial")
 	}
+}
+
+type countingDialer struct{ dials atomic.Int32 }
+
+func (c *countingDialer) RoundTrip(*http.Request) (*http.Response, error) {
+	c.dials.Add(1)
+	return nil, errors.New("network is down")
+}
+
+// A second dial on the stalled device would close its started channel twice.
+func TestReconnectWatchdogChecksOtherDevicesDuringAStalledDial(t *testing.T) {
+	container := newTestSQLStore(t)
+	manager := NewDeviceManager(nil, nil, nil)
+	add := func(id, user string, dialer http.RoundTripper) {
+		client := whatsmeow.NewClient(newTestStoreDevice(container, types.NewADJID(user, 0, 7), id), nil)
+		client.SetWebsocketHTTPClient(&http.Client{Transport: dialer})
+		require.NoError(t, manager.AddDevice(NewDeviceInstance(id, client, nil)))
+	}
+	stalled := hangingDialer{started: make(chan struct{})}
+	other := &countingDialer{}
+	add("stalled", "12025550101", stalled)
+	add("other", "12025550102", other)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var checks reconnectChecks
+	manager.reconnectDropped(ctx, &checks)
+	<-stalled.started
+	require.Eventually(t, func() bool {
+		manager.reconnectDropped(ctx, &checks)
+		return other.dials.Load() >= 2
+	}, 5*time.Second, 10*time.Millisecond)
+	cancel()
+	checks.wg.Wait()
 }
