@@ -7701,7 +7701,7 @@ components:
       description: |
         The message was not sent. SEND_PACING_LIMITED: opt-in send pacing
         (`WHATSAPP_SEND_PACING_ENABLED`) refused it before it reached WhatsApp. The
-        account's daily allowance or new conversation allowance is used up, or
+        account reached its per-minute, daily send or new conversation limit, or
         WhatsApp refused several sends in a row. Retry after `results.retry_after`
         seconds. WA_REACHOUT_TIMELOCK: WhatsApp itself refused the send with error
         463, and no retry time is known.

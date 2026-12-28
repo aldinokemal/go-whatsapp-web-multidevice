@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -570,6 +571,30 @@ func TestScheduledSendPacingReadFailurePreservesLastAttempt(t *testing.T) {
 	require.NotNil(t, retry)
 	require.NoError(t, service.deliver(f.ctx, retry))
 	require.EqualValues(t, 1, f.sends.Load())
+}
+
+func TestScheduledSendWaitsBeforePreparingMedia(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, nil)
+	old, shared := config.SendPacingPerMinute, whatsapp.Pacing
+	t.Cleanup(func() { config.SendPacingPerMinute, whatsapp.Pacing = old, shared })
+	config.SendPacingPerMinute = 1
+	require.NoError(t, f.send(pacingContact(1)))
+	f.restart()
+	whatsapp.Pacing = f.service.pacing
+
+	service, repo := newScheduleTestService(t, &scheduleSendStub{sendText: func() (domainSend.GenericResponse, error) {
+		t.Error("prepared a message while the account was limited")
+		return domainSend.GenericResponse{}, nil
+	}})
+	job := newScheduleTestJob("paced", "once", scheduleTestNow)
+	claimed := claimScheduleTestJob(t, service, repo, job)
+	requirePaced(t, service.deliver(f.ctx, claimed), time.Minute, "minute")
+	stored, err := repo.GetScheduledSend(job.DeviceID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, scheduleStatusActive, stored.Status)
+	require.Zero(t, stored.Attempts)
+	require.Equal(t, claimed.PendingMessageID, stored.PendingMessageID)
+	require.True(t, stored.NextRunAt.Equal(scheduleTestNow.Add(time.Minute)))
 }
 
 func TestScheduledPollPacingPreservesPendingAttempt(t *testing.T) {

@@ -90,6 +90,7 @@ func (r *SQLRepository) PurgeDeviceData(deviceID string, partitions ...string) e
 		// Cooldowns are account deadlines. Even the last slot can be re-paired
 		// before expiry. RecoverBlasts prunes expired deadlines at startup.
 		for _, query := range []sqlTemplate{
+			"DELETE FROM send_pacing_slots WHERE account = ?",
 			"DELETE FROM message_reactions WHERE device_id = ?",
 			"DELETE FROM message_edits WHERE device_id = ?",
 			"DELETE FROM chatwoot_message_links WHERE device_id = ?",

@@ -519,6 +519,9 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 75: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
 		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_delimiter TEXT DEFAULT NULL`,
+
+		// Migration 76: a rolling minute counts dispatches independently of message history.
+		sendPacingSlots,
 	}
 }
 
@@ -581,3 +584,12 @@ UPDATE chats SET name_only = TRUE WHERE substr(last_message_time, 1, 10) = '0001
 const chatPendingSettings = `ALTER TABLE chats RENAME COLUMN name_only TO timer_pending;
 ALTER TABLE chats ADD COLUMN archive_pending BOOLEAN NOT NULL DEFAULT FALSE;
 UPDATE chats SET archive_pending = TRUE WHERE timer_pending`
+
+const sendPacingSlots = `CREATE TABLE send_pacing_slots (
+	id TEXT PRIMARY KEY NOT NULL,
+	account TEXT NOT NULL,
+	message_id TEXT,
+	finished_at BIGINT
+);
+CREATE INDEX send_pacing_account ON send_pacing_slots (account, message_id);
+CREATE INDEX send_pacing_expiry ON send_pacing_slots (finished_at)`

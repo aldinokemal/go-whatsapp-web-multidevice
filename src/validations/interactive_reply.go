@@ -73,11 +73,10 @@ func prepareNativeFlowReply(req *domainSend.InteractiveReplyRequest) error {
 	if json.Unmarshal(params["id"], &id) == nil && strings.TrimSpace(id) != "" {
 		return nil
 	}
-	id = strings.TrimSpace(req.SelectedID)
-	if id == "" {
+	if strings.TrimSpace(req.SelectedID) == "" {
 		return pkgError.ValidationError("quick_reply and single_select replies need the option id in selected_id or params_json.id")
 	}
-	params["id"], _ = json.Marshal(id)
+	params["id"], _ = json.Marshal(req.SelectedID)
 	encoded, err := json.Marshal(params)
 	if err != nil || len(encoded) > utils.MaxNativeFlowParams {
 		return pkgError.ValidationError("native-flow parameters must fit within 8192 bytes")

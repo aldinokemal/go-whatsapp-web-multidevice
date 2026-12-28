@@ -39,6 +39,9 @@ func TestValidateInteractiveReply(t *testing.T) {
 		{"quick_reply without option id", func(r *domainSend.InteractiveReplyRequest) {
 			r.Kind, r.SelectedID, r.Name, r.ParamsJSON = "native_flow", "", "quick_reply", ""
 		}, false},
+		{"single_select with blank option id", func(r *domainSend.InteractiveReplyRequest) {
+			r.Kind, r.Name, r.SelectedID = "native_flow", "single_select", "   "
+		}, false},
 		{"quick_reply with selected_id only", func(r *domainSend.InteractiveReplyRequest) {
 			r.Kind, r.Name, r.ParamsJSON = "native_flow", "quick_reply", ""
 		}, true},

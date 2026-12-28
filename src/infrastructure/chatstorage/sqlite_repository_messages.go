@@ -15,15 +15,17 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
-// messageByIDSQL finds a message by ID and account. Without statistics SQLite
-// prefers the device index and walks the account's whole history. The unary plus
-// leaves only the primary key, which starts with the ID.
-func (r *SQLRepository) messageByIDSQL() sqlTemplate {
-	var device sqlTemplate = "+device_id"
+// For message ID lookups, keep SQLite from choosing the full account index.
+// The primary key starts with the message ID.
+func (r *SQLRepository) deviceForMessageID() sqlTemplate {
 	if r.postgres {
-		device = "device_id"
+		return "device_id"
 	}
-	return "SELECT " + r.messageProjection() + " FROM messages WHERE id = ? AND " + device + " = ? LIMIT 1"
+	return "+device_id"
+}
+
+func (r *SQLRepository) messageByIDSQL() sqlTemplate {
+	return "SELECT " + r.messageProjection() + " FROM messages WHERE id = ? AND " + r.deviceForMessageID() + " = ? LIMIT 1"
 }
 
 // GetMessageByIDAndDevice retrieves a message by its ID scoped to a specific device,

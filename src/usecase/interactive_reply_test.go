@@ -168,9 +168,9 @@ func TestNativeFlowEmptyParamsObjectKeepsTheSelectedID(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			req := domainSend.InteractiveReplyRequest{
 				Phone: "5531932902300", ReplyMessageID: "LIST1", Kind: "native_flow",
-				Name: name, Title: "Sim", SelectedID: "yes", ParamsJSON: "{}",
+				Name: name, Title: "Sim", SelectedID: " yes ", ParamsJSON: "{}",
 			}
-			require.JSONEq(t, `{"id":"yes"}`, outgoingParams(t, req))
+			require.JSONEq(t, `{"id":" yes "}`, outgoingParams(t, req))
 		})
 	}
 }
