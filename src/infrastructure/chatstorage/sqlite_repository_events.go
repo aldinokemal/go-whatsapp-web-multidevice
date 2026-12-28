@@ -165,7 +165,7 @@ func (r *SQLRepository) checkMessageEdit(tx *sql.Tx, edit *domainChatStorage.Mes
 	if coalescedMS.Valid && edit.EditedAt.UnixMilli() <= coalescedMS.Int64 {
 		return true, false, nil
 	}
-	rows, err := r.bind(`SELECT edit_event_id, `+r.timeProjection("edited_at")+` FROM message_edits
+	rows, err := r.bind(`SELECT edit_event_id, `+r.timeProjection("edited_at")+` FROM `+r.messageEditsByOriginal()+`
 		WHERE original_message_id = ? AND chat_jid = ? AND device_id = ?`).query(tx, edit.OriginalMessageID, edit.ChatJID, edit.DeviceID)
 	if err != nil {
 		return false, false, err

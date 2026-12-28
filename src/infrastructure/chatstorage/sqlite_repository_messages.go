@@ -37,6 +37,15 @@ func (r *SQLRepository) GetMessageByIDAndDevice(deviceID, id string) (*domainCha
 	return message, err
 }
 
+// SQLite otherwise prefers the device index and scans the account's edits
+// for each replayed message. Keep device-wide queries free to use that index.
+func (r *SQLRepository) messageEditsByOriginal() sqlTemplate {
+	if r.postgres {
+		return "message_edits"
+	}
+	return "message_edits INDEXED BY idx_message_edits_original"
+}
+
 // GetMessageEdits returns the edit history for a specific message.
 func (r *SQLRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*domainChatStorage.MessageEdit, error) {
 	if strings.TrimSpace(deviceID) == "" {
@@ -45,7 +54,7 @@ func (r *SQLRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*
 	rows, err := r.bind(`
 		SELECT original_message_id, edit_event_id, chat_jid, device_id, editor,
 			previous_content, new_content, `+r.timeProjection("edited_at")+", "+r.timeProjection("created_at")+`
-		FROM message_edits
+		FROM `+r.messageEditsByOriginal()+`
 		WHERE original_message_id = ? AND device_id = ?
 		ORDER BY edited_at ASC, created_at ASC
 	`).query(r.db, originalMessageID, deviceID)
@@ -101,7 +110,7 @@ const messageValues = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 // On PostgreSQL check the locked row, as the edit may postdate the snapshot.
 func (r *SQLRepository) messageUpsertSQL(rows int) statement {
 	var edited sqlTemplate = `EXISTS (
-		SELECT 1 FROM message_edits
+		SELECT 1 FROM ` + r.messageEditsByOriginal() + `
 		WHERE original_message_id = messages.id
 		  AND chat_jid = messages.chat_jid
 		  AND device_id = messages.device_id
