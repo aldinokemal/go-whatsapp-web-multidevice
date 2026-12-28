@@ -11,7 +11,10 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   indicator. Only read pairing metadata when adopting a confirmed identity.
 - Shutdown: cancel the boot and retry workers, drain HTTP, then call
   `DeviceManager.DisconnectAll` before closing chat storage. Keep client lookup
-  scoped to the context. whatsmeow owns reconnects after startup.
+  scoped to the context. whatsmeow owns reconnects after startup, and
+  `reconnect_watchdog.go` recovers the drops it does not report. The watchdog must
+  skip expected disconnects, or two processes sharing a session replace each other
+  forever. It never resends a message.
 - On a temporary ban or active reach-out restriction, pause queued and running
   blasts by the emitting account’s non-AD JID, including sibling slots.
   Do not automatically resume when the restriction lifts. `TryLockLogin` lets

@@ -105,7 +105,10 @@ func restServer(_ *cobra.Command, _ []string) {
 	}
 	go websocket.RunHub()
 
-	workers.Go(func() { helpers.SetAutoConnectAfterBooting(workerCtx, svc.App) })
+	workers.Go(func() {
+		helpers.SetAutoConnectAfterBooting(workerCtx, svc.App)
+		svc.dm.RunReconnectWatchdog(workerCtx)
+	})
 	startPresencePulseSchedulerIfEnabled(workerCtx, svc.dm)
 
 	// Listen in a goroutine so we can trap SIGINT/SIGTERM and drain the
