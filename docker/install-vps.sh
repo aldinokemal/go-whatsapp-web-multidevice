@@ -58,7 +58,7 @@ check_ports() {
 install_docker() {
 	echo 'Installing Docker...'
 	script=$(mktemp)
-	curl -fsSL -o "$script" https://get.docker.com
+	curl -fsSL --proto '=https' -o "$script" https://get.docker.com
 	sh "$script" </dev/null
 	rm -f "$script"
 }

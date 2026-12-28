@@ -185,6 +185,7 @@ reset
 rm "$bin/docker"
 install
 check 'installs Docker when it is missing' exits 0
+check 'downloads Docker over HTTPS only' has /tmp/calls '--proto =https'
 reset
 rm /tmp/compose
 install
@@ -266,12 +267,12 @@ install --domain 'x;reboot'
 check 'refused input is not called unfinished' lacks /tmp/out "$again"
 
 # Hosting panels keep this output, so a mistyped option must not reveal the password.
-for options in '--admin-password=TopSecret123' '--admin-user --admin-password TopSecret123'; do
+for options in '--admin-password=abcdefgh' '--admin-user --admin-password abcdefgh'; do
 	reset
 	# shellcheck disable=SC2086 # Split into separate options.
 	install $options
 	check "mistyped option refused: $options" untouched
-	check "mistyped option stays private: $options" lacks /tmp/out TopSecret123
+	check "mistyped option stays private: $options" lacks /tmp/out abcdefgh
 done
 
 # A download that stops halfway must not run anything.
