@@ -36,7 +36,7 @@ func handleAutoReply(ctx context.Context, evt *events.Message, repo domainChatSt
 	recipient := evt.Info.Sender.ToNonAD()
 	startMessageTask(ctx, autoReplySlots, 30*time.Second, func(ctx context.Context) {
 		sendAutoReply(ctx, repo, recipient, text, func(ctx context.Context, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
-			return client.SendMessage(ctx, recipient, msg)
+			return client.SendMessage(ctx, recipient, msg, whatsmeow.SendRequestExtra{ID: SendMessageIDFromContext(ctx)})
 		})
 	})
 }
@@ -53,6 +53,7 @@ func sendAutoReply(ctx context.Context, repo domainChatStorage.IChatStorageRepos
 		return
 	}
 	defer release()
+	ctx = ContextWithPacingID(ctx, device)
 	hold, err := Pacing.Reserve(ctx, repo, device, recipient)
 	if err != nil {
 		log.Infof("Auto-reply skipped: %v", err)

@@ -293,6 +293,39 @@ func TestSendPacingMinuteReconcilesPhoneMessages(t *testing.T) {
 	require.NoError(t, f.send(to))
 }
 
+func TestSendPacingMinuteDoesNotRenewFuturePhoneTimes(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, nil)
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 3
+	to := pacingContact(1)
+	f.stored("future", to, true, f.now.Add(time.Hour))
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	f.now = f.now.Add(30 * time.Second)
+	f.stored("phone", to, true, f.now)
+	requirePaced(t, f.send(to), 30*time.Second, "minute")
+	f.now = f.now.Add(30 * time.Second)
+	require.NoError(t, f.send(to))
+	require.NoError(t, f.send(to))
+}
+
+func TestSendPacingMinuteRecoversInterruptedDispatchWithEcho(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, nil)
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 2
+	to := pacingContact(1)
+	ctx := whatsapp.ContextWithSendMessageID(f.ctx, "interrupted")
+	_, err := f.service.pacing.Reserve(ctx, f.repo, sentMessageDevice(ctx, f.client), to)
+	require.NoError(t, err)
+	f.stored("interrupted", to, true, f.now)
+	f.restart()
+	require.NoError(t, f.repo.RecoverSendSlots(f.ctx, f.now))
+	require.NoError(t, f.send(to), "the recovered attempt and its echo count once")
+	requirePaced(t, f.send(to), time.Minute, "minute")
+}
+
 func TestSendPacingNewConversationCap(t *testing.T) {
 	f := newPacingFixture(t, []int{100}, []int{1, 2})
 	// callLogsLIDs knows this one contact under both forms.

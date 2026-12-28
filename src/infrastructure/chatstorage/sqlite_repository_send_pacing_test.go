@@ -98,7 +98,7 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	at := now.Add(-time.Minute + time.Nanosecond)
 	reserve := func(account string) string {
 		t.Helper()
-		id, err := r.ReserveSendSlot(ctx, account, day)
+		id, err := r.ReserveSendSlot(ctx, account, "new-lid", day)
 		require.NoError(t, err)
 		return id
 	}
@@ -132,7 +132,7 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	require.Zero(t, slots)
 
 	later := now.Add(time.Minute)
-	_, err = r.ReserveSendSlot(ctx, "c", later)
+	_, err = r.ReserveSendSlot(ctx, "c", "other", later)
 	require.NoError(t, err)
 	remaining, err := r.getCount("SELECT COUNT(*) FROM send_pacing_slots WHERE account = ?", "a")
 	require.NoError(t, err)

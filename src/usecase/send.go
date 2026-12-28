@@ -434,6 +434,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		return whatsmeow.SendResponse{}, err
 	}
 	// Last step before dispatch, so a replay or a local failure costs no allowance.
+	ctx = whatsapp.ContextWithPacingID(ctx, sender, extra...)
 	hold, err := service.pacing.Reserve(ctx, service.chatStorageRepo, sender, recipient)
 	if err != nil {
 		if _, limited := errors.AsType[pkgError.SendPacingError](err); limited {

@@ -30,13 +30,13 @@ func (r *SQLRepository) SentIDsSince(ctx context.Context, deviceID string, since
 	return scanSendIDs(r.bind("SELECT m.id "+r.sentSince()).queryContext(ctx, r.db, deviceID, formatMessageTime(since)))
 }
 
-func (r *SQLRepository) ReserveSendSlot(ctx context.Context, deviceID string, now time.Time) (string, error) {
+func (r *SQLRepository) ReserveSendSlot(ctx context.Context, deviceID, messageID string, now time.Time) (string, error) {
 	// Prune all accounts, including those that have stopped sending. In-flight slots have no expiry.
 	if _, err := r.bind("DELETE FROM send_pacing_slots WHERE finished_at <= ?").execContext(ctx, r.db, now.Add(-time.Minute).UnixNano()); err != nil {
 		return "", err
 	}
 	id := rand.Text()
-	_, err := r.bind("INSERT INTO send_pacing_slots (id, account) VALUES (?, ?)").execContext(ctx, r.db, id, deviceID)
+	_, err := r.bind("INSERT INTO send_pacing_slots (id, account, message_id) VALUES (?, ?, ?)").execContext(ctx, r.db, id, deviceID, messageID)
 	return id, err
 }
 
@@ -45,7 +45,7 @@ func (r *SQLRepository) FinishSendSlot(ctx context.Context, id, messageID string
 		_, err := r.bind("DELETE FROM send_pacing_slots WHERE id = ?").execContext(ctx, r.db, id)
 		return err
 	}
-	_, err := r.bind("UPDATE send_pacing_slots SET finished_at = ?, message_id = ? WHERE id = ?").execContext(ctx, r.db, at.UnixNano(), messageID, id)
+	_, err := r.bind("UPDATE send_pacing_slots SET finished_at = ?, message_id = COALESCE(NULLIF(?, ''), message_id) WHERE id = ?").execContext(ctx, r.db, at.UnixNano(), messageID, id)
 	return err
 }
 

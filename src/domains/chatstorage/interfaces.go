@@ -96,7 +96,7 @@ type SendPacingStore interface {
 	OutgoingRevision(deviceID string) uint64
 	SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error)
 	// Each dispatch gets its own slot, even for retries with the same message ID.
-	ReserveSendSlot(ctx context.Context, deviceID string, now time.Time) (string, error)
+	ReserveSendSlot(ctx context.Context, deviceID, messageID string, now time.Time) (string, error)
 	// A zero outcome time releases a slot that provably never dispatched.
 	FinishSendSlot(ctx context.Context, id, messageID string, at time.Time) error
 	// Recover interrupted slots once at startup, before clients or workers can send.

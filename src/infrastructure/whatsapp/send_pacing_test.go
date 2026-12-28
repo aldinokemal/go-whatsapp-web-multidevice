@@ -2,7 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -252,6 +251,11 @@ func TestSendPacingMinuteClockMovesBack(t *testing.T) {
 	require.ErrorAs(t, account.limitError(now, 300, ""), &limited)
 	require.Equal(t, 30*time.Second, limited.RetryAfter)
 	require.NoError(t, account.limitError(now.Add(30*time.Second), 300, ""))
+	account.phone = map[string]time.Time{"phone": now}
+	now = now.Add(-5 * time.Minute)
+	require.ErrorAs(t, account.limitError(now, 300, ""), &limited)
+	require.Equal(t, time.Minute, limited.RetryAfter)
+	require.NoError(t, account.limitError(now.Add(time.Minute), 300, ""))
 }
 
 func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
@@ -265,6 +269,9 @@ func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
 
 func TestAutoReplyUsesTheSendAllowance(t *testing.T) {
 	setSendPacing(t, true, []int{1})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	// The refused reply is logged. Only the running app sets the logger.
 	shared, logger := Pacing, log
@@ -276,9 +283,11 @@ func TestAutoReplyUsesTheSendAllowance(t *testing.T) {
 	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("auto-reply", client, repo))
 	contact := types.NewJID("628222000222", types.DefaultUserServer)
 	sent := 0
-	send := func(context.Context, *waE2E.Message) (whatsmeow.SendResponse, error) {
+	send := func(ctx context.Context, _ *waE2E.Message) (whatsmeow.SendResponse, error) {
 		sent++
-		return whatsmeow.SendResponse{ID: fmt.Sprintf("auto-reply-%d", sent), Timestamp: now}, nil
+		id := SendMessageIDFromContext(ctx)
+		require.NotEmpty(t, id)
+		return whatsmeow.SendResponse{ID: id, Timestamp: now}, nil
 	}
 	for range 2 {
 		sendAutoReply(ctx, repo, contact, "Back on Monday", send)

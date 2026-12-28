@@ -89,6 +89,21 @@ func (p *SendPacing) account(jid string) *pacedAccount {
 	return account
 }
 
+// ContextWithPacingID makes the final message ID available before dispatch,
+// so even an interrupted attempt can be matched to its synced copy.
+func ContextWithPacingID(ctx context.Context, sender *DeviceInstance, extra ...whatsmeow.SendRequestExtra) context.Context {
+	if !config.SendPacingEnabled || config.SendPacingPerMinute == 0 {
+		return ctx
+	}
+	if len(extra) > 0 && extra[0].ID != "" {
+		return ContextWithSendMessageID(ctx, extra[0].ID)
+	}
+	if SendMessageIDFromContext(ctx) == "" {
+		return ContextWithSendMessageID(ctx, sender.GenerateMessageID())
+	}
+	return ctx
+}
+
 func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPacingStore, sender *DeviceInstance, recipient types.JID) (*PacingHold, error) {
 	return p.check(ctx, repo, sender, &recipient)
 }
@@ -147,12 +162,6 @@ func (p *SendPacing) check(ctx context.Context, repo domainChatStorage.SendPacin
 				return nil, err
 			}
 			now = p.now().UTC()
-			// A clock ahead of ours must not extend the wait past a minute.
-			for i, at := range recent {
-				if at.After(now) {
-					recent[i] = now
-				}
-			}
 			a.mu.Lock()
 			a.recent = recent
 		}
@@ -218,7 +227,7 @@ func (p *SendPacing) check(ctx context.Context, repo domainChatStorage.SendPacin
 		if config.SendPacingPerMinute > 0 {
 			a.inFlight++
 			a.mu.Unlock()
-			id, err := repo.ReserveSendSlot(ctx, deviceID, now)
+			id, err := repo.ReserveSendSlot(ctx, deviceID, pinned, now)
 			a.mu.Lock()
 			if err != nil {
 				a.inFlight--
@@ -261,10 +270,10 @@ func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendP
 	// An ACK can race the query before its slot is written to disk.
 	for id, at := range phone {
 		_, seen := a.seen[id]
-		if _, linked := a.phone[id]; seen && !linked {
+		if prior, linked := a.phone[id]; seen && !linked {
 			delete(phone, id)
-		} else if at.After(now) {
-			phone[id] = now
+		} else if linked && prior.Before(at) {
+			phone[id] = prior
 		}
 	}
 	a.phone = phone
@@ -302,9 +311,24 @@ func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error
 	}
 	if perMinute := config.SendPacingPerMinute; perMinute > 0 {
 		cutoff := now.Add(-time.Minute)
-		// A wall-clock correction can put a newer outcome before an older one.
-		a.recent = slices.DeleteFunc(a.recent, func(at time.Time) bool { return !at.After(cutoff) })
-		maps.DeleteFunc(a.phone, func(_ string, at time.Time) bool { return !at.After(cutoff) })
+		// A clock correction must never extend the wait beyond a minute.
+		kept := a.recent[:0]
+		for _, at := range a.recent {
+			if at.After(now) {
+				at = now
+			}
+			if at.After(cutoff) {
+				kept = append(kept, at)
+			}
+		}
+		a.recent = kept
+		for id, at := range a.phone {
+			if at.After(now) {
+				a.phone[id] = now
+			} else if !at.After(cutoff) {
+				delete(a.phone, id)
+			}
+		}
 		used := len(a.recent) + len(a.phone)
 		if used+a.inFlight >= perMinute {
 			// An outstanding hold may still be released without dispatch.
