@@ -65,6 +65,12 @@ jobs:
           test -f "$dir/out/src/main.go"
           cmp infrastructure/chatstorage/postgres_schema.sql "$dir/out/src/infrastructure/chatstorage/postgres_schema.sql"
           test "$(find "$dir/out" -type f | wc -l)" -eq 2
+      - name: Check the VPS installer
+        run: |
+          shellcheck ../docker/install-vps.sh ../docker/install-vps-test.sh
+          for system in ubuntu:24.04 debian:13; do
+            docker run --rm -v "$PWD/../docker:/src:ro" "$system" sh /src/install-vps-test.sh
+          done
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: src/go.mod
