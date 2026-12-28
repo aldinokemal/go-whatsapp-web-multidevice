@@ -56,10 +56,6 @@ check_ports() {
 }
 
 install_docker() {
-	if command -v docker >/dev/null; then
-		docker compose version >/dev/null 2>&1 || fail 'Docker is installed without Compose v2. Install the Docker Compose plugin first.'
-		return
-	fi
 	echo 'Installing Docker...'
 	script=$(mktemp)
 	curl -fsSL -o "$script" https://get.docker.com
@@ -83,6 +79,9 @@ write_compose() {
 		    restart: unless-stopped
 		    env_file:
 		      - $root/admin.env
+		    # Caddy's requests arrive from Docker's own network. Port 3000 stays on loopback.
+		    environment:
+		      APP_TRUSTED_PROXIES: 172.16.0.0/12,192.168.0.0/16
 		  caddy:
 		    image: caddy:2.11-alpine
 		    restart: unless-stopped
@@ -100,8 +99,10 @@ compose() {
 }
 
 wait_ready() {
+	# A domain can still point to another server, so connect to this one.
+	set -- ${2:+--resolve "$2:443:127.0.0.1"} "https://$1/health"
 	tries=0
-	until curl -fsS --max-time 5 -o /dev/null "https://$1/health" 2>/dev/null; do
+	until [ "$(curl -fsS --max-time 5 "$@" 2>/dev/null)" = OK ]; do
 		tries=$((tries + 1))
 		[ "$tries" -lt 60 ] || return 1
 		sleep 2
@@ -115,7 +116,7 @@ main() {
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--domain | --admin-user | --admin-password) [ -n "${2:-}" ] || fail "$1 needs a value." ;;
-		*) fail "Unknown option: $1" ;;
+		*) fail 'Unknown option. Use --domain NAME, --admin-user USER or --admin-password PASSWORD.' ;;
 		esac
 		case $1 in
 		--domain) domain=$(printf %s "$2" | tr '[:upper:]' '[:lower:]') ;;
@@ -134,8 +135,10 @@ main() {
 
 	installed=
 	[ ! -e "$root/app/.env" ] || installed=1
-	if [ -n "$installed" ] && [ -n "$password" ]; then
-		fail "GOWA is already installed. Its admin login was not changed."
+	login=
+	[ -z "$password" ] || login="APP_BASIC_AUTH='${user:-admin}:$password'"
+	if [ -n "$installed" ] && [ -n "$login" ] && [ "$login" != "$(cat "$root/admin.env")" ]; then
+		fail 'GOWA is already installed. Its admin login was not changed.'
 	fi
 	# Without options, a later run keeps the domain. An IP address may have changed.
 	if [ -z "$domain" ] && [ -e "$root/Caddyfile" ]; then
@@ -144,17 +147,27 @@ main() {
 	address=$domain
 	[ -n "$address" ] || address=$(public_address)
 	[ -e "$root/compose.vps.yaml" ] || check_ports
-	install_docker
+	if command -v docker >/dev/null; then
+		docker compose version >/dev/null 2>&1 || fail 'Docker is installed without Compose v2. Install the Docker Compose plugin first.'
+	fi
+
+	# A new server can still be installing updates, which blocks apt for a few minutes.
+	trap '[ $? -eq 0 ] || echo "Installation did not finish. Wait a few minutes, then run the same command again." >&2' EXIT
+	command -v docker >/dev/null || install_docker
 
 	umask 077
 	mkdir -p "$root/app"
 	chmod 700 "$root" "$root/app"
 	if [ -z "$installed" ]; then
 		: >"$root/admin.env"
-		[ -z "$password" ] || printf "APP_BASIC_AUTH='%s:%s'\n" "${user:-admin}" "$password" >"$root/admin.env"
+		[ -z "$login" ] || printf '%s\n' "$login" >"$root/admin.env"
 		docker pull "$image" </dev/null
-		docker run --rm --network none --user 0:0 -v "$root/app:/work" -w /work --entrypoint /app/whatsapp \
-			"$image" setup --target compose --apply </dev/null >/dev/null
+		# Setup reports failures on stdout.
+		report=$(docker run --rm --network none --user 0:0 -v "$root/app:/work" -w /work \
+			--entrypoint /app/whatsapp "$image" setup --target compose --apply </dev/null) || {
+			echo "$report" >&2
+			exit 1
+		}
 	fi
 	write_caddyfile "$address" "$domain"
 	write_compose
@@ -162,9 +175,12 @@ main() {
 	compose up -d --no-deps --force-recreate caddy
 
 	echo "Waiting for https://$address ..."
-	wait_ready "$address" || fail "GOWA is installed, but https://$address is not reachable yet.
+	wait_ready "$address" "$domain" || {
+		trap - EXIT
+		fail "GOWA is installed, but https://$address is not reachable yet.
 Check that the address points to this server and that ports 80 and 443 are open. Then run this script again.
 To see why, run: docker compose -p gowa logs caddy"
+	}
 
 	echo "GOWA is ready: https://$address"
 	if [ -s "$root/admin.env" ]; then

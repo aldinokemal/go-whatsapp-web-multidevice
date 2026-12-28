@@ -21,6 +21,10 @@ fake docker <<'EOF'
 #!/bin/sh
 echo "docker $*" >>/tmp/calls
 [ "$1 $2" != "compose version" ] || exec test -e /tmp/compose
+if [ -e /tmp/broken ] && echo "$*" | grep -q "$(cat /tmp/broken)"; then
+	echo 'fail setup SETUP_CONFLICT'
+	exit 1
+fi
 case " $* " in
 *" setup "*)
 	for arg; do case "$arg" in *:/work) dir=${arg%:/work} ;; esac; done
@@ -36,9 +40,9 @@ echo "curl $*" >>/tmp/calls
 case "$*" in
 *get.docker.com*)
 	while [ "$1" != -o ]; do shift; done
-	echo 'cp /tmp/docker /tmp/bin/docker' >"$2"
+	cat /tmp/get-docker >"$2"
 	;;
-*/health) [ -e /tmp/healthy ] ;;
+*/health) cat /tmp/healthy 2>/dev/null ;;
 *) exit 9 ;;
 esac
 EOF
@@ -61,7 +65,9 @@ reset() {
 	echo 203.0.113.5 >/tmp/address
 	touch /tmp/compose
 	echo 'ID=ubuntu' >/etc/os-release
-	touch /tmp/healthy
+	echo OK >/tmp/healthy
+	echo 'cp /tmp/docker /tmp/bin/docker' >/tmp/get-docker
+	rm -f /tmp/broken
 	cp /tmp/docker "$bin/docker"
 }
 install() {
@@ -98,6 +104,8 @@ check 'address: restarts after a reboot' has $root/compose.vps.yaml 'restart: un
 check 'address: private folder' mode 700 $root
 check 'address: private project' mode 700 $root/app
 check 'address: setup has no network' has /tmp/calls '--network none'
+check 'address: checks the address itself' lacks /tmp/calls '--resolve'
+check 'address: GOWA trusts HTTPS from Caddy' has $root/compose.vps.yaml 'APP_TRUSTED_PROXIES: 172.16.0.0/12,192.168.0.0/16'
 
 reset
 install --domain WA.example.com
@@ -213,9 +221,58 @@ install --domain wa.example.com
 check 'unreachable: fails' exits 1
 check 'unreachable: points to the logs' has /tmp/out 'logs caddy'
 check 'unreachable: never offers plain HTTP' lacks /tmp/out 'http://'
-touch /tmp/healthy
+echo OK >/tmp/healthy
 install --domain wa.example.com
 check 'unreachable: the same command continues' exits 0
+
+reset
+rm /tmp/healthy
+install --domain wa.example.com --admin-user boss --admin-password 'p#a$s";w@rd'
+check 'unreachable with a login: fails' exits 1
+echo OK >/tmp/healthy
+install --domain wa.example.com --admin-user boss --admin-password 'p#a$s";w@rd'
+check 'unreachable with a login: the same command continues' exits 0
+install --domain wa.example.com --admin-user boss --admin-password another-password
+check 'unreachable with a login: another password is refused' exits 1
+
+# A domain can still point to another server that answers every request.
+reset
+echo 'Domain for sale' >/tmp/healthy
+install --domain wa.example.com
+check 'another server: is not reported as ready' exits 1
+check 'another server: checks this server' has /tmp/calls '--resolve wa.example.com:443:127.0.0.1'
+
+# Unexpected failures explain what to do next.
+again='Installation did not finish. Wait a few minutes, then run the same command again.'
+reset
+rm "$bin/docker"
+echo 'echo "E: Could not get lock"; exit 100' >/tmp/get-docker
+install
+check 'Docker install fails: stops' [ "$code" -ne 0 ]
+check 'Docker install fails: says what to do' has /tmp/out "$again"
+for step in pull setup 'up -d gowa' caddy; do
+	reset
+	echo "$step" >/tmp/broken
+	install --domain wa.example.com --admin-password abcdefgh
+	check "$step fails: stops" [ "$code" -ne 0 ]
+	check "$step fails: says what to do" has /tmp/out "$again"
+	[ "$step" != setup ] || check 'setup fails: shows its report' has /tmp/out SETUP_CONFLICT
+	rm /tmp/broken
+	install --domain wa.example.com --admin-password abcdefgh
+	check "$step fails: the same command continues" exits 0
+done
+reset
+install --domain 'x;reboot'
+check 'refused input is not called unfinished' lacks /tmp/out "$again"
+
+# Hosting panels keep this output, so a mistyped option must not reveal the password.
+for options in '--admin-password=TopSecret123' '--admin-user --admin-password TopSecret123'; do
+	reset
+	# shellcheck disable=SC2086 # Split into separate options.
+	install $options
+	check "mistyped option refused: $options" untouched
+	check "mistyped option stays private: $options" lacks /tmp/out TopSecret123
+done
 
 # A download that stops halfway must not run anything.
 reset
