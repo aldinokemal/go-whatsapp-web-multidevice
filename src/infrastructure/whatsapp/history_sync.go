@@ -123,13 +123,14 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 				reaction := msg.GetMessage().GetReactionMessage()
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
-					// A removal deletes the row. Keep only the latest change
-					// so a newest-first batch cannot add it back.
+					// Coalesce each reactor's updates before writing the batch.
+					at := reactionTimestamp(reaction, timestamp)
 					key := reactionKey{targetID, sender}
-					if current := reactions[key]; current == nil || timestamp.After(current.Timestamp) {
+					if current := reactions[key]; current == nil || at.After(current.Timestamp) ||
+						(at.Equal(current.Timestamp) && reaction.GetText() == "") {
 						reactions[key] = &domainChatStorage.Reaction{
 							DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: sender,
-							IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: timestamp,
+							IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: at,
 						}
 					}
 				}

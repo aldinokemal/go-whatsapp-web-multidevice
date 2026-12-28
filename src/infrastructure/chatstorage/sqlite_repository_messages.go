@@ -277,8 +277,8 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 	if reaction.MessageID == "" || reaction.ChatJID == "" || reaction.DeviceID == "" || reaction.ReactorJID == "" {
 		return fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
 	}
-	// History can arrive after a newer live reaction. Compare under the write
-	// lock, retaining unconditional writes for callers without a timestamp.
+	// An empty emoji records the removal time so an older history batch
+	// cannot restore it. A removal wins a tie on second-only timestamps.
 	var stored sqlTemplate = "message_reactions.reaction_timestamp"
 	var stamp any = reaction.Timestamp
 	if !r.postgres {
@@ -287,13 +287,9 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 			SELECT substr(reaction_timestamp, 1, 19), substr(reaction_timestamp, 20)
 		), ` + stampToUTC + `)`
 	}
+	var newer sqlTemplate = " < "
 	if reaction.Emoji == "" {
-		_, err := r.bind(`
-			DELETE FROM message_reactions
-			WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ?
-			  AND (? OR `+stored+` <= ?)
-		`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.ReactorJID, reaction.DeviceID, reaction.Timestamp.IsZero(), stamp)
-		return err
+		newer = " <= "
 	}
 
 	now := time.Now()
@@ -308,9 +304,10 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 			reaction_timestamp, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
-			chat_jid = excluded.chat_jid, emoji = excluded.emoji, is_from_me = excluded.is_from_me,
+			emoji = excluded.emoji, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
-		WHERE ? OR `+stored+` <= excluded.reaction_timestamp
+		WHERE message_reactions.chat_jid = excluded.chat_jid
+		  AND (? OR `+stored+newer+`excluded.reaction_timestamp)
 	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
 		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.Timestamp.IsZero())
 	return err
@@ -433,7 +430,7 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			return err
 		}
 		query := r.selectReactions() + `
-			WHERE device_id = ? AND chat_jid = ? AND message_id IN (` + r.jsonArrayValues() + `)
+			WHERE device_id = ? AND chat_jid = ? AND emoji <> '' AND message_id IN (` + r.jsonArrayValues() + `)
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
 

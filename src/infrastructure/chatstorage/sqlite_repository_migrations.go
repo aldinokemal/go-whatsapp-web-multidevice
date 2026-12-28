@@ -504,6 +504,9 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 70: retain confirmed ownership across an interrupted purge.
 		devicePurgeAccount,
+
+		// Migration 71: keep the latest time for coalesced edits without rewriting history.
+		coalescedEditTime,
 	}
 }
 
@@ -554,3 +557,5 @@ ALTER TABLE devices ADD COLUMN api_key_scopes TEXT CHECK (
 CREATE UNIQUE INDEX devices_api_key_hash ON devices(api_key_hash) WHERE api_key_hash IS NOT NULL`
 
 const devicePurgeAccount = `ALTER TABLE devices ADD COLUMN purge_account TEXT NOT NULL DEFAULT ''`
+
+const coalescedEditTime = `ALTER TABLE messages ADD COLUMN coalesced_edit_ms BIGINT`

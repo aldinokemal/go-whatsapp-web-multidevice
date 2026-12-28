@@ -82,7 +82,9 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	var storedSender, previousContent string
 	var storedFromMe bool
 	var storedAt time.Time
-	err = r.bind(lock+" RETURNING sender, is_from_me, content, timestamp").row(tx, args...).Scan(&storedSender, &storedFromMe, &previousContent, scanTime(&storedAt))
+	var coalescedMS sql.NullInt64
+	err = r.bind(lock+" RETURNING sender, is_from_me, content, timestamp, coalesced_edit_ms").
+		row(tx, args...).Scan(&storedSender, &storedFromMe, &previousContent, scanTime(&storedAt), &coalescedMS)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -97,9 +99,17 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 		DeviceID: message.DeviceID, Editor: message.Sender, PreviousContent: previousContent,
 		NewContent: message.Content, EditedAt: editedAt, CreatedAt: now,
 	}
-	skip, err := r.skipMessageEdit(tx, edit, history)
+	skip, coalesce, err := r.checkMessageEdit(tx, edit, history, coalescedMS)
 	if err != nil {
 		return false, err
+	}
+	// Preserve the ordering of same-text deliveries without creating a
+	// second audit record or changing the timestamp on the first one.
+	if coalesce {
+		if _, err := r.bind(`UPDATE messages SET coalesced_edit_ms = ? WHERE id = ? AND chat_jid = ? AND device_id = ?`).
+			exec(tx, editedAt.UnixMilli(), message.ID, message.ChatJID, message.DeviceID); err != nil {
+			return false, err
+		}
 	}
 	// A self-edit may have created a stub with the edit time. The snapshot
 	// still supplies its send time even when the text is stale.
@@ -111,7 +121,7 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 		}
 	}
 	if skip {
-		if restoreTime || fillMedia || fillContext {
+		if coalesce || restoreTime || fillMedia || fillContext {
 			err = tx.Commit()
 			return err == nil, err
 		}
@@ -146,16 +156,19 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 
 // SQLite stores legacy offsets in different text formats. Compare instants
 // after decoding the edits for this message, while its row is locked.
-func (r *SQLRepository) skipMessageEdit(tx *sql.Tx, edit *domainChatStorage.MessageEdit, history bool) (bool, error) {
+func (r *SQLRepository) checkMessageEdit(tx *sql.Tx, edit *domainChatStorage.MessageEdit, history bool, coalescedMS sql.NullInt64) (skip, coalesce bool, err error) {
 	// An acknowledgement without a timestamp cannot be ordered against
 	// history. Apply the edit and let storeMessageEditExec set its time.
 	if edit.EditedAt.IsZero() {
-		return false, nil
+		return false, false, nil
+	}
+	if coalescedMS.Valid && edit.EditedAt.UnixMilli() <= coalescedMS.Int64 {
+		return true, false, nil
 	}
 	rows, err := r.bind(`SELECT edit_event_id, `+r.timeProjection("edited_at")+` FROM message_edits
 		WHERE original_message_id = ? AND chat_jid = ? AND device_id = ?`).query(tx, edit.OriginalMessageID, edit.ChatJID, edit.DeviceID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer rows.Close()
 	sameText := edit.PreviousContent == edit.NewContent && !strings.HasSuffix(edit.ChatJID, "@newsletter")
@@ -163,16 +176,19 @@ func (r *SQLRepository) skipMessageEdit(tx *sql.Tx, edit *domainChatStorage.Mess
 		var id string
 		var at time.Time
 		if err := rows.Scan(&id, scanTime(&at)); err != nil {
-			return false, err
+			return false, false, err
 		}
 		// Keep delivery order for distinct live edits tied at second precision.
 		// Equal captions alone cannot identify channel media replacements.
-		if id == edit.EditEventID || edit.EditedAt.Before(at) || (history && edit.EditedAt.Equal(at)) ||
-			(sameText && edit.EditedAt.Unix() == at.Unix()) {
-			return true, nil
+		if id == edit.EditEventID || edit.EditedAt.Before(at) || ((history || sameText) && edit.EditedAt.Equal(at)) {
+			return true, false, nil
+		}
+		if sameText && edit.EditedAt.Unix() == at.Unix() {
+			// Continue checking for a newer revision or a repeated event ID.
+			skip, coalesce = true, true
 		}
 	}
-	return false, rows.Err()
+	return skip, coalesce, rows.Err()
 }
 
 func (r *SQLRepository) storeMessageEditExec(execer sqlRunner, edit *domainChatStorage.MessageEdit) error {
@@ -214,7 +230,7 @@ func (r *SQLRepository) GetReaction(ctx context.Context, target *domainChatStora
 	}
 	var stored domainChatStorage.Reaction
 	err := r.bind(r.selectReactions()+`
-		WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ?
+		WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ? AND emoji <> ''
 	`).rowContext(ctx, r.db, target.MessageID, target.ChatJID, target.ReactorJID, target.DeviceID).Scan(
 		&stored.MessageID, &stored.ChatJID, &stored.DeviceID, &stored.ReactorJID,
 		&stored.Emoji, &stored.IsFromMe, scanTime(&stored.Timestamp), scanTime(&stored.CreatedAt), scanTime(&stored.UpdatedAt),

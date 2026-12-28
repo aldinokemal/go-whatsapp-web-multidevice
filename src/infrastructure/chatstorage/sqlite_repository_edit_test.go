@@ -337,6 +337,39 @@ func TestHistoryReplayOfEarlierLiveEdit(t *testing.T) {
 	require.Equal(t, "second", got.Content)
 }
 
+func TestSameTextEditKeepsLatestTime(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { testSameTextEdit(t, newTestSQLiteRepository(t)) })
+	t.Run("postgres", func(t *testing.T) { testSameTextEdit(t, newPostgresTestRepository(t)) })
+}
+
+func testSameTextEdit(t *testing.T, repo *SQLRepository) {
+	sent := time.Unix(1788249600, 0)
+	edit := domainChatStorage.HistoryEdit{
+		Message: domainChatStorage.Message{DeviceID: "a", ChatJID: "chat", ID: "m", Sender: "peer", Timestamp: sent},
+		EventID: "m",
+	}
+	snapshot := func(ms int, body string) {
+		edit.EditedAt = sent.Add(time.Duration(ms) * time.Millisecond)
+		edit.Content = body
+		require.NoError(t, repo.StoreHistoryEdit(t.Context(), &edit))
+	}
+	snapshot(100, "A")
+	snapshot(900, "A")
+	snapshot(500, "B")
+	got, err := repo.GetMessageByIDChatAndDevice("a", "chat", "m")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "A", got.Content)
+	edits, err := repo.GetMessageEdits("m", "a")
+	require.NoError(t, err)
+	require.Len(t, edits, 1)
+	require.True(t, edits[0].EditedAt.Equal(sent.Add(100*time.Millisecond)))
+	snapshot(950, "C")
+	got, err = repo.GetMessageByIDChatAndDevice("a", "chat", "m")
+	require.NoError(t, err)
+	require.Equal(t, "C", got.Content)
+}
+
 func TestHistoryReplayWithMixedSQLiteOffsets(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	sent := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)

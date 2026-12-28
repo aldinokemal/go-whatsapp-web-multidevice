@@ -272,6 +272,27 @@ func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 	conv.Messages = []*waHistorySync.HistorySyncMsg{remove, conv.Messages[0]}
 	require.NoError(t, processConversationMessages(ctx, data, repo, nil))
 	require.Empty(t, repo.lastReaction.Emoji)
+	require.EqualValues(t, reactionTimestamp+1, repo.lastReaction.Timestamp.Unix())
+
+	// The envelope only records seconds. Both orders must keep the removal.
+	add := conv.Messages[1]
+	remove.Message.MessageTimestamp = &reactionTimestamp
+	ms := int64(reactionTimestamp) * 1000
+	add.Message.Message.ReactionMessage.SenderTimestampMS = proto.Int64(ms + 100)
+	remove.Message.Message.ReactionMessage.SenderTimestampMS = proto.Int64(ms + 900)
+	for _, batch := range [][]*waHistorySync.HistorySyncMsg{{add, remove}, {remove, add}} {
+		conv.Messages = batch
+		require.NoError(t, processConversationMessages(ctx, data, repo, nil))
+		require.Empty(t, repo.lastReaction.Emoji)
+		require.Equal(t, ms+900, repo.lastReaction.Timestamp.UnixMilli())
+	}
+
+	live := reactionEventForTest("removal", "msg-1", "")
+	live.Info.Timestamp = time.UnixMilli(ms)
+	live.Message.ReactionMessage.SenderTimestampMS = proto.Int64(ms + 900)
+	mapped, err := reactionFromEvent(ctx, live)
+	require.NoError(t, err)
+	require.Equal(t, ms+900, mapped.Timestamp.UnixMilli())
 }
 
 // Interleave cleanup after decoding the poll and before storing its message.

@@ -31,6 +31,52 @@ func eventTestStore(t *testing.T) domainChatStorage.IChatStorageRepository {
 	return repo
 }
 
+func TestLiveNewsletterEditPreservesPostIdentity(t *testing.T) {
+	const device = "15550101140@s.whatsapp.net"
+	repo := eventTestStore(t).(*chatstorage.SQLRepository)
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance(device, nil, repo))
+	channel := types.NewJID("120363000000001140", types.NewsletterServer)
+	sent := time.Unix(1788249600, 0)
+	// whatsmeow sends the new post body directly under the original ID.
+	deliver := func(id, body string, editAt time.Time) {
+		evt := &events.Message{
+			Info:    types.MessageInfo{ID: id, Timestamp: sent, MessageSource: types.MessageSource{Chat: channel, Sender: channel}},
+			Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String(body), URL: proto.String(body + ".jpg")}},
+		}
+		if !editAt.IsZero() {
+			evt.Info.Timestamp = editAt.Truncate(time.Second)
+			evt.NewsletterMeta = &events.NewsletterMessageMeta{OriginalTS: sent, EditTS: editAt}
+		}
+		require.NoError(t, StoreMessageEvent(ctx, repo, evt))
+	}
+	first := sent.Add(10 * time.Second)
+	second := first.Add(300 * time.Millisecond)
+	deliver("post", "first", first)
+	deliver("post", "second", second)
+	deliver("post", "first", first)
+	deliver("post", "original", time.Time{})
+	row, err := repo.GetMessageByIDChatAndDevice(device, channel.String(), "post")
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.Equal(t, "second", row.Content)
+	require.Equal(t, "second.jpg", row.URL)
+	require.True(t, row.Timestamp.Equal(sent))
+	edits, err := repo.GetMessageEdits("post", device)
+	require.NoError(t, err)
+	require.Len(t, edits, 2)
+	require.True(t, edits[1].EditedAt.Equal(second))
+	chat, err := repo.GetChatByDevice(device, channel.String())
+	require.NoError(t, err)
+	require.True(t, chat.LastMessageTime.Equal(sent))
+
+	// A channel sender must not gain ownership of an account-authored post.
+	require.NoError(t, StoreSentMessage(ctx, repo, "own", device, channel.String(), "mine", sent, nil))
+	deliver("own", "other", second)
+	own, err := repo.GetMessageByIDChatAndDevice(device, channel.String(), "own")
+	require.NoError(t, err)
+	require.Equal(t, "mine", own.Content)
+}
+
 func TestCreateMessageGroupAdminRevoke(t *testing.T) {
 	const (
 		groupJID = "120363000000000001@g.us"

@@ -68,6 +68,8 @@ type MessageEventStore interface {
 	DeleteMessageByDevice(deviceID, id, chatJID string) error
 	// ApplyMessageEdit changes the row and appends its history in one transaction.
 	ApplyMessageEdit(ctx context.Context, message *Message, eventID, senderAlias string) (applied bool, err error)
+	// StoreHistoryEdit also accepts a live channel revision carrying the original post ID.
+	StoreHistoryEdit(ctx context.Context, edit *HistoryEdit) error
 }
 
 type SentMessageStore interface {
@@ -146,7 +148,6 @@ type IChatStorageRepository interface {
 
 	// Message operations
 	StoreMessagesBatch(messages []*Message) error
-	StoreHistoryEdit(ctx context.Context, edit *HistoryEdit) error
 	GetMessageByIDAndDevice(deviceID, id string) (*Message, error)
 	GetMessages(filter *MessageFilter) ([]*Message, error)
 	GetFilteredMessageCount(filter *MessageFilter) (int64, error)

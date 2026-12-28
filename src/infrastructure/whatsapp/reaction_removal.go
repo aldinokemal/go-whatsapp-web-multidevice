@@ -3,17 +3,19 @@ package whatsapp
 import (
 	"context"
 	"fmt"
+	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
 type removedReactionCtxKey struct{}
 
-// withRemovedReactionEmoji captures the reaction before storage deletes it.
+// withRemovedReactionEmoji captures the reaction before storage marks it removed.
 func withRemovedReactionEmoji(ctx context.Context, reaction *domainChatStorage.Reaction, repo domainChatStorage.IChatStorageRepository) context.Context {
 	if reaction == nil || reaction.Emoji != "" {
 		return ctx
@@ -86,6 +88,13 @@ func reactionFromEvent(ctx context.Context, evt *events.Message) (*domainChatSto
 		ReactorJID: normalizedReactorJID.ToNonAD().String(),
 		Emoji:      reactionMessage.GetText(),
 		IsFromMe:   evt.Info.IsFromMe,
-		Timestamp:  evt.Info.Timestamp,
+		Timestamp:  reactionTimestamp(reactionMessage, evt.Info.Timestamp),
 	}, nil
+}
+
+func reactionTimestamp(reaction *waE2E.ReactionMessage, fallback time.Time) time.Time {
+	if ms := reaction.GetSenderTimestampMS(); ms > 0 {
+		return time.UnixMilli(ms)
+	}
+	return fallback
 }
