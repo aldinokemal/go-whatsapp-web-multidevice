@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,19 @@ func TestPrepareImageUploadAppliesEXIFOrientationForHD(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, got.Bounds().Dx())
 	assert.Equal(t, 2, got.Bounds().Dy())
+}
+
+func TestPrepareImageUploadReturnsResizedThumbnailSource(t *testing.T) {
+	var data bytes.Buffer
+	require.NoError(t, jpeg.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1200, 800)), nil))
+	sent, source, err := prepareImageUpload(data.Bytes(), true, false)
+	require.NoError(t, err)
+	require.Equal(t, image.Pt(compressedImageMaxEdge, compressedImageMaxEdge*2/3), source.Bounds().Size())
+	msg, err := imageMessageForUpload(sent, source)
+	require.NoError(t, err)
+	thumb, err := jpeg.DecodeConfig(bytes.NewReader(msg.JPEGThumbnail))
+	require.NoError(t, err)
+	require.Equal(t, utils.ThumbnailMaxWidth, thumb.Width)
 }
 
 func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
@@ -324,6 +338,7 @@ func TestVideoThumbnailFFmpegArgsFitInsideBox(t *testing.T) {
 	assert.NotContains(t, args, "scale=100:-1")
 	joined := strings.Join(args, " ")
 	assert.NotContains(t, joined, "100:0")
+	assert.Contains(t, joined, "-threads 1 -i clip.mp4", "the limit must reach the decoder")
 }
 
 func TestBuildHDVideoFFmpegArgsUses1280BoundingBoxWithoutUpscaling(t *testing.T) {
@@ -1126,4 +1141,9 @@ func TestSendVideoNote(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, stored)
 	require.Equal(t, "video_note", stored.MediaType)
+}
+
+// client.SendMessage cannot send channel polls, and both answer alike while offline.
+func TestSendServiceUsesTheChannelAwareSender(t *testing.T) {
+	require.Equal(t, reflect.ValueOf(whatsapp.SendMessage).Pointer(), reflect.ValueOf(NewSendService(nil).sendMessage).Pointer())
 }

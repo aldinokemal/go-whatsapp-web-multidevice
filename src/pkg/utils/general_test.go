@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -199,16 +200,21 @@ func (suite *UtilsTestSuite) TestGetMetaDataFromURLEdgeCases() {
 	assert.Equal(suite.T(), "Test", meta.Title)
 
 	// Test timeout with slow server
-	slowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(20 * time.Second) // Longer than client timeout
-		w.Write([]byte("slow response"))
-	}))
-	defer slowServer.Close()
+	// The bubble's fake clock passes the client timeout without waiting for it.
+	synctest.Test(suite.T(), func(t *testing.T) {
+		slowServer := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(20 * time.Second) // Longer than client timeout
+			w.Write([]byte("slow response"))
+		}))
+		dial := slowServer.Client().Transport.(*http.Transport).DialContext
+		defer utils.SetUntrustedFetchTestHooks(nil, dial, true)()
 
-	_, err = utils.GetMetaDataFromURL(slowServer.URL)
-	assert.Error(suite.T(), err)
-	errText := strings.ToLower(err.Error())
-	assert.True(suite.T(), strings.Contains(errText, "timeout") || strings.Contains(errText, "deadline exceeded"), err.Error())
+		// A host no other test uses, so the shared transport has no pooled connection.
+		_, err := utils.GetMetaDataFromURL("http://slow-server.test")
+		assert.Error(t, err)
+		errText := strings.ToLower(err.Error())
+		assert.True(t, strings.Contains(errText, "timeout") || strings.Contains(errText, "deadline exceeded"), err.Error())
+	})
 
 	// Test too many redirects
 	redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +310,20 @@ func (suite *UtilsTestSuite) TestDownloadImageFromURL() {
 	assert.Equal(suite.T(), "image.jpg", fileName)
 }
 
+func (suite *UtilsTestSuite) TestDownloadFileFromURLSizesItsBuffer() {
+	suite.allowLoopbackFetch()
+	contents := bytes.Repeat([]byte("x"), 5<<20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "report.pdf", time.Time{}, bytes.NewReader(contents))
+	}))
+	defer server.Close()
+
+	data, _, err := utils.DownloadFileFromURL(context.Background(), server.URL+"/report.pdf")
+	assert.NoError(suite.T(), err)
+	assert.True(suite.T(), bytes.Equal(contents, data))
+	assert.Less(suite.T(), cap(data), len(contents)*5/4)
+}
+
 func (suite *UtilsTestSuite) TestRemoveFileEdgeCases() {
 	// Test empty path handling
 	err := utils.RemoveFile(0, "")
@@ -335,11 +355,13 @@ func (suite *UtilsTestSuite) TestRemoveFileEdgeCases() {
 	tempFile3Path := tempFile3.Name()
 	tempFile3.Close()
 
-	start := time.Now()
-	err = utils.RemoveFile(1, tempFile3Path) // 1 second delay
-	duration := time.Since(start)
-	assert.NoError(suite.T(), err)
-	assert.True(suite.T(), duration >= time.Second, "Should respect delay parameter")
+	synctest.Test(suite.T(), func(t *testing.T) {
+		start := time.Now()
+		err := utils.RemoveFile(1, tempFile3Path) // 1 second delay
+		duration := time.Since(start)
+		assert.NoError(t, err)
+		assert.True(t, duration >= time.Second, "Should respect delay parameter")
+	})
 
 	// Test non-existent file error
 	err = utils.RemoveFile(0, "/non/existent/file.txt")

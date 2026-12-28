@@ -21,6 +21,47 @@ type echoCalls struct {
 	keyframes atomic.Int32
 }
 
+func TestKeyedCallSocketsCloseOnInvalidation(t *testing.T) {
+	for _, tc := range []struct{ route, token string }{
+		{"/call/audio", "private"}, {"/call/video", "private-video"},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			changed := make(chan struct{})
+			app := fiber.New()
+			app.Use(func(c fiber.Ctx) error {
+				c.Locals("device_id", "desk")
+				SetAccess(c, true, false, changed)
+				return c.Next()
+			})
+			svc := &echoCalls{closed: make(chan struct{})}
+			RegisterCallAudio(app, svc)
+			RegisterCallVideo(app, svc)
+			url := "ws://" + listenWebsocketTest(t, app) + tc.route + "?call_id=unique"
+			_, res, err := websocket.DefaultDialer.Dial(url+"&device_id=other", nil)
+			require.Error(t, err)
+			require.NotNil(t, res)
+			res.Body.Close()
+			require.Equal(t, fiber.StatusForbidden, res.StatusCode)
+
+			conn, res, err := websocket.DefaultDialer.Dial(url, nil)
+			require.NoError(t, err)
+			res.Body.Close()
+			defer conn.Close()
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+			require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(tc.token)))
+			_, data, err := conn.ReadMessage()
+			require.NoError(t, err)
+			require.Equal(t, "ready", string(data))
+			close(changed)
+			select {
+			case <-svc.closed:
+			case <-time.After(2 * time.Second):
+				t.Fatal("invalidating the device key must release the call")
+			}
+		})
+	}
+}
+
 func (s *echoCalls) OpenCallAudio(_ context.Context, id, token string) (*call.AudioStream, error) {
 	if id != "unique" || token != "private" {
 		return nil, errors.New("unknown call")

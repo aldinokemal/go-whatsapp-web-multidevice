@@ -57,7 +57,7 @@ func TestBindingErrorsReturnJSON(t *testing.T) {
 	app := fiber.New()
 	app.Use(middleware.Recovery())
 	InitRestSend(app, nil)
-	InitRestDevice(app, nil)
+	InitRestDevice(app, nil, nil)
 	InitRestNewsletter(app, nil)
 	InitRestChat(app, nil)
 	InitRestGroup(app, nil)

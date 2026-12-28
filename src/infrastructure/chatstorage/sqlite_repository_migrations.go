@@ -495,6 +495,15 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 67: keep pairing age separate from the slot generation.
 		devicePairingAge,
+
+		// Migration 68: stop maintaining indexes that no query needs.
+		dropUnusedIndexes,
+
+		// Migration 69: purging the slot also removes its API key.
+		deviceAPIKeys,
+
+		// Migration 70: retain confirmed ownership across an interrupted purge.
+		devicePurgeAccount,
 	}
 }
 
@@ -523,7 +532,25 @@ CREATE TABLE chat_labels (
 const chatLabelAlias = `ALTER TABLE chat_labels ADD COLUMN alias_jid TEXT NOT NULL DEFAULT '';
 CREATE INDEX chat_labels_alias ON chat_labels (device_id, alias_jid, label_id)`
 
+// Shared with PostgreSQL. Keep idx_messages_device so purging one account
+// doesn't scan every account's messages while holding the SQLite writer lock.
+const dropUnusedIndexes = `DROP INDEX IF EXISTS idx_messages_chat_jid;
+DROP INDEX IF EXISTS idx_messages_media_type;
+DROP INDEX IF EXISTS idx_messages_sender;
+DROP INDEX IF EXISTS idx_chats_last_message;
+DROP INDEX IF EXISTS idx_chats_name`
+
 // Shared with PostgreSQL. Existing paired slots keep their original age.
 const devicePairingAge = `ALTER TABLE devices ADD COLUMN last_paired_jid TEXT NOT NULL DEFAULT '';
 ALTER TABLE devices ADD COLUMN paired_at TEXT;
 UPDATE devices SET last_paired_jid = jid, paired_at = created_at WHERE jid <> ''`
+
+// Shared with PostgreSQL. A slot either has both fields or neither.
+const deviceAPIKeys = `ALTER TABLE devices ADD COLUMN api_key_hash TEXT;
+ALTER TABLE devices ADD COLUMN api_key_scopes TEXT CHECK (
+	(api_key_hash IS NULL AND api_key_scopes IS NULL) OR
+	(COALESCE(api_key_hash, '') <> '' AND COALESCE(api_key_scopes, '') <> '')
+);
+CREATE UNIQUE INDEX devices_api_key_hash ON devices(api_key_hash) WHERE api_key_hash IS NOT NULL`
+
+const devicePurgeAccount = `ALTER TABLE devices ADD COLUMN purge_account TEXT NOT NULL DEFAULT ''`

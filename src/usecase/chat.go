@@ -15,6 +15,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/store"
@@ -58,7 +59,7 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 	// An empty device filter would list every device's chats.
 	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
-		return response, fmt.Errorf("device identification required")
+		return response, pkgError.DeviceStateError("device identification required")
 	}
 
 	client := whatsapp.ClientFromContext(ctx)
@@ -151,7 +152,7 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 
 	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
-		return response, fmt.Errorf("device identification required")
+		return response, pkgError.DeviceStateError("device identification required")
 	}
 
 	client := whatsapp.ClientFromContext(ctx)
@@ -363,7 +364,7 @@ func (service serviceChat) PinChat(ctx context.Context, request domainChat.PinCh
 	patchInfo := appstate.BuildPin(targetJID, request.Pinned)
 
 	// Send app state update
-	if err = client.SendAppState(ctx, patchInfo); err != nil {
+	if err = whatsapp.SendAppState(ctx, client, patchInfo); err != nil {
 		logrus.WithError(err).WithFields(logrus.Fields{
 			"chat_jid": request.ChatJID,
 			"pinned":   request.Pinned,
@@ -460,7 +461,7 @@ func (service serviceChat) ArchiveChat(ctx context.Context, request domainChat.A
 	patchInfo := appstate.BuildArchive(targetJID, request.Archived, time.Now(), nil)
 
 	// Send app state update
-	if err = client.SendAppState(ctx, patchInfo); err != nil {
+	if err = whatsapp.SendAppState(ctx, client, patchInfo); err != nil {
 		logrus.WithError(err).WithFields(logrus.Fields{
 			"chat_jid": request.ChatJID,
 			"archived": request.Archived,
@@ -509,7 +510,7 @@ func (service serviceChat) DeleteChat(ctx context.Context, request domainChat.De
 		return pkgError.ErrNotLoggedIn
 	}
 	defer release()
-	return service.sendDeleteChat(whatsapp.ContextWithDevice(ctx, device), client.Store.LIDs, client.SendAppState, utils.FormatJID(request.ChatJID))
+	return service.sendDeleteChat(whatsapp.ContextWithDevice(ctx, device), client.Store.LIDs, appStateSenderFor(client), utils.FormatJID(request.ChatJID))
 }
 
 func (service serviceChat) sendDeleteChat(ctx context.Context, lids store.LIDStore, send appStateSender, target types.JID) error {
@@ -567,7 +568,7 @@ func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainCha
 	if client.Store != nil {
 		lids = client.Store.LIDs
 	}
-	if err = service.sendMarkChatAsRead(ctx, lids, client.SendAppState, request.ChatJID, targetJID, read); err != nil {
+	if err = service.sendMarkChatAsRead(ctx, lids, appStateSenderFor(client), request.ChatJID, targetJID, read); err != nil {
 		return response, err
 	}
 
@@ -591,8 +592,14 @@ func (service serviceChat) MarkChatAsRead(ctx context.Context, request domainCha
 }
 
 // appStateSender sends an app state patch; outside tests it is
-// client.SendAppState, or its form without the conflict resend for label edits.
+// whatsapp.SendAppState, or a send without the conflict resend for label edits.
 type appStateSender func(context.Context, appstate.PatchInfo) error
+
+func appStateSenderFor(client *whatsmeow.Client) appStateSender {
+	return func(ctx context.Context, patch appstate.PatchInfo) error {
+		return whatsapp.SendAppState(ctx, client, patch)
+	}
+}
 
 // sendMarkChatAsRead builds the read or unread patch for a chat and sends it.
 // Nothing is sent when the chat's LID mapping or its last stored message cannot
@@ -704,7 +711,7 @@ func (service serviceChat) MuteChat(ctx context.Context, request domainChat.Mute
 	muted := *request.Muted
 	duration := time.Duration(request.DurationSeconds) * time.Second
 	patchInfo, mutedUntil := buildMuteChatPatch(targetJID, muted, duration, time.Now())
-	if err = client.SendAppState(ctx, patchInfo); err != nil {
+	if err = whatsapp.SendAppState(ctx, client, patchInfo); err != nil {
 		logrus.WithError(err).WithFields(logrus.Fields{
 			"chat_jid": request.ChatJID,
 			"muted":    muted,
@@ -754,7 +761,7 @@ func (service serviceChat) RequestChatHistory(ctx context.Context, request domai
 
 	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
-		return response, fmt.Errorf("device identification required")
+		return response, pkgError.DeviceStateError("device identification required")
 	}
 
 	client := whatsapp.ClientFromContext(ctx)

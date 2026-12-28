@@ -69,7 +69,8 @@ func (controller *Call) HangupCall(c fiber.Ctx) error {
 }
 
 func (controller *Call) CallStatus(c fiber.Ctx) error {
-	status, err := controller.Service.CallStatus(c.Context())
+	details := optionalQueryBool(c, "details")
+	status, err := controller.Service.CallStatus(c.Context(), details != nil && *details)
 	return callResponse(c, status, err)
 }
 

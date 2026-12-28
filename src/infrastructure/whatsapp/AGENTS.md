@@ -11,7 +11,10 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   indicator. Only read pairing metadata when adopting a confirmed identity.
 - Shutdown: cancel the boot and retry workers, drain HTTP, then call
   `DeviceManager.DisconnectAll` before closing chat storage. Keep client lookup
-  scoped to the context. whatsmeow owns reconnects after startup.
+  scoped to the context. whatsmeow owns reconnects after startup, and
+  `reconnect_watchdog.go` recovers the drops it does not report. The watchdog must
+  skip expected disconnects, or two processes sharing a session replace each other
+  forever. It never resends a message.
 - On a temporary ban or active reach-out restriction, pause queued and running
   blasts by the emitting account’s non-AD JID, including sibling slots.
   Do not automatically resume when the restriction lifts. `TryLockLogin` lets
@@ -23,7 +26,9 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   A restored session can receive its first LID at Connected. Keep that LID
   with the paired sender snapshot so poll encryption survives identity changes.
   Purge and explicit logout drain that slot before
-  detaching it. Before deleting an account partition, also wait for admitted
+  detaching it. From the moment a purge is requested, a remote logout only
+  detaches the client. Keep the slot's JID so the purge can find its history.
+  Before deleting an account partition, also wait for admitted
   writers from remotely logged-out companions. Queue restriction events for
   confirmed accounts only and keep SQLite writes off the event handler.
 - Restore the registered creation time on startup and persist newly adopted
@@ -108,10 +113,17 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - Session keys: `key_cache.go` redirects selected stores on the first `Device.Save`.
   The phone identity is written before `PairSuccess`. Leave privacy tokens in
   durable primary WhatsApp storage.
+- Create clients with `newClient`. It keeps sent messages in the session database
+  so whatsmeow can answer retry requests after a restart. Copies older than
+  7 days are removed when that account sends again, not when a chat is deleted.
 - Expired media: `media_retry.go` routes `events.MediaRetry` to the downloads
   waiting for it; `media_recovery.go` is the recovery shared by stored-media
   download paths. It waits up to `DefaultMediaRetryTimeout` for the phone, so call
   it from request or worker goroutines, never from an event handler.
+- App state: change chat settings, stars and the push name through `SendAppState`
+  in `app_state_send.go`, never `client.SendAppState`. Patches of one account and
+  collection take turns there. whatsmeow's own conflict resend writes the session's
+  app state without its sync lock and corrupts it when a fetch runs at the same time.
 - Labels: `labels.go` reads existing labels by decoding `WAPatchRegular` through an
   in-memory store. Never touch the session's app state versions or MACs in
   `client.Store.AppState`. Writes hold `LockLabels`, which first applies newer
@@ -125,6 +137,8 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   `group_backfill.go` use `FillGroupSubject` for existing placeholders on that account.
   Map live, sent and imported poll options onto the same storage message.
   Webhook preparation only formats creation data. Never dump raw history to disk.
+  Store a sync's own LID mappings before reading its chats. An `@lid` row written
+  earlier is not moved to the phone chat later.
 
 Tests commonly exercise unexported helpers and replace package globals. Restore
 replacements and keep scheduler tests serial; use fake clients/clocks and bounded

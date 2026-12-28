@@ -37,6 +37,12 @@ func processHistorySync(ctx context.Context, data *waHistorySync.HistorySync, ch
 	syncType := data.GetSyncType()
 	log.Infof("Processing history sync type: %s", syncType.String())
 
+	// whatsmeow saves these in the background, so a chat could be read before its
+	// phone number is known and stay under its @lid.
+	if mappings := data.GetPhoneNumberToLidMappings(); len(mappings) > 0 && client != nil {
+		client.DangerousInternals().StoreHistoricalPNLIDMappings(ctx, mappings)
+	}
+
 	switch syncType {
 	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_ON_DEMAND:
 		// Process conversation messages. ON_DEMAND is the phone's reply to a
@@ -283,6 +289,10 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 			continue
 		}
 
+		if existingChat == nil && jid.Server == types.HiddenUserServer {
+			// Later messages can use the phone chat. whatsmeow keeps the name in contacts.
+			continue
+		}
 		if existingChat == nil {
 			// Chat doesn't exist, create it to store the push name
 			newChat := &domainChatStorage.Chat{

@@ -2,12 +2,21 @@ name: Go checks
 
 on:
   pull_request:
+    paths-ignore: ['**/*.md', 'docs/**', 'gallery/**']
   push:
     branches: [main, v10]
+    paths-ignore: ['**/*.md', 'docs/**', 'gallery/**']
+  # Releases always run every check, whatever changed.
   workflow_call:
 
 permissions:
   contents: read
+
+# A new push cancels the older run of the same pull request. Re-running an old
+# run waits instead. Other runs never share a group.
+concurrency:
+  group: go-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
 
 jobs:
   setup-windows:

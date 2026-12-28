@@ -102,7 +102,8 @@ func prepareImageUpload(data []byte, compress, hd bool) ([]byte, image.Image, er
 	if err := imaging.Encode(&encoded, prepared, output, opts...); err != nil {
 		return nil, nil, err
 	}
-	return encoded.Bytes(), src, nil
+	// The thumbnail needs far fewer pixels than even the resized image.
+	return encoded.Bytes(), prepared, nil
 }
 
 // videoThumbnailFFmpegArgs extracts one frame already fitted inside the
@@ -112,6 +113,8 @@ func videoThumbnailFFmpegArgs(inputPath, outputPath string) []string {
 	return []string{
 		"-protocol_whitelist", "file",
 		"-format_whitelist", "mov,matroska,avi",
+		// One frame needs one decoder. FFmpeg otherwise buffers a frame per CPU.
+		"-threads", "1",
 		"-i", inputPath,
 		"-vframes", "1",
 		"-vf", "scale=100:512:force_original_aspect_ratio=decrease",
@@ -280,7 +283,7 @@ type serviceSend struct {
 
 func NewSendService(chatStorageRepo sendStore) *serviceSend {
 	service := &serviceSend{
-		sendMessage:     (*whatsmeow.Client).SendMessage,
+		sendMessage:     whatsapp.SendMessage,
 		chatStorageRepo: chatStorageRepo,
 		pacing:          whatsapp.Pacing,
 	}
@@ -917,7 +920,11 @@ func generatePDFThumbnail(pdfBytes []byte) []byte {
 		return nil
 	}
 
-	// pdftoppm is pinned to the approved pixel size. A missing or failed
+	// Four times the thumbnail box keeps it sharp without rendering, compressing
+	// and decoding a full 150 DPI page.
+	pxW, pxH = utils.FitBoxSize(pxW, pxH, 4*utils.ThumbnailMaxWidth, 4*utils.ThumbnailMaxHeight)
+
+	// pdftoppm is pinned to an approved pixel size. A missing or failed
 	// pdfinfo measurement never reaches this command.
 	pdftoppmOut := filepath.Join(dir, "page")
 	tempPNG := pdftoppmOut + ".png"
@@ -1802,12 +1809,27 @@ func (service *serviceSend) registerRecipient(ctx context.Context, client *whats
 	if service.validateRecipient != nil {
 		return jid, nil
 	}
-	return registeredRecipient(ctx, client.Store.LIDs, client, jid)
+	return registeredRecipient(ctx, client.Store.LIDs, lookupForSend(client), jid)
 }
 
 type recipientLookup interface {
 	IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
 	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
+}
+
+// exactLookup leaves out the phone-number lookup, the only one that can answer
+// with another spelling.
+type exactLookup struct{ recipientLookup }
+
+func (exactLookup) IsOnWhatsApp(context.Context, []string) ([]types.IsOnWhatsAppResponse, error) {
+	return nil, nil
+}
+
+func lookupForSend(lookup recipientLookup) recipientLookup {
+	if config.WhatsappSendExactNumber {
+		return exactLookup{lookup}
+	}
+	return lookup
 }
 
 // registeredRecipient returns the phone JID WhatsApp delivers to. Sending looks

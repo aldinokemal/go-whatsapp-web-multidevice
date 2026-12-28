@@ -1,13 +1,15 @@
 package config
 
 import (
+	"path"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 )
 
 var (
-	AppVersion             = "v10.9.0"
+	AppVersion             = "v10.10.0"
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
@@ -63,6 +65,7 @@ var (
 	WhatsappAutoMarkRead      = false // Auto-mark incoming messages as read
 	WhatsappAutoDownloadMedia = true  // Auto-download media from incoming messages
 	WhatsappIgnoreStatusMedia = false // Ignore downloading status media
+	WhatsappSendExactNumber   = false // Reject a number registered under another spelling instead of sending to that spelling
 	WhatsappWebhook           []string
 	// WhatsappWebhookSecret signs outbound webhooks. Empty, and the published
 	// default "secret", are replaced at startup with a random per-process key
@@ -227,4 +230,9 @@ func MediaUploadLimit(field string) int64 {
 	default:
 		return 0
 	}
+}
+
+// StaticPrefix is shared by file URL generation, authorization and serving.
+func StaticPrefix() string {
+	return path.Join("/", strings.TrimSpace(AppBasePath), "statics")
 }

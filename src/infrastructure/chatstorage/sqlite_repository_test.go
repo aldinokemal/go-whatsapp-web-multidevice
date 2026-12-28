@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,8 @@ import (
 func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 	t.Helper()
 
-	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatstorage.db"))
+	// Throwaway database: skip the fsyncs that dominate the schema migrations.
+	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatstorage.db")+"?_synchronous=OFF&_journal_mode=MEMORY")
 	if err != nil {
 		t.Fatalf("open sqlite database: %v", err)
 	}
@@ -32,6 +34,26 @@ func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 		t.Fatalf("initialize schema: %v", err)
 	}
 	return repo
+}
+
+func TestStoreChatRetriesAfterCancelledPreparation(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	chat := &domainChatStorage.Chat{DeviceID: "device", JID: "123@s.whatsapp.net", Name: "First", LastMessageTime: time.Now()}
+	if err := repo.StoreChatContext(ctx, chat); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first write = %v, want cancellation", err)
+	}
+	for _, name := range []string{"First", "Second"} {
+		chat.Name = name
+		if err := repo.StoreChatContext(t.Context(), chat); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
+		if err != nil || got == nil || got.Name != name {
+			t.Fatalf("after storing %q, got %+v, %v", name, got, err)
+		}
+	}
 }
 
 func TestStoreChatPreservesNewerActivity(t *testing.T) {
@@ -763,5 +785,17 @@ func TestSQLiteRepositoryGetMessagesComparesTimeBoundsInUTC(t *testing.T) {
 	}
 	if want := []string{"1130", "0900"}; !slices.Equal(got, want) {
 		t.Fatalf("message IDs = %v, want %v", got, want)
+	}
+}
+
+func TestMessageByIDSeeksThePrimaryKey(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	var id, parent, unused int
+	var plan string
+	if err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageByIDSQL()).row(repo.db, "id", "device").Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "sqlite_autoindex_messages_1 (id=?)") {
+		t.Fatalf("message lookup plan = %q, want a primary key seek", plan)
 	}
 }

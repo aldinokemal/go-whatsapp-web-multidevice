@@ -39,7 +39,8 @@ func runCLI(t *testing.T, dir string, env []string, args ...string) (stdout, std
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCLIHelperProcess$", "--"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = []string{cliHelperEnv + "=1"}
+	// Race builds otherwise sleep for a second at every exit.
+	cmd.Env = []string{cliHelperEnv + "=1", "GORACE=atexit_sleep_ms=0"}
 	for _, key := range []string{"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATHEXT", "COMSPEC"} {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)

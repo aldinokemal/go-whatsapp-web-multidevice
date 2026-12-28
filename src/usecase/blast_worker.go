@@ -61,7 +61,7 @@ func (s *BlastService) runDue(ctx context.Context) {
 		slot, upload := key.(*whatsapp.DeviceInstance), value.(*blastUpload)
 		current, _ := s.manager.GetDevice(slot.ID())
 		account, _, _ := slot.Identity() // JID alone may be an unpaired registry hint.
-		if current != slot || account != upload.account || !now.Before(upload.expires) {
+		if current != slot || account != upload.account || slot.ADJID() != upload.pairing || !now.Before(upload.expires) {
 			s.uploads.CompareAndDelete(slot, upload)
 		}
 		return true
@@ -161,6 +161,7 @@ type blastAttempt struct {
 type blastUpload struct {
 	// These fields are immutable while the worker checks for stale entries.
 	account string
+	pairing string // companion JID, new for every pairing of the same number
 	asset   string
 	expires time.Time
 
@@ -186,8 +187,8 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 		saved, _ := s.uploads.Load(slot)
 		upload, _ := saved.(*blastUpload)
 		now := s.now()
-		if upload == nil || upload.account != b.Account || upload.asset != b.AssetJSON || !now.Before(upload.expires) {
-			upload = &blastUpload{account: b.Account, asset: b.AssetJSON, expires: now.Add(24 * time.Hour)}
+		if upload == nil || upload.account != b.Account || upload.pairing != sender.ADJID() || upload.asset != b.AssetJSON || !now.Before(upload.expires) {
+			upload = &blastUpload{account: b.Account, pairing: sender.ADJID(), asset: b.AssetJSON, expires: now.Add(24 * time.Hour)}
 			s.uploads.Store(slot, upload)
 		}
 		attempt.upload = upload
@@ -249,6 +250,7 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 		}
 		logrus.WithError(writeErr).WithField("blast_id", b.ID).Warn("failed to persist blast outcome")
 		if job, lookupErr := s.repo.GetBlast(b.DeviceID, b.ID); lookupErr == nil && (job == nil || job.Sending == 0) {
+			s.releaseUpload(slot, b.AssetJSON)
 			return
 		}
 		select {
@@ -276,6 +278,9 @@ func (s *BlastService) deliverBlast(parent context.Context, slot, sender *whatsa
 		job, err := s.repo.GetBlast(b.DeviceID, b.ID)
 		if err == nil && (job == nil || job.Status == "completed" || job.Status == "cancelled") {
 			s.removeAsset(slot, b.ID, b.AssetJSON)
+		} else if err != nil {
+			// The blast may have ended. At worst the next recipient uploads again.
+			s.releaseUpload(slot, b.AssetJSON)
 		}
 	}
 }

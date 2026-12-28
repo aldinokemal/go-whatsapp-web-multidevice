@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -218,6 +219,86 @@ func TestBlastUploadLifetime(t *testing.T) {
 			require.False(t, cached)
 		})
 	}
+}
+
+// failingBlastReads fails status reads without affecting claims or writes.
+type failingBlastReads struct {
+	db.BlastRepository
+	fail bool
+}
+
+func (r *failingBlastReads) GetBlast(deviceID, id string) (*db.Blast, error) {
+	if r.fail {
+		return nil, errors.New("read failed")
+	}
+	return r.BlastRepository.GetBlast(deviceID, id)
+}
+
+func (r *failingBlastReads) ChangeBlastStatus(deviceID, id, action string) (bool, error) {
+	changed, err := r.BlastRepository.ChangeBlastStatus(deviceID, id, action)
+	r.fail = action == "cancel"
+	return changed, err
+}
+
+func (r *failingBlastReads) FinishBlastRecipient(deviceID, id, messageID, status, reason string, at time.Time) error {
+	r.fail = true
+	return r.BlastRepository.FinishBlastRecipient(deviceID, id, messageID, status, reason, at)
+}
+
+func TestBlastUploadIsReleasedWhenCleanupReadFails(t *testing.T) {
+	for _, action := range []string{"cancel", "deliver"} {
+		t.Run(action, func(t *testing.T) {
+			s, ctx, req := blastFixture(t, &blastMediaFake{}, 2)
+			s.online = func(*whatsmeow.Client) bool { return true }
+			slot, _ := whatsapp.DeviceFromContext(ctx)
+			id, _ := createBlastAttachment(t, s, ctx, req)
+			repo := &failingBlastReads{BlastRepository: s.repo}
+			if action == "deliver" {
+				s.repo = repo
+			}
+			s.runDue(ctx)
+			s.writes.Wait()
+			if action == "cancel" {
+				_, cached := s.uploads.Load(slot)
+				require.True(t, cached)
+				s.repo = repo
+				_, err := s.Action(ctx, id, "cancel")
+				require.ErrorContains(t, err, "read failed")
+			}
+			require.True(t, repo.fail)
+			_, cached := s.uploads.Load(slot)
+			require.False(t, cached)
+		})
+	}
+}
+
+func TestBlastUploadIsNotReusedAfterPairingTheSameNumberAgain(t *testing.T) {
+	s, ctx, req := blastFixture(t, &blastMediaFake{}, 2)
+	s.online = func(*whatsmeow.Client) bool { return true }
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	pair := func(companion uint16) {
+		jid := types.JID{User: "15550000000", Device: companion, Server: types.DefaultUserServer}
+		slot.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &jid}})
+	}
+	pair(1)
+	createBlastAttachment(t, s, ctx, req)
+	s.runDue(ctx)
+	s.writes.Wait()
+	first, cached := s.uploads.Load(slot)
+	require.True(t, cached)
+
+	pair(1)                                                              // Reconnecting the same companion keeps the upload.
+	s.now = func() time.Time { return scheduleTestNow.Add(time.Second) } // before the next recipient is due
+	s.runDue(ctx)
+	s.writes.Wait()
+	kept, _ := s.uploads.Load(slot)
+	require.Same(t, first, kept)
+
+	pair(2)
+	s.runDue(ctx)
+	s.writes.Wait()
+	_, cached = s.uploads.Load(slot)
+	require.False(t, cached)
 }
 
 func TestBlastStorageFailureOmitsPrivatePaths(t *testing.T) {

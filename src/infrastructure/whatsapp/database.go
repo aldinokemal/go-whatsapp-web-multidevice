@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -53,7 +54,7 @@ func initDatabase(ctx context.Context, dbLog waLog.Logger, DBURI string) (*sqlst
 			return nil, fmt.Errorf("prepare sqlite session file: %w", err)
 		}
 		DBURI = sqlite.FormatChatStorageURI(DBURI, true, true)
-		container, err := sqlstore.New(ctx, sqlite.DriverName, DBURI, dbLog)
+		container, err := openSessionStore(ctx, sqlite.DriverName, DBURI, dbLog)
 		if err != nil {
 			return nil, err
 		}
@@ -70,10 +71,27 @@ func initDatabase(ctx context.Context, dbLog waLog.Logger, DBURI string) (*sqlst
 		if err != nil {
 			return nil, err
 		}
-		return sqlstore.New(ctx, "postgres", secured, dbLog)
+		return openSessionStore(ctx, "postgres", secured, dbLog)
 	}
 
 	return nil, errors.New("unknown database type: expected file:, postgres:// or postgresql://")
+}
+
+// openSessionStore is sqlstore.New with a larger idle pool. The default keeps two
+// connections, so several busy devices keep closing and reopening the rest.
+func openSessionStore(ctx context.Context, dialect, address string, dbLog waLog.Logger) (*sqlstore.Container, error) {
+	db, err := sql.Open(dialect, address)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %w", err)
+	}
+	// No idle timeout: closing the last connection deletes an in-memory database.
+	db.SetMaxIdleConns(8)
+	container := sqlstore.NewWithDB(db, dialect, dbLog)
+	if err := container.Upgrade(ctx); err != nil {
+		_ = container.Close()
+		return nil, fmt.Errorf("failed to upgrade database: %w", err)
+	}
+	return container, nil
 }
 
 // PostgresDSN applies the same TLS defaults and URI validation to every GOWA store.

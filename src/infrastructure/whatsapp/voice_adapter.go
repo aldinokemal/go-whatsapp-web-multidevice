@@ -3,11 +3,14 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +28,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-var errVoiceScope = errors.New("invalid voice call scope")
+var (
+	errVoiceScope   = errors.New("invalid voice call scope")
+	errNoCallDevice = errors.New("no callee device can receive the call key")
+)
 
 func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 	v := &VoiceCalls{ready: voip.Available, videoReady: voip.VideoAvailable}
@@ -44,15 +50,21 @@ func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 			return nil, err
 		}
 		devices, err := wa.GetUserDevices(ctx, []types.JID{peer})
-		if err != nil || len(devices) == 0 {
-			return nil, errVoiceScope
+		if err != nil {
+			return nil, err
 		}
 		var id [16]byte
 		rand.Read(id[:])
 		key := make([]byte, 32)
 		rand.Read(key)
 		c := newPluginCall(wa, strings.ToUpper(hex.EncodeToString(id[:])), peer, peer, wa.Store.GetLID())
-		c.alias = jid
+		c.alias = NormalizeJIDFromLID(ctx, jid, wa)
+		c.issueToken = func() {
+			di := wa.DangerousInternals()
+			if now := time.Now(); privacyTokenDue(di.GetTCTokenSenderTS(peer), now) {
+				go di.IssuePrivacyTokenAndSave(peer, now)
+			}
+		}
 		if c.self.IsEmpty() {
 			c.Abort()
 			return nil, errVoiceScope
@@ -73,7 +85,7 @@ func newVoiceCalls(wa *whatsmeow.Client) *VoiceCalls {
 		s.call, s.busy = c, true
 		v.mu.Unlock()
 		if err = c.start(ctx, "outgoing", key, nil); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("start call: %w (%s)", err, cmp.Or(c.Details().EndReason, "interrupted"))
 		}
 		return c, nil
 	}
@@ -139,15 +151,9 @@ func (v *VoiceCalls) rawCall(n *b.Node) {
 		}
 		return
 	}
-	c := v.worker()
-	if c == nil {
-		return
+	if c := v.worker(); c != nil {
+		c.forwardACK(*n)
 	}
-	id := n.AttrGetter().OptionalString("id")
-	if !c.matchesACK(id, n) {
-		return
-	}
-	c.event(types.EmptyJID, n)
 }
 
 func (v *VoiceCalls) worker() *pluginCall {
@@ -182,9 +188,9 @@ func (v *VoiceCalls) offer(wa *whatsmeow.Client, ev *events.CallOffer) {
 		v.stale = ""
 	}
 	v.mu.Unlock()
-	a := ev.Data.AttrGetter()
-	if a.OptionalString("is_call_ended") == "1" || a.OptionalString("terminate_reason") != "" {
-		v.forward(ev.BasicCallMeta, ev.Data)
+	if ended, reason := endedCallOffer(ev.Data); ended {
+		// A worker reads these two attributes only, never the hint inside the offer.
+		v.forward(ev.BasicCallMeta, &b.Node{Tag: "offer", Attrs: b.Attrs{"is_call_ended": "1", "terminate_reason": reason}})
 		return
 	}
 	_, group := ev.Data.GetOptionalChildByTag("group_info")
@@ -241,7 +247,7 @@ func callPart(n *b.Node) wire.Part {
 		}
 		return p
 	}
-	for _, k := range []string{"type", "reason", "error", "call-id", "is_call_ended", "terminate_reason", "id", "jid", "pid", "peer_pid", "relay_id", "relay_name", "token_id", "xtoken_id", "auth_token_id", "is_fna", "c2r_rtt", "xlatency", "latency", "ver"} {
+	for _, k := range []string{"type", "reason", "error", "call-id", "is_call_ended", "terminate_reason", "id", "jid", "pid", "peer_pid", "relay_id", "relay_name", "token_id", "xtoken_id", "auth_token_id", "is_fna", "protocol", "c2r_rtt", "xlatency", "latency", "ver"} {
 		switch a := n.Attrs[k].(type) {
 		case string:
 			p.Attrs[k] = a
@@ -274,23 +280,36 @@ func callPart(n *b.Node) wire.Part {
 	return p
 }
 
+// seal encrypts the call key for every device that can receive it. c.devices
+// keeps the full rung set: the server also rings a device we could not encrypt
+// for, so the worker still has to dismiss it.
 func (c *pluginCall) seal(ctx context.Context, wa *whatsmeow.Client, key []byte) error {
+	// Clients never establish Signal sessions with hosted (Cloud API) companions.
+	c.devices = slices.DeleteFunc(c.devices, func(dev types.JID) bool {
+		return dev.Device == 99 || dev.Server == types.HostedServer || dev.Server == types.HostedLIDServer
+	})
 	var dest []b.Node
 	var identity bool
 	for _, dev := range c.devices {
 		ciphertext, typ, need, err := encryptCallKeyForDevice(ctx, wa, dev, key)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
-			return err
+			logrus.Warn("Skipped a callee device without a usable Signal session")
+			continue
 		}
 		identity = identity || need
 		enc := b.Node{Tag: "enc", Attrs: b.Attrs{"v": "2", "type": typ, "count": "0"}, Content: ciphertext}
-		if len(c.devices) == 1 {
-			c.envelope = enc
-		} else {
-			dest = append(dest, b.Node{Tag: "to", Attrs: b.Attrs{"jid": dev}, Content: []b.Node{enc}})
-		}
+		dest = append(dest, b.Node{Tag: "to", Attrs: b.Attrs{"jid": dev}, Content: []b.Node{enc}})
 	}
-	if len(dest) > 0 {
+	switch {
+	case len(dest) == 0:
+		return errNoCallDevice
+	case len(c.devices) == 1:
+		c.envelope = dest[0].GetChildren()[0]
+	default:
+		// A single surviving key must stay addressed to its own device.
 		c.envelope = b.Node{Tag: "destination", Content: dest}
 	}
 	if identity {
@@ -300,10 +319,18 @@ func (c *pluginCall) seal(ctx context.Context, wa *whatsmeow.Client, key []byte)
 		}
 		c.identity = data
 	}
-	if pt, err := wa.Store.PrivacyTokens.GetPrivacyToken(ctx, c.peer); err == nil && pt != nil {
-		c.privacy = pt.Token
+	// Returns no expired token and loads the sender timestamp for issueToken.
+	if token, err := wa.DangerousInternals().EnsureTCToken(ctx, c.peer); err == nil {
+		c.privacy = token
 	}
 	return nil
+}
+
+// privacyTokenDue mirrors shouldSendNewTCToken, which whatsmeow does not export:
+// a contact gets one token per seven-day bucket.
+func privacyTokenDue(sent, now time.Time) bool {
+	const bucket = 7 * 24 * 60 * 60
+	return now.Unix()/bucket > sent.Unix()/bucket
 }
 
 // A cache miss may need one usync query before device discovery.
@@ -324,7 +351,7 @@ func resolvePeerLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) (
 	if lid := utils.ResolvePhoneToLID(ctx, jid, cli); !lid.IsEmpty() {
 		return lid, nil
 	}
-	return types.EmptyJID, errVoiceScope
+	return types.EmptyJID, errors.New("WhatsApp returned no LID for the callee")
 }
 
 // callKeyPlaintext wraps the raw callKey as the Signal message body

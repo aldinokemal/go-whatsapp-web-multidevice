@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -18,7 +19,7 @@ import (
 )
 
 type ServerTarget struct {
-	BaseURL, DeviceID, Credential string `json:"-"`
+	BaseURL, DeviceID, Credential, DeviceAPIKey string `json:"-"`
 }
 
 func loopback(u *url.URL) bool {
@@ -88,16 +89,24 @@ func (t ServerTarget) MatchesLocal(host, port, basePath string) bool {
 
 var serverVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 
+// Device API keys contain 32 random bytes encoded as unpadded base64url.
+var deviceAPIKey = regexp.MustCompile(`^gowa_dev_[A-Za-z0-9_-]{43}$`)
+
 // CheckServer shares the caller's deadline across the three read-only probes.
 func CheckServer(ctx context.Context, client *http.Client, target ServerTarget) []cli.Check {
 	if !target.Valid() {
 		return []cli.Check{{ID: "arguments", Status: "fail", Code: "INVALID_ARGUMENTS", Action: "correct_arguments"}}
 	}
+	var basic string
 	if target.Credential != "" {
 		user, password, _ := strings.Cut(target.Credential, ":")
 		if user == "" || password == "" || strings.Contains(target.Credential, ",") || strings.IndexFunc(target.Credential, unicode.IsControl) >= 0 {
 			return []cli.Check{{ID: "auth", Status: "fail", Code: "SERVER_AUTH_INVALID"}}
 		}
+		basic = "Basic " + base64.StdEncoding.EncodeToString([]byte(target.Credential))
+	}
+	if target.DeviceAPIKey != "" && !deviceAPIKey.MatchString(target.DeviceAPIKey) {
+		return []cli.Check{{ID: "auth", Status: "fail", Code: "DEVICE_API_KEY_INVALID"}}
 	}
 	u, _ := url.Parse(target.BaseURL)
 	origin := u.Scheme + "://" + u.Host
@@ -121,7 +130,7 @@ func CheckServer(ctx context.Context, client *http.Client, target ServerTarget) 
 	var checks []cli.Check
 	fail := func(id, code string) []cli.Check {
 		action := "inspect_server"
-		if code == "DEVICE_NOT_FOUND" || code == "DEVICE_NOT_READY" {
+		if strings.HasPrefix(code, "DEVICE_") {
 			action = "inspect_device"
 		}
 		return append(checks, cli.Check{ID: id, Status: "fail", Code: code, Action: action})
@@ -138,27 +147,43 @@ func CheckServer(ctx context.Context, client *http.Client, target ServerTarget) 
 		return fail("health", "API_INCOMPATIBLE")
 	}
 
-	status, body, failure = probeGET(ctx, &probe, base+"/app/info", target.Credential)
-	if failure != "" {
-		return fail("api", failure)
+	// A device-only operator has no access to the global API. Never send
+	// the device key to /app/info or retry the slot probe as an administrator.
+	if target.DeviceAPIKey != "" && basic == "" {
+		checks = append(checks, cli.Check{ID: "api", Status: "skip", Code: "API_SKIPPED"})
+	} else {
+		status, body, failure = probeGET(ctx, &probe, base+"/app/info", basic)
+		if failure != "" {
+			return fail("api", failure)
+		}
+		var info struct {
+			Code    string
+			Results struct{ Version string }
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &info) != nil || info.Code != "SUCCESS" || !serverVersion.MatchString(info.Results.Version) {
+			return fail("api", "API_INCOMPATIBLE")
+		}
+		checks = append(checks, cli.Check{ID: "api", Status: "pass", Code: "API_OK"})
 	}
-	var info struct {
-		Code    string
-		Results struct{ Version string }
-	}
-	if status != http.StatusOK || json.Unmarshal(body, &info) != nil || info.Code != "SUCCESS" || !serverVersion.MatchString(info.Results.Version) {
-		return fail("api", "API_INCOMPATIBLE")
-	}
-	checks = append(checks, cli.Check{ID: "api", Status: "pass", Code: "API_OK"})
 	if target.DeviceID == "" {
 		return append(checks, cli.Check{ID: "device", Status: "skip", Code: "DEVICE_SKIPPED"})
 	}
-	if target.Credential == "" {
+	authorization := basic
+	if target.DeviceAPIKey != "" {
+		authorization = "Bearer " + target.DeviceAPIKey
+	}
+	if authorization == "" {
 		return fail("device", "API_AUTH_FAILED")
 	}
 
 	slot := strings.ReplaceAll(url.PathEscape(target.DeviceID), "+", "%2B")
-	status, body, failure = probeGET(ctx, &probe, base+"/devices/"+slot+"/status", target.Credential)
+	status, body, failure = probeGET(ctx, &probe, base+"/devices/"+slot+"/status", authorization)
+	if status == http.StatusForbidden {
+		return fail("device", "DEVICE_ACCESS_DENIED")
+	}
+	if status == http.StatusUnauthorized && target.DeviceAPIKey != "" {
+		return fail("device", "DEVICE_API_KEY_INVALID")
+	}
 	if failure != "" {
 		return fail("device", failure)
 	}
@@ -186,14 +211,13 @@ func CheckServer(ctx context.Context, client *http.Client, target ServerTarget) 
 	return append(checks, cli.Check{ID: "device", Status: "pass", Code: "DEVICE_READY"})
 }
 
-func probeGET(ctx context.Context, client *http.Client, endpoint, credential string) (int, []byte, string) {
+func probeGET(ctx context.Context, client *http.Client, endpoint, authorization string) (int, []byte, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, nil, "API_INCOMPATIBLE"
 	}
-	if credential != "" {
-		user, password, _ := strings.Cut(credential, ":")
-		req.SetBasicAuth(user, password)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
 	}
 	res, err := client.Do(req)
 	if err != nil {
@@ -202,7 +226,7 @@ func probeGET(ctx context.Context, client *http.Client, endpoint, credential str
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return 0, nil, "API_AUTH_FAILED"
+		return res.StatusCode, nil, "API_AUTH_FAILED"
 	case http.StatusServiceUnavailable:
 		return 0, nil, "SERVER_UNAVAILABLE"
 	case http.StatusNotFound:

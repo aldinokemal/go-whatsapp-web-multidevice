@@ -15,15 +15,21 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
+// messageByIDSQL finds a message by ID and account. Without statistics SQLite
+// prefers the device index and walks the account's whole history. The unary plus
+// leaves only the primary key, which starts with the ID.
+func (r *SQLRepository) messageByIDSQL() sqlTemplate {
+	var device sqlTemplate = "+device_id"
+	if r.postgres {
+		device = "device_id"
+	}
+	return "SELECT " + r.messageProjection() + " FROM messages WHERE id = ? AND " + device + " = ? LIMIT 1"
+}
+
 // GetMessageByIDAndDevice retrieves a message by its ID scoped to a specific device,
 // so a message ID belonging to another device cannot be read from device-isolated flows.
 func (r *SQLRepository) GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error) {
-	query := "SELECT " + r.messageProjection() + ` FROM messages
-		WHERE id = ? AND device_id = ?
-		LIMIT 1
-	`
-
-	message, err := r.scanMessage(r.bind(query).row(r.db, id, deviceID))
+	message, err := r.scanMessage(r.bind(r.messageByIDSQL()).row(r.db, id, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -142,8 +148,7 @@ func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatSt
 	if message.Poll != nil {
 		return r.storeMessages(ctx, []*domainChatStorage.Message{message}, preserveEdits)
 	}
-	_, err := r.messageUpsertSQL(1, preserveEdits).execContext(ctx, r.db, messageArgs(message, time.Now())...)
-	return err
+	return r.messageUpsertSQL(1, preserveEdits).execCached(ctx, r, messageArgs(message, time.Now())...)
 }
 
 // UpdateMessageMedia replaces only the media location and integrity fields of
