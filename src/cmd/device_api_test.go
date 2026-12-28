@@ -250,6 +250,7 @@ func TestDeviceAPI(t *testing.T) {
 	request(key, "GET", "/chats?device_id=two", "one", "", 403)
 	request(key, "GET", "/chats?device_id=one&device_id=two", "", "", 403)
 	request(key, "POST", "/send/message", "", "{}", 403)
+	request(key, "POST", "/send/interactive-reply", "", "{}", 403)
 	request(admin, "GET", "/chats", jid.String(), "", 403)
 	request(admin, "POST", "/chatwoot/sync", "", `{"device_id":"one"}`, 403)
 	request(admin, "GET", "/chatwoot/sync/status?device_id=one", "", "", 403)
@@ -355,6 +356,7 @@ func TestDeviceAPI(t *testing.T) {
 		request(sendKey, "POST", "/send/"+kind, "", `{"reply_message_id":"m","scheduled_at":"2031-05-05T00:00:00Z"}`, 403)
 	}
 	request(sendKey, "POST", "/send/message", "", "reply_message_id=M", 403)
+	request(sendKey, "POST", "/send/interactive-reply", "", "{}", 403)
 	request(sendKey, "POST", "/message/1/forward", "", "{}", 403)
 	require.Nil(t, send.device)
 	request(sendKey, "POST", "/send/file", "", `{"phone":"628","file_url":"https://example.org/file.pdf"}`, 200)

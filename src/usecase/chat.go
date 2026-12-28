@@ -38,6 +38,7 @@ type chatStore interface {
 	GetFilteredMessageCount(*domainChatStorage.MessageFilter) (int64, error)
 	GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error)
 	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*domainChatStorage.Message, error)
+	UpdateChatTimer(deviceID, chatJID, alias string, seconds uint32) error
 	DeleteChatByDevice(deviceID string, through, storedBefore time.Time, chatJIDs ...string) error
 }
 
@@ -410,6 +411,12 @@ func (service serviceChat) SetDisappearingTimer(ctx context.Context, request dom
 		return response, err
 	}
 
+	deviceID := storageDeviceID(ctx)
+	alias, lookupErr := counterpartJID(ctx, client.Store.LIDs, targetJID.ToNonAD())
+	if lookupErr != nil {
+		logrus.WithError(lookupErr).Warn("Could not look up chat alias for disappearing timer")
+	}
+
 	// Set disappearing timer using whatsmeow
 	if err = client.SetDisappearingTimer(ctx, targetJID, time.Duration(request.TimerSeconds)*time.Second, time.Now()); err != nil {
 		logrus.WithError(err).WithFields(logrus.Fields{
@@ -419,11 +426,9 @@ func (service serviceChat) SetDisappearingTimer(ctx context.Context, request dom
 		return response, err
 	}
 
-	// Update local storage immediately for consistency
-	if existingChat := storedChat(service.chatStorageRepo, storageDeviceID(ctx), chatKeys(request.ChatJID, targetJID)...); existingChat != nil {
-		existingChat.EphemeralExpiration = request.TimerSeconds
-		existingChat.ArchivePending = true
-		_ = service.chatStorageRepo.StoreChat(existingChat)
+	// WhatsApp already accepted the timer. A storage error must not trigger another send.
+	if err := service.chatStorageRepo.UpdateChatTimer(deviceID, targetJID.ToNonAD().String(), alias.ToNonAD().String(), request.TimerSeconds); err != nil {
+		logrus.WithError(err).Warn("Could not store disappearing timer")
 	}
 
 	// Build response

@@ -1,6 +1,7 @@
 package chatstorage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -69,6 +70,17 @@ func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatSt
 		stamp, chat.Backfill, chat.Backfill)
 }
 
+// UpdateChatTimer changes both existing copies of a chat without rewriting
+// message activity, archive state or names from an earlier read.
+func (r *SQLRepository) UpdateChatTimer(deviceID, chatJID, alias string, seconds uint32) error {
+	if deviceID == "" || chatJID == "" {
+		return fmt.Errorf("device and chat are required to update the timer")
+	}
+	_, err := r.bind(`UPDATE chats SET ephemeral_expiration = ?, timer_pending = FALSE, updated_at = ?
+		WHERE device_id = ? AND jid IN (?, ?)`).exec(r.db, seconds, time.Now(), deviceID, chatJID, cmp.Or(alias, chatJID))
+	return err
+}
+
 // UpdateGroupSubject updates only the name and timestamp of an existing group row.
 func (r *SQLRepository) UpdateGroupSubject(deviceID, groupJID, subject string) (bool, error) {
 	return r.setGroupSubject(deviceID, groupJID, subject, false)
@@ -100,7 +112,7 @@ func (r *SQLRepository) setGroupSubject(deviceID, groupJID, subject string, only
 func (r *SQLRepository) chatProjection() sqlTemplate {
 	return "SELECT c.device_id, c.jid, c.name, " + r.timeProjection("c.last_message_time") +
 		", c.ephemeral_expiration, " + r.timeProjection("c.created_at") + ", " + r.timeProjection("c.updated_at") +
-		", c.archived FROM chats c"
+		", c.archived, c.timer_pending FROM chats c"
 }
 
 // GetChatByDevice retrieves a chat by JID for a specific device
@@ -244,7 +256,7 @@ func (r *SQLRepository) scanChat(scanner interface{ Scan(...any) error }) (*doma
 	chat := &domainChatStorage.Chat{}
 	err := scanner.Scan(
 		&chat.DeviceID, &chat.JID, &chat.Name, scanTime(&chat.LastMessageTime), &chat.EphemeralExpiration,
-		scanTime(&chat.CreatedAt), scanTime(&chat.UpdatedAt), &chat.Archived,
+		scanTime(&chat.CreatedAt), scanTime(&chat.UpdatedAt), &chat.Archived, &chat.TimerPending,
 	)
 	return chat, err
 }

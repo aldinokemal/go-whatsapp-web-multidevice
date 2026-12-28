@@ -7457,6 +7457,82 @@ paths:
                         type: string
                         example: 'my-device-id'
 
+  /send/interactive-reply:
+    post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
+      operationId: sendInteractiveReply
+      tags: [send]
+      summary: Answer a received list, buttons, template or native-flow message (experimental)
+      description: |
+        Submit a selection to a WhatsApp bot. This experimental REST endpoint sends
+        immediately. Scheduling and MCP are unsupported. A successful response confirms
+        submission only. The bot may ignore the choice.
+
+        The original message must be stored for the sending device in the recipient's chat.
+        The reply quotes its stored text and inherits the chat's disappearing-message timer.
+        Retry with the same Idempotency-Key to retrieve a completed send even if the original
+        menu has since been deleted.
+
+        For quick replies, use the webhook button’s reply_kind as kind.
+        Use list for a row, buttons for a reply button, template for a template button or
+        native_flow for a version 3 native-flow response. For quick_reply and single_select,
+        a nonempty string in params_json.id takes precedence over selected_id.
+        The final params_json object must fit within 8192 UTF-8 bytes.
+
+        The contributor verified list replies against a live bot. The buttons, template
+        and native_flow replies have only been tested with local message fixtures.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, reply_message_id, kind, title]
+              properties:
+                phone: {type: string, example: '6281234567890'}
+                reply_message_id: {type: string, description: ID of the received business message being answered, maxLength: 128}
+                kind: {type: string, enum: [list, buttons, template, native_flow, button, template_button], description: 'button and template_button (as reported in webhook interactive_reply.kind) are aliases of buttons and template'}
+                selected_id: {type: string, description: 'Row id (list) or button id (buttons, template). Required for those kinds.'}
+                title: {type: string, description: Visible text of the chosen option}
+                description: {type: string, description: List row description (list only)}
+                index: {type: integer, minimum: 0, maximum: 4294967295, description: Template button position (template only)}
+                name: {type: string, description: Native-flow button name (native_flow only)}
+                params_json: {type: string, description: 'Native-flow response params as a JSON object string (native_flow only), at most 8192 UTF-8 bytes. For quick_reply/single_select, defaults to {"id": selected_id}; one of the two is required.'}
+            example:
+              phone: '6281234567890'
+              reply_message_id: 3EB0B430B6F8F1D0E053AC120E0A9E5C
+              kind: list
+              selected_id: '2'
+              title: Sales
+              description: Quotes and orders
+      responses:
+        '200':
+          description: WhatsApp accepted the submission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResponse'
+        '400':
+          description: Invalid request or the quoted message is missing from this device or chat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
+        '500':
+          description: Chat storage or WhatsApp send failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/interactive:
     post:
       x-device-scopes: [whatsapp:send]

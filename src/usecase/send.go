@@ -255,6 +255,7 @@ func getVideoMetadata(ctx context.Context, videoPath string) videoMetadata {
 
 type sendStore interface {
 	messageLookup
+	GetMessageByIDChatAndDevice(deviceID, chatJID, id string) (*domainChatStorage.Message, error)
 	domainChatStorage.SentMessageStore
 	domainChatStorage.MediaUpdater
 	domainChatStorage.SendPacingStore
@@ -571,6 +572,69 @@ func (service *serviceSend) sendContext(ctx context.Context, recipient types.JID
 		info.ForwardingScore = proto.Uint32(100)
 	}
 	return service.mergeReplyContext(ctx, info, replyID, recipient)
+}
+
+// A selection must quote a menu in the recipient's chat. Message IDs alone
+// can match unrelated chats on the same device.
+func (service *serviceSend) interactiveReplyContext(ctx context.Context, req domainSend.InteractiveReplyRequest, to types.JID) (*waE2E.ContextInfo, error) {
+	deviceID := storageDeviceID(ctx)
+	client := whatsapp.ClientFromContext(ctx)
+	if deviceID == "" || service.chatStorageRepo == nil || client == nil || client.Store == nil {
+		return nil, fmt.Errorf("cannot quote a menu without device-scoped chat storage")
+	}
+	to = to.ToNonAD()
+	alias, aliasErr := counterpartJID(ctx, client.Store.LIDs, to)
+	// Live timer updates follow the resolved chat. The menu itself can
+	// still belong to the LID explicitly selected by the caller.
+	timerKeys := [2]types.JID{to, alias.ToNonAD()}
+	menuKeys := timerKeys
+	if requested := utils.FormatJID(req.Phone); requested.Server == types.HiddenUserServer && requested != to {
+		if aliasErr != nil {
+			return nil, aliasErr
+		}
+		if requested != timerKeys[1] {
+			return nil, pkgError.ValidationError("reply chat no longer matches the recipient")
+		}
+		menuKeys = [2]types.JID{requested, to}
+	}
+
+	var message *domainChatStorage.Message
+	var settings *domainChatStorage.Chat
+	var err error
+	for i, chat := range menuKeys {
+		if chat.IsEmpty() {
+			break
+		}
+		if message == nil {
+			message, err = service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, chat.String(), req.ReplyMessageID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		// A known zero explicitly disables disappearing messages.
+		if settings == nil || settings.TimerPending {
+			settings, err = service.chatStorageRepo.GetChatByDevice(deviceID, timerKeys[i].String())
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	// An exact match with a known timer needs no reverse mapping.
+	if aliasErr != nil && (message == nil || settings == nil || settings.TimerPending) {
+		return nil, aliasErr
+	}
+	if message == nil {
+		return nil, pkgError.ValidationError("reply_message_id not found for this device and chat")
+	}
+	info := &waE2E.ContextInfo{
+		StanzaID:      proto.String(req.ReplyMessageID),
+		Participant:   proto.String(normalizeStoredSender(ctx, message.Sender)),
+		QuotedMessage: &waE2E.Message{Conversation: proto.String(message.Content)},
+	}
+	if settings != nil && !settings.TimerPending && settings.EphemeralExpiration != 0 {
+		info.Expiration = proto.Uint32(settings.EphemeralExpiration)
+	}
+	return info, nil
 }
 
 // mergeReplyContext quotes a stored message. When that message lives in a group
