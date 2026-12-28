@@ -110,6 +110,9 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
 - Session keys: `key_cache.go` redirects selected stores on the first `Device.Save`.
   The phone identity is written before `PairSuccess`. Leave privacy tokens in
   durable primary WhatsApp storage.
+- Create clients with `newClient`. It keeps sent messages in the session database
+  so whatsmeow can answer retry requests after a restart. Copies older than
+  7 days are removed when that account sends again, not when a chat is deleted.
 - Expired media: `media_retry.go` routes `events.MediaRetry` to the downloads
   waiting for it; `media_recovery.go` is the recovery shared by stored-media
   download paths. It waits up to `DefaultMediaRetryTimeout` for the phone, so call

@@ -5004,7 +5004,7 @@ paths:
       tags:
         - chat
       summary: Delete a chat
-      description: Delete this chat for the selected account across linked devices. After WhatsApp accepts the request, GOWA removes local history through the last stored message. Downloaded files, call records and scheduled sends remain. Other participants keep their copies.
+      description: Delete this chat for the selected account across linked devices. After WhatsApp accepts the request, GOWA removes local history through the last stored message. Downloaded files, call records and scheduled sends remain, as do the copies of sent messages that the session database keeps for resend requests. Other participants keep their copies.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
