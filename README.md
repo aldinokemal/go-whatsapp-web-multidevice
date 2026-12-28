@@ -131,7 +131,7 @@ Use an SDK version that matches your server. The [SDK guide](docs/sdk/readme.md)
 
 If GOWA saves you time or runs part of your business, please consider [sponsoring it on GitHub](https://github.com/sponsors/aldinokemal). Sponsorship makes time for fixing bugs, keeping up with WhatsApp changes, and reviewing contributions.
 
-Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield** for sponsoring this project!
+Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, **CapyShield**, and **VPSDime** for sponsoring this project!
 
 <table>
   <thead>
@@ -203,6 +203,20 @@ Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, and **CapyShield**
         <strong>CapyShield</strong> provides security guardrails for your code, dependencies, infrastructure, websites, mobile apps, and AI agents.
         Its checks draw on OWASP, SLSA, OpenSSF, CVE, and OpenVEX.
         <a href="https://capyshield.com/?ref=gowa"><strong>Try it free →</strong></a>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <a href="https://vpsdime.com">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="gallery/vpsdime-logo-dark.png">
+            <img src="gallery/vpsdime-logo-light.png" alt="VPSDime" width="150">
+          </picture>
+        </a>
+      </td>
+      <td>
+        <strong>VPSDime</strong> provides Linux, Windows and storage VPS hosting in the US and Europe. Open source projects can apply for a free VPS.
+        <a href="https://vpsdime.com"><strong>Try&nbsp;now&nbsp;→</strong></a>
       </td>
     </tr>
   </tbody>
