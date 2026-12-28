@@ -157,7 +157,9 @@ func TestMixedOffsetMessageTimestamps(t *testing.T) {
 	db := repo.db
 	const device, chat = "device", "chat"
 	base := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
-	require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: device, JID: chat, Name: chat, LastMessageTime: base}))
+	// Seed the v54 table before the current writer's name_only column exists.
+	_, err := db.Exec("INSERT INTO chats (device_id, jid, name, last_message_time) VALUES (?, ?, ?, ?)", device, chat, chat, base)
+	require.NoError(t, err)
 	message := func(id string, ts time.Time) *domainChatStorage.Message {
 		return &domainChatStorage.Message{ID: id, DeviceID: device, ChatJID: chat, Sender: chat, Content: "hello", Timestamp: ts}
 	}

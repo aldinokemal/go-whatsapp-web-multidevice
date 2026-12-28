@@ -507,6 +507,9 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 71: keep the latest time for coalesced edits without rewriting history.
 		coalescedEditTime,
+
+		// Migration 72: distinguish push-name placeholders from configured chats.
+		chatNameOnly,
 	}
 }
 
@@ -559,3 +562,9 @@ CREATE UNIQUE INDEX devices_api_key_hash ON devices(api_key_hash) WHERE api_key_
 const devicePurgeAccount = `ALTER TABLE devices ADD COLUMN purge_account TEXT NOT NULL DEFAULT ''`
 
 const coalescedEditTime = `ALTER TABLE messages ADD COLUMN coalesced_edit_ms BIGINT`
+
+// Only untouched legacy placeholders are unambiguous. Preserve explicit
+// settings on any existing chat that may have been edited locally.
+const chatNameOnly = `ALTER TABLE chats ADD COLUMN name_only BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE chats SET name_only = TRUE WHERE substr(last_message_time, 1, 10) = '0001-01-01'
+	AND ephemeral_expiration = 0 AND NOT archived AND created_at = updated_at`

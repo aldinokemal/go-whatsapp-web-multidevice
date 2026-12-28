@@ -315,6 +315,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 				DeviceID:        deviceID,
 				JID:             jidStr,
 				Name:            name,
+				NameOnly:        true,
 				LastMessageTime: time.Time{}, // Use zero time so it doesn't bubble up in chat list
 			}
 			if err := chatStorageRepo.StoreChatContext(ctx, newChat); err != nil {
@@ -328,6 +329,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 		// Update chat name if it's different
 		if existingChat.Name != name {
 			existingChat.Name = name
+			existingChat.NameOnly = true
 			if err := chatStorageRepo.StoreChatContext(ctx, existingChat); err != nil {
 				log.Warnf("Failed to update chat name for %s: %v", jidStr, err)
 			} else {

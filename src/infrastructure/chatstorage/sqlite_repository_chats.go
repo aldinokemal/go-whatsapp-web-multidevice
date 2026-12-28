@@ -47,23 +47,22 @@ func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatSt
 		activity = stamp
 		stored = "chats.last_message_time"
 	}
-	// PUSH_NAME can create a chat before the phone sends its settings.
-	// Only initialize an untouched placeholder. A local timer or archive
-	// change updates updated_at even when no messages have arrived.
-	const nameOnly = `(substr(chats.last_message_time, 1, 10) = '0001-01-01'
-		AND chats.ephemeral_expiration = 0 AND NOT chats.archived AND chats.created_at = chats.updated_at)`
+	// Push names never supply settings. A backfill may supply them once,
+	// until a conversation or explicit local action initializes the chat.
+	const keepSettings = `excluded.name_only OR (? AND NOT chats.name_only)`
 	upsertChat := `
-		INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived, name_only)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(jid, device_id) DO UPDATE SET
 			name = CASE WHEN ? OR (? AND chats.name IN ('', 'Group ' || ?, chats.jid, ?)) THEN excluded.name ELSE chats.name END,
 			last_message_time = CASE WHEN ` + stored + ` >= ? THEN chats.last_message_time ELSE excluded.last_message_time END,
-			ephemeral_expiration = CASE WHEN ? AND NOT ` + nameOnly + ` THEN chats.ephemeral_expiration ELSE excluded.ephemeral_expiration END,
+			ephemeral_expiration = CASE WHEN ` + keepSettings + ` THEN chats.ephemeral_expiration ELSE excluded.ephemeral_expiration END,
 			updated_at = excluded.updated_at,
-			archived = CASE WHEN ? AND NOT ` + nameOnly + ` THEN chats.archived ELSE excluded.archived END
+			archived = CASE WHEN ` + keepSettings + ` THEN chats.archived ELSE excluded.archived END,
+			name_only = chats.name_only AND excluded.name_only
 	`
 	return r.bind(upsertChat).execCached(ctx, r, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
-		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp, chat.Backfill, chat.Backfill)
+		now, now, chat.Archived, chat.NameOnly, !group, meaningful, groupID, groupID, stamp, chat.Backfill, chat.Backfill)
 }
 
 // UpdateGroupSubject updates only the name and timestamp of an existing group row.

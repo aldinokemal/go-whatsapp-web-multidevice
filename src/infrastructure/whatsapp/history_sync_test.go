@@ -203,9 +203,12 @@ func TestHistorySyncBackfillInitializesPushNameSettingsOnce(t *testing.T) {
 			names := &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_PUSH_NAME.Enum(),
 				Pushnames: []*waHistorySync.Pushname{{ID: proto.String(jid), Pushname: proto.String("Alice")}}}
 			require.NoError(t, processHistorySync(ctx, names, repo, nil))
+			names.Pushnames[0].Pushname = proto.String("Bob")
+			require.NoError(t, processHistorySync(ctx, names, repo, nil))
 			placeholder, err := repo.GetChatByDevice(device, jid)
 			require.NoError(t, err)
 			require.NotNil(t, placeholder)
+			require.Equal(t, "Bob", placeholder.Name)
 			require.True(t, placeholder.LastMessageTime.IsZero())
 			data := historySyncWithContextMessage(kind, jid, &waE2E.Message{Conversation: proto.String("message")})
 			data.Conversations[0].Archived = proto.Bool(true)
@@ -221,6 +224,8 @@ func TestHistorySyncBackfillInitializesPushNameSettingsOnce(t *testing.T) {
 			chat.EphemeralExpiration = 0
 			chat.Archived = false
 			require.NoError(t, repo.StoreChat(chat))
+			names.Pushnames[0].Pushname = proto.String("Carol")
+			require.NoError(t, processHistorySync(ctx, names, repo, nil))
 			require.NoError(t, processHistorySync(ctx, data, repo, nil))
 			chat, err = repo.GetChatByDevice(device, jid)
 			require.NoError(t, err)
