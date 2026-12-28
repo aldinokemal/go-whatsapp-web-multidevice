@@ -23,6 +23,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestScheduledRESTSendWithChatwootMirror(t *testing.T) {
+	enabled, forward, events := config.ChatwootEnabled, config.ChatwootForwardRESTSends, config.ChatwootEvents
+	t.Cleanup(func() {
+		config.ChatwootEnabled, config.ChatwootForwardRESTSends, config.ChatwootEvents = enabled, forward, events
+	})
+	config.ChatwootEnabled, config.ChatwootForwardRESTSends, config.ChatwootEvents = true, true, []string{"message"}
+
+	scheduler, repo := newScheduleTestService(t, nil)
+	scheduler.manager = whatsapp.NewDeviceManager(nil, nil, nil)
+	slot, _ := whatsapp.DeviceFromContext(scheduleTestContext())
+	require.NotNil(t, slot.PairedSender())
+	require.NoError(t, scheduler.manager.AddDevice(slot))
+	app := fiber.New()
+	defer app.Shutdown()
+	app.Use(middleware.Recovery(), middleware.DeviceMiddleware(scheduler.manager))
+	rest.InitRestSend(app, NewScheduledSendService(nil, scheduler))
+	for path, payload := range map[string]string{
+		"/send/message": `"message":"hello"`,
+		"/send/file":    `"file_url":"https://example.org/report.pdf"`,
+	} {
+		req := httptest.NewRequest("POST", path, strings.NewReader(`{"phone":"12025550101","scheduled_at":"2026-09-21T11:00:00Z","timezone":"UTC",`+payload+`}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, 200, resp.StatusCode, path)
+	}
+	total, err := repo.CountScheduledSends(domainChatStorage.ScheduledSendFilter{DeviceID: slot.ID()})
+	require.NoError(t, err)
+	require.Equal(t, 2, total)
+}
+
 func TestScheduledHTTPRetryAfterSQLiteDriverChange(t *testing.T) {
 	// v10.2 generated this schedule ID for "device-a" and "legacy-key".
 	const id = "b1fe544496ab05b2f484ccfeab7b1c5cac58335217e3ce6a787c12e4a421490b"

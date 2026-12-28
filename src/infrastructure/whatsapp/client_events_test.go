@@ -69,11 +69,13 @@ func TestStartupEventsFollowRegistryOwner(t *testing.T) {
 	// whatsmeow writes the phone's identity before PairSuccess, even if
 	// GOWA's startup context has already been cancelled.
 	require.NoError(t, client.Store.Identities.PutIdentity(t.Context(), "phone", [32]byte{1}))
+	lastQR := loginSequence.Load()
 	dispatch(&events.PairSuccess{ID: ad})
 	require.Equal(t, "LOGIN_SUCCESS", (<-websocket.Broadcast).Code)
 	paired := recvWebhook(t, got)
 	require.Equal(t, EventTypeDevicePaired, paired.body["event"])
 	require.Equal(t, "slot-a", paired.body["device_id"])
+	require.Greater(t, paired.body["payload"].(map[string]any)["sequence"], lastQR, "a late QR code must look older than the pairing")
 	trusted, err := keyDevice.Identities.IsTrustedIdentity(t.Context(), "phone", [32]byte{2})
 	require.NoError(t, err)
 	require.False(t, trusted, "the phone's identity must be stored in the key database")

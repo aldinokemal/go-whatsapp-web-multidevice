@@ -14,6 +14,81 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCheckSQLiteFileModeSequence(t *testing.T) {
+	t.Chdir(t.TempDir())
+	// Use an existing file so a missing database cannot mask a mode error.
+	require.NoError(t, os.WriteFile("store.db", nil, 0600))
+	for _, tc := range []struct {
+		modes string
+		valid bool
+	}{
+		{"ro&mode=rwc", false},
+		{"rw&mode=rwc", false},
+		{"rwc&mode=ro", true},
+		{"rwc&mode=rw&mode=ro", true},
+		{"rwc&mode=ro&mode=rw", false},
+		{"rw&mode=rw", true},
+		{"ro&mode=memory", true},
+		{"memory&mode=rwc", true},
+	} {
+		t.Run(tc.modes, func(t *testing.T) {
+			uri := "file:store.db?mode=" + tc.modes
+			db, err := sql.Open(sqlite.DriverName, uri)
+			require.NoError(t, err)
+			defer db.Close()
+			err = db.PingContext(t.Context())
+			require.Equal(t, tc.valid, err == nil, "driver %s: %v", sqlite.DriverName, err)
+			require.Equal(t, tc.valid, CheckSQLiteFile(uri, true) == nil, "Doctor must match the driver")
+		})
+	}
+}
+
+func TestCheckSQLiteFileURIOptions(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "store.db")
+	require.NoError(t, os.WriteFile(filename, nil, 0600))
+	path := filepath.ToSlash(filename)
+	if runtime.GOOS == "windows" {
+		path = "/" + path
+	}
+	uri := (&url.URL{Scheme: "file", Path: path}).String()
+	native := "unix"
+	if runtime.GOOS == "windows" {
+		native = "win32"
+	}
+	for name, tc := range map[string]struct {
+		uri   string
+		valid bool
+	}{
+		"empty authority":    {uri + "?mode=rw", true},
+		"localhost":          {strings.Replace(uri, "file://", "file://localhost", 1) + "?mode=rw", true},
+		"remote authority":   {strings.Replace(uri, "file://", "file://backup", 1) + "?mode=rw", false},
+		"remote memory":      {"file://backup/temp?mode=memory", false},
+		"unknown vfs":        {uri + "?vfs=bogus", false},
+		"empty vfs":          {uri + "?vfs=", false},
+		"unknown memory vfs": {"file:tmp?mode=memory&vfs=bogus", false},
+		"native vfs":         {uri + "?vfs=" + native, true},
+		"repeated vfs":       {uri + "?vfs=" + native + "&vfs=" + native, true},
+		// The CGO driver uses the final VFS. Modernc rejects conflicting names.
+		"conflicting vfs":                {uri + "?vfs=bogus&vfs=" + native, sqlite.DriverName == "sqlite3"},
+		"invalid cache":                  {uri + "?cache=bogus", false},
+		"valid cache":                    {uri + "?cache=shared", true},
+		"private cache":                  {uri + "?cache=private", true},
+		"terminated cache value":         {uri + "?cache=shared%00ignored", true},
+		"invalid terminated cache value": {uri + "?cache=bogus%00shared", false},
+		"invalid later cache":            {uri + "?cache=shared%00ignored&cache=bogus", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := sql.Open(sqlite.DriverName, tc.uri)
+			require.NoError(t, err)
+			defer db.Close()
+			err = db.PingContext(t.Context())
+			require.Equal(t, tc.valid, err == nil, "driver %s: %v", sqlite.DriverName, err)
+			require.Equal(t, tc.valid, CheckSQLiteFile(tc.uri, true) == nil, "Doctor must match the driver")
+		})
+	}
+}
+
 func TestInitDatabaseDoesNotDiscloseCredentials(t *testing.T) {
 	for _, scheme := range []string{"mysql", "postgres", "postgresql"} {
 		_, err := initDatabase(t.Context(), nil, scheme+"://user:secret@host:bad-port/db")

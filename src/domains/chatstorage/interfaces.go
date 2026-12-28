@@ -68,6 +68,8 @@ type MessageEventStore interface {
 	DeleteMessageByDevice(deviceID, id, chatJID string) error
 	// ApplyMessageEdit changes the row and appends its history in one transaction.
 	ApplyMessageEdit(ctx context.Context, message *Message, eventID, senderAlias string) (applied bool, err error)
+	// StoreHistoryEdit also accepts a live channel revision carrying the original post ID.
+	StoreHistoryEdit(ctx context.Context, edit *HistoryEdit) error
 }
 
 type SentMessageStore interface {
@@ -120,7 +122,20 @@ type LabelStore interface {
 	ListChatLabels(deviceID string, chatJIDs []string) (map[string][]string, error)
 }
 
+type DeviceAPIKeyRepository interface {
+	// DeviceAPIKey returns nil only for a known slot without a key.
+	DeviceAPIKey(ctx context.Context, deviceID string) (*DeviceAPIKey, error)
+	DeviceAPIKeyByHash(ctx context.Context, hash string) (*DeviceAPIKey, error)
+	// ListDeviceAPIKeyScopes returns active keys for the listed slots without their hashes.
+	ListDeviceAPIKeyScopes(ctx context.Context, deviceIDs []string) (map[string]DeviceAPIKey, error)
+	HasDeviceAPIKeys(ctx context.Context) (bool, error)
+	// SetDeviceAPIKey changes a key only if the slot and its previous hash
+	// still match. An empty previous hash generates, an empty new hash revokes.
+	SetDeviceAPIKey(ctx context.Context, key DeviceAPIKey, previousHash string) (bool, error)
+}
+
 type IChatStorageRepository interface {
+	DeviceAPIKeyRepository
 	BlastRepository
 	ScheduledSendRepository
 	LabelStore
@@ -146,6 +161,10 @@ type IChatStorageRepository interface {
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
 	StoreReaction(reaction *Reaction) error
+	// ApplyReaction reports whether the chat and timestamp guards accepted the write.
+	ApplyReaction(reaction *Reaction) (bool, error)
+	// RemoveReaction returns the emoji actually removed, or "" if none was removed.
+	RemoveReaction(ctx context.Context, reaction *Reaction) (string, error)
 	GetReaction(ctx context.Context, target *Reaction) (*Reaction, error)
 
 	// Poll definition operations
@@ -210,6 +229,8 @@ type IChatStorageRepository interface {
 	// Chat summaries
 	GetFilteredChatCount(filter *ChatFilter) (int64, error)
 
+	// MarkDevicePurge records a confirmed account before unlinking its session.
+	MarkDevicePurge(ctx context.Context, id string, createdAt time.Time, account string) error
 	// PurgeDeviceData removes a slot and its unshared storage partitions atomically.
 	PurgeDeviceData(deviceID string, partitions ...string) error
 

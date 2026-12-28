@@ -135,17 +135,12 @@ func (service *serviceSend) reuploadForwardMessage(ctx context.Context, client *
 	}
 	defer os.Remove(extracted.MediaPath)
 
-	data, err := os.ReadFile(extracted.MediaPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to read downloaded media: %w", err)
-	}
-
 	waMediaType, err := forwardWhatsmeowMediaType(message.MediaType)
 	if err != nil {
 		return nil, "", err
 	}
 
-	uploaded, err := service.uploadMedia(ctx, client, waMediaType, data, recipient)
+	uploaded, err := service.uploadMediaFile(ctx, client, waMediaType, extracted.MediaPath, recipient)
 	if err != nil {
 		return nil, "", pkgError.WaUploadMediaError(fmt.Sprintf("failed to re-upload media: %v", err))
 	}

@@ -15,20 +15,35 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
+// messageByIDSQL finds a message by ID and account. Without statistics SQLite
+// prefers the device index and walks the account's whole history. The unary plus
+// leaves only the primary key, which starts with the ID.
+func (r *SQLRepository) messageByIDSQL() sqlTemplate {
+	var device sqlTemplate = "+device_id"
+	if r.postgres {
+		device = "device_id"
+	}
+	return "SELECT " + r.messageProjection() + " FROM messages WHERE id = ? AND " + device + " = ? LIMIT 1"
+}
+
 // GetMessageByIDAndDevice retrieves a message by its ID scoped to a specific device,
 // so a message ID belonging to another device cannot be read from device-isolated flows.
 func (r *SQLRepository) GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error) {
-	query := "SELECT " + r.messageProjection() + ` FROM messages
-		WHERE id = ? AND device_id = ?
-		LIMIT 1
-	`
-
-	message, err := r.scanMessage(r.bind(query).row(r.db, id, deviceID))
+	message, err := r.scanMessage(r.bind(r.messageByIDSQL()).row(r.db, id, deviceID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 
 	return message, err
+}
+
+// SQLite otherwise prefers the device index and scans the account's edits
+// for each replayed message. Keep device-wide queries free to use that index.
+func (r *SQLRepository) messageEditsByOriginal() sqlTemplate {
+	if r.postgres {
+		return "message_edits"
+	}
+	return "message_edits INDEXED BY idx_message_edits_original"
 }
 
 // GetMessageEdits returns the edit history for a specific message.
@@ -39,7 +54,7 @@ func (r *SQLRepository) GetMessageEdits(originalMessageID, deviceID string) ([]*
 	rows, err := r.bind(`
 		SELECT original_message_id, edit_event_id, chat_jid, device_id, editor,
 			previous_content, new_content, `+r.timeProjection("edited_at")+", "+r.timeProjection("created_at")+`
-		FROM message_edits
+		FROM `+r.messageEditsByOriginal()+`
 		WHERE original_message_id = ? AND device_id = ?
 		ORDER BY edited_at ASC, created_at ASC
 	`).query(r.db, originalMessageID, deviceID)
@@ -75,7 +90,7 @@ func (r *SQLRepository) notePhoneMessage(message *domainChatStorage.Message) {
 // StoreMessage creates or updates a message. Empty ContextMetadata means context
 // was not supplied, so partial replays preserve any stored reply relationship.
 func (r *SQLRepository) StoreMessage(message *domainChatStorage.Message) error {
-	err := r.upsertMessage(context.Background(), message, false)
+	err := r.upsertMessage(context.Background(), message)
 	if err == nil {
 		r.notePhoneMessage(message)
 	}
@@ -84,46 +99,49 @@ func (r *SQLRepository) StoreMessage(message *domainChatStorage.Message) error {
 
 // StoreSentMessage preserves edits that arrived before async storage.
 func (r *SQLRepository) StoreSentMessage(ctx context.Context, message *domainChatStorage.Message) error {
-	return r.upsertMessage(ctx, message, true)
+	return r.upsertMessage(ctx, message)
 }
 
 const messageInsert = "INSERT INTO messages (" + messageColumns + ", created_at, updated_at) VALUES "
 const messageValues = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
-// A delayed acknowledgement may fill in metadata but must preserve edits.
-// In PostgreSQL a conflict can wait for an edit committed after the query's
-// snapshot. Read the marker on the conflicting row rather than stale history.
-func (r *SQLRepository) messageUpsertSQL(rows int, preserveEdits bool) statement {
-	var content sqlTemplate = "excluded.content"
-	if preserveEdits {
-		var edited sqlTemplate = `EXISTS (
-			SELECT 1 FROM message_edits
-			WHERE original_message_id = messages.id
-			  AND chat_jid = messages.chat_jid
-			  AND device_id = messages.device_id
-		)`
-		if r.postgres {
-			edited = "messages.has_edits"
-		}
-		content = "CASE WHEN " + edited + " THEN messages.content ELSE excluded.content END"
+// An original can arrive after its edit via live delivery, history or a send
+// acknowledgement. Keep the edited content while filling missing metadata.
+// On PostgreSQL check the locked row, as the edit may postdate the snapshot.
+func (r *SQLRepository) messageUpsertSQL(rows int) sqlTemplate {
+	var edited sqlTemplate = `EXISTS (
+		SELECT 1 FROM ` + r.messageEditsByOriginal() + `
+		WHERE original_message_id = messages.id
+		  AND chat_jid = messages.chat_jid
+		  AND device_id = messages.device_id
+	)`
+	if r.postgres {
+		edited = "messages.has_edits"
+	}
+
+	// Channel edits can replace the entire attachment. Elsewhere a caption
+	// edit can arrive without media, which the original still needs to supply.
+	var media []sqlTemplate
+	for _, column := range []sqlTemplate{"media_type", "filename", "url", "direct_path", "media_key", "file_sha256", "file_enc_sha256", "file_length"} {
+		media = append(media, column+" = CASE WHEN messages.chat_jid LIKE '%@newsletter' AND "+edited+
+			" THEN messages."+column+" ELSE excluded."+column+" END")
 	}
 	// Check ownership atomically on redelivery. Linked devices can use
 	// different sender JIDs for the same account.
-	return r.bind(messageInsert + sqlTemplate(strings.Repeat(messageValues+",", rows-1)) + messageValues + `
+	return messageInsert + sqlTemplate(strings.Repeat(messageValues+",", rows-1)) + messageValues + `
 	ON CONFLICT(id, chat_jid, device_id) DO UPDATE SET
 		sender = excluded.sender,
-		content = ` + content + `,
+		content = CASE WHEN ` + edited + ` THEN messages.content ELSE excluded.content END,
 		timestamp = excluded.timestamp, is_from_me = excluded.is_from_me,
-		media_type = excluded.media_type, call_metadata = excluded.call_metadata,
-		filename = excluded.filename, url = excluded.url, direct_path = excluded.direct_path,
-		media_key = excluded.media_key, file_sha256 = excluded.file_sha256,
-		file_enc_sha256 = excluded.file_enc_sha256, file_length = excluded.file_length,
+		` + joinSQL(media, ", ") + `,
+		call_metadata = excluded.call_metadata,
 		referral_metadata = excluded.referral_metadata,
-		context_metadata = COALESCE(NULLIF(excluded.context_metadata, ''), messages.context_metadata, ''),
+		context_metadata = CASE WHEN messages.context_metadata <> '' AND ` + edited + ` THEN messages.context_metadata
+			ELSE COALESCE(NULLIF(excluded.context_metadata, ''), messages.context_metadata, '') END,
 		updated_at = excluded.updated_at
 	WHERE messages.is_from_me = excluded.is_from_me
 	  AND (messages.is_from_me OR (messages.sender <> '' AND messages.sender = excluded.sender))
-	`)
+	`
 }
 
 func messageArgs(m *domainChatStorage.Message, now time.Time) []any {
@@ -135,15 +153,14 @@ func messageArgs(m *domainChatStorage.Message, now time.Time) []any {
 	}
 }
 
-func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatStorage.Message, preserveEdits bool) error {
+func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatStorage.Message) error {
 	if message.Content == "" && message.MediaType == "" {
 		return nil
 	}
 	if message.Poll != nil {
-		return r.storeMessages(ctx, []*domainChatStorage.Message{message}, preserveEdits)
+		return r.storeMessages(ctx, []*domainChatStorage.Message{message})
 	}
-	_, err := r.messageUpsertSQL(1, preserveEdits).execContext(ctx, r.db, messageArgs(message, time.Now())...)
-	return err
+	return r.bind(r.messageUpsertSQL(1)).execCached(ctx, r, messageArgs(message, time.Now())...)
 }
 
 // UpdateMessageMedia replaces only the media location and integrity fields of
@@ -168,7 +185,8 @@ func (r *SQLRepository) UpdateMessageMedia(deviceID, chatJID, messageID string, 
 }
 
 func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message) error {
-	err := r.storeMessages(context.Background(), messages, false)
+	// History can replay the original after a live edit.
+	err := r.storeMessages(context.Background(), messages)
 	if err == nil {
 		for _, message := range messages {
 			r.notePhoneMessage(message)
@@ -179,7 +197,7 @@ func (r *SQLRepository) StoreMessagesBatch(messages []*domainChatStorage.Message
 
 // A same-second deletion cannot distinguish a pending poll from a legacy
 // orphan. Commit the message and its catalogue in the same transaction.
-func (r *SQLRepository) storeMessages(ctx context.Context, messages []*domainChatStorage.Message, preserveEdits bool) error {
+func (r *SQLRepository) storeMessages(ctx context.Context, messages []*domainChatStorage.Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -211,13 +229,13 @@ func (r *SQLRepository) storeMessages(ctx context.Context, messages []*domainCha
 		}
 	}
 	if r.postgres {
-		if err := r.storePostgresMessageBatch(ctx, tx, messages, preserveEdits, now); err != nil {
+		if err := r.storePostgresMessageBatch(ctx, tx, messages, now); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
 
-	stmt, err := r.messageUpsertSQL(1, preserveEdits).prepare(ctx, tx)
+	stmt, err := r.bind(r.messageUpsertSQL(1)).prepare(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("failed to prepare message upsert: %w", err)
 	}
@@ -240,7 +258,7 @@ func compareMessageKey(a, b *domainChatStorage.Message) int {
 
 // Amortize network round trips during history sync. PostgreSQL cannot update
 // one conflict key twice in a single INSERT, so flush before a repeated key.
-func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.Tx, messages []*domainChatStorage.Message, preserveEdits bool, now time.Time) error {
+func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.Tx, messages []*domainChatStorage.Message, now time.Time) error {
 	const batchSize = 200
 	var args []any
 	for len(messages) > 0 {
@@ -252,7 +270,7 @@ func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.T
 		for _, message := range messages[:n] {
 			args = append(args, messageArgs(message, now)...)
 		}
-		if _, err := r.messageUpsertSQL(n, preserveEdits).execContext(ctx, tx, args...); err != nil {
+		if _, err := r.bind(r.messageUpsertSQL(n)).execContext(ctx, tx, args...); err != nil {
 			return fmt.Errorf("failed to store message batch: %w", err)
 		}
 		messages = messages[n:]
@@ -262,18 +280,59 @@ func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.T
 
 // StoreReaction creates, updates, or removes a message reaction.
 func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) error {
+	_, err := r.ApplyReaction(reaction)
+	return err
+}
+
+func (r *SQLRepository) ApplyReaction(reaction *domainChatStorage.Reaction) (bool, error) {
+	return r.writeReaction(r.db, reaction, nil)
+}
+
+// RemoveReaction keeps the previous emoji on the locked row until RETURNING
+// has read it. No other writer can replace it before we clear it and commit.
+func (r *SQLRepository) RemoveReaction(ctx context.Context, reaction *domainChatStorage.Reaction) (string, error) {
+	if reaction == nil || reaction.Emoji != "" {
+		return "", fmt.Errorf("reaction removal requires an empty emoji")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var removed string
+	if _, err := r.writeReaction(tx, reaction, &removed); err != nil {
+		return "", err
+	}
+	if removed != "" {
+		_, err = r.bind(`UPDATE message_reactions SET emoji = ''
+			WHERE message_id = ? AND reactor_jid = ? AND device_id = ? AND chat_jid IN (?, ?)`).
+			exec(tx, reaction.MessageID, reaction.ReactorJID, reaction.DeviceID, reaction.ChatJID, reaction.ChatAlias)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return removed, nil
+}
+
+func (r *SQLRepository) writeReaction(db sqlRunner, reaction *domainChatStorage.Reaction, removed *string) (bool, error) {
 	if reaction == nil {
-		return nil
+		return false, nil
 	}
 	if reaction.MessageID == "" || reaction.ChatJID == "" || reaction.DeviceID == "" || reaction.ReactorJID == "" {
-		return fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
+		return false, fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
 	}
-	if reaction.Emoji == "" {
-		_, err := r.bind(`
-			DELETE FROM message_reactions
-			WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ?
-		`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.ReactorJID, reaction.DeviceID)
-		return err
+	// Compare time first, then removal status. At equal times the last
+	// emoji wins unless a removal (empty emoji) has already been recorded.
+	var stored sqlTemplate = "message_reactions.reaction_timestamp"
+	var stamp any = reaction.Timestamp
+	if !r.postgres {
+		stamp = formatMessageTime(reaction.Timestamp)
+		stored = `(WITH stamp(seconds, tail) AS (
+			SELECT substr(reaction_timestamp, 1, 19), substr(reaction_timestamp, 20)
+		), ` + stampToUTC + `)`
 	}
 
 	now := time.Now()
@@ -282,17 +341,55 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 	}
 	reaction.UpdatedAt = now
 
-	_, err := r.bind(`
+	// A verified alias can change the chat key. Keep the old key only
+	// when it is the sole stored copy of the parent message.
+	var emoji sqlTemplate = "excluded.emoji"
+	if removed != nil {
+		emoji = "message_reactions.emoji"
+	}
+	query := `
 		INSERT INTO message_reactions (
 			message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
 			reaction_timestamp, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
-			chat_jid = excluded.chat_jid, emoji = excluded.emoji, is_from_me = excluded.is_from_me,
+			chat_jid = CASE WHEN message_reactions.chat_jid <> excluded.chat_jid
+				AND EXISTS (SELECT 1 FROM messages WHERE id = excluded.message_id
+					AND device_id = excluded.device_id AND chat_jid = message_reactions.chat_jid)
+				AND NOT EXISTS (SELECT 1 FROM messages WHERE id = excluded.message_id
+					AND device_id = excluded.device_id AND chat_jid = excluded.chat_jid)
+				THEN message_reactions.chat_jid ELSE excluded.chat_jid END,
+			emoji = ` + emoji + `, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
-	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
-		reaction.Emoji, reaction.IsFromMe, reaction.Timestamp, reaction.CreatedAt, reaction.UpdatedAt)
-	return err
+		WHERE message_reactions.chat_jid IN (excluded.chat_jid, ?)
+		  AND (? OR (` + stored + `, message_reactions.emoji = '') <= (excluded.reaction_timestamp, excluded.emoji = ''))`
+	args := []any{reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
+		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.ChatAlias, reaction.Timestamp.IsZero()}
+	if removed != nil {
+		err := r.bind(query+" RETURNING emoji").row(db, args...).Scan(removed)
+		if err != sql.ErrNoRows {
+			return err == nil, err
+		}
+	} else {
+		result, err := r.bind(query).exec(db, args...)
+		if err != nil {
+			return false, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n > 0 {
+			return n > 0, err
+		}
+	}
+
+	// A stale reaction can still introduce a verified phone copy of the
+	// parent. Move only its chat key, leaving the newer reaction untouched.
+	if reaction.ChatAlias == "" || reaction.ChatAlias == reaction.ChatJID {
+		return false, nil
+	}
+	_, err := r.bind(`UPDATE message_reactions SET chat_jid = ?1
+		WHERE chat_jid = ?2 AND message_id = ?3 AND device_id = ?4 AND reactor_jid = ?5
+		  AND EXISTS (SELECT 1 FROM messages WHERE chat_jid = ?1 AND id = ?3 AND device_id = ?4)`).
+		exec(db, reaction.ChatJID, reaction.ChatAlias, reaction.MessageID, reaction.DeviceID, reaction.ReactorJID)
+	return false, err
 }
 
 func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (sqlTemplate, []any, error) {
@@ -378,14 +475,14 @@ func (r *SQLRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]
 		return nil, err
 	}
 
-	if err := r.loadMessageReactions(filter.DeviceID, filter.ChatJID, messages); err != nil {
+	if err := r.loadMessageReactions(filter, messages); err != nil {
 		return nil, err
 	}
 
 	return messages, nil
 }
 
-func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages []*domainChatStorage.Message) error {
+func (r *SQLRepository) loadMessageReactions(filter *domainChatStorage.MessageFilter, messages []*domainChatStorage.Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -400,6 +497,8 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 		return nil
 	}
 
+	alias := cmp.Or(filter.ReactionChatAlias, filter.ChatJID)
+	hasAlias := alias != filter.ChatJID
 	reactionsByMessageID := make(map[string][]domainChatStorage.Reaction)
 	for start := 0; start < len(messageIDs); start += 500 {
 		end := start + 500
@@ -412,11 +511,12 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			return err
 		}
 		query := r.selectReactions() + `
-			WHERE device_id = ? AND chat_jid = ? AND message_id IN (` + r.jsonArrayValues() + `)
+			WHERE device_id = ? AND chat_jid IN (?, ?) AND (emoji <> '' OR ?)
+			  AND message_id IN (` + r.jsonArrayValues() + `)
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
 
-		rows, err := r.bind(query).query(r.db, deviceID, chatJID, string(ids))
+		rows, err := r.bind(query).query(r.db, filter.DeviceID, filter.ChatJID, alias, hasAlias, string(ids))
 		if err != nil {
 			return err
 		}
@@ -444,9 +544,37 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			continue
 		}
 		message.Reactions = reactionsByMessageID[message.ID]
+		if hasAlias {
+			message.Reactions = visibleAliasReactions(message.Reactions, filter.ChatJID, alias)
+		}
 	}
 
 	return nil
+}
+
+// A direct chat's peer can have one row per JID. Compare both before hiding
+// removals so an older emoji cannot reappear after the peer clears it.
+func visibleAliasReactions(rows []domainChatStorage.Reaction, chat, alias string) []domainChatStorage.Reaction {
+	var peer *domainChatStorage.Reaction
+	for i := range rows {
+		r := &rows[i]
+		if r.IsFromMe || (r.ReactorJID != chat && r.ReactorJID != alias) {
+			continue
+		}
+		if peer == nil {
+			peer = r
+			continue
+		}
+		// At equal event times a removal wins, then the last update.
+		if r.Timestamp.After(peer.Timestamp) || (r.Timestamp.Equal(peer.Timestamp) &&
+			peer.Emoji != "" && (r.Emoji == "" || r.UpdatedAt.After(peer.UpdatedAt))) {
+			peer.Emoji = ""
+		} else {
+			r.Emoji = ""
+		}
+		break
+	}
+	return slices.DeleteFunc(rows, func(r domainChatStorage.Reaction) bool { return r.Emoji == "" })
 }
 
 // DeleteMessageByDevice deletes a specific message for a specific device.

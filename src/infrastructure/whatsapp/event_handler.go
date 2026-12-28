@@ -45,7 +45,9 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		persistDeviceSession(instance, client)
 		MarkLabelsStale(evt.ID.ToNonAD().String())
 		instance.ClearPasskeyState()
-		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, pairedPayload(evt))
+		payload := pairedPayload(evt)
+		payload["sequence"] = loginSequence.Add(1)
+		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, payload)
 		broadcastDeviceEvent("LOGIN_SUCCESS", "Device paired successfully", instance.ID(), nil)
 	case *events.PairPasskeyRequest:
 		handlePairPasskeyRequest(instance, evt)
@@ -132,7 +134,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.CallAccept:
 		handleCallState(ctx, EventTypeCallAccept, evt.BasicCallMeta, callAcceptExtra(evt), device.JID(), client)
 	case *events.CallReject:
-		handleCallState(ctx, EventTypeCallReject, evt.BasicCallMeta, nil, device.JID(), client)
+		handleCallState(ctx, EventTypeCallReject, evt.BasicCallMeta, callRejectExtra(evt), device.JID(), client)
 	case *events.CallTerminate:
 		handleCallState(ctx, EventTypeCallTerminate, evt.BasicCallMeta, callTerminateExtra(evt), device.JID(), client)
 	}

@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"testing"
+	"time"
 
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/stretchr/testify/assert"
@@ -27,9 +28,16 @@ func channelEditTestService(t *testing.T, channel ...*types.NewsletterMessage) (
 		return channel, nil
 	}
 	var message *waE2E.Message
+	// Newsletter edits reuse the post ID. The server acknowledges whole
+	// seconds even when the client sends two revisions within a second.
+	ack := time.Unix(1788249600, 0)
+	ms := ack.UnixMilli()
 	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, m *waE2E.Message) (whatsmeow.SendResponse, error) {
 		message = m
-		return whatsmeow.SendResponse{ID: "channel-1"}, nil
+		edit := m.GetEditedMessage().GetMessage().GetProtocolMessage()
+		ms += 100
+		edit.TimestampMS = proto.Int64(ms)
+		return whatsmeow.SendResponse{ID: edit.GetKey().GetID(), Timestamp: ack}, nil
 	}
 	sent = func() *waE2E.Message { return message }
 	edited = func() *waE2E.Message {

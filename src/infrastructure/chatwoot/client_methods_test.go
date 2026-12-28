@@ -18,6 +18,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1100,6 +1101,37 @@ func TestCreateMessageBoundsS3PreparationBeforePost(t *testing.T) {
 	id, err := client.CreateMessage(1, "next", "incoming", nil, MessageOptions{})
 	require.NoError(t, err)
 	require.Equal(t, 7, id)
+}
+
+func TestCreateMessageAttachmentFormIsReplayedAndRemoved(t *testing.T) {
+	staging := t.TempDir()
+	t.Setenv("TMPDIR", staging)
+	t.Setenv("TMP", staging)
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	require.NoError(t, os.WriteFile(path, []byte("VIDEO"), 0o600))
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first := requests.Add(1) == 1
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.EqualValues(t, len(body), r.ContentLength)
+		assert.Contains(t, string(body), "VIDEO")
+		if first {
+			http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+			return
+		}
+		writeJSON(t, w, http.StatusOK, map[string]any{"id": 9})
+	}))
+	defer server.Close()
+
+	id, err := newTestClient(t, server.URL).CreateMessage(5, "", "incoming", []MessageAttachment{{Path: path}}, MessageOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 9, id)
+	require.EqualValues(t, 2, requests.Load())
+	left, err := os.ReadDir(staging)
+	require.NoError(t, err)
+	require.Empty(t, left)
 }
 
 func TestCreateMessage_WithAttachmentUploadsMultipart(t *testing.T) {

@@ -13,4 +13,7 @@ type Reaction struct {
 	Timestamp  time.Time `db:"reaction_timestamp"`
 	CreatedAt  time.Time `db:"created_at"`
 	UpdatedAt  time.Time `db:"updated_at"`
+
+	// A verified LID for matching reactions stored before the phone was known.
+	ChatAlias string `db:"-" json:"-"`
 }

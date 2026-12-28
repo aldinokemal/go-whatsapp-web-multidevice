@@ -79,7 +79,7 @@ func TestChatJIDParamRejectsMalformedEscape(t *testing.T) {
 	require.NoError(t, err)
 	var envelope utils.ResponseData
 	require.NoError(t, json.Unmarshal(body, &envelope), "error must be the JSON envelope, got: %s", body)
-	require.Equal(t, "BAD_REQUEST", envelope.Code)
+	require.Equal(t, "VALIDATION_ERROR", envelope.Code)
 	require.Contains(t, envelope.Message, "invalid chat_jid path parameter")
 }
 

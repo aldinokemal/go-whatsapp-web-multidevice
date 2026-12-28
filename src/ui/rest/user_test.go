@@ -188,3 +188,58 @@ func TestUserRemoveAvatarUsesSelectedDevice(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Same(t, device, service.device)
 }
+
+type privacyServiceStub struct {
+	domainUser.IUserUsecase
+	request domainUser.ChangePrivacySettingRequest
+}
+
+func (s *privacyServiceStub) ChangePrivacySetting(_ context.Context, request domainUser.ChangePrivacySettingRequest) (domainUser.MyPrivacySettingResponse, error) {
+	s.request = request
+	return domainUser.MyPrivacySettingResponse{Online: "match_last_seen"}, nil
+}
+
+func TestUserChangePrivacySettingReadsJSONAndForm(t *testing.T) {
+	for contentType, body := range map[string]string{
+		"application/json":                  `{"setting":"online","value":"match_last_seen"}`,
+		"application/x-www-form-urlencoded": "setting=online&value=match_last_seen",
+	} {
+		t.Run(contentType, func(t *testing.T) {
+			service := &privacyServiceStub{}
+			app := fiber.New()
+			InitRestUser(app, service)
+			req := httptest.NewRequest(http.MethodPost, "/user/my/privacy", strings.NewReader(body))
+			req.Header.Set("Content-Type", contentType)
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			response, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(response))
+			assert.Equal(t, domainUser.ChangePrivacySettingRequest{Setting: "online", Value: "match_last_seen"}, service.request)
+			assert.Contains(t, string(response), `"online":"match_last_seen"`)
+		})
+	}
+}
+
+type lidServiceStub struct {
+	domainUser.IUserUsecase
+	phone string
+}
+
+func (s *lidServiceStub) LID(_ context.Context, request domainUser.LIDRequest) (domainUser.LIDResponse, error) {
+	s.phone = request.Phone
+	return domainUser.LIDResponse{LID: "123456789012345@lid", PN: "628123456789@s.whatsapp.net"}, nil
+}
+
+func TestUserLIDPassesTheContactThrough(t *testing.T) {
+	service := &lidServiceStub{}
+	app := fiber.New()
+	InitRestUser(app, service)
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/user/lid?phone=123456789012345@lid", nil))
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	assert.Equal(t, "123456789012345@lid", service.phone)
+	assert.Contains(t, string(body), `"results":{"lid":"123456789012345@lid","pn":"628123456789@s.whatsapp.net"}`)
+}

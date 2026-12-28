@@ -42,6 +42,36 @@ type Message struct {
 	Video       bool   `json:",omitempty"`
 	Frame       []byte `json:",omitempty"`
 	Orientation int    `json:",omitempty"`
+	// Reason and Code explain "ended". Stats travels on "pong" and "ended".
+	// All three are optional: a host or worker without them keeps working.
+	Reason string `json:",omitempty"`
+	Code   string `json:",omitempty"`
+	Stats  *Stats `json:",omitempty"`
+}
+
+// Reasons a worker reports with "ended". Code carries WhatsApp's own reason
+// or error code when there is one. Treat an unknown value as a plain end.
+const (
+	ReasonPeerEnded        = "peer_ended"        // the peer or WhatsApp terminated the call
+	ReasonDeclined         = "declined"          // the callee declined an outgoing call
+	ReasonServerError      = "server_error"      // WhatsApp refused the offer, for example 463
+	ReasonRelayRefused     = "relay_refused"     // the relay rejected the allocation
+	ReasonRelayTimeout     = "relay_timeout"     // no relay connection or allocation in time
+	ReasonMediaLost        = "media_lost"        // an established relay went silent or closed
+	ReasonUnsupportedMedia = "unsupported_media" // the peer chose a codec this worker lacks
+)
+
+// Stats are cumulative counters for one call. They never hold addresses,
+// identities, keys or media.
+type Stats struct {
+	RelayPort       int    `json:",omitempty"` // port that completed the handshake
+	Codec           string `json:",omitempty"` // outbound audio codec, mlow or opus
+	PacketsSent     uint64 `json:",omitempty"` // audio and video RTP
+	PacketsReceived uint64 `json:",omitempty"` // authenticated RTP
+	AuthFailures    uint64 `json:",omitempty"` // media packets that failed authentication
+	UnknownPayloads uint64 `json:",omitempty"` // authenticated RTP with an unsupported type
+	LateAudio       uint64 `json:",omitempty"` // audio dropped as late or duplicate
+	DecodeFailures  uint64 `json:",omitempty"` // audio packets the codec could not decode
 }
 
 func Write(w io.Writer, m Message) error {

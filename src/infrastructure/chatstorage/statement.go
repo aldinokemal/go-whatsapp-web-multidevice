@@ -58,6 +58,24 @@ func (s statement) queryContext(ctx context.Context, db sqlRunner, args ...any) 
 	return db.QueryContext(ctx, s.text, args...)
 }
 
+// execCached reuses a prepared write across calls. Only use it for fixed SQL
+// such as single-row upserts, since the database keeps each statement until close.
+func (s statement) execCached(ctx context.Context, r *SQLRepository, args ...any) error {
+	cached, ok := r.statements.Load(s.text)
+	if !ok {
+		stmt, err := r.db.PrepareContext(ctx, s.text)
+		if err != nil {
+			return err
+		}
+		cached, ok = r.statements.LoadOrStore(s.text, stmt)
+		if ok {
+			_ = stmt.Close()
+		}
+	}
+	_, err := cached.(*sql.Stmt).ExecContext(ctx, args...)
+	return err
+}
+
 func (s statement) prepare(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {
 	return tx.PrepareContext(ctx, s.text)
 }

@@ -13,6 +13,7 @@ const (
 	ScopeRead       = "whatsapp:read"
 	ScopeSend       = "whatsapp:send"
 	ScopeManage     = "whatsapp:manage"
+	ScopePrivacy    = "whatsapp:privacy"
 	ScopeDelete     = "whatsapp:delete"
 	ScopeDeleteChat = "whatsapp:delete_chat"
 	ScopeSession    = "whatsapp:session"
@@ -22,7 +23,7 @@ const (
 )
 
 // SupportedScopes lists the permission scopes in display order.
-var SupportedScopes = []string{ScopeRead, ScopeSend, ScopeManage, ScopeDelete, ScopeDeleteChat, ScopeSession}
+var SupportedScopes = []string{ScopeRead, ScopeSend, ScopeManage, ScopePrivacy, ScopeDelete, ScopeDeleteChat, ScopeSession}
 
 // Grant is what an OAuth access token allows. Devices is nil when every
 // device is allowed.
@@ -73,9 +74,14 @@ func (g Grant) String() string {
 
 type mcpGrantKey struct{}
 
-// MCPGrant returns the grant of the OAuth token that authenticated this MCP
-// request. ok is false for Basic Auth or when OAuth is disabled: those callers
-// have full access.
+// WithMCPGrant applies a verified Device API grant to the same tool checks
+// used for an OAuth access token.
+func WithMCPGrant(ctx context.Context, grant Grant) context.Context {
+	return context.WithValue(ctx, mcpGrantKey{}, grant)
+}
+
+// MCPGrant returns the authenticated OAuth or Device API permissions.
+// Basic Auth has no action limit, but cannot use a slot protected by a key.
 func MCPGrant(ctx context.Context) (Grant, bool) {
 	grant, ok := ctx.Value(mcpGrantKey{}).(Grant)
 	return grant, ok

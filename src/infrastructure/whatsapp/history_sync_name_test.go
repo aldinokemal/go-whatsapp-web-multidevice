@@ -223,8 +223,8 @@ func TestHistorySyncPersistsGroupSubjectInChatName(t *testing.T) {
 					t.Fatal("unexpected lookup reservation")
 				}
 			}
-			if tc.syncType == waHistorySync.HistorySync_ON_DEMAND && (!repo.lastStoredChat.Archived || !repo.lastStoredChat.LastMessageTime.Equal(repo.existingChat.LastMessageTime)) {
-				t.Fatalf("on-demand chat metadata changed: %+v", repo.lastStoredChat)
+			if tc.syncType == waHistorySync.HistorySync_ON_DEMAND && !repo.lastStoredChat.Backfill {
+				t.Fatal("on-demand import did not request preservation of chat settings")
 			}
 		})
 	}
