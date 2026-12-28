@@ -275,6 +275,15 @@ echo OK >/tmp/healthy
 install --domain new.example.com
 check 'new domain works later' has $root/Caddyfile 'https://new.example.com {'
 
+for step in 'up -d gowa' caddy; do
+	reset
+	install
+	echo "$step" >/tmp/broken
+	install --domain new.example.com
+	check "new domain, $step fails: stops" [ "$code" -ne 0 ]
+	check "new domain, $step fails: keeps the current address" has $root/Caddyfile 'https://203.0.113.5 {'
+done
+
 # An interrupted setup leaves files that block the next one.
 reset
 install
@@ -326,7 +335,10 @@ for step in pull setup 'up -d gowa' caddy; do
 	echo "$step" >/tmp/broken
 	install --domain wa.example.com --admin-password abcdefgh
 	check "$step fails: stops" [ "$code" -ne 0 ]
-	check "$step fails: says what to do" has /tmp/out "$again"
+	case $step in
+	caddy) check 'caddy fails: says what to do' has /tmp/out 'Then run this script again.' ;;
+	*) check "$step fails: says what to do" has /tmp/out "$again" ;;
+	esac
 	[ "$step" != setup ] || check 'setup fails: shows its report' has /tmp/out SETUP_CONFLICT
 	rm /tmp/broken
 	install --domain wa.example.com --admin-password abcdefgh

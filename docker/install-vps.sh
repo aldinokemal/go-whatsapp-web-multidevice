@@ -104,6 +104,10 @@ compose() {
 	docker compose -p gowa-vps -f "$root/app/compose.gowa.yaml" -f "$root/compose.vps.yaml" "$@" </dev/null
 }
 
+serve() {
+	write_caddyfile "$1" && compose up -d --no-deps --force-recreate caddy
+}
+
 wait_ready() {
 	# A domain can still point to another server, so connect to this one.
 	set -- ${2:+--resolve "$2:443:127.0.0.1"} "https://$1/health"
@@ -186,17 +190,14 @@ main() {
 			exit 1
 		}
 	fi
-	write_caddyfile "$address"
 	write_compose
 	compose up -d gowa
-	compose up -d --no-deps --force-recreate caddy
 
 	echo "Waiting for https://$address ..."
-	wait_ready "$address" "$domain" || {
+	{ serve "$address" && wait_ready "$address" "$domain"; } || {
 		trap - EXIT
 		if [ -n "$domain" ] && [ -n "$current" ] && [ "$current" != "$domain" ]; then
-			write_caddyfile "$current"
-			compose up -d --no-deps --force-recreate caddy
+			serve "$current" || true
 			fail "https://$domain is not reachable yet, so this server keeps using https://$current.
 Check that the domain points to this server. Then run this script with --domain again."
 		fi
