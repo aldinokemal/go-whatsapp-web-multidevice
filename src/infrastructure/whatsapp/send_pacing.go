@@ -175,9 +175,10 @@ func (p *SendPacing) check(ctx context.Context, repo domainChatStorage.SendPacin
 		revision := repo.OutgoingRevision(deviceID)
 		refresh := !a.loaded || a.revision != revision
 		limited := a.limitError(now, limit, pinned)
+		checkPhone := len(a.phone) != 0
 		changed := a.settled
 		a.mu.Unlock()
-		if limited != nil && (!refresh || pinned == "") {
+		if limited != nil && (!refresh || pinned == "" && !checkPhone) {
 			return nil, limited
 		}
 		if refresh {
@@ -264,7 +265,10 @@ func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendP
 	}
 	var phone map[string]time.Time
 	if limit := config.SendPacingPerMinute; limit > 0 {
-		phone, err = repo.RecentPhoneSends(ctx, deviceID, now.Add(-time.Minute), limit)
+		a.mu.Lock()
+		tracked := slices.Collect(maps.Keys(a.phone))
+		a.mu.Unlock()
+		phone, err = repo.RecentPhoneSends(ctx, deviceID, now.Add(-time.Minute), limit, tracked)
 		if err != nil {
 			return err
 		}
@@ -274,18 +278,23 @@ func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendP
 	if !a.day.Equal(day) {
 		return nil
 	}
-	// Keep each phone send until expiry even if its history row is deleted.
-	// An ACK can race the query, so skip IDs already charged locally.
-	if a.phone == nil {
-		a.phone = phone
-	} else {
-		for id, at := range phone {
-			_, seen := a.seen[id]
-			if _, linked := a.phone[id]; !seen && !linked {
-				a.phone[id] = at
-			}
+	// Accept earlier corrections but never renew a clamped charge. Missing
+	// history rows keep their original charge until the window expires.
+	cutoff := now.Add(-time.Minute)
+	for id, prior := range a.phone {
+		if _, exists := phone[id]; !exists && prior.After(cutoff) {
+			phone[id] = prior
 		}
 	}
+	for id, at := range phone {
+		prior, linked := a.phone[id]
+		if _, seen := a.seen[id]; (seen && !linked) || !at.After(cutoff) {
+			delete(phone, id)
+		} else if linked && prior.Before(at) {
+			phone[id] = prior
+		}
+	}
+	a.phone = phone
 	for _, id := range ids {
 		a.seen[id] = struct{}{}
 	}
@@ -331,14 +340,15 @@ func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error
 			}
 		}
 		a.recent = kept
+		used := len(a.recent)
 		for id, at := range a.phone {
 			if at.After(now) {
 				a.phone[id] = now
-			} else if !at.After(cutoff) {
-				delete(a.phone, id)
+			}
+			if at.After(cutoff) {
+				used++
 			}
 		}
-		used := len(a.recent) + len(a.phone)
 		if used+a.inFlight >= perMinute {
 			// An outstanding hold may still be released without dispatch.
 			retry := time.Second
@@ -348,7 +358,7 @@ func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error
 				// An import can add more than one window's worth of messages.
 				times := slices.AppendSeq(slices.Clone(a.recent), maps.Values(a.phone))
 				slices.SortFunc(times, time.Time.Compare)
-				retry = times[used-perMinute].Add(time.Minute).Sub(now)
+				retry = times[len(times)-perMinute].Add(time.Minute).Sub(now)
 			}
 			return pkgError.SendPacingError{
 				Reason:     fmt.Sprintf("the limit of %d sends per minute is reached", perMinute),

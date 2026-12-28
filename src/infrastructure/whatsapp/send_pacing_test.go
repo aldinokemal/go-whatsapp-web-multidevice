@@ -258,6 +258,37 @@ func TestSendPacingMinuteClockMovesBack(t *testing.T) {
 	require.NoError(t, account.limitError(now.Add(time.Minute), 300, ""))
 }
 
+func TestSendPacingPhoneTimeCorrections(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
+	midnight := time.Now().UTC().Truncate(utcDay)
+	now := midnight.Add(-10 * time.Minute)
+	gate := NewSendPacing(func() time.Time { return now })
+	client, jid := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	msg := domain.Message{ID: "phone", DeviceID: jid.String(), ChatJID: "123@s.whatsapp.net",
+		Sender: jid.String(), IsFromMe: true, Content: "test", Timestamp: midnight.Add(-time.Second)}
+	require.NoError(t, repo.StoreMessage(&msg))
+	require.ErrorContains(t, gate.Limited(t.Context(), slot), "minute")
+	now = midnight.Add(5 * time.Second)
+	require.NoError(t, gate.Limited(t.Context(), slot), "midnight must not renew a previously clamped timestamp")
+
+	msg.ID, msg.Timestamp = "edited", now
+	require.NoError(t, repo.StoreMessage(&msg))
+	require.ErrorContains(t, gate.Limited(t.Context(), slot), "minute")
+	msg.Timestamp = now.Add(-50 * time.Second)
+	require.NoError(t, repo.StoreMessage(&msg))
+	var limited pkgError.SendPacingError
+	require.ErrorAs(t, gate.Limited(t.Context(), slot), &limited)
+	require.Equal(t, 10*time.Second, limited.RetryAfter)
+	msg.Timestamp = now.Add(-2 * time.Minute)
+	require.NoError(t, repo.StoreMessage(&msg))
+	require.NoError(t, gate.Limited(t.Context(), slot))
+}
+
 func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
 	_, account := pacingTestClient()
 	ctx, cancel := context.WithCancel(t.Context())

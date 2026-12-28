@@ -31,8 +31,13 @@ func (r *SQLRepository) SentIDsSince(ctx context.Context, deviceID string, since
 }
 
 func (r *SQLRepository) ReserveSendSlot(ctx context.Context, deviceID, messageID string, now time.Time) (string, error) {
-	// Prune all accounts, including those that have stopped sending. In-flight slots have no expiry.
-	if _, err := r.bind("DELETE FROM send_pacing_slots WHERE finished_at <= ?").execContext(ctx, r.db, now.Add(-time.Minute).UnixNano()); err != nil {
+	// Keep the ID while a server timestamp ahead of our clock could still
+	// make the synced copy look like a new phone send.
+	cutoff := now.Add(-time.Minute)
+	if _, err := r.bind(`DELETE FROM send_pacing_slots WHERE finished_at <= ?
+		AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.device_id=send_pacing_slots.account
+			AND m.id=send_pacing_slots.message_id AND m.is_from_me AND m.timestamp > ?)`).
+		execContext(ctx, r.db, cutoff.UnixNano(), formatMessageTime(cutoff)); err != nil {
 		return "", err
 	}
 	id := rand.Text()
@@ -78,11 +83,20 @@ func (r *SQLRepository) RecentSendTimes(ctx context.Context, deviceID string, no
 }
 
 // Phone events and imports may contain a copy of an already charged dispatch.
-func (r *SQLRepository) RecentPhoneSends(ctx context.Context, deviceID string, since time.Time, limit int) (map[string]time.Time, error) {
-	rows, err := r.bind("SELECT m.id, "+r.timeProjection("MAX(m.timestamp)")+" "+r.sentSince()+`
+func (r *SQLRepository) RecentPhoneSends(ctx context.Context, deviceID string, since time.Time, limit int, tracked []string) (map[string]time.Time, error) {
+	// A history correction can move an edit stub outside the window. Read
+	// those IDs too so callers can distinguish corrections from deletions.
+	keys, err := json.Marshal(append([]string{}, tracked...))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.bind("WITH recent AS (SELECT m.id "+r.sentSince()+`
 		AND NOT EXISTS (SELECT 1 FROM send_pacing_slots s WHERE s.account=m.device_id AND s.message_id=m.id)
-		GROUP BY m.id ORDER BY MAX(m.timestamp) DESC LIMIT ?`).
-		queryContext(ctx, r.db, deviceID, formatMessageTime(since), limit)
+		GROUP BY m.id ORDER BY MAX(m.timestamp) DESC LIMIT ?)
+		SELECT m.id, `+r.timeProjection("MAX(m.timestamp)")+` FROM messages m
+		WHERE m.device_id=? AND m.is_from_me AND (m.media_type IS NULL OR m.media_type!='call')
+		  AND m.id IN (SELECT id FROM recent UNION `+r.jsonArrayValues()+`) GROUP BY m.id`).
+		queryContext(ctx, r.db, deviceID, formatMessageTime(since), limit, deviceID, string(keys))
 	if err != nil {
 		return nil, err
 	}

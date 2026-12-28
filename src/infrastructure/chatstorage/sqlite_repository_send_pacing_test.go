@@ -98,16 +98,16 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	at := now.Add(-time.Minute + time.Nanosecond)
 	reserve := func(account string) string {
 		t.Helper()
-		id, err := r.ReserveSendSlot(ctx, account, "new-lid", day)
+		id, err := r.ReserveSendSlot(ctx, account, "dispatched", day)
 		require.NoError(t, err)
 		return id
 	}
 	for _, stamp := range []time.Time{now.Add(-time.Minute), at, at, time.Time{}} {
-		require.NoError(t, r.FinishSendSlot(ctx, reserve("a"), "new-lid", stamp))
+		require.NoError(t, r.FinishSendSlot(ctx, reserve("a"), "dispatched", stamp))
 	}
-	phone, err := r.RecentPhoneSends(ctx, "a", day.Add(11*time.Hour), 15)
+	phone, err := r.RecentPhoneSends(ctx, "a", day.Add(11*time.Hour), 15, nil)
 	require.NoError(t, err)
-	require.Equal(t, map[string]time.Time{"group": day.Add(11 * time.Hour), "tie-answer": day.Add(14 * time.Hour)}, phone)
+	require.Equal(t, map[string]time.Time{"group": day.Add(11 * time.Hour), "tie-answer": day.Add(14 * time.Hour), "new-lid": day.Add(12*time.Hour + time.Millisecond)}, phone)
 	reserve("a")
 	reserve("b")
 	require.NoError(t, r.RecoverSendSlots(ctx, now))
@@ -140,4 +140,14 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	recent, err = r.RecentSendTimes(ctx, "b", later, 15)
 	require.NoError(t, err)
 	require.Empty(t, recent, "idle accounts do not start a new wait on their first request")
+
+	// The server timestamp can lead the local completion time.
+	sent := day.Add(12 * time.Hour)
+	require.NoError(t, r.FinishSendSlot(ctx, reserve("a"), "new-lid", sent))
+	_, err = r.ReserveSendSlot(ctx, "b", "another", sent.Add(time.Minute))
+	require.NoError(t, err)
+	phone, err = r.RecentPhoneSends(ctx, "a", sent, 15, []string{"group"})
+	require.NoError(t, err)
+	require.NotContains(t, phone, "new-lid")
+	require.Equal(t, day.Add(11*time.Hour), phone["group"])
 }
