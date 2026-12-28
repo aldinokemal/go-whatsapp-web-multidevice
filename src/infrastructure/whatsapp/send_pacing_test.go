@@ -174,6 +174,46 @@ func TestSendPacingMinuteHoldsAcrossMidnight(t *testing.T) {
 	require.Equal(t, time.Minute, limited.RetryAfter)
 }
 
+// whatsmeow sends one message at a time, so a reservation can wait before it leaves.
+func TestSendPacingMinuteStartsAtTheOutcome(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	gate := NewSendPacing(func() time.Time { return now })
+	client, account := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	requireWait := func(want time.Duration) {
+		t.Helper()
+		_, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
+		var limited pkgError.SendPacingError
+		require.ErrorAs(t, err, &limited)
+		require.Equal(t, want, limited.RetryAfter)
+		require.Equal(t, err, gate.Limited(account.String()))
+	}
+	require.NoError(t, gate.Limited(account.String()))
+	queued, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
+	require.NoError(t, err)
+	now = now.Add(40 * time.Second)
+	queued.Finish(whatsmeow.SendResponse{ID: "queued", Timestamp: now}, nil)
+	now = now.Add(20 * time.Second)
+	requireWait(40 * time.Second)
+
+	// A send that outlives its reservation still counts once it settles.
+	now = now.Add(40 * time.Second)
+	slow, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
+	require.NoError(t, err)
+	now = now.Add(time.Minute)
+	next, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
+	require.NoError(t, err)
+	next.Finish(whatsmeow.SendResponse{ID: "next", Timestamp: now}, nil)
+	now = now.Add(10 * time.Second)
+	slow.Finish(whatsmeow.SendResponse{ID: "slow", Timestamp: now}, nil)
+	requireWait(time.Minute)
+}
+
 func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
 	_, account := pacingTestClient()
 	ctx, cancel := context.WithCancel(t.Context())

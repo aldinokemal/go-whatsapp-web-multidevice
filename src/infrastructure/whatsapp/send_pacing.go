@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -46,7 +47,7 @@ type pacedAccount struct {
 	settled     uint64 // Changes when an in-flight conversation settles.
 	refusals    int    // consecutive sends WhatsApp refused
 	pausedUntil time.Time
-	recent      []time.Time // Dispatch reservations in the last minute, even across UTC midnight.
+	recent      []time.Time // Reservations and outcomes in the last minute, even across UTC midnight.
 }
 
 // pacedDay starts empty at every UTC midnight.
@@ -193,6 +194,18 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 	return nil, ctx.Err()
 }
 
+// Limited returns the current minute or breaker wait without reserving a place.
+// Workers use it to skip preparing media that Reserve would refuse.
+func (p *SendPacing) Limited(account string) error {
+	if !config.SendPacingEnabled {
+		return nil
+	}
+	a := p.account(account)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.limitError(p.now().UTC(), math.MaxInt, "")
+}
+
 // Read the day's rows once, then only after a linked send or history import.
 func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendPacingStore, deviceID string, day time.Time, revision uint64) error {
 	ids, err := repo.SentIDsSince(ctx, deviceID, day)
@@ -241,10 +254,10 @@ func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error
 		for len(a.recent) > 0 && !a.recent[0].After(cutoff) {
 			a.recent = a.recent[1:]
 		}
-		if len(a.recent) >= perMinute {
+		if over := len(a.recent) - perMinute; over >= 0 {
 			return pkgError.SendPacingError{
 				Reason:     fmt.Sprintf("the limit of %d sends per minute is reached", perMinute),
-				RetryAfter: a.recent[0].Add(time.Minute).Sub(now),
+				RetryAfter: a.recent[over].Add(time.Minute).Sub(now),
 			}
 		}
 	}
@@ -357,10 +370,13 @@ func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 		resp.ID != "" && resp.Chat.IsEmpty() && resp.Sender.IsEmpty():
 		unsent = true
 	}
-	if unsent {
-		if i := slices.Index(account.recent, h.reservedAt); i >= 0 {
-			account.recent = slices.Delete(account.recent, i, i+1)
-		}
+	if i := slices.Index(account.recent, h.reservedAt); i >= 0 {
+		account.recent = slices.Delete(account.recent, i, i+1)
+	}
+	// whatsmeow sends one message at a time, so a reservation can wait long
+	// before it leaves. Count the minute from the outcome.
+	if !unsent && config.SendPacingPerMinute > 0 {
+		account.recent = append(account.recent, h.pacing.now().UTC())
 	}
 	// The first ACK after midnight may precede the first reservation.
 	// Charge the day of the stored row without releasing a newer hold.
