@@ -226,6 +226,9 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		filter.EndTime = &endTime
 	}
 
+	if client != nil && client.Store != nil {
+		filter.ReactionChatAlias = reactionChatAlias(ctx, client.Store.LIDs, request.ChatJID)
+	}
 	messages, err := service.chatStorageRepo.GetMessages(filter)
 	if err != nil {
 		logrus.WithError(err).WithField("chat_jid", request.ChatJID).Error("Failed to get messages")
@@ -639,6 +642,20 @@ func (service serviceChat) sendMarkChatAsRead(ctx context.Context, lids store.LI
 		return err
 	}
 	return nil
+}
+
+// Both chat copies can survive history sync, but they share one reaction.
+// Without a verified mapping, show only reactions on the requested chat.
+func reactionChatAlias(ctx context.Context, lids store.LIDStore, key string) string {
+	jid, err := types.ParseJID(key)
+	if err != nil || jid.User == "" || jid.ToNonAD().String() != key {
+		return ""
+	}
+	other, err := counterpartJID(ctx, lids, jid)
+	if err != nil || other.User == "" {
+		return ""
+	}
+	return other.ToNonAD().String()
 }
 
 // counterpartJID returns the other key a user chat can be stored under: the LID
