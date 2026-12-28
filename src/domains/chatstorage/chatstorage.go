@@ -15,6 +15,11 @@ type Chat struct {
 	CreatedAt           time.Time `db:"created_at"`
 	UpdatedAt           time.Time `db:"updated_at"`
 	Archived            bool      `db:"archived"`
+	// Backfill imports older history without resetting current chat settings.
+	Backfill bool `db:"-" json:"-"`
+	// A write may omit either setting. Zero and false can also be explicit choices.
+	TimerPending   bool `db:"-" json:"-"`
+	ArchivePending bool `db:"-" json:"-"`
 }
 
 // Message represents a WhatsApp message
@@ -74,6 +79,15 @@ func MessageAuthorMatches(storedSender string, storedFromMe bool, eventSender, e
 		}
 	}
 	return false
+}
+
+// HistoryEdit keeps the message's send time separate from the edit time.
+// A snapshot has the same outer event ID as the original message.
+type HistoryEdit struct {
+	Message
+	EventID     string
+	SenderAlias string
+	EditedAt    time.Time
 }
 
 // MessageEdit represents a single edit applied to an existing WhatsApp message.

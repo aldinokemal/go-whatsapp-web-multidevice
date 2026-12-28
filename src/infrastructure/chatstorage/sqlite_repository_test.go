@@ -799,3 +799,34 @@ func TestMessageByIDSeeksThePrimaryKey(t *testing.T) {
 		t.Fatalf("message lookup plan = %q, want a primary key seek", plan)
 	}
 }
+
+func TestMessageReplaySeeksEditsByOriginalID(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	rows, err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageUpsertSQL(1)).query(repo.db,
+		messageArgs(&domainChatStorage.Message{}, time.Now())...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	found := false
+	for rows.Next() {
+		var id, parent, unused int
+		var plan string
+		if err := rows.Scan(&id, &parent, &unused, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(plan, "message_edits") {
+			found = true
+			if !strings.Contains(plan, "(original_message_id=?)") {
+				t.Fatalf("edit lookup must seek by original message ID, got %s", plan)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("missing edit lookup in replay plan")
+	}
+}

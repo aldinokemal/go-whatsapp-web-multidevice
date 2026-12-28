@@ -68,6 +68,8 @@ type MessageEventStore interface {
 	DeleteMessageByDevice(deviceID, id, chatJID string) error
 	// ApplyMessageEdit changes the row and appends its history in one transaction.
 	ApplyMessageEdit(ctx context.Context, message *Message, eventID, senderAlias string) (applied bool, err error)
+	// StoreHistoryEdit also accepts a live channel revision carrying the original post ID.
+	StoreHistoryEdit(ctx context.Context, edit *HistoryEdit) error
 }
 
 type SentMessageStore interface {
@@ -159,6 +161,10 @@ type IChatStorageRepository interface {
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
 	StoreReaction(reaction *Reaction) error
+	// ApplyReaction reports whether the chat and timestamp guards accepted the write.
+	ApplyReaction(reaction *Reaction) (bool, error)
+	// RemoveReaction returns the emoji actually removed, or "" if none was removed.
+	RemoveReaction(ctx context.Context, reaction *Reaction) (string, error)
 	GetReaction(ctx context.Context, target *Reaction) (*Reaction, error)
 
 	// Poll definition operations

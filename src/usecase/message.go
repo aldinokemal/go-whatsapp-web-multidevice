@@ -631,39 +631,10 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 	return service.deleteStoredMessage(target.DeviceID, request.MessageID, key.GetRemoteJID())
 }
 
-// updateStoredMessage mirrors an edit sent through the API into local chat
-// storage, the same way deleteStoredMessage does for a revoke or delete.
-//
-// An edit that ARRIVES from another device is already applied: CreateMessage
-// spots the MESSAGE_EDIT protocol message and calls storeEditedMessage. An edit
-// we send ourselves is never echoed back to us, so nothing applied it, and the
-// stored copy keeps the text as first sent — indefinitely.
-//
-// That matters beyond the chat viewer, because mergeReplyContext builds a
-// reply's quoted context from the stored copy. Quoting a message that was edited
-// therefore sends the recipient the PRE-EDIT text, so the quote can show wording
-// the message no longer contains.
-//
-// The edit is replayed in the ProtocolMessage shape CreateMessage already
-// recognises, so it runs through the existing, tested edit path (content update
-// plus a message_edits history row) rather than a second implementation that
-// could drift from it. It replays the content that was sent, so a row created
-// for a message missing from storage gets that content's type and media.
-//
-// This is an adapter for local storage, not a claim of equivalence with a
-// dispatched event. whatsmeow's ParseWebMessage unwraps MESSAGE_EDIT before a
-// history-synced edit is handled (Info.ID becomes the target id and Message
-// becomes the edited content); only the live receive path leaves the
-// ProtocolMessage intact.
-func (service serviceMessage) updateStoredMessage(
-	ctx context.Context,
-	client *whatsmeow.Client,
-	messageID string,
-	recipient types.JID,
-	edited *waE2E.Message,
-	editEventID string,
-	editedAt time.Time,
-) error {
+// API edits are not echoed. Replay the sent protocol locally so the same
+// storage path sees the original key, replacement media and millisecond time.
+func (service serviceMessage) updateStoredMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, edit *waE2E.Message, ack whatsmeow.SendResponse) error {
+	messageID := edit.GetProtocolMessage().GetKey().GetID()
 	if service.chatStorageRepo == nil {
 		return fmt.Errorf("WhatsApp action succeeded, but local message %s could not be updated without chat storage", messageID)
 	}
@@ -680,20 +651,10 @@ func (service serviceMessage) updateStoredMessage(
 				Sender:   senderJID,
 				IsFromMe: true,
 			},
-			ID:        editEventID,
-			Timestamp: editedAt,
+			ID:        ack.ID,
+			Timestamp: ack.Timestamp,
 		},
-		Message: &waE2E.Message{
-			ProtocolMessage: &waE2E.ProtocolMessage{
-				Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
-				Key: &waCommon.MessageKey{
-					ID:        proto.String(messageID),
-					RemoteJID: proto.String(recipient.String()),
-					FromMe:    proto.Bool(true),
-				},
-				EditedMessage: edited,
-			},
-		},
+		Message: edit,
 	}
 
 	if err := whatsapp.StoreMessageEvent(ctx, service.chatStorageRepo, evt); err != nil {
@@ -778,7 +739,7 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	}
 
 	if !uncachedCaptionEdit {
-		if err := service.updateStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD(), msg, ts.ID, ts.Timestamp); err != nil {
+		if err := service.updateStoredMessage(ctx, client, dataWaRecipient.ToNonAD(), edit.GetEditedMessage().GetMessage(), ts); err != nil {
 			return response, err
 		}
 	}
