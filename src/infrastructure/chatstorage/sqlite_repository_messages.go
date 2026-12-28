@@ -285,6 +285,39 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 }
 
 func (r *SQLRepository) ApplyReaction(reaction *domainChatStorage.Reaction) (bool, error) {
+	return r.writeReaction(r.db, reaction, nil)
+}
+
+// RemoveReaction keeps the previous emoji on the locked row until RETURNING
+// has read it. No other writer can replace it before we clear it and commit.
+func (r *SQLRepository) RemoveReaction(ctx context.Context, reaction *domainChatStorage.Reaction) (string, error) {
+	if reaction == nil || reaction.Emoji != "" {
+		return "", fmt.Errorf("reaction removal requires an empty emoji")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var removed string
+	if _, err := r.writeReaction(tx, reaction, &removed); err != nil {
+		return "", err
+	}
+	if removed != "" {
+		_, err = r.bind(`UPDATE message_reactions SET emoji = ''
+			WHERE message_id = ? AND reactor_jid = ? AND device_id = ? AND chat_jid IN (?, ?)`).
+			exec(tx, reaction.MessageID, reaction.ReactorJID, reaction.DeviceID, reaction.ChatJID, reaction.ChatAlias)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return removed, nil
+}
+
+func (r *SQLRepository) writeReaction(db sqlRunner, reaction *domainChatStorage.Reaction, removed *string) (bool, error) {
 	if reaction == nil {
 		return false, nil
 	}
@@ -310,7 +343,11 @@ func (r *SQLRepository) ApplyReaction(reaction *domainChatStorage.Reaction) (boo
 
 	// A verified alias can change the chat key. Keep the old key only
 	// when it is the sole stored copy of the parent message.
-	result, err := r.bind(`
+	var emoji sqlTemplate = "excluded.emoji"
+	if removed != nil {
+		emoji = "message_reactions.emoji"
+	}
+	query := `
 		INSERT INTO message_reactions (
 			message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
 			reaction_timestamp, created_at, updated_at
@@ -322,17 +359,37 @@ func (r *SQLRepository) ApplyReaction(reaction *domainChatStorage.Reaction) (boo
 				AND NOT EXISTS (SELECT 1 FROM messages WHERE id = excluded.message_id
 					AND device_id = excluded.device_id AND chat_jid = excluded.chat_jid)
 				THEN message_reactions.chat_jid ELSE excluded.chat_jid END,
-			emoji = excluded.emoji, is_from_me = excluded.is_from_me,
+			emoji = ` + emoji + `, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
 		WHERE message_reactions.chat_jid IN (excluded.chat_jid, ?)
-		  AND (? OR (`+stored+`, message_reactions.emoji = '') <= (excluded.reaction_timestamp, excluded.emoji = ''))
-	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
-		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.ChatAlias, reaction.Timestamp.IsZero())
-	if err != nil {
-		return false, err
+		  AND (? OR (` + stored + `, message_reactions.emoji = '') <= (excluded.reaction_timestamp, excluded.emoji = ''))`
+	args := []any{reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
+		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.ChatAlias, reaction.Timestamp.IsZero()}
+	if removed != nil {
+		err := r.bind(query+" RETURNING emoji").row(db, args...).Scan(removed)
+		if err != sql.ErrNoRows {
+			return err == nil, err
+		}
+	} else {
+		result, err := r.bind(query).exec(db, args...)
+		if err != nil {
+			return false, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n > 0 {
+			return n > 0, err
+		}
 	}
-	n, err := result.RowsAffected()
-	return n > 0, err
+
+	// A stale reaction can still introduce a verified phone copy of the
+	// parent. Move only its chat key, leaving the newer reaction untouched.
+	if reaction.ChatAlias == "" || reaction.ChatAlias == reaction.ChatJID {
+		return false, nil
+	}
+	_, err := r.bind(`UPDATE message_reactions SET chat_jid = ?1
+		WHERE chat_jid = ?2 AND message_id = ?3 AND device_id = ?4 AND reactor_jid = ?5
+		  AND EXISTS (SELECT 1 FROM messages WHERE chat_jid = ?1 AND id = ?3 AND device_id = ?4)`).
+		exec(db, reaction.ChatJID, reaction.ChatAlias, reaction.MessageID, reaction.DeviceID, reaction.ReactorJID)
+	return false, err
 }
 
 func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (sqlTemplate, []any, error) {

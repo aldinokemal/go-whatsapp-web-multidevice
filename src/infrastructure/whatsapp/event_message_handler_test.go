@@ -79,6 +79,21 @@ func TestHandleMessageReactionStoresReactionAndForwardsWebhook(t *testing.T) {
 	}
 }
 
+// Simulate a replacement committed immediately before the removal write.
+type replaceBeforeRemoval struct {
+	domainChatStorage.IChatStorageRepository
+}
+
+func (r replaceBeforeRemoval) RemoveReaction(ctx context.Context, removal *domainChatStorage.Reaction) (string, error) {
+	replacement := *removal
+	replacement.Emoji = "❤️"
+	replacement.Timestamp = removal.Timestamp.Add(-time.Second)
+	if err := r.StoreReaction(&replacement); err != nil {
+		return "", err
+	}
+	return r.IChatStorageRepository.RemoveReaction(ctx, removal)
+}
+
 func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 	originalWebhookURLs, originalWebhookEvents := config.WhatsappWebhook, config.WhatsappWebhookEvents
 	originalSubmit, originalLog := submitWebhookFn, log
@@ -117,15 +132,16 @@ func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 		t.Fatal("timed out waiting for delayed removal webhook")
 	}
 
-	// Equal-time removals win and can report the actual stored emoji.
-	handleMessage(ctx, reactionEventForTest("removal", "msg-1", ""), repo, nil)
+	removal = reactionEventForTest("removal", "msg-1", "")
+	removal.Info.Timestamp = add.Info.Timestamp.Add(2 * time.Second)
+	handleMessage(ctx, removal, replaceBeforeRemoval{repo}, nil)
 	select {
 	case delivered := <-done:
 		payload := delivered["payload"].(map[string]any)
-		if payload["reaction"] != "" || payload["removed_reaction"] != "👍" {
+		if payload["reaction"] != "" || payload["removed_reaction"] != "❤️" {
 			t.Fatalf("unexpected removal payload: %+v", payload)
 		}
-		if got := buildReactionChatwootContent(payload, "Alice"); got != "Alice removed 👍" {
+		if got := buildReactionChatwootContent(payload, "Alice"); got != "Alice removed ❤️" {
 			t.Fatalf("unexpected Chatwoot note: %q", got)
 		}
 		got, err := repo.GetReaction(ctx, stored)
@@ -137,8 +153,13 @@ func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 }
 
 func TestReactionRemovalWithoutStoredEmoji(t *testing.T) {
-	ctx := withRemovedReactionEmoji(t.Context(), &domainChatStorage.Reaction{MessageID: "msg-1"}, eventTestStore(t))
-	_, payload := buildEventPayload(ctx, nil, reactionEventForTest("removal", "msg-1", ""))
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil))
+	evt := reactionEventForTest("removal", "msg-1", "")
+	reaction, err := reactionFromEvent(ctx, evt)
+	require.NoError(t, err)
+	ctx, err = storeReactionEvent(ctx, reaction, eventTestStore(t))
+	require.NoError(t, err)
+	_, payload := buildEventPayload(ctx, nil, evt)
 	if _, ok := payload["removed_reaction"]; ok {
 		t.Fatalf("unexpected removed reaction: %+v", payload)
 	}

@@ -68,15 +68,27 @@ func TestReactionAfterChatLIDResolved(t *testing.T) {
 			require.NotNil(t, saved)
 			require.Equal(t, "second", saved.Emoji)
 
-			// A later batch can supply both the phone copy and the next reaction.
+			// The phone copy can arrive with an older reaction. Only its
+			// chat association should change, not the current emoji or time.
 			target := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, phone.String(),
 				&waE2E.Message{Conversation: proto.String("hello")}).Conversations[0].Messages[0]
 			target.Message.Key.ID = proto.String(first.MessageID)
 			data.Conversations[0].Messages = append(data.Conversations[0].Messages, target)
+			msg.MessageTimestamp = proto.Uint64(uint64(first.Timestamp.Unix()))
+			msg.Message.ReactionMessage.Text = proto.String("older")
+			require.NoError(t, processHistorySync(ctx, data, repo, client))
+			filter := &domain.MessageFilter{DeviceID: first.DeviceID, ChatJID: phone.String(), Limit: 10}
+			rows, err := repo.GetMessages(filter)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Len(t, rows[0].Reactions, 1)
+			require.Equal(t, "second", rows[0].Reactions[0].Emoji)
+			require.True(t, rows[0].Reactions[0].Timestamp.Equal(saved.Timestamp))
+
 			msg.MessageTimestamp = proto.Uint64(uint64(evt.Info.Timestamp.Unix()))
 			msg.Message.ReactionMessage.Text = proto.String("third")
 			require.NoError(t, processHistorySync(ctx, data, repo, client))
-			rows, err := repo.GetMessages(&domain.MessageFilter{DeviceID: first.DeviceID, ChatJID: phone.String(), Limit: 10})
+			rows, err = repo.GetMessages(filter)
 			require.NoError(t, err)
 			require.Len(t, rows, 1)
 			require.Len(t, rows[0].Reactions, 1)
@@ -84,8 +96,9 @@ func TestReactionAfterChatLIDResolved(t *testing.T) {
 
 			remove, err := reactionFromEvent(ctx, evt)
 			require.NoError(t, err)
-			require.Equal(t, "third", removedReactionEmojiFromContext(withRemovedReactionEmoji(ctx, remove, repo)))
-			require.NoError(t, repo.StoreReaction(remove))
+			removed, err := repo.RemoveReaction(ctx, remove)
+			require.NoError(t, err)
+			require.Equal(t, "third", removed)
 			saved, err = repo.GetReaction(ctx, remove)
 			require.NoError(t, err)
 			require.Nil(t, saved)

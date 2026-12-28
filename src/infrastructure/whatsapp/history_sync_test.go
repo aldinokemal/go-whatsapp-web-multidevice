@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -402,9 +403,7 @@ func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 		t.Fatalf("process conversation messages: %v", err)
 	}
 
-	if repo.createReactionCalls != 1 {
-		t.Fatalf("expected history reaction event to be persisted once, got %d", repo.createReactionCalls)
-	}
+	require.Equal(t, []string{"reaction"}, repo.writes)
 	if repo.lastReaction == nil {
 		t.Fatal("expected reaction event to be passed to repository")
 	}
@@ -445,6 +444,38 @@ func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 	mapped, err := reactionFromEvent(ctx, live)
 	require.NoError(t, err)
 	require.Equal(t, ms+900, mapped.Timestamp.UnixMilli())
+}
+
+func TestHistorySyncKeepsIndependentReactionsOnWriteFailure(t *testing.T) {
+	old := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = old })
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("device", nil, nil))
+	const chat = "42@s.whatsapp.net"
+	data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, chat, &waE2E.Message{Conversation: proto.String("unrelated")})
+	remove := reactionEventForTest("removal", "existing", "")
+	conv := data.Conversations[0]
+	conv.Messages = append(conv.Messages, &waHistorySync.HistorySyncMsg{Message: &waWeb.WebMessageInfo{
+		Key: &waCommon.MessageKey{ID: &remove.Info.ID}, Message: remove.Message,
+		MessageTimestamp: proto.Uint64(uint64(remove.Info.Timestamp.Unix())),
+	}})
+
+	for _, tc := range []struct {
+		name              string
+		chatErr, batchErr error
+		wantWrites        []string
+	}{
+		{"chat", errors.New("chat write failed"), nil, []string{"chat", "reaction"}},
+		{"batch", nil, errors.New("batch write failed"), []string{"chat", "batch", "reaction"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &historyReactionRepoSpy{chatErr: tc.chatErr, batchErr: tc.batchErr}
+			require.NoError(t, processHistorySync(ctx, data, repo, nil))
+			require.Equal(t, tc.wantWrites, repo.writes)
+			require.Equal(t, "existing", repo.lastReaction.MessageID)
+			require.Empty(t, repo.lastReaction.Emoji)
+		})
+	}
 }
 
 // Interleave cleanup after decoding the poll and before storing its message.
@@ -679,12 +710,23 @@ func (r *historyMessageBatchRepoSpy) StoreMessagesBatch(messages []*domainChatSt
 
 type historyReactionRepoSpy struct {
 	domainChatStorage.IChatStorageRepository
-	createReactionCalls int
-	lastReaction        *domainChatStorage.Reaction
+	chatErr, batchErr error
+	writes            []string
+	lastReaction      *domainChatStorage.Reaction
+}
+
+func (r *historyReactionRepoSpy) StoreChatContext(context.Context, *domainChatStorage.Chat) error {
+	r.writes = append(r.writes, "chat")
+	return r.chatErr
+}
+
+func (r *historyReactionRepoSpy) StoreMessagesBatch([]*domainChatStorage.Message) error {
+	r.writes = append(r.writes, "batch")
+	return r.batchErr
 }
 
 func (r *historyReactionRepoSpy) StoreReaction(evt *domainChatStorage.Reaction) error {
-	r.createReactionCalls++
+	r.writes = append(r.writes, "reaction")
 	r.lastReaction = evt
 	return nil
 }

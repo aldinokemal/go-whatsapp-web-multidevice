@@ -13,20 +13,16 @@ import (
 
 type removedReactionCtxKey struct{}
 
-// withRemovedReactionEmoji captures the reaction before storage marks it removed.
-func withRemovedReactionEmoji(ctx context.Context, reaction *domainChatStorage.Reaction, repo domainChatStorage.IChatStorageRepository) context.Context {
-	if reaction == nil || reaction.Emoji != "" {
-		return ctx
+func storeReactionEvent(ctx context.Context, reaction *domainChatStorage.Reaction, repo domainChatStorage.IChatStorageRepository) (context.Context, error) {
+	if reaction.Emoji != "" {
+		_, err := repo.ApplyReaction(reaction)
+		return ctx, err
 	}
-	stored, err := repo.GetReaction(ctx, reaction)
-	if err != nil {
-		log.Warnf("Failed to resolve removed reaction for %s: %v", sanitizeLogText(reaction.MessageID), err)
-		return ctx
+	removed, err := repo.RemoveReaction(ctx, reaction)
+	if err != nil || removed == "" {
+		return ctx, err
 	}
-	if stored == nil || stored.Emoji == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, removedReactionCtxKey{}, stored.Emoji)
+	return context.WithValue(ctx, removedReactionCtxKey{}, removed), nil
 }
 
 func removedReactionEmojiFromContext(ctx context.Context) string {

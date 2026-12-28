@@ -70,12 +70,7 @@ func handleMessage(ctx context.Context, evt *events.Message, chatStorageRepo dom
 		ctx = effectiveStorageContext(ctx, chatStorageRepo)
 		reaction, err := reactionFromEvent(ctx, evt)
 		if err == nil && reaction != nil {
-			candidate := withRemovedReactionEmoji(ctx, reaction, chatStorageRepo)
-			var applied bool
-			applied, err = chatStorageRepo.ApplyReaction(reaction)
-			if err == nil && applied {
-				ctx = candidate
-			}
+			ctx, err = storeReactionEvent(ctx, reaction, chatStorageRepo)
 		}
 		if err != nil {
 			log.Errorf("Failed to store incoming reaction %s: %v", sanitizeLogText(evt.Info.ID), err)

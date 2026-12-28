@@ -32,6 +32,29 @@ func testReactionAliasMessageRead(t *testing.T, repo *SQLRepository) {
 	require.Len(t, rows[0].Reactions, 1)
 	require.Equal(t, "second", rows[0].Reactions[0].Emoji)
 	require.Equal(t, phone, rows[0].Reactions[0].ChatJID)
+
+	// A stale removal can reconcile the key but cannot claim the emoji.
+	r.MessageID, r.ChatJID, r.ChatAlias = "other", lid, ""
+	require.NoError(t, repo.StoreReaction(r))
+	seedChatMessage(t, repo, "a", phone, r.MessageID, "another", now)
+	r.ChatJID, r.ChatAlias, r.Emoji, r.Timestamp = phone, lid, "", now
+	applied, err := repo.ApplyReaction(r)
+	require.NoError(t, err)
+	require.False(t, applied)
+	got, err := repo.GetReaction(t.Context(), r)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, phone, got.ChatJID)
+	require.Equal(t, "second", got.Emoji)
+	require.True(t, got.Timestamp.Equal(now.Add(time.Second)))
+
+	r.Timestamp = got.Timestamp
+	removed, err := repo.RemoveReaction(t.Context(), r)
+	require.NoError(t, err)
+	require.Equal(t, "second", removed)
+	removed, err = repo.RemoveReaction(t.Context(), r)
+	require.NoError(t, err)
+	require.Empty(t, removed)
 }
 
 func testReactionReplay(t *testing.T, repo *SQLRepository) {

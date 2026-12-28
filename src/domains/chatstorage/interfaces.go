@@ -163,6 +163,8 @@ type IChatStorageRepository interface {
 	StoreReaction(reaction *Reaction) error
 	// ApplyReaction reports whether the chat and timestamp guards accepted the write.
 	ApplyReaction(reaction *Reaction) (bool, error)
+	// RemoveReaction returns the emoji actually removed, or "" if none was removed.
+	RemoveReaction(ctx context.Context, reaction *Reaction) (string, error)
 	GetReaction(ctx context.Context, target *Reaction) (*Reaction, error)
 
 	// Poll definition operations
