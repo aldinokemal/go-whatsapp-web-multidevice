@@ -260,6 +260,8 @@ type MessageFilter struct {
 	EndTime   *time.Time
 	MediaOnly bool
 	IsFromMe  *bool
+	// Verified alternate JID for reaction reads only. Messages stay scoped to ChatJID.
+	ReactionChatAlias string `json:"-"`
 }
 
 // CallRecordFilter represents query filters for stored call records
