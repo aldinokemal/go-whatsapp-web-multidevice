@@ -93,6 +93,8 @@ type SendPacingStore interface {
 	// OutgoingRevision changes when a live event or history sync can add phone sends.
 	OutgoingRevision(deviceID string) uint64
 	SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error)
+	// RecentSendTimes returns the latest distinct sends since the cutoff, oldest first.
+	RecentSendTimes(ctx context.Context, deviceID string, since time.Time, limit int) ([]time.Time, error)
 	// HasChatHistory checks both keys before a send.
 	HasChatHistory(ctx context.Context, deviceID, chat, alias string) (bool, error)
 	// ChatStartsSince returns the first outbound message time for each new direct

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,7 +22,7 @@ const (
 	utcDay                 = 24 * time.Hour
 )
 
-// SendPacing shares one daily allowance and breaker across an account's slots.
+// SendPacing shares send limits and the breaker across an account's slots.
 type SendPacing struct {
 	mu       sync.Mutex
 	accounts map[string]*pacedAccount
@@ -45,6 +46,7 @@ type pacedAccount struct {
 	settled     uint64 // Changes when an in-flight conversation settles.
 	refusals    int    // consecutive sends WhatsApp refused
 	pausedUntil time.Time
+	recent      []time.Time // Dispatch reservations in the last minute, even across UTC midnight.
 }
 
 // pacedDay starts empty at every UTC midnight.
@@ -64,11 +66,12 @@ func (d *pacedDay) start(day time.Time) {
 }
 
 type PacingHold struct {
-	pacing  *SendPacing
-	account *pacedAccount
-	day     time.Time
-	chat    string
-	replay  bool
+	pacing     *SendPacing
+	account    *pacedAccount
+	day        time.Time
+	chat       string
+	replay     bool
+	reservedAt time.Time
 }
 
 func (p *SendPacing) account(jid string) *pacedAccount {
@@ -108,6 +111,24 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 	for ctx.Err() == nil {
 		a.mu.Lock()
 		now := p.now().UTC()
+		// The first admission owns the gate and has no outstanding holds.
+		// Restore only once so an outgoing echo never costs a second place.
+		if perMinute := config.SendPacingPerMinute; perMinute > 0 && a.day.IsZero() {
+			a.mu.Unlock()
+			recent, err := repo.RecentSendTimes(ctx, deviceID, now.Add(-time.Minute), perMinute)
+			if err != nil {
+				return nil, err
+			}
+			now = p.now().UTC()
+			// A clock ahead of ours must not extend the wait past a minute.
+			for i, at := range recent {
+				if at.After(now) {
+					recent[i] = now
+				}
+			}
+			a.mu.Lock()
+			a.recent = recent
+		}
 		day := now.Truncate(utcDay)
 		age := int(day.Sub(pairedAt.UTC().Truncate(utcDay)) / utcDay)
 		limit := config.SendPacingLimit(config.SendPacingDailyLimits, age)
@@ -162,7 +183,12 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 		if !replay {
 			a.pending++
 		}
-		return &PacingHold{pacing: p, account: a, day: day, chat: chat, replay: replay}, nil
+		// An actual retry uses dispatch capacity even when its ID already
+		// counts for the day. Cached receipts return before Reserve.
+		if config.SendPacingPerMinute > 0 {
+			a.recent = append(a.recent, now)
+		}
+		return &PacingHold{pacing: p, account: a, day: day, chat: chat, replay: replay, reservedAt: now}, nil
 	}
 	return nil, ctx.Err()
 }
@@ -205,12 +231,22 @@ func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error
 	if now.Before(a.pausedUntil) {
 		return pkgError.SendPacingError{Reason: fmt.Sprintf("WhatsApp refused %d sends in a row, so this account is paused", PacingBreakerThreshold), RetryAfter: a.pausedUntil.Sub(now)}
 	}
-	if _, counted := a.seen[pinned]; counted && pinned != "" {
-		return nil
-	}
+	_, counted := a.seen[pinned]
 	charged := len(a.seen) + a.unknown
-	if charged+a.pending >= limit {
+	if (!counted || pinned == "") && charged+a.pending >= limit {
 		return a.quotaError(now, charged < limit, limit, "sends")
+	}
+	if perMinute := config.SendPacingPerMinute; perMinute > 0 {
+		cutoff := now.Add(-time.Minute)
+		for len(a.recent) > 0 && !a.recent[0].After(cutoff) {
+			a.recent = a.recent[1:]
+		}
+		if len(a.recent) >= perMinute {
+			return pkgError.SendPacingError{
+				Reason:     fmt.Sprintf("the limit of %d sends per minute is reached", perMinute),
+				RetryAfter: a.recent[0].Add(time.Minute).Sub(now),
+			}
+		}
 	}
 	return nil
 }
@@ -320,6 +356,11 @@ func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 	case err == ErrSendExpired, err == whatsmeow.ErrNotLoggedIn, err == whatsmeow.ErrClientIsNil, err == whatsmeow.ErrRecipientADJID,
 		resp.ID != "" && resp.Chat.IsEmpty() && resp.Sender.IsEmpty():
 		unsent = true
+	}
+	if unsent {
+		if i := slices.Index(account.recent, h.reservedAt); i >= 0 {
+			account.recent = slices.Delete(account.recent, i, i+1)
+		}
 	}
 	// The first ACK after midnight may precede the first reservation.
 	// Charge the day of the stored row without releasing a newer hold.

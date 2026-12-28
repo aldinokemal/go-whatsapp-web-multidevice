@@ -3,15 +3,14 @@ package chatstorage
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
-// sentSince selects an account's own messages of a day. Both counts read the
-// day through the timestamp index. Left to itself SQLite takes the device
-// index and walks the account's whole history on every send.
+// Use the timestamp index so SQLite only scans the requested time window.
 func (r *SQLRepository) sentSince() sqlTemplate {
 	var from sqlTemplate = "FROM messages m"
 	if !r.postgres {
@@ -28,6 +27,29 @@ func (r *SQLRepository) OutgoingRevision(deviceID string) uint64 {
 
 func (r *SQLRepository) SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error) {
 	return scanSendIDs(r.bind("SELECT m.id "+r.sentSince()).queryContext(ctx, r.db, deviceID, formatMessageTime(since)))
+}
+
+func (r *SQLRepository) RecentSendTimes(ctx context.Context, deviceID string, since time.Time, limit int) ([]time.Time, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := r.bind("SELECT "+r.timeProjection("MAX(m.timestamp)")+" "+r.sentSince()+`
+		GROUP BY m.id ORDER BY MAX(m.timestamp) DESC LIMIT ?`).
+		queryContext(ctx, r.db, deviceID, formatMessageTime(since), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var times []time.Time
+	for rows.Next() {
+		var at time.Time
+		if err := rows.Scan(scanTime(&at)); err != nil {
+			return nil, err
+		}
+		times = append(times, at)
+	}
+	slices.Reverse(times)
+	return times, rows.Err()
 }
 
 func (r *SQLRepository) HasChatHistory(ctx context.Context, deviceID, chat, alias string) (bool, error) {

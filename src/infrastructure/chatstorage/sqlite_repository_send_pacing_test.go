@@ -90,4 +90,16 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	count, err = r.CountChatStarts(t.Context(), "a", nil)
 	require.NoError(t, err)
 	require.Zero(t, count)
+
+	// A second copy under another chat key must not consume a minute slot.
+	at := day.Add(12*time.Hour + time.Millisecond)
+	require.NoError(t, r.StoreMessage(&domain.Message{
+		DeviceID: "a", ChatJID: direct, Sender: direct, ID: "new-lid", IsFromMe: true, Timestamp: at, Content: "hi",
+	}))
+	recent, err := r.RecentSendTimes(t.Context(), "a", day, 3)
+	require.NoError(t, err)
+	require.Equal(t, []time.Time{day.Add(11 * time.Hour), at, day.Add(14 * time.Hour)}, recent)
+	recent, err = r.RecentSendTimes(t.Context(), "a", at, 15)
+	require.NoError(t, err)
+	require.Equal(t, []time.Time{at, day.Add(14 * time.Hour)}, recent)
 }

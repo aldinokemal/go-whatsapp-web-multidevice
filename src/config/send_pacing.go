@@ -10,6 +10,7 @@ import (
 // The last limit repeats. Operators choose their own limits.
 var (
 	SendPacingEnabled       = false
+	SendPacingPerMinute     int   // sends per minute, 0 disables this cap
 	SendPacingDailyLimits   []int // sends per UTC day
 	SendPacingNewChatLimits []int // new direct conversations per UTC day; empty means no cap
 )

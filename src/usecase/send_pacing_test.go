@@ -130,6 +130,39 @@ func TestSendPacingDisabledRunsNoQueries(t *testing.T) {
 	}
 }
 
+func TestSendPacingRollingMinutePerAccount(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, []int{30})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 15
+
+	contact := pacingContact(1)
+	f.stored(idempotentMessageID(scopeDeviceA, t.Name()), contact, true, f.now.Add(-utcDay))
+	f.now = f.now.Add(30 * time.Second)
+	for range 15 {
+		require.NoError(t, f.send(contact))
+	}
+	requirePaced(t, f.send(contact), time.Minute, "minute")
+	f.restart()
+	f.now = f.now.Add(59 * time.Second)
+	f.ctx = whatsapp.ContextWithIdempotencyKey(f.ctx, t.Name())
+	require.NoError(t, f.send(contact), "a replay still returns its stored receipt")
+	require.EqualValues(t, 15, f.sends.Load())
+
+	f.ctx = scopeContext(scopeDeviceB)
+	f.client = whatsapp.ClientFromContext(f.ctx)
+	require.NoError(t, f.send(contact), "a different number has its own allowance")
+	f.service.Wait()
+
+	// A second slot for this number shares the remaining wait.
+	f.ctx = scopeContext(scopeDeviceA)
+	f.client = whatsapp.ClientFromContext(f.ctx)
+	requirePaced(t, f.send(pacingContact(2)), time.Second, "minute")
+	require.EqualValues(t, 16, f.sends.Load())
+	f.now = f.now.Add(time.Second)
+	require.NoError(t, f.send(contact))
+}
+
 func TestSendPacingDailyAllowanceFollowsUTCDays(t *testing.T) {
 	f := newPacingFixture(t, []int{2, 3}, nil)
 	contact := pacingContact(1)

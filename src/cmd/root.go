@@ -183,7 +183,7 @@ var webhookHeaderEntries []string
 var sendPacingDaily, sendPacingNewChats string
 
 // loadSendPacingConfig applies the send pacing settings from the environment
-// unless the matching flag was passed. A malformed list stops startup instead
+// unless the matching flag was passed. A malformed limit stops startup instead
 // of silently running without the limits the operator asked for.
 func loadSendPacingConfig(cmd *cobra.Command) error {
 	flags := cmd.PersistentFlags()
@@ -193,6 +193,16 @@ func loadSendPacingConfig(cmd *cobra.Command) error {
 			return fmt.Errorf("WHATSAPP_SEND_PACING_ENABLED must be true or false")
 		}
 		config.SendPacingEnabled = enabled
+	}
+	if raw := viper.GetString("whatsapp_send_pacing_per_minute"); raw != "" && !flags.Changed("send-pacing-per-minute") {
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_SEND_PACING_PER_MINUTE must be a whole number, got %q", raw)
+		}
+		config.SendPacingPerMinute = n
+	}
+	if config.SendPacingPerMinute < 0 {
+		return fmt.Errorf("WHATSAPP_SEND_PACING_PER_MINUTE or --send-pacing-per-minute must be at least 0")
 	}
 	for _, list := range []struct {
 		env, flag string
@@ -706,7 +716,13 @@ func initFlags() {
 		&config.SendPacingEnabled,
 		"send-pacing-enabled", "",
 		config.SendPacingEnabled,
-		`limit daily sends and new conversations per account --send-pacing-enabled <true/false> | example: --send-pacing-enabled=true`,
+		`limit sends and new conversations per account --send-pacing-enabled <true/false> | example: --send-pacing-enabled=true`,
+	)
+	rootCmd.PersistentFlags().IntVarP(
+		&config.SendPacingPerMinute,
+		"send-pacing-per-minute", "",
+		config.SendPacingPerMinute,
+		`sends allowed per minute per account when pacing is enabled (0 = no cap) --send-pacing-per-minute <int> | example: --send-pacing-per-minute=15`,
 	)
 	rootCmd.PersistentFlags().StringVarP(
 		&sendPacingDaily,
