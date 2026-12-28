@@ -18,11 +18,29 @@ func TestReactionAliasMessageRead(t *testing.T) {
 }
 
 func testReactionAliasMessageRead(t *testing.T, repo *SQLRepository) {
-	const phone, lid = "15550101140@s.whatsapp.net", "123456@lid"
+	const phone, lid, stranger = "15550101140@s.whatsapp.net", "123456@lid", "15550101141@s.whatsapp.net"
 	now := time.Unix(1788249600, 0)
+	emojis := func(chat, alias string) []string {
+		t.Helper()
+		rows, err := repo.GetMessages(&domain.MessageFilter{DeviceID: "a", ChatJID: chat, ChatAlias: alias, Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		found := []string{}
+		for _, reaction := range rows[0].Reactions {
+			found = append(found, reaction.Emoji)
+		}
+		return found
+	}
 	seedChatMessage(t, repo, "a", phone, "m", "hello", now)
+	// Senders choose message IDs, so an unrelated chat can reuse one.
+	seedChatMessage(t, repo, "a", stranger, "m", "unrelated", now)
+	require.NoError(t, repo.StoreReaction(&domain.Reaction{DeviceID: "a", ChatJID: stranger, MessageID: "m", ReactorJID: "them", Emoji: "theirs", Timestamp: now}))
+
 	r := &domain.Reaction{DeviceID: "a", ChatJID: lid, MessageID: "m", ReactorJID: "me", Emoji: "first", Timestamp: now}
 	require.NoError(t, repo.StoreReaction(r))
+	// The reaction is still under the LID key and the message under the phone key.
+	require.Empty(t, emojis(phone, ""))
+	require.Equal(t, []string{"first"}, emojis(phone, lid))
 	r.ChatJID, r.ChatAlias = phone, lid
 	r.Emoji, r.Timestamp = "second", now.Add(time.Second)
 	require.NoError(t, repo.StoreReaction(r))
@@ -32,6 +50,11 @@ func testReactionAliasMessageRead(t *testing.T, repo *SQLRepository) {
 	require.Len(t, rows[0].Reactions, 1)
 	require.Equal(t, "second", rows[0].Reactions[0].Emoji)
 	require.Equal(t, phone, rows[0].Reactions[0].ChatJID)
+	// The LID copy of the message reads the reaction that moved to the phone key.
+	seedChatMessage(t, repo, "a", lid, "m", "hello", now)
+	require.Empty(t, emojis(lid, ""))
+	require.Equal(t, []string{"second"}, emojis(lid, phone))
+	require.Equal(t, []string{"theirs"}, emojis(stranger, ""))
 
 	// A stale removal can reconcile the key but cannot claim the emoji.
 	r.MessageID, r.ChatJID, r.ChatAlias = "other", lid, ""

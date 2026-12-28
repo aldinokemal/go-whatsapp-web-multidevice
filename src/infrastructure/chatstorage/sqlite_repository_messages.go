@@ -475,14 +475,16 @@ func (r *SQLRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]
 		return nil, err
 	}
 
-	if err := r.loadMessageReactions(filter.DeviceID, filter.ChatJID, messages); err != nil {
+	if err := r.loadMessageReactions(filter.DeviceID, filter.ChatJID, filter.ChatAlias, messages); err != nil {
 		return nil, err
 	}
 
 	return messages, nil
 }
 
-func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages []*domainChatStorage.Message) error {
+// A reaction has one row for both keys of its chat. Keep the chat filter:
+// senders choose message IDs, so an unrelated chat can reuse one.
+func (r *SQLRepository) loadMessageReactions(deviceID, chatJID, chatAlias string, messages []*domainChatStorage.Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -509,11 +511,11 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			return err
 		}
 		query := r.selectReactions() + `
-			WHERE device_id = ? AND chat_jid = ? AND emoji <> '' AND message_id IN (` + r.jsonArrayValues() + `)
+			WHERE device_id = ? AND chat_jid IN (?, ?) AND emoji <> '' AND message_id IN (` + r.jsonArrayValues() + `)
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
 
-		rows, err := r.bind(query).query(r.db, deviceID, chatJID, string(ids))
+		rows, err := r.bind(query).query(r.db, deviceID, chatJID, chatAlias, string(ids))
 		if err != nil {
 			return err
 		}

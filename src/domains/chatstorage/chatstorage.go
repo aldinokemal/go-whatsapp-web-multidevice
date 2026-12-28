@@ -251,9 +251,12 @@ type DeviceWebhookConfig struct {
 
 // MessageFilter represents query filters for messages
 type MessageFilter struct {
-	Search    string
-	DeviceID  string
-	ChatJID   string
+	Search   string
+	DeviceID string
+	ChatJID  string
+	// ChatAlias is the chat's other key, its LID or its phone JID. It only
+	// widens the reaction lookup: the messages still come from ChatJID.
+	ChatAlias string
 	Limit     int
 	Offset    int
 	StartTime *time.Time

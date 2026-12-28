@@ -209,6 +209,16 @@ func (service serviceChat) GetChatMessages(ctx context.Context, request domainCh
 		IsFromMe:  request.IsFromMe,
 	}
 
+	// A message stored under both keys of its chat keeps its reactions under
+	// one of them. A failed lookup only leaves those out of this response.
+	if client != nil && client.Store != nil {
+		alias, err := counterpartJID(ctx, client.Store.LIDs, utils.FormatJID(request.ChatJID))
+		if err != nil {
+			logrus.WithError(err).WithField("chat_jid", request.ChatJID).Warn("Failed to look up the chat's LID mapping for reactions")
+		}
+		filter.ChatAlias = alias.ToNonAD().String()
+	}
+
 	// Parse time filters if provided
 	if request.StartTime != nil && *request.StartTime != "" {
 		startTime, err := time.Parse(time.RFC3339, *request.StartTime)

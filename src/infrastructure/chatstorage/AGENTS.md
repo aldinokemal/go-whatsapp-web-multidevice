@@ -17,6 +17,9 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - Use `GetMessages` with `MessageFilter.Search` for text searches. Always pass
   the device ID. Use `GetMessageByIDChatAndDevice` when the chat is known and
   `GetMessageByIDAndDevice` when only the account and message ID are available.
+  A reaction has one row for both keys of its chat. `MessageFilter.ChatAlias`
+  adds the other key to the reaction lookup only. Keep that lookup scoped to
+  the chat, since senders choose message IDs.
 - Keep SQL independent of WhatsApp clients and protocol events. The WhatsApp
   adapter in [chatstorage_messages.go](../whatsapp/chatstorage_messages.go) resolves
   the account, chat name and permissions before passing domain records to storage.

@@ -230,6 +230,35 @@ func TestGetChatMessagesCountsOnlySelectedDevice(t *testing.T) {
 	}
 }
 
+func TestGetChatMessagesReadsReactionsUnderBothChatKeys(t *testing.T) {
+	account := types.NewJID("628999999999", types.DefaultUserServer)
+	phone := types.NewJID("628123456789", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	for name, tc := range map[string]struct {
+		chat  types.JID
+		lids  lidStoreStub
+		alias string
+	}{
+		"phone chat": {phone, lidStoreStub{lid: lid}, lid.String()},
+		"LID chat":   {lid, lidStoreStub{phone: phone}, phone.String()},
+		"no mapping": {phone, lidStoreStub{}, ""},
+		// The list is still served; only reactions under the other key are left out.
+		"failed lookup": {phone, lidStoreStub{err: errors.New("database is locked")}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := &chatUsecaseRepoStub{chat: &domainChatStorage.Chat{DeviceID: account.String(), JID: tc.chat.String()}}
+			client := &whatsmeow.Client{Store: &store.Device{ID: &account, LIDs: tc.lids}}
+			ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(account.String(), client, nil))
+
+			_, err := NewChatService(repo).GetChatMessages(ctx, domainChat.GetChatMessagesRequest{ChatJID: tc.chat.String(), Limit: 50})
+			require.NoError(t, err)
+			require.NotNil(t, repo.messageFilter)
+			assert.Equal(t, tc.chat.String(), repo.messageFilter.ChatJID)
+			assert.Equal(t, tc.alias, repo.messageFilter.ChatAlias)
+		})
+	}
+}
+
 func TestGetChatMessagesScopesSenderDisplayNameCacheToOneResponse(t *testing.T) {
 	accountJID := types.NewJID("628999999999", types.DefaultUserServer)
 	senderJID := types.NewJID("628123456789", types.DefaultUserServer)
@@ -454,6 +483,7 @@ type chatUsecaseRepoStub struct {
 	chat                         *domainChatStorage.Chat
 	chats                        []*domainChatStorage.Chat
 	messages                     []*domainChatStorage.Message
+	messageFilter                *domainChatStorage.MessageFilter
 	deviceMessageCounts          map[string]int64
 	oldestMessage                *domainChatStorage.Message
 	oldestMessageErr             error
@@ -481,7 +511,8 @@ func (r *chatUsecaseRepoStub) GetFilteredChatCount(*domainChatStorage.ChatFilter
 	return int64(len(r.chats)), nil
 }
 
-func (r *chatUsecaseRepoStub) GetMessages(*domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
+func (r *chatUsecaseRepoStub) GetMessages(filter *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
+	r.messageFilter = filter
 	return r.messages, nil
 }
 

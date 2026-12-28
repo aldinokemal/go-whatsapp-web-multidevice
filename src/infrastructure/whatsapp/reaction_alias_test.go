@@ -84,6 +84,13 @@ func TestReactionAfterChatLIDResolved(t *testing.T) {
 			require.Len(t, rows[0].Reactions, 1)
 			require.Equal(t, "second", rows[0].Reactions[0].Emoji)
 			require.True(t, rows[0].Reactions[0].Timestamp.Equal(saved.Timestamp))
+			// The LID copy of the target reads the same reaction through its alias.
+			rows, err = newDeviceChatStorage(first.DeviceID, repo).GetMessages(
+				&domain.MessageFilter{ChatJID: lid.String(), ChatAlias: phone.String(), Limit: 10})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Len(t, rows[0].Reactions, 1)
+			require.Equal(t, "second", rows[0].Reactions[0].Emoji)
 
 			msg.MessageTimestamp = proto.Uint64(uint64(evt.Info.Timestamp.Unix()))
 			msg.Message.ReactionMessage.Text = proto.String("third")
