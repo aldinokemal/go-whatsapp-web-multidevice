@@ -16,6 +16,8 @@ func TestPostgresChatActivityAndSearch(t *testing.T) {
 	chat := &domain.Chat{DeviceID: "a", JID: peer, Name: "Peer", LastMessageTime: now, Archived: true}
 	require.NoError(t, r.StoreChat(chat))
 	chat.LastMessageTime = now.UTC().Add(-time.Nanosecond)
+	chat.Backfill = true
+	chat.Archived = false
 	require.NoError(t, r.StoreChat(chat))
 	require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: "a", JID: group, Name: "Group 42", LastMessageTime: now}))
 	require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: "b", JID: peer, Name: "Peer", LastMessageTime: now}))

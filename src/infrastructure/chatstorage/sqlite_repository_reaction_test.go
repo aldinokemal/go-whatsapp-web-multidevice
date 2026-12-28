@@ -30,18 +30,21 @@ func testReactionReplay(t *testing.T, repo *SQLRepository) {
 		require.Equal(t, "live", got.Emoji)
 		require.True(t, now.Equal(got.Timestamp))
 	}
-	reaction.Emoji, reaction.Timestamp = "new", now.Add(time.Second)
+	// Without SenderTimestampMS, consecutive live emoji changes can share a second.
+	reaction.Emoji, reaction.Timestamp = "new", now
 	require.NoError(t, repo.StoreReaction(reaction))
 	got, err := repo.GetReaction(t.Context(), reaction)
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	require.Equal(t, "new", got.Emoji)
 
-	// A newer removal must survive older and equal-time replays, even
+	// A removal must win a tie and survive older and equal-time replays, even
 	// across batches. Neither direct reads nor message lists expose it.
 	seedChatMessage(t, repo, "a", "chat", "m", "content", now)
 	removedAt := now.Add(1900 * time.Millisecond)
-	reaction.Emoji, reaction.Timestamp = "", removedAt
+	reaction.Timestamp = removedAt
+	require.NoError(t, repo.StoreReaction(reaction))
+	reaction.Emoji = ""
 	require.NoError(t, repo.StoreReaction(reaction))
 	for _, at := range []time.Time{now, removedAt} {
 		reaction.Emoji, reaction.Timestamp = "stale", at

@@ -15,6 +15,8 @@ type Chat struct {
 	CreatedAt           time.Time `db:"created_at"`
 	UpdatedAt           time.Time `db:"updated_at"`
 	Archived            bool      `db:"archived"`
+	// Backfill imports older history without resetting current chat settings.
+	Backfill bool `db:"-" json:"-"`
 }
 
 // Message represents a WhatsApp message

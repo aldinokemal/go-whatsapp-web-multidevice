@@ -123,11 +123,11 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 				reaction := msg.GetMessage().GetReactionMessage()
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
-					// Coalesce each reactor's updates before writing the batch.
+					// Match StoreReaction: later arrivals win a tie unless already removed.
 					at := reactionTimestamp(reaction, timestamp)
 					key := reactionKey{targetID, sender}
 					if current := reactions[key]; current == nil || at.After(current.Timestamp) ||
-						(at.Equal(current.Timestamp) && reaction.GetText() == "") {
+						(at.Equal(current.Timestamp) && current.Emoji != "") {
 						reactions[key] = &domainChatStorage.Reaction{
 							DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: sender,
 							IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: at,
@@ -192,9 +192,10 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			LastMessageTime:     latestTimestamp,
 			Archived:            conv.GetArchived(),
 			EphemeralExpiration: ephemeralExpiration,
+			Backfill:            backfill,
 		}
 
-		if !latestTimestamp.IsZero() && (!backfill || mergeHistoryChat(chatStorageRepo, chat)) {
+		if !latestTimestamp.IsZero() {
 			if err := StoreChatWithGroupSubject(ctx, chatStorageRepo, chat); err != nil {
 				log.Warnf("Failed to store chat %s: %v", chatJID, err)
 				continue
@@ -245,26 +246,6 @@ func historySender(ctx context.Context, client *whatsmeow.Client, chat types.JID
 		return types.EmptyJID, participant
 	}
 	return sender, NormalizeJIDFromLID(ctx, sender, client).ToNonAD().String()
-}
-
-// Older history batches must preserve current chat metadata. A failed
-// lookup skips the chat update while still importing the messages.
-func mergeHistoryChat(repo domainChatStorage.IChatStorageRepository, chat *domainChatStorage.Chat) bool {
-	existing, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
-	if err != nil {
-		log.Warnf("Failed to load existing chat %s for history merge, keeping stored metadata: %v", chat.JID, err)
-		return false
-	}
-	if existing != nil {
-		if existing.LastMessageTime.After(chat.LastMessageTime) {
-			chat.LastMessageTime = existing.LastMessageTime
-			chat.EphemeralExpiration = existing.EphemeralExpiration
-		} else if chat.EphemeralExpiration == 0 {
-			chat.EphemeralExpiration = existing.EphemeralExpiration
-		}
-		chat.Archived = existing.Archived
-	}
-	return true
 }
 
 func historyChatName(ctx context.Context, repo domainChatStorage.IChatStorageRepository, resolver *ChatDisplayNameResolver, deviceID string, jid types.JID, conv *waHistorySync.Conversation) string {

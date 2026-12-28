@@ -53,12 +53,13 @@ func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatSt
 		ON CONFLICT(jid, device_id) DO UPDATE SET
 			name = CASE WHEN ? OR (? AND chats.name IN ('', 'Group ' || ?, chats.jid, ?)) THEN excluded.name ELSE chats.name END,
 			last_message_time = CASE WHEN ` + stored + ` >= ? THEN chats.last_message_time ELSE excluded.last_message_time END,
-			ephemeral_expiration = excluded.ephemeral_expiration,
+			ephemeral_expiration = CASE WHEN ? AND (excluded.ephemeral_expiration = 0 OR ` + stored + ` > ?)
+				THEN chats.ephemeral_expiration ELSE excluded.ephemeral_expiration END,
 			updated_at = excluded.updated_at,
-			archived = excluded.archived
+			archived = CASE WHEN ? THEN chats.archived ELSE excluded.archived END
 	`
 	return r.bind(upsertChat).execCached(ctx, r, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
-		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp)
+		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp, chat.Backfill, stamp, chat.Backfill)
 }
 
 // UpdateGroupSubject updates only the name and timestamp of an existing group row.

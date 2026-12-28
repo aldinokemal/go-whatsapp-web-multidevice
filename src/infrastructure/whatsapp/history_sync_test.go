@@ -397,62 +397,45 @@ func TestProcessHistorySyncRoutesOnDemandToConversationMessages(t *testing.T) {
 	}
 }
 
-// TestProcessConversationMessagesOnDemandPreservesNewerChatMetadata pins the
-// on-demand chat-metadata regression: HISTORY_SYNC_ON_DEMAND carries messages
-// older than the local anchor, so its batch timestamp must never move an
-// already-newer LastMessageTime backward, unarchive an archived chat, nor
-// clear the disappearing-messages timer the chunk does not report.
-func TestProcessConversationMessagesOnDemandPreservesNewerChatMetadata(t *testing.T) {
-	originalLog := log
+// Complete an archive action after history reads the chat, just before its write.
+type archiveBeforeBackfill struct {
+	domainChatStorage.IChatStorageRepository
+}
+
+func (r archiveBeforeBackfill) StoreChatContext(ctx context.Context, chat *domainChatStorage.Chat) error {
+	current, err := r.GetChatByDevice(chat.DeviceID, chat.JID)
+	if err != nil {
+		return err
+	}
+	current.Archived = true
+	if err := r.StoreChat(current); err != nil {
+		return err
+	}
+	return r.IChatStorageRepository.StoreChatContext(ctx, chat)
+}
+
+func TestHistorySyncBackfillKeepsNewerChatMetadata(t *testing.T) {
+	old := log
 	log = waLog.Noop
-	defer func() { log = originalLog }()
-
-	deviceID := "device-a@s.whatsapp.net"
-	chatJID := "628123456789@s.whatsapp.net"
-	existingLastMessageTime := time.Date(2026, time.September, 6, 12, 0, 0, 0, time.UTC)
-	repo := &historyMessageBatchRepoSpy{
-		existingChat: &domainChatStorage.Chat{
-			DeviceID:            deviceID,
-			JID:                 chatJID,
-			LastMessageTime:     existingLastMessageTime,
-			Archived:            true,
-			EphemeralExpiration: 604800,
-		},
-	}
-	ctx := ContextWithDevice(context.Background(), NewDeviceInstance(deviceID, nil, nil))
-	syncType := waHistorySync.HistorySync_ON_DEMAND
-	olderTimestamp := uint64(time.Date(2026, time.September, 1, 8, 0, 0, 0, time.UTC).Unix())
-	data := &waHistorySync.HistorySync{
-		SyncType: &syncType,
-		Conversations: []*waHistorySync.Conversation{{
-			ID: proto.String(chatJID),
-			Messages: []*waHistorySync.HistorySyncMsg{{Message: &waWeb.WebMessageInfo{
-				Key: &waCommon.MessageKey{
-					RemoteJID: proto.String(chatJID),
-					FromMe:    proto.Bool(false),
-					ID:        proto.String("older-msg-2"),
-				},
-				Message:          &waE2E.Message{Conversation: proto.String("an even older message")},
-				MessageTimestamp: &olderTimestamp,
-			}}},
-		}},
-	}
-
-	if err := processConversationMessages(ctx, data, repo, nil); err != nil {
-		t.Fatalf("processConversationMessages: %v", err)
-	}
-
-	if repo.lastStoredChat == nil {
-		t.Fatal("expected chat to be stored")
-	}
-	if !repo.lastStoredChat.LastMessageTime.Equal(existingLastMessageTime) {
-		t.Fatalf("expected LastMessageTime to stay at %s, got %s", existingLastMessageTime, repo.lastStoredChat.LastMessageTime)
-	}
-	if !repo.lastStoredChat.Archived {
-		t.Fatal("expected Archived to remain true after on-demand sync")
-	}
-	if repo.lastStoredChat.EphemeralExpiration != 604800 {
-		t.Fatalf("expected EphemeralExpiration to stay at 604800, got %d", repo.lastStoredChat.EphemeralExpiration)
+	t.Cleanup(func() { log = old })
+	const device, jid = "device-a@s.whatsapp.net", "628123456789@s.whatsapp.net"
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance(device, nil, nil))
+	latest := time.Unix(1788249600+60, 0)
+	for _, kind := range []waHistorySync.HistorySync_HistorySyncType{waHistorySync.HistorySync_FULL, waHistorySync.HistorySync_ON_DEMAND} {
+		t.Run(kind.String(), func(t *testing.T) {
+			repo := archiveBeforeBackfill{eventTestStore(t)}
+			require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{
+				DeviceID: device, JID: jid, LastMessageTime: latest, EphemeralExpiration: 604800,
+			}))
+			data := historySyncWithContextMessage(kind, jid, &waE2E.Message{Conversation: proto.String("older")})
+			require.NoError(t, processHistorySync(ctx, data, repo, nil))
+			got, err := repo.GetChatByDevice(device, jid)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.True(t, got.Archived)
+			require.True(t, got.LastMessageTime.Equal(latest))
+			require.EqualValues(t, 604800, got.EphemeralExpiration)
+		})
 	}
 }
 

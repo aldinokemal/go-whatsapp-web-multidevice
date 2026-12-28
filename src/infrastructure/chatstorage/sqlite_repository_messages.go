@@ -277,8 +277,8 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 	if reaction.MessageID == "" || reaction.ChatJID == "" || reaction.DeviceID == "" || reaction.ReactorJID == "" {
 		return fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
 	}
-	// An empty emoji records the removal time so an older history batch
-	// cannot restore it. A removal wins a tie on second-only timestamps.
+	// Compare time first, then removal status. At equal times the last
+	// emoji wins unless a removal (empty emoji) has already been recorded.
 	var stored sqlTemplate = "message_reactions.reaction_timestamp"
 	var stamp any = reaction.Timestamp
 	if !r.postgres {
@@ -286,10 +286,6 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 		stored = `(WITH stamp(seconds, tail) AS (
 			SELECT substr(reaction_timestamp, 1, 19), substr(reaction_timestamp, 20)
 		), ` + stampToUTC + `)`
-	}
-	var newer sqlTemplate = " < "
-	if reaction.Emoji == "" {
-		newer = " <= "
 	}
 
 	now := time.Now()
@@ -307,7 +303,7 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 			emoji = excluded.emoji, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
 		WHERE message_reactions.chat_jid = excluded.chat_jid
-		  AND (? OR `+stored+newer+`excluded.reaction_timestamp)
+		  AND (? OR (`+stored+`, message_reactions.emoji = '') <= (excluded.reaction_timestamp, excluded.emoji = ''))
 	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
 		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.Timestamp.IsZero())
 	return err
