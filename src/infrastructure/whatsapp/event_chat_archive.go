@@ -18,16 +18,17 @@ import (
 // shares the message webhook pool, which bounds concurrency and lets
 // DisconnectAll wait for it.
 func handleArchiveEvent(ctx context.Context, evt *events.Archive, deviceID string, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
+	timestamp := chatArchiveTimestamp(evt)
 	handleArchive(ctx, evt, chatStorageRepo, client)
 
 	startMessageTask(ctx, messageWebhookSlots, 30*time.Second, func(webhookCtx context.Context) {
-		if err := forwardChatArchiveToWebhook(webhookCtx, evt, deviceID, client); err != nil {
+		if err := forwardChatArchiveToWebhook(webhookCtx, evt, deviceID, timestamp, client); err != nil {
 			logrus.Errorf("Failed to forward chat archive event to webhook: %v", err)
 		}
 	})
 }
 
-func forwardChatArchiveToWebhook(ctx context.Context, evt *events.Archive, deviceID string, client *whatsmeow.Client) error {
+func forwardChatArchiveToWebhook(ctx context.Context, evt *events.Archive, deviceID, timestamp string, client *whatsmeow.Client) error {
 	payload := buildChatArchivePayload(ctx, evt, client)
 	if payload == nil {
 		return nil
@@ -35,7 +36,7 @@ func forwardChatArchiveToWebhook(ctx context.Context, evt *events.Archive, devic
 
 	body := map[string]any{
 		"event":     EventTypeChatArchive,
-		"timestamp": chatArchiveTimestamp(evt),
+		"timestamp": timestamp,
 		"payload":   payload,
 	}
 	if deviceID != "" {

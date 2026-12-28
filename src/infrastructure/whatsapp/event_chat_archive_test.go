@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -208,6 +209,28 @@ func TestHandleArchiveEvent_ForwardsWhenChatNotStored(t *testing.T) {
 			}
 		})
 	}
+	// A missing timestamp refers to receipt, even when admission has to wait.
+	synctest.Test(t, func(t *testing.T) {
+		original := messageWebhookSlots
+		messageWebhookSlots = make(chan struct{}, 1)
+		defer func() { messageWebhookSlots = original }()
+		messageWebhookSlots <- struct{}{}
+		go func() {
+			time.Sleep(time.Second)
+			<-messageWebhookSlots
+		}()
+		evt := archiveEvent(types.NewJID("5511988887777", types.DefaultUserServer), proto.Bool(true), false)
+		evt.Timestamp = time.UnixMilli(0)
+		want := time.Now().UTC().Format(chatArchiveTimeLayout)
+		handleArchiveEvent(t.Context(), evt, "5511999999999@s.whatsapp.net", &archiveRepoSpy{}, client)
+		incomingMessageTasks.Wait()
+		if len(sent) != 1 {
+			t.Fatal("missing archive webhook after drain")
+		}
+		if got := (<-sent)["timestamp"]; got != want {
+			t.Fatalf("archive timestamp = %v, want receipt time %s", got, want)
+		}
+	})
 }
 
 func TestChatArchiveIsFilteredByEventListAndIgnoredJIDs(t *testing.T) {

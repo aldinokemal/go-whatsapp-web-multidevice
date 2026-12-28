@@ -904,7 +904,7 @@ from WhatsApp app-state sync and is forwarded as `chat.archive`, whether or not 
 
 | **Field**                | **Type** | **Description**                                                                                  |
 |--------------------------|----------|--------------------------------------------------------------------------------------------------|
-| `timestamp`              | string   | When the chat was archived or unarchived on the device (RFC3339 with milliseconds, UTC), or processing time if WhatsApp sent none |
+| `timestamp`              | string   | When the chat was archived or unarchived on the device (RFC3339 with milliseconds, UTC), or the time GOWA received the event if WhatsApp sent none |
 | `payload.chat_id`        | string   | Chat JID without device suffix; `@g.us` for groups. A LID chat is resolved to its phone JID when known, otherwise it stays `@lid` |
 | `payload.chat_lid`       | string   | Original LID chat identifier, present only when WhatsApp supplied a LID                          |
 | `payload.archived`       | boolean  | `true` when the chat was archived, `false` when it was unarchived                                |
