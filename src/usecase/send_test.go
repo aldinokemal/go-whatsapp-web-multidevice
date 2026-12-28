@@ -124,7 +124,7 @@ func TestResolveVideoMIME(t *testing.T) {
 	require.Equal(t, "video/avi", resolveVideoMIME([]byte("RIFF\x00\x00\x00\x00AVI ")))
 }
 
-func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
+func TestPrepareVideoKeepsMediaUntilCleanup(t *testing.T) {
 	original := testAVI(t)
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
@@ -135,7 +135,10 @@ func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
 
 	video, err := prepareVideoForSend(context.Background(), domainSend.VideoRequest{Video: upload})
 	require.NoError(t, err)
-	require.Equal(t, original, video.data)
+	sent, err := os.ReadFile(video.path)
+	require.NoError(t, err)
+	require.Equal(t, original, sent)
+	require.Equal(t, "video/avi", video.mimeType)
 	_, err = jpeg.Decode(bytes.NewReader(video.thumbnail))
 	require.NoError(t, err)
 	if _, err := exec.LookPath("ffprobe"); err == nil {
@@ -151,7 +154,14 @@ func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
 	defer server.Close()
 	streamed, err := prepareVideoForSend(t.Context(), domainSend.VideoRequest{VideoURL: &server.URL})
 	require.NoError(t, err)
-	require.Equal(t, video, streamed)
+	sent, err = os.ReadFile(streamed.path)
+	require.NoError(t, err)
+	require.Equal(t, original, sent)
+	require.Equal(t, video.mimeType, streamed.mimeType)
+	require.Equal(t, video.thumbnail, streamed.thumbnail)
+	require.Equal(t, video.metadata, streamed.metadata)
+	video.cleanup()
+	streamed.cleanup()
 	files, err := os.ReadDir(directory)
 	require.NoError(t, err)
 	require.Empty(t, files)
