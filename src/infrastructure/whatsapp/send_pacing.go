@@ -347,6 +347,9 @@ func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error
 			}
 			if at.After(cutoff) {
 				used++
+			} else {
+				// Keep the ID until refresh, never reactivate it on clock rollback.
+				a.phone[id] = time.Time{}
 			}
 		}
 		if used+a.inFlight >= perMinute {

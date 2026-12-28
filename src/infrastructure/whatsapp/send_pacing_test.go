@@ -256,6 +256,28 @@ func TestSendPacingMinuteClockMovesBack(t *testing.T) {
 	require.ErrorAs(t, account.limitError(now, 300, ""), &limited)
 	require.Equal(t, time.Minute, limited.RetryAfter)
 	require.NoError(t, account.limitError(now.Add(time.Minute), 300, ""))
+	account.recent = []time.Time{now}
+	require.NoError(t, account.limitError(now, 300, ""), "a backward step cannot revive an expired phone charge")
+}
+
+func TestSendPacingPhoneClockLeadAfterRestart(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
+	client, jid := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	msg := domain.Message{ID: "phone", DeviceID: jid.String(), ChatJID: "123@s.whatsapp.net",
+		Sender: jid.String(), IsFromMe: true, Content: "test", Timestamp: time.Now().Add(5 * time.Second)}
+	require.NoError(t, repo.StoreMessage(&msg))
+	now := msg.CreatedAt.Add(30 * time.Second)
+	gate := NewSendPacing(func() time.Time { return now })
+	var limited pkgError.SendPacingError
+	require.ErrorAs(t, gate.Limited(t.Context(), slot), &limited)
+	require.InDelta(t, 30, limited.RetryAfter.Seconds(), 0.001)
+	now = now.Add(31 * time.Second)
+	require.NoError(t, gate.Limited(t.Context(), slot))
 }
 
 func TestSendPacingPhoneTimeCorrections(t *testing.T) {

@@ -15,7 +15,7 @@ func TestPostgresSendPacingStore(t *testing.T) { testSendPacingStore(t, newPostg
 func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	const direct, lid = "628111@s.whatsapp.net", "111@lid"
 	initial := r.OutgoingRevision("a")
-	day := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	day := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
 	wib := time.FixedZone("WIB", 7*3600)
 	for _, m := range []domain.Message{
 		// An older chat: its first message of the day lands exactly on UTC midnight.

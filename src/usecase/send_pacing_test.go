@@ -274,11 +274,19 @@ func TestSendPacingCountsMessagesFromTheLinkedPhone(t *testing.T) {
 	requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
 }
 
-func TestSendPacingMinuteReconcilesPhoneMessages(t *testing.T) {
+func newMinutePacingFixture(t *testing.T, limit int) *pacingFixture {
+	t.Helper()
 	f := newPacingFixture(t, []int{300}, nil)
+	// Keep simulated phone times before the database's real receipt time.
+	f.now = f.now.Add(-utcDay)
 	old := config.SendPacingPerMinute
 	t.Cleanup(func() { config.SendPacingPerMinute = old })
-	config.SendPacingPerMinute = 3
+	config.SendPacingPerMinute = limit
+	return f
+}
+
+func TestSendPacingMinuteReconcilesPhoneMessages(t *testing.T) {
+	f := newMinutePacingFixture(t, 3)
 	to := pacingContact(1)
 	require.NoError(t, f.send(to))
 	f.service.Wait()
@@ -294,10 +302,7 @@ func TestSendPacingMinuteReconcilesPhoneMessages(t *testing.T) {
 }
 
 func TestSendPacingMinuteDoesNotRenewFuturePhoneTimes(t *testing.T) {
-	f := newPacingFixture(t, []int{300}, nil)
-	old := config.SendPacingPerMinute
-	t.Cleanup(func() { config.SendPacingPerMinute = old })
-	config.SendPacingPerMinute = 3
+	f := newMinutePacingFixture(t, 3)
 	to := pacingContact(1)
 	f.stored("future", to, true, f.now.Add(time.Hour))
 	require.NoError(t, f.send(to))
@@ -311,10 +316,7 @@ func TestSendPacingMinuteDoesNotRenewFuturePhoneTimes(t *testing.T) {
 }
 
 func TestSendPacingMinuteRecoversInterruptedDispatchWithEcho(t *testing.T) {
-	f := newPacingFixture(t, []int{300}, nil)
-	old := config.SendPacingPerMinute
-	t.Cleanup(func() { config.SendPacingPerMinute = old })
-	config.SendPacingPerMinute = 2
+	f := newMinutePacingFixture(t, 2)
 	to := pacingContact(1)
 	ctx := whatsapp.ContextWithSendMessageID(f.ctx, "interrupted")
 	_, err := f.service.pacing.Reserve(ctx, f.repo, sentMessageDevice(ctx, f.client), to)
@@ -338,10 +340,7 @@ func (r delayedSlotWrite) ReserveSendSlot(ctx context.Context, account, id strin
 }
 
 func TestSendPacingRechecksPhoneSendsAfterReservation(t *testing.T) {
-	f := newPacingFixture(t, []int{300}, nil)
-	old := config.SendPacingPerMinute
-	t.Cleanup(func() { config.SendPacingPerMinute = old })
-	config.SendPacingPerMinute = 2
+	f := newMinutePacingFixture(t, 2)
 	to := pacingContact(1)
 	f.stored("first", to, true, f.now)
 	f.service.chatStorageRepo = delayedSlotWrite{f.repo, sync.OnceFunc(func() {
@@ -356,10 +355,7 @@ func TestSendPacingRechecksPhoneSendsAfterReservation(t *testing.T) {
 }
 
 func TestSendPacingKeepsDeletedPhoneSendsUntilExpiry(t *testing.T) {
-	f := newPacingFixture(t, []int{300}, nil)
-	old := config.SendPacingPerMinute
-	t.Cleanup(func() { config.SendPacingPerMinute = old })
-	config.SendPacingPerMinute = 3
+	f := newMinutePacingFixture(t, 3)
 	to := pacingContact(1)
 	f.stored("first", to, true, f.now)
 	require.NoError(t, f.send(to))

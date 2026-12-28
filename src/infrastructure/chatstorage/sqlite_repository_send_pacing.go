@@ -93,7 +93,7 @@ func (r *SQLRepository) RecentPhoneSends(ctx context.Context, deviceID string, s
 	rows, err := r.bind("WITH recent AS (SELECT m.id "+r.sentSince()+`
 		AND NOT EXISTS (SELECT 1 FROM send_pacing_slots s WHERE s.account=m.device_id AND s.message_id=m.id)
 		GROUP BY m.id ORDER BY MAX(m.timestamp) DESC LIMIT ?)
-		SELECT m.id, `+r.timeProjection("MAX(m.timestamp)")+` FROM messages m
+		SELECT m.id, `+r.timeProjection("MAX(m.timestamp)")+", "+r.timeProjection("MIN(m.created_at)")+` FROM messages m
 		WHERE m.device_id=? AND m.is_from_me AND (m.media_type IS NULL OR m.media_type!='call')
 		  AND m.id IN (SELECT id FROM recent UNION `+r.jsonArrayValues()+`) GROUP BY m.id`).
 		queryContext(ctx, r.db, deviceID, formatMessageTime(since), limit, deviceID, string(keys))
@@ -105,8 +105,14 @@ func (r *SQLRepository) RecentPhoneSends(ctx context.Context, deviceID string, s
 	for rows.Next() {
 		var id string
 		var at time.Time
-		if err := rows.Scan(&id, scanTime(&at)); err != nil {
+		var received *time.Time
+		if err := rows.Scan(&id, scanTime(&at), scanTime(&received)); err != nil {
 			return nil, err
+		}
+		// A phone send cannot be newer than the first local copy. This
+		// bound survives restarts even when the phone clock runs ahead.
+		if received != nil && received.Before(at) {
+			at = received.UTC()
 		}
 		times[id] = at
 	}
