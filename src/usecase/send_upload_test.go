@@ -86,7 +86,7 @@ func TestUploadMediaFileStreamsFromDisk(t *testing.T) {
 		default:
 			t.Fatalf("upload returned without reaching the media server: %v", err)
 		}
-		// A buffered chat upload leaves the original file untouched.
+		// Chats overwrite the staged file with ciphertext. Channels leave it as plaintext.
 		staged, readErr := root.ReadFile("source")
 		require.NoError(t, readErr)
 		require.True(t, bytes.Equal(staged, received), "expected the upload to use the staged file in place")
@@ -131,7 +131,7 @@ func TestUploadMediaFileStaysInStagingDirectory(t *testing.T) {
 		t.Skipf("cannot create symlink: %v", err)
 	}
 	_, err := NewSendService(nil).uploadMediaFile(t.Context(), nil, whatsmeow.MediaVideo, path, types.EmptyJID)
-	require.Error(t, err)
+	require.EqualError(t, err, "failed to open staged media")
 	contents, err := target.ReadFile("source")
 	require.NoError(t, err)
 	require.Equal(t, "leave alone", string(contents))

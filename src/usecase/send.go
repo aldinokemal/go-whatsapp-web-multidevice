@@ -2153,10 +2153,15 @@ func (service *serviceSend) uploadMedia(ctx context.Context, client *whatsmeow.C
 // uploadMediaFile streams a private file and encrypts it in place, so the caller
 // must own the file and not read it afterwards.
 func (service *serviceSend) uploadMediaFile(ctx context.Context, client *whatsmeow.Client, mediaType whatsmeow.MediaType, path string, recipient types.JID) (uploaded whatsmeow.UploadResponse, err error) {
+	// File errors carry private paths, so log them and return a fixed message.
+	unreadable := func(err error) (whatsmeow.UploadResponse, error) {
+		logrus.WithError(err).Warn("failed to open staged media")
+		return whatsmeow.UploadResponse{}, pkgError.InternalServerError("failed to open staged media")
+	}
 	// Reopen the staged file without following a symlink outside its directory.
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return whatsmeow.UploadResponse{}, err
+		return unreadable(err)
 	}
 	defer root.Close()
 	name := filepath.Base(path)
@@ -2164,13 +2169,13 @@ func (service *serviceSend) uploadMediaFile(ctx context.Context, client *whatsme
 	if ctx.Value(blastAttemptKey{}) != nil || service.uploadMediaFn != nil {
 		media, err := root.ReadFile(name)
 		if err != nil {
-			return whatsmeow.UploadResponse{}, err
+			return unreadable(err)
 		}
 		return service.uploadMedia(ctx, client, mediaType, media, recipient)
 	}
 	file, err := root.OpenFile(name, os.O_RDWR, 0)
 	if err != nil {
-		return whatsmeow.UploadResponse{}, err
+		return unreadable(err)
 	}
 	defer file.Close()
 	if recipient.Server == types.NewsletterServer {
