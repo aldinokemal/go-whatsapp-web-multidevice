@@ -47,7 +47,8 @@ public_address() {
 }
 
 check_ports() {
-	used=$(ss -ltnH | awk '{print $4}')
+	# Caddy also uses UDP port 443 for HTTP/3.
+	used=$(ss -lntuH | awk '{print $5}')
 	for port in 80 443 3000; do
 		if echo "$used" | grep -q ":$port\$"; then
 			fail "Port $port is already in use. Stop that service or use another server."
@@ -65,9 +66,14 @@ install_docker() {
 
 write_caddyfile() {
 	{
+		# Failed requests would log WebSocket credentials, which are part of the URL.
+		printf '{\n\tadmin off\n\tlog {\n\t\texclude http.log http.handlers\n\t}\n}\n'
 		echo "https://$1 {"
 		# Let's Encrypt issues certificates for IP addresses only with this profile.
-		[ -n "$2" ] || printf '\ttls {\n\t\tissuer acme {\n\t\t\tprofile shortlived\n\t\t}\n\t}\n'
+		case $1 in
+		*[a-z]*) ;;
+		*) printf '\ttls {\n\t\tissuer acme {\n\t\t\tprofile shortlived\n\t\t}\n\t}\n' ;;
+		esac
 		printf '\treverse_proxy 127.0.0.1:3000\n}\n'
 	} >"$root/Caddyfile"
 }
@@ -81,7 +87,7 @@ write_compose() {
 		      - $root/admin.env
 		    # Caddy's requests arrive from Docker's own network. Port 3000 stays on loopback.
 		    environment:
-		      APP_TRUSTED_PROXIES: 172.16.0.0/12,192.168.0.0/16
+		      APP_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 		  caddy:
 		    image: caddy:2.11-alpine
 		    restart: unless-stopped
@@ -95,14 +101,14 @@ write_compose() {
 }
 
 compose() {
-	docker compose -p gowa -f "$root/app/compose.gowa.yaml" -f "$root/compose.vps.yaml" "$@" </dev/null
+	docker compose -p gowa-vps -f "$root/app/compose.gowa.yaml" -f "$root/compose.vps.yaml" "$@" </dev/null
 }
 
 wait_ready() {
 	# A domain can still point to another server, so connect to this one.
 	set -- ${2:+--resolve "$2:443:127.0.0.1"} "https://$1/health"
 	tries=0
-	until [ "$(curl -fsS --max-time 5 "$@" 2>/dev/null)" = OK ]; do
+	until [ "$(curl -fsS --noproxy '*' --max-time 5 "$@" 2>/dev/null)" = OK ]; do
 		tries=$((tries + 1))
 		[ "$tries" -lt 60 ] || return 1
 		sleep 2
@@ -115,7 +121,9 @@ main() {
 	password=
 	while [ $# -gt 0 ]; do
 		case $1 in
-		--domain | --admin-user | --admin-password) [ -n "${2:-}" ] || fail "$1 needs a value." ;;
+		--domain | --admin-user | --admin-password)
+			case ${2:-} in '' | --*) fail "$1 needs a value." ;; esac
+			;;
 		*) fail 'Unknown option. Use --domain NAME, --admin-user USER or --admin-password PASSWORD.' ;;
 		esac
 		case $1 in
@@ -133,22 +141,29 @@ main() {
 	id=$(sed -n 's/^ID=//p' /etc/os-release)
 	case $id in ubuntu | debian) ;; *) fail 'This script supports Ubuntu and Debian only.' ;; esac
 
+	{ command -v ip && command -v ss; } >/dev/null || fail 'Install the iproute2 package first.'
+	exec 9>/run/gowa-install.lock
+	flock -n 9 || fail 'Another installation is still running.'
+
 	installed=
-	[ ! -e "$root/app/.env" ] || installed=1
+	[ ! -e "$root/app/.env" ] || [ ! -e "$root/app/compose.gowa.yaml" ] || installed=1
 	login=
 	[ -z "$password" ] || login="APP_BASIC_AUTH='${user:-admin}:$password'"
 	if [ -n "$installed" ] && [ -n "$login" ] && [ "$login" != "$(cat "$root/admin.env")" ]; then
 		fail 'GOWA is already installed. Its admin login was not changed.'
 	fi
 	# Without options, a later run keeps the domain. An IP address may have changed.
-	if [ -z "$domain" ] && [ -e "$root/Caddyfile" ]; then
-		domain=$(sed -n 's|^https://\(.*[a-z].*\) {$|\1|p' "$root/Caddyfile")
-	fi
+	current=
+	[ ! -e "$root/Caddyfile" ] || current=$(sed -n 's|^https://\(.*\) {$|\1|p' "$root/Caddyfile")
+	case $current in *[a-z]*) domain=${domain:-$current} ;; esac
 	address=$domain
 	[ -n "$address" ] || address=$(public_address)
 	[ -e "$root/compose.vps.yaml" ] || check_ports
 	if command -v docker >/dev/null; then
 		docker compose version >/dev/null 2>&1 || fail 'Docker is installed without Compose v2. Install the Docker Compose plugin first.'
+		engine=$(docker version --format '{{.Server.Version}}' 2>/dev/null) || engine=
+		engine=${engine%%.*}
+		[ "${engine:-0}" -ge 28 ] || fail 'Docker 28 or later must be running. Older versions can expose GOWA without HTTPS.'
 	fi
 
 	# A new server can still be installing updates, which blocks apt for a few minutes.
@@ -159,8 +174,10 @@ main() {
 	mkdir -p "$root/app"
 	chmod 700 "$root" "$root/app"
 	if [ -z "$installed" ]; then
-		: >"$root/admin.env"
+		: >>"$root/admin.env"
 		[ -z "$login" ] || printf '%s\n' "$login" >"$root/admin.env"
+		# An interrupted setup can leave files that block the next one. GOWA creates its storage on the first start.
+		[ -e "$root/app/storages" ] || rm -f "$root/app/.env" "$root/app"/.gowa-setup-*
 		docker pull "$image" </dev/null
 		# Setup reports failures on stdout.
 		report=$(docker run --rm --network none --user 0:0 -v "$root/app:/work" -w /work \
@@ -169,7 +186,7 @@ main() {
 			exit 1
 		}
 	fi
-	write_caddyfile "$address" "$domain"
+	write_caddyfile "$address"
 	write_compose
 	compose up -d gowa
 	compose up -d --no-deps --force-recreate caddy
@@ -177,9 +194,15 @@ main() {
 	echo "Waiting for https://$address ..."
 	wait_ready "$address" "$domain" || {
 		trap - EXIT
+		if [ -n "$domain" ] && [ -n "$current" ] && [ "$current" != "$domain" ]; then
+			write_caddyfile "$current"
+			compose up -d --no-deps --force-recreate caddy
+			fail "https://$domain is not reachable yet, so this server keeps using https://$current.
+Check that the domain points to this server. Then run this script with --domain again."
+		fi
 		fail "GOWA is installed, but https://$address is not reachable yet.
 Check that the address points to this server and that ports 80 and 443 are open. Then run this script again.
-To see why, run: docker compose -p gowa logs caddy"
+To see why, run: docker compose -p gowa-vps logs caddy gowa"
 	}
 
 	echo "GOWA is ready: https://$address"
@@ -191,4 +214,5 @@ To see why, run: docker compose -p gowa logs caddy"
 	fi
 }
 
-main "$@"
+# The braces keep a download that stops inside this line from running without its options.
+{ main "$@"; }

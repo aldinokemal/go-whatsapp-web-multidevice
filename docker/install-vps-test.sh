@@ -21,6 +21,7 @@ fake docker <<'EOF'
 #!/bin/sh
 echo "docker $*" >>/tmp/calls
 [ "$1 $2" != "compose version" ] || exec test -e /tmp/compose
+[ "$1" != version ] || exec cat /tmp/engine
 if [ -e /tmp/broken ] && echo "$*" | grep -q "$(cat /tmp/broken)"; then
 	echo 'fail setup SETUP_CONFLICT'
 	exit 1
@@ -28,6 +29,7 @@ fi
 case " $* " in
 *" setup "*)
 	for arg; do case "$arg" in *:/work) dir=${arg%:/work} ;; esac; done
+	[ -z "$(ls -A "$dir")" ] || { echo 'fail setup SETUP_CONFLICT'; exit 1; }
 	echo 'APP_BASIC_AUTH=admin:generated-secret' >"$dir/.env"
 	echo 'services:' >"$dir/compose.gowa.yaml"
 	;;
@@ -50,6 +52,7 @@ fake ss <<'EOF'
 #!/bin/sh
 cat /tmp/listen
 EOF
+cp "$bin/ss" /tmp/ss
 fake ip <<'EOF'
 #!/bin/sh
 echo "1.1.1.1 via 203.0.113.1 dev eth0 src $(cat /tmp/address) uid 0"
@@ -64,11 +67,13 @@ reset() {
 	: >/tmp/listen
 	echo 203.0.113.5 >/tmp/address
 	touch /tmp/compose
+	echo 29.1.0 >/tmp/engine
 	echo 'ID=ubuntu' >/etc/os-release
 	echo OK >/tmp/healthy
 	echo 'cp /tmp/docker /tmp/bin/docker' >/tmp/get-docker
 	rm -f /tmp/broken
 	cp /tmp/docker "$bin/docker"
+	cp /tmp/ss "$bin/ss"
 }
 install() {
 	sh /src/install-vps.sh "$@" >/tmp/out 2>&1 </dev/null
@@ -101,11 +106,15 @@ check 'address: shows the dashboard' has /tmp/out 'https://203.0.113.5'
 check 'address: explains how to read the password' has /tmp/out "$root/app/.env"
 check 'address: never prints the password' lacks /tmp/out generated-secret
 check 'address: restarts after a reboot' has $root/compose.vps.yaml 'restart: unless-stopped'
+check 'address: Caddy has no admin API' has $root/Caddyfile 'admin off'
+check 'address: failed requests stay out of the logs' has $root/Caddyfile 'exclude http.log http.handlers'
+check 'address: ignores an outbound proxy' has /tmp/calls "--noproxy *"
+check 'address: uses its own Compose project' lacks /tmp/calls '-p gowa '
 check 'address: private folder' mode 700 $root
 check 'address: private project' mode 700 $root/app
 check 'address: setup has no network' has /tmp/calls '--network none'
 check 'address: checks the address itself' lacks /tmp/calls '--resolve'
-check 'address: GOWA trusts HTTPS from Caddy' has $root/compose.vps.yaml 'APP_TRUSTED_PROXIES: 172.16.0.0/12,192.168.0.0/16'
+check 'address: GOWA trusts HTTPS from Caddy' has $root/compose.vps.yaml 'APP_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16'
 
 reset
 install --domain WA.example.com
@@ -142,23 +151,33 @@ evil'; do
 	install --domain "$domain"
 	check "domain refused: $domain" untouched
 done
-for flag in --domain --unknown; do
+for options in --domain --unknown '--admin-password --domain' '--domain --admin-user boss'; do
 	reset
-	install "$flag"
-	check "incomplete or unknown option refused: $flag" untouched
+	# shellcheck disable=SC2086 # Split into separate options.
+	install $options
+	check "incomplete or unknown option refused: $options" untouched
 done
 
 for port in 80 443 3000; do
 	reset
-	echo "LISTEN 0 511 0.0.0.0:$port 0.0.0.0:*" >/tmp/listen
+	echo "tcp LISTEN 0 511 0.0.0.0:$port 0.0.0.0:*" >/tmp/listen
 	install
 	check "port $port in use refused" untouched
 	check "port $port named" has /tmp/out "$port"
 done
 reset
-echo 'LISTEN 0 511 0.0.0.0:8080 0.0.0.0:*' >/tmp/listen
+echo 'tcp LISTEN 0 511 0.0.0.0:8080 0.0.0.0:*' >/tmp/listen
 install
 check 'port 8080 is not port 80' exits 0
+reset
+echo 'udp UNCONN 0 0 0.0.0.0:443 0.0.0.0:*' >/tmp/listen
+install
+check 'UDP port 443 in use refused' untouched
+reset
+rm "$bin/ss"
+install
+check 'unknown port state refused' untouched
+check 'unknown port state explained' has /tmp/out iproute2
 
 for address in 10.0.0.4 172.20.0.2 192.168.1.9 100.64.0.7 ''; do
 	reset
@@ -191,13 +210,20 @@ rm /tmp/compose
 install
 check 'Docker without Compose refused' exits 1
 check 'Docker without Compose changes nothing' [ ! -e $root ]
+for engine in 27.5.1 ''; do
+	reset
+	echo "$engine" >/tmp/engine
+	install
+	check "Docker Engine refused: $engine" exits 1
+	check "Docker Engine changes nothing: $engine" [ ! -e $root ]
+done
 
 # Later runs keep the data and the login.
 reset
 install
 before=$(cat $root/app/.env $root/app/compose.gowa.yaml $root/admin.env | cksum)
 : >/tmp/calls
-echo 'LISTEN 0 511 *:443 *:*' >/tmp/listen
+echo 'tcp LISTEN 0 511 *:443 *:*' >/tmp/listen
 install --domain wa.example.com
 check 'rerun: succeeds while its own Caddy listens' exits 0
 check 'rerun: changes the address' has $root/Caddyfile 'https://wa.example.com {'
@@ -235,6 +261,50 @@ install --domain wa.example.com --admin-user boss --admin-password 'p#a$s";w@rd'
 check 'unreachable with a login: the same command continues' exits 0
 install --domain wa.example.com --admin-user boss --admin-password another-password
 check 'unreachable with a login: another password is refused' exits 1
+
+# A new domain that does not work yet must not take the current address offline.
+reset
+install
+rm /tmp/healthy
+install --domain new.example.com
+check 'new domain fails: stops' exits 1
+check 'new domain fails: keeps the current address' has $root/Caddyfile 'https://203.0.113.5 {'
+check 'new domain fails: serves it again' [ "$(grep -c 'force-recreate caddy' /tmp/calls)" -eq 3 ]
+check 'new domain fails: says so' has /tmp/out 'keeps using https://203.0.113.5'
+echo OK >/tmp/healthy
+install --domain new.example.com
+check 'new domain works later' has $root/Caddyfile 'https://new.example.com {'
+
+# An interrupted setup leaves files that block the next one.
+reset
+install
+rm $root/app/compose.gowa.yaml
+touch $root/app/.gowa-setup-LEFTOVER
+install
+check 'partial setup: the same command continues' exits 0
+check 'partial setup: is complete' [ -e $root/app/compose.gowa.yaml ]
+rm $root/app/compose.gowa.yaml
+mkdir $root/app/storages
+before=$(cksum <$root/app/.env)
+install
+check 'missing project file with data: stops' [ "$code" -ne 0 ]
+check 'missing project file with data: keeps the login' [ "$before" = "$(cksum <$root/app/.env)" ]
+
+reset
+echo pull >/tmp/broken
+install --admin-user boss --admin-password abcdefgh
+rm /tmp/broken
+install
+check 'retry without options keeps the chosen login' [ "$(cat $root/admin.env)" = "APP_BASIC_AUTH='boss:abcdefgh'" ]
+
+reset
+(
+	flock 9
+	install
+	echo "$code" >/tmp/code
+) 9>/run/gowa-install.lock
+code=$(cat /tmp/code)
+check 'overlapping run refused' untouched
 
 # A domain can still point to another server that answers every request.
 reset
@@ -282,6 +352,16 @@ for lines in $((total / 2)) $((total * 3 / 4)) $((total - 1)); do
 	head -n "$lines" /src/install-vps.sh >/tmp/partial.sh
 	sh /tmp/partial.sh >/tmp/out 2>&1 </dev/null
 	check "cut after $lines lines runs nothing" [ ! -s /tmp/calls ]
+done
+
+# Cut inside the last line as well.
+size=$(wc -c </src/install-vps.sh)
+for missing in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	head -c $((size - missing)) /src/install-vps.sh >/tmp/partial.sh
+	: >/tmp/calls
+	sh /tmp/partial.sh --domain wa.example.com >/tmp/out 2>&1 </dev/null
+	check "cut $missing bytes early keeps the options or runs nothing" sh -c '[ ! -s /tmp/calls ] || grep -q wa.example.com /opt/gowa/Caddyfile'
+	rm -rf "$root"
 done
 
 [ "$failed" -eq 0 ] && echo 'All installer checks passed'
