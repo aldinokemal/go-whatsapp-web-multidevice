@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"syscall"
 	"testing"
 	"time"
 
@@ -95,6 +96,8 @@ func TestRecipientLookupFailureResponses(t *testing.T) {
 		{"session replaced", streamError("", "replaced"), 500, permanent},
 		{"socket closed", socket.ErrSocketClosed, 503, retryable},
 		{"closed websocket write", fmt.Errorf("write: %w", net.ErrClosed), 503, retryable},
+		{"reset during write", &net.OpError{Op: "write", Net: "tcp", Err: syscall.ECONNRESET}, 503, retryable},
+		{"broken pipe", &net.OpError{Op: "write", Net: "tcp", Err: syscall.EPIPE}, 503, retryable},
 		{"rate limit", whatsmeow.ErrIQRateOverLimit, 503, retryable},
 		{"WhatsApp unavailable", whatsmeow.ErrIQServiceUnavailable, 503, retryable},
 		{"bad request", whatsmeow.ErrIQBadRequest, 500, permanent},

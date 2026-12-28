@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -1581,7 +1582,9 @@ func transientLookupFailure(err error) bool {
 		errors.Is(err, whatsmeow.ErrIQTimedOut) ||
 		errors.Is(err, whatsmeow.ErrNotConnected) ||
 		errors.Is(err, socket.ErrSocketClosed) ||
-		errors.Is(err, net.ErrClosed)
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE)
 }
 
 // sessionEnded reports a disconnect that whatsmeow does not reconnect after:
