@@ -159,9 +159,19 @@ func TestInteractiveReplyUsesKnownChatTimerAcrossAliases(t *testing.T) {
 	check(3600)
 	storeTimedChat(t, f, lid)
 	storeChatWithTimer(t, f, scopeMember, 0)
-	check(0) // An explicit off on the requested chat wins.
+	check(0)
 	req.Phone = lid.String()
-	check(86400)
+	check(0) // A known phone setting wins even for an explicit LID.
+
+	// The requested LID still selects its own menu when a duplicate exists.
+	// The timer, however, follows incoming changes on the resolved phone.
+	require.NoError(t, f.repo.StoreMessage(&domainChatStorage.Message{
+		ID: "menu", DeviceID: scopeDeviceA, ChatJID: scopeMember.String(), Sender: scopeMember.String(),
+		Content: "Phone copy", Timestamp: time.Now(),
+	}))
+	storeChatWithTimer(t, f, scopeMember, 7*86400)
+	check(7 * 86400)
+	require.NoError(t, f.repo.DeleteMessageByDevice(scopeDeviceA, "menu", scopeMember.String()))
 
 	// The direct LID is sufficient when the reverse lookup is unavailable.
 	direct := scopeContext(scopeDeviceA)

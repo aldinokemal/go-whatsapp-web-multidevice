@@ -584,26 +584,26 @@ func (service *serviceSend) interactiveReplyContext(ctx context.Context, req dom
 	}
 	to = to.ToNonAD()
 	alias, aliasErr := counterpartJID(ctx, client.Store.LIDs, to)
-	alias = alias.ToNonAD()
-	// Prefer an explicitly requested LID only while it still maps to the recipient.
+	// Live timer updates follow the resolved chat. The menu itself can
+	// still belong to the LID explicitly selected by the caller.
+	timerKeys := [2]types.JID{to, alias.ToNonAD()}
+	menuKeys := timerKeys
 	if requested := utils.FormatJID(req.Phone); requested.Server == types.HiddenUserServer && requested != to {
 		if aliasErr != nil {
 			return nil, aliasErr
 		}
-		if requested != alias {
+		if requested != timerKeys[1] {
 			return nil, pkgError.ValidationError("reply chat no longer matches the recipient")
 		}
-		to, alias = alias, to
+		menuKeys = [2]types.JID{requested, to}
 	}
 
-	// A menu and its timer can live on different aliases. A known zero
-	// disables disappearing messages, so only fall back for an unknown timer.
 	var message *domainChatStorage.Message
 	var settings *domainChatStorage.Chat
 	var err error
-	for _, chat := range []types.JID{to, alias} {
+	for i, chat := range menuKeys {
 		if chat.IsEmpty() {
-			continue
+			break
 		}
 		if message == nil {
 			message, err = service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, chat.String(), req.ReplyMessageID)
@@ -611,8 +611,9 @@ func (service *serviceSend) interactiveReplyContext(ctx context.Context, req dom
 				return nil, err
 			}
 		}
+		// A known zero explicitly disables disappearing messages.
 		if settings == nil || settings.TimerPending {
-			settings, err = service.chatStorageRepo.GetChatByDevice(deviceID, chat.String())
+			settings, err = service.chatStorageRepo.GetChatByDevice(deviceID, timerKeys[i].String())
 			if err != nil {
 				return nil, err
 			}
