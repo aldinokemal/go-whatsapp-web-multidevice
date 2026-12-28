@@ -2,6 +2,25 @@
 
 GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
+## Upgrading from v10.10.0 to v10.11.0
+
+Stop GOWA and back up the databases and the `storages` and `statics` volumes together.
+Startup migrates SQLite and PostgreSQL even if [send pacing](#send-pacing) is off.
+GOWA v10.10.0 rejects the upgraded PostgreSQL schema. To roll back, stop GOWA,
+save newer writes and restore the pre-upgrade backup.
+
+- The session database now keeps [copies of sent messages](media-storage.md) for resend
+  requests. Deleting a message or chat leaves those copies in place. GOWA removes
+  copies older than 7 days the next time the account sends a message.
+- `WHATSAPP_FULL_HISTORY_SYNC=true` also enables importing incoming `FULL` batches.
+  Only a new Desktop pairing requests the full history from the phone.
+- To send only to the number supplied, set `WHATSAPP_SEND_EXACT_NUMBER=true`.
+  By default GOWA can use the number as registered with WhatsApp.
+- Check webhook filters for [`chat.archive`](webhook-payload.md#chat-archive-events).
+  Native-flow button parameters can include sensitive payment details.
+- Review [SDK changes](sdk/readme.md#interactive-replies-in-v10110) before using menu
+  replies, per-device Chatwoot signatures or retrying failed lookups.
+
 ## Upgrading from v10.9.0 to v10.10.0
 
 Back up all databases and the `storages` and `statics` volumes together before starting
@@ -27,9 +46,9 @@ Review the [SDK changes](sdk/readme.md#device-access-in-v10100) before regenerat
 ## Send pacing
 
 The optional `WHATSAPP_SEND_PACING_PER_MINUTE` limit defaults to 0 (off).
-Startup creates `send_pacing_slots` in chat storage even when the limit is off.
-Back up the database before upgrading. GOWA v10.10.0 rejects the newer PostgreSQL
-schema. To roll back, preserve newer writes and restore a compatible backup.
+To enable it, set `WHATSAPP_SEND_PACING_ENABLED=true`, a positive minute limit
+and `WHATSAPP_SEND_PACING_DAILY_LIMITS`. Slots paired to the same account share
+the rolling limit. Startup creates `send_pacing_slots` even when the limit is off.
 
 With the limit enabled, each attempt holds a slot until it finishes. The slot
 then counts for 60 seconds unless GOWA can confirm the message never left.

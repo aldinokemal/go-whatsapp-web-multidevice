@@ -1,16 +1,30 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. GOWA v10.10.0 uses OpenAPI 10.10.0. The packages ship separately.
+compatible SDK. GOWA v10.11.0 uses OpenAPI 10.11.0. The packages ship separately.
 For local builds, run the corresponding SDK repository's generator against
 the [server contract](../openapi.yaml). The release scripts preserve compatibility
 and handle request encoding that the stock generator misses.
 
-| SDK | Install once published for OpenAPI 10.10.0 |
+| SDK | Install once published for OpenAPI 10.11.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.10.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.10.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.10.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.11.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.11.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.11.0` |
+
+## Interactive replies in v10.11.0
+
+Use `SendAPI.SendInteractiveReply` in Go or `sendInteractiveReply` in Node.js
+and PHP to [answer a stored menu](../interactive-messages.md#answer-a-menu).
+In Node.js and PHP, pass the body first, then the device ID and idempotency key.
+Device API keys need both `whatsapp:read` and `whatsapp:send`.
+
+On HTTP 503 `RECIPIENT_LOOKUP_FAILED`, retry with backoff. GOWA stopped before
+dispatch. If a send times out after dispatch, check its outcome before retrying.
+
+For [Chatwoot signatures](../chatwoot.md), omit `sign_msg` or `sign_delimiter` to
+keep its device setting. Send `null` to inherit the server default. Set `sign_msg`
+to `false` to disable signatures.
 
 ## Device access in v10.10.0
 
