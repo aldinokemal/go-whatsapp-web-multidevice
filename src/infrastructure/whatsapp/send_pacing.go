@@ -264,11 +264,11 @@ func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendP
 		}
 	}
 	var phone map[string]time.Time
-	if limit := config.SendPacingPerMinute; limit > 0 {
+	if config.SendPacingPerMinute > 0 {
 		a.mu.Lock()
 		tracked := slices.Collect(maps.Keys(a.phone))
 		a.mu.Unlock()
-		phone, err = repo.RecentPhoneSends(ctx, deviceID, now.Add(-time.Minute), limit, tracked)
+		phone, err = repo.RecentPhoneSends(ctx, deviceID, now.Add(-time.Minute), tracked)
 		if err != nil {
 			return err
 		}

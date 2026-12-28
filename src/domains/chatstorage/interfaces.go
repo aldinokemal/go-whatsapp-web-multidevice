@@ -102,7 +102,7 @@ type SendPacingStore interface {
 	// Recover interrupted slots once at startup, before clients or workers can send.
 	RecoverSendSlots(ctx context.Context, now time.Time) error
 	RecentSendTimes(ctx context.Context, deviceID string, now time.Time, limit int) ([]time.Time, error)
-	RecentPhoneSends(ctx context.Context, deviceID string, since time.Time, limit int, tracked []string) (map[string]time.Time, error)
+	RecentPhoneSends(ctx context.Context, deviceID string, since time.Time, tracked []string) (map[string]time.Time, error)
 	// HasChatHistory checks both keys before a send.
 	HasChatHistory(ctx context.Context, deviceID, chat, alias string) (bool, error)
 	// ChatStartsSince returns the first outbound message time for each new direct

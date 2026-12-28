@@ -16,7 +16,7 @@ func TestSendPacingMessageLookupsUseIndexes(t *testing.T) {
 	r := newTestSQLiteRepository(t)
 	for query, args := range map[sqlTemplate][]any{
 		r.pruneSendSlotsSQL():   {0, "cutoff"},
-		r.recentPhoneSendsSQL(): {"a", "cutoff", 15, "a", "[]"},
+		r.recentPhoneSendsSQL(): {"a", "cutoff", "a", "[]"},
 	} {
 		rows, err := r.bind("EXPLAIN QUERY PLAN "+query).query(r.db, args...)
 		require.NoError(t, err)
@@ -130,7 +130,7 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	for _, stamp := range []time.Time{now.Add(-time.Minute), at, at, time.Time{}} {
 		require.NoError(t, r.FinishSendSlot(ctx, reserve("a"), "dispatched", stamp))
 	}
-	phone, err := r.RecentPhoneSends(ctx, "a", day.Add(11*time.Hour), 15, nil)
+	phone, err := r.RecentPhoneSends(ctx, "a", day.Add(11*time.Hour), nil)
 	require.NoError(t, err)
 	require.Equal(t, map[string]time.Time{"group": day.Add(11 * time.Hour), "tie-answer": day.Add(14 * time.Hour), "new-lid": day.Add(12*time.Hour + time.Millisecond)}, phone)
 	reserve("a")
@@ -171,8 +171,17 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	require.NoError(t, r.FinishSendSlot(ctx, reserve("a"), "new-lid", sent))
 	_, err = r.ReserveSendSlot(ctx, "b", "another", sent.Add(time.Minute))
 	require.NoError(t, err)
-	phone, err = r.RecentPhoneSends(ctx, "a", sent, 15, []string{"group"})
+	phone, err = r.RecentPhoneSends(ctx, "a", sent, []string{"group"})
 	require.NoError(t, err)
 	require.NotContains(t, phone, "new-lid")
+	require.Equal(t, day.Add(11*time.Hour), phone["group"])
+
+	// A future server timestamp on an expired send cannot hide a later
+	// arrival, even when the account is allowed just one send per minute.
+	_, err = r.bind("UPDATE messages SET created_at=? WHERE device_id=? AND id=?").
+		exec(r.db, day.Add(10*time.Hour), "a", "tie-answer")
+	require.NoError(t, err)
+	phone, err = r.RecentPhoneSends(ctx, "a", day.Add(11*time.Hour-30*time.Second), nil)
+	require.NoError(t, err)
 	require.Equal(t, day.Add(11*time.Hour), phone["group"])
 }
