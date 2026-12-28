@@ -30,13 +30,17 @@ func (r *SQLRepository) SentIDsSince(ctx context.Context, deviceID string, since
 	return scanSendIDs(r.bind("SELECT m.id "+r.sentSince()).queryContext(ctx, r.db, deviceID, formatMessageTime(since)))
 }
 
-func (r *SQLRepository) ReserveSendSlot(ctx context.Context, deviceID, messageID string, now time.Time) (string, error) {
+func (r *SQLRepository) pruneSendSlotsSQL() sqlTemplate {
 	// Keep the ID while a server timestamp ahead of our clock could still
 	// make the synced copy look like a new phone send.
+	return `DELETE FROM send_pacing_slots WHERE finished_at <= ?
+		AND NOT EXISTS (SELECT 1 FROM messages m WHERE ` + r.deviceForMessageID() + `=send_pacing_slots.account
+			AND m.id=send_pacing_slots.message_id AND m.is_from_me AND m.timestamp > ?)`
+}
+
+func (r *SQLRepository) ReserveSendSlot(ctx context.Context, deviceID, messageID string, now time.Time) (string, error) {
 	cutoff := now.Add(-time.Minute)
-	if _, err := r.bind(`DELETE FROM send_pacing_slots WHERE finished_at <= ?
-		AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.device_id=send_pacing_slots.account
-			AND m.id=send_pacing_slots.message_id AND m.is_from_me AND m.timestamp > ?)`).
+	if _, err := r.bind(r.pruneSendSlotsSQL()).
 		execContext(ctx, r.db, cutoff.UnixNano(), formatMessageTime(cutoff)); err != nil {
 		return "", err
 	}
@@ -82,6 +86,15 @@ func (r *SQLRepository) RecentSendTimes(ctx context.Context, deviceID string, no
 	return times, rows.Err()
 }
 
+func (r *SQLRepository) recentPhoneSendsSQL() sqlTemplate {
+	return "WITH recent AS (SELECT m.id " + r.sentSince() + `
+		AND NOT EXISTS (SELECT 1 FROM send_pacing_slots s WHERE s.account=m.device_id AND s.message_id=m.id)
+		GROUP BY m.id ORDER BY MAX(m.timestamp) DESC LIMIT ?)
+		SELECT m.id, ` + r.timeProjection("MAX(m.timestamp)") + ", " + r.timeProjection("MIN(m.created_at)") + ` FROM messages m
+		WHERE ` + r.deviceForMessageID() + `=? AND m.is_from_me AND (m.media_type IS NULL OR m.media_type!='call')
+		  AND m.id IN (SELECT id FROM recent UNION ` + r.jsonArrayValues() + `) GROUP BY m.id`
+}
+
 // Phone events and imports may contain a copy of an already charged dispatch.
 func (r *SQLRepository) RecentPhoneSends(ctx context.Context, deviceID string, since time.Time, limit int, tracked []string) (map[string]time.Time, error) {
 	// A history correction can move an edit stub outside the window. Read
@@ -90,12 +103,7 @@ func (r *SQLRepository) RecentPhoneSends(ctx context.Context, deviceID string, s
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.bind("WITH recent AS (SELECT m.id "+r.sentSince()+`
-		AND NOT EXISTS (SELECT 1 FROM send_pacing_slots s WHERE s.account=m.device_id AND s.message_id=m.id)
-		GROUP BY m.id ORDER BY MAX(m.timestamp) DESC LIMIT ?)
-		SELECT m.id, `+r.timeProjection("MAX(m.timestamp)")+", "+r.timeProjection("MIN(m.created_at)")+` FROM messages m
-		WHERE m.device_id=? AND m.is_from_me AND (m.media_type IS NULL OR m.media_type!='call')
-		  AND m.id IN (SELECT id FROM recent UNION `+r.jsonArrayValues()+`) GROUP BY m.id`).
+	rows, err := r.bind(r.recentPhoneSendsSQL()).
 		queryContext(ctx, r.db, deviceID, formatMessageTime(since), limit, deviceID, string(keys))
 	if err != nil {
 		return nil, err

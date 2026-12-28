@@ -1,14 +1,39 @@
 package chatstorage
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSendPacingStore(t *testing.T) { testSendPacingStore(t, newTestSQLiteRepository(t)) }
+
+func TestSendPacingMessageLookupsUseIndexes(t *testing.T) {
+	r := newTestSQLiteRepository(t)
+	for query, args := range map[sqlTemplate][]any{
+		r.pruneSendSlotsSQL():   {0, "cutoff"},
+		r.recentPhoneSendsSQL(): {"a", "cutoff", 15, "a", "[]"},
+	} {
+		rows, err := r.bind("EXPLAIN QUERY PLAN "+query).query(r.db, args...)
+		require.NoError(t, err)
+		var plans []string
+		for rows.Next() {
+			var detail string
+			var i, parent, unused int
+			require.NoError(t, rows.Scan(&i, &parent, &unused, &detail))
+			plans = append(plans, detail)
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		plan := strings.Join(plans, "\n")
+		assert.NotContains(t, plan, "idx_messages_device ")
+		assert.Contains(t, plan, "sqlite_autoindex_messages_1 (id=?)")
+	}
+}
 
 func TestPostgresSendPacingStore(t *testing.T) { testSendPacingStore(t, newPostgresTestRepository(t)) }
 
