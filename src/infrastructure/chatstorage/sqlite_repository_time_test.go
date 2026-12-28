@@ -152,6 +152,22 @@ func TestLegacySQLiteChatAndPollTimes(t *testing.T) {
 	require.Equal(t, poll, byID)
 }
 
+func TestEditReadsLegacyNumericTimestamp(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	sent := time.Unix(1788249600, 0)
+	msg := &domainChatStorage.Message{DeviceID: "a", ChatJID: "chat", ID: "m", Sender: "peer", Timestamp: sent, Content: "before"}
+	require.NoError(t, repo.StoreMessage(msg))
+	// Leave a legacy integer in this fixture instead of normalizing the write.
+	_, err := repo.db.Exec("DROP TRIGGER messages_legacy_time_update")
+	require.NoError(t, err)
+	_, err = repo.db.Exec("UPDATE messages SET timestamp = ? WHERE id = 'm'", sent.Unix())
+	require.NoError(t, err)
+	msg.Content, msg.Timestamp = "after", sent.Add(time.Second)
+	applied, err := repo.ApplyMessageEdit(t.Context(), msg, "edit", "")
+	require.NoError(t, err)
+	require.True(t, applied)
+}
+
 func TestMixedOffsetMessageTimestamps(t *testing.T) {
 	repo := legacyMessageTimeRepository(t)
 	db := repo.db

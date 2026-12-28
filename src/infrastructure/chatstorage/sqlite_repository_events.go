@@ -83,7 +83,7 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	var storedFromMe bool
 	var storedAt time.Time
 	var coalescedMS sql.NullInt64
-	err = r.bind(lock+" RETURNING sender, is_from_me, content, timestamp, coalesced_edit_ms").
+	err = r.bind(lock+" RETURNING sender, is_from_me, content, "+r.timeProjection("timestamp")+", coalesced_edit_ms").
 		row(tx, args...).Scan(&storedSender, &storedFromMe, &previousContent, scanTime(&storedAt), &coalescedMS)
 	if err == sql.ErrNoRows {
 		return false, nil
