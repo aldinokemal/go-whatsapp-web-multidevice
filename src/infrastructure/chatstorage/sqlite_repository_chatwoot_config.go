@@ -11,7 +11,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/pagination"
 )
 
-const chatwootDeviceConfigColumns = `id, device_id, device_jid, chatwoot_url, account_id, inbox_id, api_token, enabled, created_at, updated_at, webhook_secret`
+const chatwootDeviceConfigColumns = `id, device_id, device_jid, chatwoot_url, account_id, inbox_id, api_token, enabled, created_at, updated_at, webhook_secret, sign_msg, sign_delimiter`
 
 func (r *SQLRepository) scanChatwootDeviceConfig(scanner interface{ Scan(...any) error }) (*domainChatStorage.ChatwootDeviceConfig, error) {
 	cfg := &domainChatStorage.ChatwootDeviceConfig{}
@@ -19,6 +19,7 @@ func (r *SQLRepository) scanChatwootDeviceConfig(scanner interface{ Scan(...any)
 		&cfg.ID, &cfg.DeviceID, &cfg.DeviceJID, &cfg.ChatwootURL,
 		&cfg.AccountID, &cfg.InboxID, &cfg.APIToken, &cfg.Enabled,
 		&cfg.CreatedAt, &cfg.UpdatedAt, &cfg.WebhookSecret,
+		&cfg.SignMsg, &cfg.SignDelimiter,
 	)
 	return cfg, err
 }
@@ -43,13 +44,14 @@ func (r *SQLRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatwoot
 	err := r.bind(`
 		INSERT INTO chatwoot_device_configs (
 			device_id, device_jid, chatwoot_url, account_id, inbox_id,
-			api_token, enabled, webhook_secret, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			api_token, enabled, webhook_secret, sign_msg, sign_delimiter, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			device_jid = excluded.device_jid, chatwoot_url = excluded.chatwoot_url,
 			account_id = excluded.account_id, inbox_id = excluded.inbox_id,
 			api_token = excluded.api_token, enabled = excluded.enabled,
-			webhook_secret = excluded.webhook_secret, updated_at = excluded.updated_at
+			webhook_secret = excluded.webhook_secret, sign_msg = excluded.sign_msg,
+			sign_delimiter = excluded.sign_delimiter, updated_at = excluded.updated_at
 		WHERE (chatwoot_device_configs.chatwoot_url = excluded.chatwoot_url
 			AND chatwoot_device_configs.account_id = excluded.account_id
 			AND chatwoot_device_configs.inbox_id = excluded.inbox_id)
@@ -58,7 +60,7 @@ func (r *SQLRepository) SaveChatwootDeviceConfig(cfg *domainChatStorage.Chatwoot
 			)
 		RETURNING id
 	`).row(r.db, cfg.DeviceID, cfg.DeviceJID, cfg.ChatwootURL, cfg.AccountID, cfg.InboxID,
-		cfg.APIToken, cfg.Enabled, cfg.WebhookSecret, cfg.CreatedAt, cfg.UpdatedAt).Scan(&cfg.ID)
+		cfg.APIToken, cfg.Enabled, cfg.WebhookSecret, cfg.SignMsg, cfg.SignDelimiter, cfg.CreatedAt, cfg.UpdatedAt).Scan(&cfg.ID)
 	if err == sql.ErrNoRows {
 		return domainChatStorage.ErrChatwootConfigLinked
 	}

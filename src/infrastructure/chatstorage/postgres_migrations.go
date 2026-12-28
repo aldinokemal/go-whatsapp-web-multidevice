@@ -33,7 +33,11 @@ func (r *SQLRepository) initializePostgres() error {
 		return err
 	}
 	migrations := []string{postgresSchema, postgresLabelTables, chatLabelAlias, devicePairingAge, dropUnusedIndexes,
-		deviceAPIKeys, devicePurgeAccount, coalescedEditTime, chatNameOnly, chatPendingSettings}
+		deviceAPIKeys, devicePurgeAccount, coalescedEditTime, chatNameOnly, chatPendingSettings,
+		`ALTER TABLE chatwoot_device_configs
+			ADD COLUMN sign_msg BOOLEAN,
+			ADD COLUMN sign_delimiter TEXT`,
+	}
 	if version < 0 || version > len(migrations) {
 		return fmt.Errorf("unsupported GOWA PostgreSQL schema version %d", version)
 	}

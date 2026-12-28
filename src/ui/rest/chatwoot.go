@@ -46,16 +46,16 @@ func NewChatwootHandler(
 
 // composeOutgoingText prepares a Chatwoot agent reply for WhatsApp delivery:
 // it translates Chatwoot/GFM markdown (**bold**, *italic*, ~~strike~~, links,
-// backslash escapes) into what WhatsApp displays, and — when CHATWOOT_SIGN_MSG
-// is enabled — prefixes the agent's name (joined by CHATWOOT_SIGN_DELIMITER,
-// with literal "\n" escapes expanded). Returns "" when the reply has no text
-// body, which includes a message holding only Chatwoot's "--" signature
-// separator; callers must not send an empty text.
-func composeOutgoingText(payload chatwoot.WebhookPayload) string {
+// backslash escapes) into what WhatsApp displays, and — when sign is set —
+// prefixes the agent's name (joined by delimiter, with literal "\n" escapes
+// expanded). Returns "" when the reply has no text body, which includes a
+// message holding only Chatwoot's "--" signature separator; callers must not
+// send an empty text.
+func composeOutgoingText(payload chatwoot.WebhookPayload, sign bool, delimiter string) string {
 	text := utils.ChatwootToWhatsAppMarkdown(payload.Content)
-	if config.ChatwootSignMsg && text != "" {
+	if sign && text != "" {
 		if agent := strings.TrimSpace(payload.Sender.Name); agent != "" {
-			delimiter := strings.ReplaceAll(config.ChatwootSignDelimiter, "\\n", "\n")
+			delimiter = strings.ReplaceAll(delimiter, "\\n", "\n")
 			text = "*" + agent + "*" + delimiter + text
 		}
 	}
@@ -152,8 +152,10 @@ func chatwootStorageDeviceID(instance *whatsapp.DeviceInstance, fallback string)
 }
 
 type chatwootWebhookRoute struct {
-	DeviceID    string
-	Destination string
+	DeviceID      string
+	Destination   string
+	SignMsg       bool
+	SignDelimiter string
 	// Older direct imports used Chatwoot's internal conversation ID. Verify
 	// these links against the webhook contact before using their destination.
 	LegacyMirror *domainChatStorage.ChatwootMessageLink
@@ -621,7 +623,7 @@ func (h *ChatwootHandler) deliverChatwootReply(c fiber.Ctx, payload chatwoot.Web
 	// Translate Chatwoot markdown to WhatsApp formatting and apply the optional
 	// agent signature once, so both the attachment caption and the text path use
 	// the same composed body.
-	outgoingText := composeOutgoingText(payload)
+	outgoingText := composeOutgoingText(payload, route.SignMsg, route.SignDelimiter)
 
 	// The message the agent replied to, quoted by the text and by every
 	// attachment; nil sends them without a quote.
