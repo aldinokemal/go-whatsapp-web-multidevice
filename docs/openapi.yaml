@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.10.0"
+  version: "10.11.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -123,7 +123,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.10.0 }
+                      version: { type: string, example: v10.11.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -214,7 +214,7 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.10.0'
+                        example: 'v10.11.0'
                       os:
                         type: string
                         example: 'GOWA'
@@ -7493,14 +7493,14 @@ paths:
               required: [phone, reply_message_id, kind, title]
               properties:
                 phone: {type: string, example: '6281234567890'}
-                reply_message_id: {type: string, description: ID of the received business message being answered, maxLength: 128}
+                reply_message_id: {type: string, maxLength: 128, description: 'ID of the received business message, up to 128 UTF-8 bytes'}
                 kind: {type: string, enum: [list, buttons, template, native_flow, button, template_button], description: 'button and template_button (as reported in webhook interactive_reply.kind) are aliases of buttons and template'}
-                selected_id: {type: string, description: 'Row id (list) or button id (buttons, template). Required for those kinds.'}
-                title: {type: string, description: Visible text of the chosen option}
-                description: {type: string, description: List row description (list only)}
-                index: {type: integer, minimum: 0, maximum: 4294967295, description: Template button position (template only)}
-                name: {type: string, description: Native-flow button name (native_flow only)}
-                params_json: {type: string, description: 'Native-flow response params as a JSON object string (native_flow only), at most 8192 UTF-8 bytes. For quick_reply/single_select, defaults to {"id": selected_id}; one of the two is required.'}
+                selected_id: {type: string, maxLength: 512, description: 'Row or button ID, required for list, buttons and template. Up to 512 UTF-8 bytes.'}
+                title: {type: string, maxLength: 1024, description: 'Visible text of the chosen option, up to 1024 UTF-8 bytes'}
+                description: {type: string, maxLength: 1024, description: 'List row description, up to 1024 UTF-8 bytes (list only)'}
+                index: {type: integer, format: int64, minimum: 0, maximum: 4294967295, description: Template button position (template only)}
+                name: {type: string, maxLength: 128, description: 'Button name, required for native_flow. Up to 128 UTF-8 bytes.'}
+                params_json: {type: string, maxLength: 8192, description: 'Native-flow response parameters as a JSON object string (native_flow only), up to 8192 UTF-8 bytes. For quick_reply and single_select, provide params_json.id or selected_id.'}
             example:
               phone: '6281234567890'
               reply_message_id: 3EB0B430B6F8F1D0E053AC120E0A9E5C
@@ -7540,11 +7540,11 @@ paths:
       tags: [send]
       summary: Send an experimental interactive message
       description: |
-        Immediate-only REST send for native-flow buttons, selection lists,
-        location requests, and carousels. Not supported by scheduled sends or MCP.
-        Uses an unofficial protocol; API success does not guarantee recipient
-        rendering or delivery. Accepts individual user or group recipients only.
-        Provide either buttons or cards. Overall HTTP body limits also apply.
+        Send native-flow buttons, selection lists, location requests or carousels
+        immediately over REST or with the MCP tool `whatsapp_send` and `type: "interactive"`.
+        Scheduling is unsupported. This unofficial protocol does not guarantee
+        delivery or rendering. Choose an individual or group recipient and supply
+        either buttons or cards. The HTTP body size limit still applies.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -7749,9 +7749,6 @@ components:
               message:
                 type: string
                 example: 'failed to check 6289685028129 on WhatsApp: context deadline exceeded'
-              results:
-                type: object
-                example: null
   parameters:
     DeviceKeySlot:
       name: device_id

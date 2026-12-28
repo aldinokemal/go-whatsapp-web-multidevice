@@ -44,6 +44,8 @@ To look around first, open the [Playground](https://labs.gowaoss.dev) without si
 
 ## Quick start
 
+On a new Ubuntu or Debian server, you can use the [VPS installer with HTTPS](https://docs.gowaoss.dev/installation#new-vps-with-https). To run GOWA locally with Docker, follow these steps.
+
 1. Start the server. Replace `changeme` with your own password.
 
    ```bash
@@ -90,9 +92,9 @@ Calls are experimental and off by default. The official Docker images already in
 - **Webhooks and WebSocket:** receive messages, read receipts, group changes and calls as [events](https://docs.gowaoss.dev/concepts/webhooks). Webhooks are signed and retried if your server doesn't respond.
 - **Chatwoot and n8n:** answer WhatsApp chats from a [Chatwoot inbox](https://docs.gowaoss.dev/integrations/chatwoot) or build workflows with the [n8n node](https://github.com/aldinokemal/n8n-node-gowa).
 - **Scheduled messages and Blast:** send later or on a daily, weekly or monthly repeat. [Blast](https://docs.gowaoss.dev/examples/scheduled-sends#gowa-blast) personalizes messages from a CSV for people who opted in.
-- **Messages, groups and channels:** send text, media, stickers, polls, locations, contacts and status updates, and manage groups and channels. [Buttons and image carousels](docs/interactive-messages.md) are experimental.
+- **Messages, groups and channels:** send text, media, stickers, polls, locations, contacts and status updates, and manage groups and channels. [Buttons, image carousels and menu replies](docs/interactive-messages.md) are experimental.
 
-For larger setups, GOWA also supports [PostgreSQL](docs/neon.md), [S3-compatible media storage](docs/media-storage.md), [Prometheus metrics](https://docs.gowaoss.dev/api-reference/metrics) and [daily send limits](https://docs.gowaoss.dev/configuration#send-pacing) for new numbers.
+For larger setups, GOWA also supports [PostgreSQL](docs/neon.md), [S3-compatible media storage](docs/media-storage.md), [Prometheus metrics](https://docs.gowaoss.dev/api-reference/metrics) and [per-minute and daily send limits](https://docs.gowaoss.dev/configuration#send-pacing) for each account.
 
 ### Device API
 
