@@ -20,6 +20,7 @@ import (
 type sendFileStubUsecase struct {
 	domainSend.ISendUsecase
 	receivedRequest domainSend.FileRequest
+	receivedVideo   domainSend.VideoRequest
 	called          bool
 }
 
@@ -27,6 +28,40 @@ func (s *sendFileStubUsecase) SendFile(_ context.Context, request domainSend.Fil
 	s.called = true
 	s.receivedRequest = request
 	return domainSend.GenericResponse{Status: "ok"}, nil
+}
+
+func (s *sendFileStubUsecase) SendVideo(_ context.Context, request domainSend.VideoRequest) (domainSend.GenericResponse, error) {
+	s.receivedVideo = request
+	return domainSend.GenericResponse{Status: "ok"}, nil
+}
+
+func TestSendVideoBindsAsNote(t *testing.T) {
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	_ = writer.WriteField("phone", "628123456789")
+	_ = writer.WriteField("as_note", "true")
+	if _, err := writer.CreateFormFile("video", "note.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+
+	for contentType, body := range map[string]string{
+		"application/json":           `{"phone":"628123456789","video_url":"https://example.com/a.mp4","as_note":true}`,
+		writer.FormDataContentType(): form.String(),
+	} {
+		stub := &sendFileStubUsecase{}
+		app := fiber.New()
+		app.Post("/send/video", (&Send{Service: stub}).SendVideo)
+		req := httptest.NewRequest(http.MethodPost, "/send/video", strings.NewReader(body))
+		req.Header.Set("Content-Type", contentType)
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("%s: response %v, error %v", contentType, resp, err)
+		}
+		if !stub.receivedVideo.AsNote {
+			t.Fatalf("%s: as_note did not reach the usecase", contentType)
+		}
+	}
 }
 
 func newSendFileTestApp(stub *sendFileStubUsecase) *fiber.App {
@@ -45,7 +80,7 @@ func TestSendFileJSONBodyWithFileURLDoesNotPanic(t *testing.T) {
 	stub := &sendFileStubUsecase{}
 	app := newSendFileTestApp(stub)
 
-	body := `{"phone":"628123456789@s.whatsapp.net","file_url":"https://example.com/doc.pdf"}`
+	body := `{"phone":"628123456789@s.whatsapp.net","file_url":"https://example.com/doc.pdf","mime_type":"text/plain"}`
 	req := httptest.NewRequest(http.MethodPost, "/send/file", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
@@ -65,6 +100,9 @@ func TestSendFileJSONBodyWithFileURLDoesNotPanic(t *testing.T) {
 	}
 	if stub.receivedRequest.File != nil {
 		t.Fatalf("File = %+v, want nil since no multipart file part was sent", stub.receivedRequest.File)
+	}
+	if stub.receivedRequest.MIMEType != "" {
+		t.Fatalf("unexpected MIME override for REST URL: %q", stub.receivedRequest.MIMEType)
 	}
 }
 

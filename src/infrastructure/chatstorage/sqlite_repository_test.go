@@ -6,13 +6,13 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
-	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -22,7 +22,8 @@ import (
 func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 	t.Helper()
 
-	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatstorage.db"))
+	// Throwaway database: skip the fsyncs that dominate the schema migrations.
+	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatstorage.db")+"?_synchronous=OFF&_journal_mode=MEMORY")
 	if err != nil {
 		t.Fatalf("open sqlite database: %v", err)
 	}
@@ -33,6 +34,53 @@ func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 		t.Fatalf("initialize schema: %v", err)
 	}
 	return repo
+}
+
+func TestStoreChatRetriesAfterCancelledPreparation(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	chat := &domainChatStorage.Chat{DeviceID: "device", JID: "123@s.whatsapp.net", Name: "First", LastMessageTime: time.Now()}
+	if err := repo.StoreChatContext(ctx, chat); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first write = %v, want cancellation", err)
+	}
+	for _, name := range []string{"First", "Second"} {
+		chat.Name = name
+		if err := repo.StoreChatContext(t.Context(), chat); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
+		if err != nil || got == nil || got.Name != name {
+			t.Fatalf("after storing %q, got %+v, %v", name, got, err)
+		}
+	}
+}
+
+func TestStoreChatPreservesNewerActivity(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	latest := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, jid := range []string{"123@s.whatsapp.net", "123@g.us"} {
+		legacy := latest.In(time.FixedZone("EST", -5*3600))
+		chat := &domainChatStorage.Chat{DeviceID: "sender", JID: jid, LastMessageTime: legacy}
+		if err := repo.StoreChat(chat); err != nil {
+			t.Fatal(err)
+		}
+		chat.LastMessageTime = latest.Add(-time.Second).In(time.FixedZone("WIB", 7*3600))
+		chat.Archived = true
+		if err := repo.StoreChat(chat); err != nil {
+			t.Fatal(err)
+		}
+		// GetChats sorts the stored value alongside untouched legacy rows.
+		var preserved bool
+		err := repo.db.QueryRow("SELECT last_message_time = ? FROM chats WHERE jid = ? AND device_id = ?", legacy, jid, chat.DeviceID).Scan(&preserved)
+		if err != nil || !preserved {
+			t.Fatalf("activity format changed for %s: %v", jid, err)
+		}
+		got, err := repo.GetChatByDevice(chat.DeviceID, jid)
+		if err != nil || got == nil || !got.LastMessageTime.Equal(latest) || !got.Archived {
+			t.Fatalf("out-of-order update for %s: %+v, %v", jid, got, err)
+		}
+	}
 }
 
 func TestGroupSubjectStoreChatAndRename(t *testing.T) {
@@ -91,15 +139,23 @@ func TestGroupSubjectStoreChatAndRename(t *testing.T) {
 func TestGroupSubjectHealsLegacyIDNames(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	const jid = "12345@g.us"
+	if err := repo.StoreChat(&domainChatStorage.Chat{DeviceID: "a", JID: "12345@s.whatsapp.net", Name: "12345"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		device, fallback string
 		useFill          bool
 	}{
 		{"a", jid, true}, {"b", "12345", true}, {"c", jid, false}, {"d", "12345", false},
+		{"e", "Group 12345", true}, {"f", "", true},
 	} {
 		chat := &domainChatStorage.Chat{DeviceID: tc.device, JID: jid, Name: tc.fallback, LastMessageTime: time.Now()}
 		if err := repo.StoreChat(chat); err != nil {
 			t.Fatal(err)
+		}
+		filter := &domainChatStorage.ChatFilter{DeviceID: tc.device, UnnamedGroups: true}
+		if rows, err := repo.GetChats(filter); err != nil || len(rows) != 1 || rows[0].JID != jid || rows[0].DeviceID != tc.device {
+			t.Fatalf("unnamed groups for %s: %v, %v", tc.device, rows, err)
 		}
 		if tc.useFill {
 			if err := repo.FillGroupSubject(tc.device, jid, "Real subject"); err != nil {
@@ -114,6 +170,12 @@ func TestGroupSubjectHealsLegacyIDNames(t *testing.T) {
 		got, err := repo.GetChatByDevice(tc.device, jid)
 		if err != nil || got == nil || got.Name != "Real subject" {
 			t.Fatalf("heal %q: %+v, %v", tc.fallback, got, err)
+		}
+		if rows, err := repo.GetChats(filter); err != nil || len(rows) != 0 {
+			t.Fatalf("group still unnamed: %v, %v", rows, err)
+		}
+		if rows, err := repo.GetChats(&domainChatStorage.ChatFilter{DeviceID: tc.device, SearchName: "subject"}); err != nil || len(rows) != 1 || rows[0].JID != jid {
+			t.Fatalf("search by group name: %v, %v", rows, err)
 		}
 	}
 }
@@ -136,34 +198,6 @@ func TestGroupSubjectInsertConflictDoesNotOverwrite(t *testing.T) {
 		t.Fatalf("conflict replaced subject: %+v, %v", got, err)
 	}
 }
-func TestGroupMessagePushNameDoesNotReplaceSubject(t *testing.T) {
-	repo := newTestSQLiteRepository(t)
-	group := types.NewJID("12345", types.GroupServer)
-	sender := types.NewJID("15550102000", types.DefaultUserServer)
-	device := "device-a"
-	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(device, nil, repo))
-	if got := repo.GetChatNameWithPushNameByDevice(device, group, group.String(), sender.User, "Sender Name"); got != "Group 12345" {
-		t.Fatalf("group getter returned participant name: %q", got)
-	}
-	if err := repo.StoreChat(&domainChatStorage.Chat{DeviceID: device, JID: group.String(), Name: "Team subject"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := repo.GetChatNameWithPushName(group, group.String(), sender.User, "Sender Name"); got != "Group 12345" {
-		t.Fatalf("unscoped getter returned a device's stored group name %q", got)
-	}
-	evt := &events.Message{Info: types.MessageInfo{
-		MessageSource: types.MessageSource{Chat: group, Sender: sender},
-		ID:            "group-msg", PushName: "Sender Name", Timestamp: time.Now(),
-	}, Message: &waE2E.Message{Conversation: proto.String("hello group")}}
-	if err := repo.CreateMessage(ctx, evt); err != nil {
-		t.Fatal(err)
-	}
-	got, err := repo.GetChatByDevice(device, group.String())
-	if err != nil || got == nil || got.Name != "Team subject" {
-		t.Fatalf("participant pushname changed group: %+v, %v", got, err)
-	}
-}
-
 func TestSQLiteRepositoryInitializesMessageReactionsSchema(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 
@@ -178,46 +212,6 @@ func TestSQLiteRepositoryInitializesMessageReactionsSchema(t *testing.T) {
 	}
 	if tableName != "message_reactions" {
 		t.Fatalf("expected message_reactions table, got %q", tableName)
-	}
-}
-
-func TestGetReactionForEvent(t *testing.T) {
-	repo := newTestSQLiteRepository(t)
-	device := "device-a@s.whatsapp.net"
-	chat := types.NewJID("628123456789", types.DefaultUserServer)
-	sender := types.NewJID("628111111111", types.DefaultUserServer)
-	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(device, nil, repo))
-	evt := &events.Message{
-		Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: sender}},
-		Message: &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{
-			Key:  &waCommon.MessageKey{ID: proto.String("msg-1")},
-			Text: proto.String(""),
-		}},
-	}
-	if err := repo.StoreReaction(&domainChatStorage.Reaction{
-		MessageID: "msg-1", ChatJID: chat.String(), DeviceID: device,
-		ReactorJID: sender.String(), Emoji: "👍", Timestamp: time.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	stored, err := repo.GetReactionForEvent(ctx, evt)
-	if err != nil || stored == nil || stored.Emoji != "👍" {
-		t.Fatalf("stored reaction = %+v, error = %v", stored, err)
-	}
-	otherChatEvent := *evt
-	otherChatEvent.Info.Chat = types.NewJID("120363000000002", types.GroupServer)
-	if stored, err = repo.GetReactionForEvent(ctx, &otherChatEvent); err != nil || stored != nil {
-		t.Fatalf("other chat reaction = %+v, error = %v", stored, err)
-	}
-	otherCtx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("device-b", nil, repo))
-	if stored, err = repo.GetReactionForEvent(otherCtx, evt); err != nil || stored != nil {
-		t.Fatalf("other device reaction = %+v, error = %v", stored, err)
-	}
-	if err := repo.CreateReaction(ctx, evt); err != nil {
-		t.Fatal(err)
-	}
-	if stored, err = repo.GetReactionForEvent(ctx, evt); err != nil || stored != nil {
-		t.Fatalf("removed reaction = %+v, error = %v", stored, err)
 	}
 }
 
@@ -254,7 +248,7 @@ func TestCreateMessageFromMeKeepsPeerChatName(t *testing.T) {
 		Message: &waE2E.Message{Conversation: proto.String("Hello Bob")},
 	}
 
-	if err := repo.CreateMessage(ctx, event); err != nil {
+	if err := whatsapp.StoreMessageEvent(ctx, repo, event); err != nil {
 		t.Fatalf("create outgoing message: %v", err)
 	}
 
@@ -282,11 +276,11 @@ func TestSQLiteRepositoryGetsDeviceWebhookConfigByJID(t *testing.T) {
 		t.Fatalf("save device record: %v", err)
 	}
 
-	if err := repo.SetDeviceWebhookConfig("session-a", &domainChatStorage.DeviceWebhookConfig{
+	if _, err := repo.PatchDeviceWebhookConfig(t.Context(), "session-a", domainChatStorage.DeviceWebhookPatch{
 		WebhookURL:                &webhookURL,
-		WebhookSecret:             "device-secret",
-		WebhookEvents:             "message,message.ack",
-		WebhookInsecureSkipVerify: true,
+		WebhookSecret:             new("device-secret"),
+		WebhookEvents:             new("message,message.ack"),
+		WebhookInsecureSkipVerify: new(true),
 	}); err != nil {
 		t.Fatalf("set device webhook config: %v", err)
 	}
@@ -315,11 +309,11 @@ func TestSQLiteRepositoryGetsDeviceWebhookConfigByJID(t *testing.T) {
 	}
 }
 
-func TestSQLiteRepositorySetDeviceWebhookConfigReturnsErrNoRowsForMissingDevice(t *testing.T) {
+func TestSQLiteRepositoryPatchDeviceWebhookConfigReturnsErrNoRowsForMissingDevice(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 
 	webhookURL := "https://device-webhook.example.com"
-	err := repo.SetDeviceWebhookConfig("missing-device", &domainChatStorage.DeviceWebhookConfig{
+	_, err := repo.PatchDeviceWebhookConfig(t.Context(), "missing-device", domainChatStorage.DeviceWebhookPatch{
 		WebhookURL: &webhookURL,
 	})
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -388,7 +382,7 @@ func TestSQLiteRepositoryStoresUpdatesRemovesAndHydratesReactions(t *testing.T) 
 		t.Fatalf("expected updated fire reaction, got %q", got)
 	}
 
-	searchResults, err := repo.SearchMessages(deviceID, chatJID, "reaction", 10)
+	searchResults, err := repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: deviceID, ChatJID: chatJID, Search: "reaction", Limit: 10})
 	if err != nil {
 		t.Fatalf("search messages: %v", err)
 	}
@@ -435,7 +429,7 @@ func TestSQLiteRepositoryDeletesReactionsWithMessagesAndDevices(t *testing.T) {
 		t.Fatalf("expected only other device reaction to remain, got %d", got)
 	}
 
-	if err := repo.DeleteDeviceData(otherDeviceID); err != nil {
+	if err := repo.PurgeDeviceData(otherDeviceID, otherDeviceID); err != nil {
 		t.Fatalf("delete device data: %v", err)
 	}
 	if got := countMessageReactions(t, repo); got != 0 {
@@ -449,8 +443,8 @@ func TestStoreSentMessageWithContextRequiresDeviceInContext(t *testing.T) {
 	chatJID := "628123456789@s.whatsapp.net"
 	now := time.Date(2026, time.May, 22, 10, 0, 0, 0, time.UTC)
 
-	err := repo.StoreSentMessageWithContext(
-		context.Background(),
+	err := whatsapp.StoreSentMessage(
+		context.Background(), repo,
 		"msg-sent-1",
 		deviceID,
 		chatJID,
@@ -498,7 +492,7 @@ func TestSQLiteRepositoryStoresMessageDirectPath(t *testing.T) {
 		t.Fatalf("store message: %v", err)
 	}
 
-	got, err := repo.GetMessageByID("msg-media-1")
+	got, err := repo.GetMessageByIDAndDevice(deviceID, "msg-media-1")
 	if err != nil {
 		t.Fatalf("get message by id: %v", err)
 	}
@@ -614,6 +608,31 @@ func getMessagesForTest(t *testing.T, repo *SQLiteRepository, deviceID, chatJID 
 // anchor lookup: it must return the earliest message by timestamp for the
 // given chat/device, ignoring newer messages and other devices' messages, and
 // return (nil, nil) for a chat with nothing stored yet.
+func TestGetNewestMessageAnchor(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	ctx := context.Background()
+	const phone, lid = "62812@s.whatsapp.net", "98@lid"
+	ts := time.Unix(1720000000, 0)
+	rows := []*domainChatStorage.Message{
+		{DeviceID: "a", ChatJID: phone, ID: "older", Content: "fixture", Timestamp: ts},
+		{DeviceID: "a", ChatJID: lid, ID: "latest", Sender: phone, IsFromMe: true, Content: "fixture", Timestamp: ts.Add(time.Second)},
+		{DeviceID: "a", ChatJID: phone, ID: "call:1", MediaType: "call", Content: "fixture", Timestamp: ts.Add(time.Hour)},
+		{DeviceID: "b", ChatJID: lid, ID: "other-device", Content: "fixture", Timestamp: ts.Add(time.Hour)},
+		{DeviceID: "a", ChatJID: "other@lid", ID: "other-chat", Content: "fixture", Timestamp: ts.Add(time.Hour)},
+	}
+	if err := repo.StoreMessagesBatch(rows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetNewestMessageAnchor(ctx, "a", phone, lid)
+	if err != nil || got == nil || got.ID != "latest" || got.Sender != phone || !got.IsFromMe || !got.Timestamp.Equal(ts.Add(time.Second)) {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	got, err = repo.GetNewestMessageAnchor(ctx, "c", phone, lid)
+	if err != nil || got != nil {
+		t.Fatalf("empty device history: %+v, %v", got, err)
+	}
+}
+
 func TestSQLiteRepositoryGetOldestMessageByDevice(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	deviceID := "device-a@s.whatsapp.net"
@@ -766,5 +785,48 @@ func TestSQLiteRepositoryGetMessagesComparesTimeBoundsInUTC(t *testing.T) {
 	}
 	if want := []string{"1130", "0900"}; !slices.Equal(got, want) {
 		t.Fatalf("message IDs = %v, want %v", got, want)
+	}
+}
+
+func TestMessageByIDSeeksThePrimaryKey(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	var id, parent, unused int
+	var plan string
+	if err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageByIDSQL()).row(repo.db, "id", "device").Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "sqlite_autoindex_messages_1 (id=?)") {
+		t.Fatalf("message lookup plan = %q, want a primary key seek", plan)
+	}
+}
+
+func TestMessageReplaySeeksEditsByOriginalID(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	rows, err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageUpsertSQL(1)).query(repo.db,
+		messageArgs(&domainChatStorage.Message{}, time.Now())...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	found := false
+	for rows.Next() {
+		var id, parent, unused int
+		var plan string
+		if err := rows.Scan(&id, &parent, &unused, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(plan, "message_edits") {
+			found = true
+			if !strings.Contains(plan, "(original_message_id=?)") {
+				t.Fatalf("edit lookup must seek by original message ID, got %s", plan)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("missing edit lookup in replay plan")
 	}
 }

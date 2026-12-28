@@ -1,4 +1,4 @@
 interface:
   display_name: "New Release"
-  short_description: "Version, commit, push, tag, and verify a release"
-  default_prompt: "Use $new-release v9.1.0 to version, publish, and verify a project release."
+  short_description: "Publish and verify GOWA and its English release notes"
+  default_prompt: "Use $new-release with my stable version to publish GOWA and verify its structured release notes."

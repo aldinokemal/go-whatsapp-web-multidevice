@@ -7,8 +7,8 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -47,11 +47,6 @@ func buildInteractiveReply(req domainSend.InteractiveReplyRequest, contextInfo *
 		}
 		return &waE2E.Message{TemplateButtonReplyMessage: reply}
 	default: // native_flow
-		// Validated before building; "{}" only if a caller skipped validation.
-		params, err := validations.ResolveNativeFlowParams(req)
-		if err != nil {
-			params = "{}"
-		}
 		return &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
 			Body: &waE2E.InteractiveResponseMessage_Body{
 				Text:   proto.String(req.Title),
@@ -60,7 +55,7 @@ func buildInteractiveReply(req domainSend.InteractiveReplyRequest, contextInfo *
 			InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
 				NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
 					Name:       proto.String(req.Name),
-					ParamsJSON: proto.String(params),
+					ParamsJSON: proto.String(req.ParamsJSON),
 					Version:    proto.Int32(3),
 				},
 			},
@@ -69,54 +64,57 @@ func buildInteractiveReply(req domainSend.InteractiveReplyRequest, contextInfo *
 	}
 }
 
-// SendInteractiveReply answers a received list, buttons, template or native-flow message as if
-// the option had been tapped on the phone. The answered message must be in this device's chat
-// storage (it is quoted, like any reply).
-func (service serviceSend) SendInteractiveReply(ctx context.Context, req domainSend.InteractiveReplyRequest) (response domainSend.GenericResponse, err error) {
-	req.Kind = validations.NormalizeInteractiveReplyKind(req.Kind)
-	if err = validations.ValidateInteractiveReply(ctx, req); err != nil {
+// SendInteractiveReply submits a selection for a stored message in the same chat.
+func (service *serviceSend) SendInteractiveReply(ctx context.Context, req domainSend.InteractiveReplyRequest) (response domainSend.GenericResponse, err error) {
+	if err = validations.ValidateInteractiveReply(ctx, &req); err != nil {
 		return response, err
 	}
 	client := whatsapp.ClientFromContext(ctx)
 	if client == nil {
 		return response, pkgError.ErrWaCLI
 	}
-	to, err := utils.ValidateJidWithLogin(client, req.Phone)
+	to, err := service.resolveRecipient(ctx, client, req.Phone)
 	if err != nil {
 		return response, err
 	}
 	if to.Server != types.DefaultUserServer && to.Server != types.HiddenUserServer && to.Server != types.GroupServer {
 		return response, pkgError.ValidationError("interactive replies require a user or group recipient")
 	}
-	contextInfo, err := service.interactiveReplyContext(ctx, req.ReplyMessageID, to)
+	receipt := func(ts whatsmeow.SendResponse) domainSend.GenericResponse {
+		return domainSend.GenericResponse{
+			MessageID: ts.ID,
+			Status:    fmt.Sprintf("Experimental interactive %s reply accepted for %s at %s. Recipient handling is unverified.", req.Kind, req.Phone, ts.Timestamp.String()),
+		}
+	}
+	if prior, err := service.completedSend(ctx, client, to); err != nil {
+		return response, err
+	} else if prior != nil {
+		return receipt(prior.resp), nil
+	}
+	info, err := service.interactiveReplyContext(ctx, req.ReplyMessageID, to)
 	if err != nil {
 		return response, err
 	}
-	ts, err := service.wrapSendMessage(ctx, client, to, buildInteractiveReply(req, contextInfo), req.Title)
+	if expiration := service.getDefaultEphemeralExpiration(ctx, chatKeys(req.Phone, to)...); expiration != 0 {
+		info.Expiration = proto.Uint32(expiration)
+	}
+	ts, err := service.wrapSendMessage(ctx, client, to, buildInteractiveReply(req, info), req.Title)
 	if err != nil {
 		return response, err
 	}
-	response.MessageID = ts.ID
-	response.Status = fmt.Sprintf("Experimental interactive %s reply accepted for %s at %s; whether the recipient handled the choice is unverified", req.Kind, req.Phone, ts.Timestamp.String())
-	return response, nil
+	return receipt(ts), nil
 }
 
-// interactiveReplyContext quotes the answered message. Unlike mergeReplyContext (which drops
-// the quote on any problem), a reply to a menu is meaningless without it, so every problem is
-// an error: a storage failure stays a server error, an unknown ID (or one stored for another
-// device) is a validation error, and a message from another chat is refused so its content is
-// never quoted to a different recipient.
-func (service serviceSend) interactiveReplyContext(ctx context.Context, replyID string, to types.JID) (*waE2E.ContextInfo, error) {
-	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(deviceIDFromContext(ctx), replyID)
+// A selection must quote its menu. Ordinary replies can omit a missing quote.
+func (service *serviceSend) interactiveReplyContext(ctx context.Context, replyID string, to types.JID) (*waE2E.ContextInfo, error) {
+	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(storageDeviceID(ctx), replyID)
 	if err != nil {
 		return nil, fmt.Errorf("looking up reply_message_id %s: %w", replyID, err)
 	}
 	if message == nil {
 		return nil, pkgError.ValidationError("reply_message_id not found for this device")
 	}
-	// WithChatwootQuote(ctx, "") makes ReplyChatAllowed require the same chat (an @lid side is
-	// resolved to its phone JID), which is exactly the rule here.
-	if !whatsapp.ReplyChatAllowed(whatsapp.WithChatwootQuote(ctx, ""), to.String(), message.ChatJID) {
+	if !whatsapp.ChatwootSameChat(ctx, to.String(), message.ChatJID) {
 		return nil, pkgError.ValidationError("reply_message_id belongs to another chat")
 	}
 	return &waE2E.ContextInfo{

@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"crypto/subtle"
+	"errors"
 	"net"
 	"strings"
 
@@ -57,6 +59,9 @@ func enforceAuthenticationPolicy() {
 	if basicAuthComplete(config.AppBasicAuthCredential) {
 		return
 	}
+	if config.AppStaticsRequireAuth {
+		logrus.Fatal("APP_STATICS_REQUIRE_AUTH requires APP_BASIC_AUTH with a non-empty username and password for every account")
+	}
 	if config.AppAllowUnauthenticated {
 		logrus.Warn("APP_ALLOW_UNAUTHENTICATED is enabled: device administration, send, logout, webhook changes, and MCP routes are exposed without application authentication. Use this only behind a reverse proxy that authenticates clients.")
 		return
@@ -66,6 +71,25 @@ func enforceAuthenticationPolicy() {
 		return
 	}
 	logrus.Fatalf("APP_BASIC_AUTH is empty or has an entry with an empty username or password, and APP_HOST %q is not a loopback address. Refusing to expose device administration, send, logout, and webhook routes. Set APP_BASIC_AUTH, bind 127.0.0.1, or set APP_ALLOW_UNAUTHENTICATED=true when a reverse proxy performs authentication.", config.AppHost)
+}
+
+type basicAuthAccounts map[string]string
+
+func parseBasicAuthAccounts(credentials []string) (basicAuthAccounts, error) {
+	accounts := make(basicAuthAccounts, len(credentials))
+	for _, credential := range credentials {
+		user, password, ok := strings.Cut(credential, ":")
+		if !ok {
+			return nil, errors.New("basic auth is not valid, use <user>:<secret>")
+		}
+		accounts[user] = password
+	}
+	return accounts, nil
+}
+
+func (accounts basicAuthAccounts) validate(username, password string) bool {
+	expected, ok := accounts[username]
+	return ok && subtle.ConstantTimeCompare([]byte(password), []byte(expected)) == 1
 }
 
 // basicAuthComplete reports whether APP_BASIC_AUTH protects the API: it has
@@ -96,4 +120,14 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func (accounts basicAuthAccounts) hasSamplePassword() bool {
+	for _, password := range accounts {
+		switch password {
+		case "pass1", "pass2", "admin", "password", "secret", "replace-with-a-strong-password":
+			return true
+		}
+	}
+	return false
 }

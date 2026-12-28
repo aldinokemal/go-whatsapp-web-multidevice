@@ -13,6 +13,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func (s *store) issueAuthorizationCode(ctx context.Context, grant AuthorizationGrant, now time.Time, ttl time.Duration) (string, error) {
+	token, err := s.issueConsent(ctx, consentTicket{
+		ClientID: grant.ClientID, Subject: grant.Subject, RedirectURI: grant.RedirectURI,
+		CodeChallenge: grant.CodeChallenge, Resource: grant.Resource,
+	}, now)
+	if err != nil {
+		return "", err
+	}
+	return s.exchangeConsent(ctx, token, grant.Scope, now, ttl)
+}
+
 func TestStorePersistsOnlyHashesForCodesAndTokens(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "oauth.db")
@@ -75,7 +86,7 @@ func TestStorePersistsOnlyHashesForCodesAndTokens(t *testing.T) {
 	assert.NotContains(t, hashes, pair.RefreshToken)
 }
 
-func TestStoreAccessTokenIsBoundToResource(t *testing.T) {
+func TestStoreGrantsRequireMatchingResourceAndAccount(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "oauth.db")
 	store, err := openStore("file:" + filepath.ToSlash(dbPath))
@@ -104,6 +115,22 @@ func TestStoreAccessTokenIsBoundToResource(t *testing.T) {
 
 	_, err = store.validateAccessToken(ctx, pair.AccessToken, "https://gowa.example.com/other", now.Add(time.Minute))
 	assert.ErrorIs(t, err, ErrInvalidToken)
+
+	// A valid stored token still requires a subject in this instance's roster.
+	store.activeSubjects = map[string]bool{"other-fixture": true}
+	_, err = store.validateAccessToken(ctx, pair.AccessToken, testResource, now.Add(time.Minute))
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = store.rotateRefreshToken(ctx, RefreshExchange{ClientID: client.ID, RefreshToken: pair.RefreshToken}, now, time.Hour, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
+	code, err = store.issueAuthorizationCode(ctx, AuthorizationGrant{
+		ClientID: client.ID, Subject: "user", RedirectURI: testRedirect,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Resource: testResource, Scope: ScopeRead,
+	}, now, codeTTL)
+	require.NoError(t, err)
+	_, err = store.exchangeAuthorizationCode(ctx, CodeExchange{
+		ClientID: client.ID, Code: code, RedirectURI: testRedirect, CodeVerifier: verifier,
+	}, now, time.Hour, refreshTokenTTL)
+	require.ErrorIs(t, err, ErrInvalidGrant)
 }
 
 func TestStorePrunesExpiredCodesAndTokensBeforeWrites(t *testing.T) {
@@ -146,6 +173,107 @@ INSERT INTO oauth_tokens (
 	assert.Zero(t, tokens)
 }
 
+func TestRevokeRemovedAccountsRollsBackAndRetries(t *testing.T) {
+	ctx := t.Context()
+	s, err := openStore(filepath.Join(t.TempDir(), "oauth.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	now := time.Now().UTC()
+	client := Client{ID: "shared-fixture", RedirectURIs: []string{testRedirect}, CreatedAt: now}
+	require.NoError(t, s.createClient(ctx, client))
+	const removed, retained = "fixture-a", "fixture-b"
+	for _, subject := range []string{removed, retained} {
+		_, err := s.issueAuthorizationCode(ctx, AuthorizationGrant{
+			ClientID: client.ID, Subject: subject, RedirectURI: testRedirect, Resource: testResource,
+		}, now, codeTTL)
+		require.NoError(t, err)
+	}
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO oauth_tokens (token_hash, token_type, family_id, client_id, subject, resource, scope, expires_at, created_at)
+SELECT 'fixture-' || subject, 'access', subject, client_id, subject, resource, scope, expires_at, created_at
+FROM oauth_authorization_codes;
+CREATE TEMP TRIGGER fail_token_delete BEFORE DELETE ON oauth_tokens
+BEGIN SELECT RAISE(ABORT, 'fixture token delete failure'); END;`)
+	require.NoError(t, err)
+
+	checkGrants := func(subject string, want int) {
+		t.Helper()
+		var codes, tokens int
+		require.NoError(t, s.db.QueryRowContext(ctx, `
+SELECT (SELECT COUNT(*) FROM oauth_authorization_codes WHERE subject = ?),
+       (SELECT COUNT(*) FROM oauth_tokens WHERE subject = ?)`, subject, subject).Scan(&codes, &tokens))
+		require.Equal(t, want, codes, "codes for %s", subject)
+		require.Equal(t, want, tokens, "tokens for %s", subject)
+	}
+	require.ErrorContains(t, revokeRemovedAccounts(ctx, s.db, []string{retained}), "fixture token delete failure")
+	checkGrants(removed, 1)
+	checkGrants(retained, 1)
+
+	_, err = s.db.ExecContext(ctx, `DROP TRIGGER fail_token_delete`)
+	require.NoError(t, err)
+	require.NoError(t, revokeRemovedAccounts(ctx, s.db, []string{retained}))
+	checkGrants(removed, 0)
+	checkGrants(retained, 1)
+	_, err = s.getClient(ctx, client.ID)
+	require.NoError(t, err)
+}
+
+func TestRevokeStoredGrantsRevokesPendingConsents(t *testing.T) {
+	ctx := t.Context()
+	uri := filepath.Join(t.TempDir(), "oauth.db")
+	s, err := openStore(uri)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	now := time.Now().UTC()
+	client := Client{ID: "shared", CreatedAt: now}
+	require.NoError(t, s.createClient(ctx, client))
+	removed, err := s.issueConsent(ctx, consentTicket{ClientID: client.ID, Subject: "former"}, now)
+	require.NoError(t, err)
+	retained, err := s.issueConsent(ctx, consentTicket{ClientID: client.ID, Subject: "current"}, now)
+	require.NoError(t, err)
+
+	// Neither account has a code or token. Restore both before presenting a ticket.
+	require.NoError(t, RevokeStoredGrants(uri, []string{"current"}))
+	require.NoError(t, RevokeStoredGrants(uri, []string{"former", "current"}))
+	_, err = s.consent(ctx, removed, now)
+	require.ErrorIs(t, err, ErrInvalidGrant)
+	_, err = s.consent(ctx, retained, now)
+	require.NoError(t, err)
+}
+
+func TestRevokeStoredGrantsWaitsForWriter(t *testing.T) {
+	ctx := t.Context()
+	uri := filepath.Join(t.TempDir(), "oauth.db")
+	s, err := openStore(uri)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	now := time.Now().UTC()
+	client := Client{ID: "fixture-client", RedirectURIs: []string{testRedirect}, CreatedAt: now}
+	require.NoError(t, s.createClient(ctx, client))
+	_, err = s.issueAuthorizationCode(ctx, AuthorizationGrant{ClientID: client.ID, Subject: "fixture"}, now, codeTTL)
+	require.NoError(t, err)
+	// A dormant v9 store has grants but no consent table.
+	_, err = s.db.ExecContext(ctx, "DROP TABLE oauth_consents")
+	require.NoError(t, err)
+
+	writer, err := s.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = writer.Rollback() }()
+	_, err = writer.ExecContext(ctx, "UPDATE oauth_clients SET client_name = ?", "updated fixture")
+	require.NoError(t, err)
+	committed := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() { committed <- writer.Commit() })
+	err = RevokeStoredGrants(uri, nil)
+	require.NoError(t, <-committed)
+	require.NoError(t, err)
+	var remaining int
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM oauth_authorization_codes").Scan(&remaining))
+	require.Zero(t, remaining)
+}
+
 func TestStoreRegistrationPrunesStaleUnusedClients(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "oauth.db")
@@ -161,6 +289,13 @@ func TestStoreRegistrationPrunesStaleUnusedClients(t *testing.T) {
 	require.NoError(t, store.createClient(ctx, stale))
 
 	fresh := Client{ID: "fresh", Name: "Fresh", RedirectURIs: []string{testRedirect}, ApplicationType: "web", TokenEndpointAuthMethod: "none", CreatedAt: now}
+	ticket, err := store.issueConsent(ctx, consentTicket{ClientID: stale.ID, Subject: "user"}, now)
+	require.NoError(t, err)
+	require.ErrorIs(t, store.registerClient(ctx, fresh), ErrRegistrationLimit)
+	_, err = store.consent(ctx, ticket, now)
+	require.NoError(t, err)
+
+	fresh.CreatedAt = now.Add(consentTTL)
 	require.NoError(t, store.registerClient(ctx, fresh))
 
 	_, err = store.getClient(ctx, stale.ID)

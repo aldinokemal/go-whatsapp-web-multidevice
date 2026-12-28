@@ -44,3 +44,6 @@ docs/superpowers/
 # whatsmeow store (legacy path)
 src/whatsapp/
 .mcp.json
+
+# Local environment backup
+/src/.env_old

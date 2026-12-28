@@ -5,18 +5,23 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type stubMessageService struct {
 	domainMessage.IMessageUsecase
+	voted      *domainMessage.PollVoteRequest
 	reacted    *domainMessage.ReactionRequest
 	updated    *domainMessage.UpdateMessageRequest
 	revoked    *domainMessage.RevokeRequest
@@ -24,6 +29,7 @@ type stubMessageService struct {
 	marked     *domainMessage.MarkAsReadRequest
 	played     *domainMessage.MarkAsPlayedRequest
 	starred    *domainMessage.StarRequest
+	pinned     *domainMessage.PinRequest
 	downloaded *domainMessage.DownloadMediaRequest
 	media      domainMessage.DownloadMediaResponse
 }
@@ -56,9 +62,18 @@ func (s *stubMessageService) StarMessage(_ context.Context, r domainMessage.Star
 	s.starred = &r
 	return nil
 }
+func (s *stubMessageService) PinMessage(_ context.Context, r domainMessage.PinRequest) (domainMessage.GenericResponse, error) {
+	s.pinned = &r
+	return domainMessage.GenericResponse{MessageID: r.MessageID}, nil
+}
 func (s *stubMessageService) DownloadMedia(_ context.Context, r domainMessage.DownloadMediaRequest) (domainMessage.DownloadMediaResponse, error) {
 	s.downloaded = &r
 	return s.media, nil
+}
+
+func (s *stubMessageService) PollVote(_ context.Context, r domainMessage.PollVoteRequest) (domainMessage.GenericResponse, error) {
+	s.voted = &r
+	return domainMessage.GenericResponse{MessageID: "V1"}, nil
 }
 
 func TestHandleMessageDispatch(t *testing.T) {
@@ -73,6 +88,20 @@ func TestHandleMessageDispatch(t *testing.T) {
 		}
 		return m
 	}
+
+	t.Run("vote requires an explicit selection", func(t *testing.T) {
+		svc := &stubMessageService{}
+		h := InitMcpMessage(svc, &stubResolver{})
+		for _, options := range []any{nil, []any{1}, "Lunch"} {
+			res, err := h.handleMessage(deviceCtx(), callReq(withAction("poll_vote", map[string]any{"options": options})))
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			require.Nil(t, svc.voted)
+		}
+		_, err := h.handleMessage(deviceCtx(), callReq(withAction("poll_vote", map[string]any{"options": []any{}})))
+		require.NoError(t, err)
+		require.Equal(t, &domainMessage.PollVoteRequest{Phone: "628@s.whatsapp.net", MessageID: "M1", Options: []string{}}, svc.voted)
+	})
 
 	t.Run("react", func(t *testing.T) {
 		svc := &stubMessageService{}
@@ -156,6 +185,69 @@ func TestHandleMessageDispatch(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, svc.starred.IsStarred)
 	})
+
+	t.Run("pin and unpin", func(t *testing.T) {
+		svc := &stubMessageService{}
+		h := InitMcpMessage(svc, &stubResolver{})
+		// Keep the wire order: a second case-insensitive decode would let
+		// the trailing aliases override the validated fields.
+		req := callReq(nil)
+		require.NoError(t, json.Unmarshal([]byte(`{"arguments":{
+			"action":"pin","phone":"628","message_id":"M1","duration":86400,
+			"MESSAGE_ID":"other","DURATION":604800
+		}}`), &req.Params))
+		_, err := h.handleMessage(deviceCtx(), req)
+		require.NoError(t, err)
+		require.NotNil(t, svc.pinned)
+		assert.True(t, svc.pinned.IsPinned)
+		assert.Equal(t, "M1", svc.pinned.MessageID)
+		assert.Equal(t, "628@s.whatsapp.net", svc.pinned.Phone)
+		require.NotNil(t, svc.pinned.Duration)
+		assert.Equal(t, domainMessage.PinDuration24Hours, *svc.pinned.Duration)
+
+		_, err = h.handleMessage(deviceCtx(), callReq(withAction("unpin", nil)))
+		require.NoError(t, err)
+		assert.False(t, svc.pinned.IsPinned)
+		assert.Nil(t, svc.pinned.Duration)
+
+		svc.pinned = nil
+		result, err := h.handleMessage(deviceCtx(), callReq(withAction("pin", map[string]any{"duration": 86400.5})))
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		require.Nil(t, svc.pinned)
+	})
+}
+
+func TestS3InlineMedia(t *testing.T) {
+	t.Chdir(t.TempDir())
+	previous := mediastore.Remote
+	t.Cleanup(func() { mediastore.Remote = previous })
+	data := []byte("\x89PNG\r\n\x1a\nimage")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/bucket/gowa/media/123/photo.png", r.URL.Path)
+		http.ServeContent(w, r, "photo.png", time.Time{}, bytes.NewReader(data))
+	}))
+	defer server.Close()
+	remote, err := mediastore.NewS3(mediastore.S3Config{
+		Endpoint: server.URL, Bucket: "bucket", AccessKeyID: "id", SecretAccessKey: "secret", ForcePathStyle: true,
+	})
+	require.NoError(t, err)
+	mediastore.Remote = remote
+	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{
+		MediaType: "image", Filename: "photo.png", FilePath: "statics/media/123/photo.png",
+	}}
+	h := InitMcpMessage(svc, &stubResolver{})
+	ctx := context.WithValue(deviceCtx(), inlineMediaAuthKey{}, true)
+	res, err := h.handleMessage(ctx, callReq(map[string]any{
+		"action": "download_media", "phone": "628", "message_id": "M1", "return": "content",
+	}))
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(t, res))
+	wire, err := json.Marshal(res)
+	require.NoError(t, err)
+	require.Contains(t, string(wire), base64.StdEncoding.EncodeToString(data))
+	require.NotContains(t, string(wire), "statics/")
+	require.NotContains(t, string(wire), server.URL)
 }
 
 func TestDownloadMediaResult(t *testing.T) {
@@ -164,7 +256,7 @@ func TestDownloadMediaResult(t *testing.T) {
 	t.Cleanup(func() { config.PathMedia = previous })
 
 	path := filepath.Join(config.PathMedia, "download")
-	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{Filename: "download", FilePath: path}}
+	svc := &stubMessageService{media: domainMessage.DownloadMediaResponse{Filename: "download", FilePath: path, Status: "Media downloaded successfully to " + path}}
 	h := InitMcpMessage(svc, &stubResolver{})
 	args := map[string]any{"action": "download_media", "phone": "628", "message_id": "M1"}
 
@@ -208,6 +300,7 @@ func TestDownloadMediaResult(t *testing.T) {
 			encoded := base64.StdEncoding.EncodeToString([]byte(tc.data))
 			wire, err := json.Marshal(res)
 			require.NoError(t, err)
+			require.NotContains(t, string(wire), path)
 			require.Equal(t, 1, bytes.Count(wire, []byte(encoded)), "media bytes must appear exactly once")
 			var result struct{ Content []map[string]any }
 			require.NoError(t, json.Unmarshal(wire, &result))

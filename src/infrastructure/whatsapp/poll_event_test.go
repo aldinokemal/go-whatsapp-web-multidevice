@@ -83,7 +83,7 @@ func (s *memoryPollStore) AppendPollOption(deviceID, chatJID, pollMessageID stri
 	return nil
 }
 
-func TestPreparePollWebhookPayloadStoresCreation(t *testing.T) {
+func TestPreparePollWebhookPayloadLeavesCreationToMessageStorage(t *testing.T) {
 	store := newMemoryPollStore()
 	ctx := ContextWithDevice(context.Background(), NewDeviceInstance("device-a", nil, nil))
 	evt := &events.Message{
@@ -109,9 +109,8 @@ func TestPreparePollWebhookPayloadStoresCreation(t *testing.T) {
 		t.Fatalf("unexpected options: %+v", payload.Options)
 	}
 	stored, err := store.GetPollDefinition("device-a", evt.Info.Chat.String(), "POLL-1")
-	if err != nil || stored == nil || stored.Version != "v3" || len(stored.Options) != 2 {
-		t.Fatalf("stored definition=%+v err=%v", stored, err)
-	}
+	require.NoError(t, err)
+	require.Nil(t, stored, "webhook preparation must not expose an orphaned poll")
 }
 
 func TestResolvePollSelectionsStatuses(t *testing.T) {

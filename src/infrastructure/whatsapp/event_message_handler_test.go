@@ -11,6 +11,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -41,7 +42,7 @@ func TestHandleMessageReactionStoresReactionAndForwardsWebhook(t *testing.T) {
 	config.WhatsappAutoReplyMessage = ""
 	config.WhatsappAutoMarkRead = false
 
-	repo := &messageHandlerRepoSpy{}
+	repo := &messageHandlerRepoSpy{IChatStorageRepository: eventTestStore(t)}
 	done := make(chan map[string]any, 1)
 	submitWebhookFn = func(_ context.Context, payload map[string]any, _ string, _ *domainChatStorage.DeviceWebhookConfig) error {
 		done <- payload
@@ -49,13 +50,13 @@ func TestHandleMessageReactionStoresReactionAndForwardsWebhook(t *testing.T) {
 	}
 
 	evt := reactionEventForTest("reaction-event-1", "msg-1", "\U0001f44d")
-	handleMessage(context.Background(), evt, repo, nil)
+	handleMessage(ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil)), evt, repo, nil)
 
 	if got := repo.createReactionCount(); got != 1 {
-		t.Fatalf("expected reaction path to call CreateReaction once, got %d", got)
+		t.Fatalf("expected reaction path to call ApplyReaction once, got %d", got)
 	}
 	if got := repo.createMessageCount(); got != 0 {
-		t.Fatalf("expected reaction path not to call CreateMessage, got %d", got)
+		t.Fatalf("expected reaction path not to call StoreMessage, got %d", got)
 	}
 
 	select {
@@ -78,6 +79,21 @@ func TestHandleMessageReactionStoresReactionAndForwardsWebhook(t *testing.T) {
 	}
 }
 
+// Simulate a replacement committed immediately before the removal write.
+type replaceBeforeRemoval struct {
+	domainChatStorage.IChatStorageRepository
+}
+
+func (r replaceBeforeRemoval) RemoveReaction(ctx context.Context, removal *domainChatStorage.Reaction) (string, error) {
+	replacement := *removal
+	replacement.Emoji = "❤️"
+	replacement.Timestamp = removal.Timestamp.Add(-time.Second)
+	if err := r.StoreReaction(&replacement); err != nil {
+		return "", err
+	}
+	return r.IChatStorageRepository.RemoveReaction(ctx, removal)
+}
+
 func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 	originalWebhookURLs, originalWebhookEvents := config.WhatsappWebhook, config.WhatsappWebhookEvents
 	originalSubmit, originalLog := submitWebhookFn, log
@@ -93,31 +109,57 @@ func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 		done <- payload
 		return nil
 	}
-	repo := &messageHandlerRepoSpy{storedReaction: &domainChatStorage.Reaction{Emoji: "👍"}}
-	handleMessage(context.Background(), reactionEventForTest("removal", "msg-1", ""), repo, nil)
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil))
+	add := reactionEventForTest("add", "msg-1", "👍")
+	stored, err := reactionFromEvent(ctx, add)
+	require.NoError(t, err)
+	require.NoError(t, repo.StoreReaction(stored))
+
+	// A delayed removal must not claim the newer emoji was removed.
+	removal := reactionEventForTest("late", "msg-1", "")
+	removal.Info.Timestamp = add.Info.Timestamp.Add(-time.Second)
+	handleMessage(ctx, removal, repo, nil)
 	select {
 	case delivered := <-done:
 		payload := delivered["payload"].(map[string]any)
-		if payload["reaction"] != "" || payload["removed_reaction"] != "👍" {
+		require.NotContains(t, payload, "removed_reaction")
+		got, err := repo.GetReaction(ctx, stored)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.Equal(t, "👍", got.Emoji)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for delayed removal webhook")
+	}
+
+	removal = reactionEventForTest("removal", "msg-1", "")
+	removal.Info.Timestamp = add.Info.Timestamp.Add(2 * time.Second)
+	handleMessage(ctx, removal, replaceBeforeRemoval{repo}, nil)
+	select {
+	case delivered := <-done:
+		payload := delivered["payload"].(map[string]any)
+		if payload["reaction"] != "" || payload["removed_reaction"] != "❤️" {
 			t.Fatalf("unexpected removal payload: %+v", payload)
 		}
-		if got := buildReactionChatwootContent(payload, "Alice"); got != "Alice removed 👍" {
+		if got := buildReactionChatwootContent(payload, "Alice"); got != "Alice removed ❤️" {
 			t.Fatalf("unexpected Chatwoot note: %q", got)
 		}
-		if repo.createReactionCount() != 1 || repo.storedReaction != nil {
-			t.Fatal("reaction was not deleted after lookup")
-		}
+		got, err := repo.GetReaction(ctx, stored)
+		require.NoError(t, err)
+		require.Nil(t, got)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for reaction webhook")
 	}
 }
 
 func TestReactionRemovalWithoutStoredEmoji(t *testing.T) {
-	ctx := withRemovedReactionEmoji(context.Background(), reactionEventForTest("removal", "msg-1", ""), &messageHandlerRepoSpy{})
-	_, payload, err := buildEventPayload(ctx, nil, reactionEventForTest("removal", "msg-1", ""))
-	if err != nil {
-		t.Fatal(err)
-	}
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil))
+	evt := reactionEventForTest("removal", "msg-1", "")
+	reaction, err := reactionFromEvent(ctx, evt)
+	require.NoError(t, err)
+	ctx, err = storeReactionEvent(ctx, reaction, eventTestStore(t))
+	require.NoError(t, err)
+	_, payload := buildEventPayload(ctx, nil, evt)
 	if _, ok := payload["removed_reaction"]; ok {
 		t.Fatalf("unexpected removed reaction: %+v", payload)
 	}
@@ -141,7 +183,7 @@ func TestHandleMessagePersistsPollBeforeForwardingWebhook(t *testing.T) {
 	config.WhatsappWebhook = []string{"https://example.test/webhook"}
 	config.WhatsappWebhookEvents = nil
 
-	repo := &messageHandlerRepoSpy{}
+	repo := deleteBeforePollWrite{eventTestStore(t)}
 	done := make(chan map[string]any, 1)
 	submitWebhookFn = func(_ context.Context, payload map[string]any, _ string, _ *domainChatStorage.DeviceWebhookConfig) error {
 		done <- payload
@@ -171,12 +213,16 @@ func TestHandleMessagePersistsPollBeforeForwardingWebhook(t *testing.T) {
 		if !ok || poll.Type != "creation" || len(poll.Options) != 2 || payload["body"] != "Poll: Lunch?" {
 			t.Fatalf("unexpected webhook payload: %+v", payload)
 		}
-		repo.mu.Lock()
-		definition := repo.pollDefinition
-		repo.mu.Unlock()
-		if definition == nil || definition.PollMessageID != "POLL-HANDLER-1" {
-			t.Fatalf("poll was not persisted before webhook delivery: %+v", definition)
-		}
+		chat := evt.Info.Chat.String()
+		message, err := repo.GetMessageByIDChatAndDevice("device-a", chat, evt.Info.ID)
+		require.NoError(t, err)
+		require.NotNil(t, message)
+		definition, err := repo.GetPollDefinition("device-a", chat, evt.Info.ID)
+		require.NoError(t, err)
+		require.NotNil(t, definition, "a surviving poll needs its options after a same-second deletion")
+		require.Equal(t, "v3", definition.Version)
+		require.Len(t, definition.Options, 2)
+		require.Equal(t, "Sushi", definition.Options[1].Name)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for poll webhook")
 	}
@@ -267,51 +313,20 @@ type messageHandlerRepoSpy struct {
 	mu                  sync.Mutex
 	createMessageCalls  int
 	createReactionCalls int
-	pollDefinition      *domainChatStorage.PollDefinition
-	storedReaction      *domainChatStorage.Reaction
 }
 
-func (r *messageHandlerRepoSpy) UpsertPollDefinition(definition *domainChatStorage.PollDefinition) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.pollDefinition = definition
-	return nil
-}
-
-func (r *messageHandlerRepoSpy) GetPollDefinition(_, _, _ string) (*domainChatStorage.PollDefinition, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.pollDefinition, nil
-}
-
-func (r *messageHandlerRepoSpy) AppendPollOption(_, _, _ string, option domainChatStorage.PollOption) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.pollDefinition != nil {
-		r.pollDefinition.Options = append(r.pollDefinition.Options, option)
-	}
-	return nil
-}
-
-func (r *messageHandlerRepoSpy) CreateMessage(context.Context, *events.Message) error {
+func (r *messageHandlerRepoSpy) StoreMessage(*domainChatStorage.Message) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createMessageCalls++
 	return nil
 }
 
-func (r *messageHandlerRepoSpy) CreateReaction(context.Context, *events.Message) error {
+func (r *messageHandlerRepoSpy) ApplyReaction(*domainChatStorage.Reaction) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createReactionCalls++
-	r.storedReaction = nil
-	return nil
-}
-
-func (r *messageHandlerRepoSpy) GetReactionForEvent(context.Context, *events.Message) (*domainChatStorage.Reaction, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.storedReaction, nil
+	return true, nil
 }
 
 func (r *messageHandlerRepoSpy) createMessageCount() int {
@@ -397,7 +412,7 @@ func TestHandleMessageLogDoesNotSplitOnSenderNewline(t *testing.T) {
 	// The protobuf text format keeps U+2028 and U+2029 in the body unescaped.
 	evt.Message.Conversation = protoString("body\u2028INFO forged-body\u2029")
 
-	handleMessage(context.Background(), evt, &messageHandlerRepoSpy{}, nil)
+	handleMessage(ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil)), evt, &messageHandlerRepoSpy{IChatStorageRepository: eventTestStore(t)}, nil)
 
 	capture.mu.Lock()
 	lines := append([]string(nil), capture.lines...)
@@ -432,15 +447,15 @@ func TestHandleMessageLogDoesNotSplitOnSenderNewline(t *testing.T) {
 	if !strings.Contains(record, `62811\n999`) {
 		t.Fatalf("sender jid was not escaped onto the same line: %q", record)
 	}
-	if !strings.Contains(record, `body\u2028INFO forged-body\u2029`) {
-		t.Fatalf("message body was not escaped onto the same line: %q", record)
+	if strings.Contains(record, "forged-body") {
+		t.Fatalf("private message body leaked into log: %q", record)
 	}
 	if evt.Info.PushName != pushName {
 		t.Fatalf("push name was mutated: %q", evt.Info.PushName)
 	}
 }
 
-func TestImageDownloadSuccessLogsOnlyMessageID(t *testing.T) {
+func TestBroadcastImageDownloadLogsOnlyMessageID(t *testing.T) {
 	originalLog, originalAutoDownload := log, config.WhatsappAutoDownloadMedia
 	t.Cleanup(func() { log, config.WhatsappAutoDownloadMedia = originalLog, originalAutoDownload })
 	capture := &captureLogger{}
@@ -448,82 +463,133 @@ func TestImageDownloadSuccessLogsOnlyMessageID(t *testing.T) {
 
 	image := &waE2E.ImageMessage{Caption: protoString("family-photo")}
 	event := &events.Message{
-		Info:    types.MessageInfo{ID: "image-123"},
+		Info:    types.MessageInfo{ID: "image-123", MessageSource: types.MessageSource{Chat: types.NewJID("123456789", types.BroadcastServer)}},
 		Message: &waE2E.Message{ImageMessage: image},
 	}
-	extract := func(_ context.Context, _ *whatsmeow.Client, _ string, media whatsmeow.DownloadableMessage) (utils.ExtractedMedia, error) {
-		if media != image {
-			t.Fatal("expected the incoming image to be downloaded")
+	extract := func(ctx context.Context, _ *whatsmeow.Client, path string, media whatsmeow.DownloadableMessage) (utils.ExtractedMedia, error) {
+		if media != image || path != config.PathStorages {
+			t.Error("expected the incoming broadcast image to be downloaded privately")
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) <= 30*time.Second {
+			t.Error("image download needs its own bounded media deadline")
 		}
 		return utils.ExtractedMedia{MediaPath: "storages/image-family-photo.jpg", Caption: image.GetCaption()}, nil
 	}
-	handleImageMessage(t.Context(), event, &whatsmeow.Client{}, extract)
+	downloadBroadcastImage(t.Context(), event, &whatsmeow.Client{}, extract)
+	incomingMessageTasks.Wait()
 
 	if len(capture.lines) != 1 || capture.lines[0] != "Image downloaded for message image-123" {
 		t.Fatalf("unexpected download log: %q", capture.lines)
 	}
 }
 
-func TestShouldIgnoreImageDownload(t *testing.T) {
-	tests := []struct {
-		name              string
-		autoDownloadMedia bool
-		ignoreStatusMedia bool
-		chatJID           types.JID
-		expected          bool
-	}{
-		{
-			name:              "auto download disabled",
-			autoDownloadMedia: false,
-			ignoreStatusMedia: false,
-			chatJID:           types.StatusBroadcastJID,
-			expected:          true,
-		},
-		{
-			name:              "status media ignored",
-			autoDownloadMedia: true,
-			ignoreStatusMedia: true,
-			chatJID:           types.StatusBroadcastJID,
-			expected:          true,
-		},
-		{
-			name:              "normal broadcast list not ignored when status ignored",
-			autoDownloadMedia: true,
-			ignoreStatusMedia: true,
-			chatJID:           types.NewJID("123456789", types.BroadcastServer),
-			expected:          false,
-		},
-		{
-			name:              "status media downloaded when ignore disabled",
-			autoDownloadMedia: true,
-			ignoreStatusMedia: false,
-			chatJID:           types.StatusBroadcastJID,
-			expected:          false,
-		},
-		{
-			name:              "normal user chat not ignored",
-			autoDownloadMedia: true,
-			ignoreStatusMedia: true,
-			chatJID:           types.NewJID("123456789", types.DefaultUserServer),
-			expected:          false,
-		},
-		{
-			// whatsmeow's broadcast branch does not ToNonAD() source.Chat, so
-			// the status JID can arrive device-qualified and must still match.
-			name:              "device-qualified status jid ignored",
-			autoDownloadMedia: true,
-			ignoreStatusMedia: true,
-			chatJID:           types.JID{User: "status", Server: types.BroadcastServer, Device: 1},
-			expected:          true,
-		},
+func TestOnlyBroadcastImagesNeedASeparateDownload(t *testing.T) {
+	status := types.StatusBroadcastJID
+	status.Device = 1
+	list := types.NewJID("123456789", types.BroadcastServer)
+	dm := types.NewJID("628123456789", types.DefaultUserServer)
+	if shouldDownloadBroadcastImage(false, false, list) || shouldDownloadBroadcastImage(true, true, status) ||
+		shouldDownloadBroadcastImage(true, false, dm) {
+		t.Fatal("unexpected disabled, ignored, or duplicate image download")
 	}
+	if !shouldDownloadBroadcastImage(true, false, status) || !shouldDownloadBroadcastImage(true, true, list) {
+		t.Fatal("expected enabled status and broadcast downloads")
+	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := shouldIgnoreImageDownload(tt.autoDownloadMedia, tt.ignoreStatusMedia, tt.chatJID)
-			if result != tt.expected {
-				t.Errorf("expected %v, got %v", tt.expected, result)
-			}
-		})
+func TestAutoMarkReadSkipsStatusBroadcasts(t *testing.T) {
+	adStatus := types.StatusBroadcastJID
+	adStatus.Device = 1
+	list := types.NewJID("123456789", types.BroadcastServer)
+	dm := types.NewJID("628123456789", types.DefaultUserServer)
+	group := types.NewJID("120363000000000000", types.GroupServer)
+
+	for _, chat := range []types.JID{types.StatusBroadcastJID, adStatus} {
+		if shouldAutoMarkRead(true, textEventForTest("status-1", chat)) {
+			t.Fatalf("status from %s would be marked as viewed", chat)
+		}
+	}
+	for _, chat := range []types.JID{dm, group, list} {
+		if !shouldAutoMarkRead(true, textEventForTest("msg-1", chat)) {
+			t.Fatalf("expected incoming message in %s to be marked read", chat)
+		}
+	}
+	if shouldAutoMarkRead(false, textEventForTest("msg-2", dm)) {
+		t.Fatal("marked read while auto mark read is disabled")
+	}
+	own := textEventForTest("msg-3", dm)
+	own.Info.IsFromMe = true
+	if shouldAutoMarkRead(true, own) {
+		t.Fatal("marked our own message as read")
+	}
+}
+
+func TestMessageTaskBoundsAndDrainsWork(t *testing.T) {
+	original := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = original })
+
+	slots := make(chan struct{}, 1)
+	release := make(chan struct{})
+	startMessageTask(t.Context(), slots, time.Second, func(ctx context.Context) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			t.Error("worker blocked the event handler")
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	startMessageTask(ctx, slots, time.Second, func(context.Context) {
+		t.Error("cancelled task ran despite a full pool")
+	})
+	close(release)
+	incomingMessageTasks.Wait()
+	if len(slots) != 0 {
+		t.Fatal("worker did not release its slot")
+	}
+}
+
+func TestAutoReplyOnlyForNewPrivateText(t *testing.T) {
+	dm := types.NewJID("628123456789", types.DefaultUserServer)
+	evt := textEventForTest("new", dm)
+	if !shouldAutoReply(evt) {
+		t.Fatal("new direct message should trigger auto-reply")
+	}
+	evt.IsEdit = true
+	if shouldAutoReply(evt) {
+		t.Fatal("unwrapped edit should not trigger auto-reply")
+	}
+	evt.IsEdit = false
+	evt.Info.Edit = types.EditAttributeMessageEdit
+	if shouldAutoReply(evt) {
+		t.Fatal("edit attribute should suppress auto-reply")
+	}
+	evt.Info.Edit = types.EditAttributeEmpty
+	evt.Message = &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(), EditedMessage: evt.Message,
+	}}
+	if shouldAutoReply(evt) {
+		t.Fatal("protocol edit should not trigger auto-reply")
+	}
+	evt.Message = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: protoString("caption")}}
+	if shouldAutoReply(evt) {
+		t.Fatal("caption should not trigger auto-reply")
+	}
+	evt.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: protoString("text")}}
+	evt.Info.Chat = types.NewJID("123", types.HiddenUserServer)
+	if !shouldAutoReply(evt) {
+		t.Fatal("extended text in a LID DM should trigger auto-reply")
+	}
+	evt.Info.IsFromMe = true
+	if shouldAutoReply(evt) {
+		t.Fatal("own message should not trigger auto-reply")
+	}
+	evt.Info.IsFromMe = false
+	for _, chat := range []types.JID{types.StatusBroadcastJID, types.NewJID("123", types.BroadcastServer), types.NewJID("123", types.GroupServer)} {
+		evt.Info.Chat = chat
+		if shouldAutoReply(evt) {
+			t.Fatalf("unexpected auto-reply to %s", chat)
+		}
 	}
 }

@@ -19,12 +19,11 @@ type contactInfoGetter interface {
 // sender labels. Candidates are returned verbatim; whitespace is only treated
 // as unavailable while choosing the next candidate.
 func PreferredContactDisplayName(contact types.ContactInfo, livePushName string) string {
-	for _, candidate := range []string{
-		contact.FullName,
-		livePushName,
-		contact.PushName,
-		contact.BusinessName,
-	} {
+	return firstDisplayName(contact.FullName, livePushName, contact.PushName, contact.BusinessName)
+}
+
+func firstDisplayName(candidates ...string) string {
+	for _, candidate := range candidates {
 		if hasDisplayName(candidate) {
 			return candidate
 		}
@@ -167,7 +166,12 @@ func addSenderDisplayName(ctx context.Context, client *whatsmeow.Client, payload
 		return
 	}
 
-	resolver := NewSenderDisplayNameResolver(client, "")
+	account, name := webhookAccount(ctx, client)
+	var contacts contactInfoGetter
+	if !isFromMe {
+		contacts = sessionContacts(ctx, client)
+	}
+	resolver := newSenderDisplayNameResolver(contacts, client, account, name)
 	payload["sender_display_name"] = resolver.Resolve(ctx, senderJID, isFromMe, livePushName)
 }
 

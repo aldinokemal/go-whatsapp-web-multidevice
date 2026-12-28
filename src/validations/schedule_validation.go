@@ -2,6 +2,7 @@ package validations
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 	// Windows release binaries have no system zoneinfo to load timezones from.
@@ -23,6 +24,22 @@ type ScheduleSpec struct {
 	OccurrenceLimit int
 }
 
+// time.Parse alone accepts one-digit hours, decimal commas and offsets like +24:00 or +07:60.
+var scheduleClock = regexp.MustCompile(`T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+
+func parseScheduleTimestamp(field, value string) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil || !scheduleClock.MatchString(value) {
+		return time.Time{}, pkgError.ValidationError(field + " must be an RFC3339 timestamp")
+	}
+	// Offsets can push a four-digit year outside the range used by JSON and SQLite ordering.
+	if year := t.UTC().Year(); year < 0 || year > 9999 {
+		return time.Time{}, pkgError.ValidationError(field + " must have a four-digit year in UTC")
+	}
+	return t, nil
+}
+
 func ParseScheduleOptions(options domainSend.ScheduleOptions, now time.Time) (ScheduleSpec, error) {
 	if strings.TrimSpace(options.ScheduledAt) == "" {
 		return ScheduleSpec{}, nil
@@ -35,9 +52,9 @@ func ParseScheduleOptions(options domainSend.ScheduleOptions, now time.Time) (Sc
 	if err != nil {
 		return ScheduleSpec{}, pkgError.ValidationError("timezone must be a valid IANA timezone")
 	}
-	scheduledAt, err := time.Parse(time.RFC3339, strings.TrimSpace(options.ScheduledAt))
+	scheduledAt, err := parseScheduleTimestamp("scheduled_at", options.ScheduledAt)
 	if err != nil {
-		return ScheduleSpec{}, pkgError.ValidationError("scheduled_at must be an RFC3339 timestamp")
+		return ScheduleSpec{}, err
 	}
 	if !scheduledAt.After(now) {
 		return ScheduleSpec{}, pkgError.ValidationError("scheduled_at must be in the future")
@@ -73,9 +90,9 @@ func ParseScheduleOptions(options domainSend.ScheduleOptions, now time.Time) (Sc
 	}
 	var endAt *time.Time
 	if strings.TrimSpace(options.EndAt) != "" {
-		parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(options.EndAt))
+		parsed, parseErr := parseScheduleTimestamp("end_at", options.EndAt)
 		if parseErr != nil {
-			return ScheduleSpec{}, pkgError.ValidationError("end_at must be an RFC3339 timestamp")
+			return ScheduleSpec{}, parseErr
 		}
 		if !parsed.After(scheduledAt) {
 			return ScheduleSpec{}, pkgError.ValidationError("end_at must be after scheduled_at")
@@ -178,12 +195,8 @@ func wallClock(t time.Time) time.Time {
 // ValidateListSchedules applies the list page defaults and bounds, mirroring
 // ValidateListChats.
 func ValidateListSchedules(ctx context.Context, request *domainSend.ScheduleFilter) error {
-	if request.Limit == 0 {
-		request.Limit = 25
-	}
-
 	err := validation.ValidateStructWithContext(ctx, request,
-		validation.Field(&request.Limit, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Limit),
 		validation.Field(&request.Offset, validation.Min(0)),
 		validation.Field(&request.Status, validation.In("active", "running", "paused", "completed", "failed", "cancelled")),
 		validation.Field(&request.MessageType, validation.In("text", "image", "file", "video", "audio", "sticker", "contact", "link", "location", "poll", "forward")),

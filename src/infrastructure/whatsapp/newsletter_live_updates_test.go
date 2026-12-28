@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 
@@ -96,6 +97,29 @@ func TestLiveUpdatesSubscribeRecordsGrant(t *testing.T) {
 	assert.Empty(t, manager.list("device-b"))
 }
 
+func TestLiveUpdatesListRegisteredChannelsPerDevice(t *testing.T) {
+	manager := newNewsletterLiveUpdatesManager()
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	manager.now = func() time.Time { return now }
+
+	a := types.NewJID("100", types.NewsletterServer)
+	b := types.NewJID("200", types.NewsletterServer)
+	retrying := &liveUpdatesSubscription{jid: b}
+	retrying.recordSuccess(now.Add(-time.Minute), time.Minute)
+	retrying.recordFailure(errors.New("device is not connected"))
+	otherGrant := &liveUpdatesSubscription{jid: b}
+	otherGrant.recordSuccess(now, 2*time.Minute)
+	active := &liveUpdatesSubscription{jid: a}
+	active.recordSuccess(now, time.Minute)
+	manager.subs["office"] = map[string]*liveUpdatesSubscription{b.String(): retrying, a.String(): active}
+	manager.subs["sales"] = map[string]*liveUpdatesSubscription{b.String(): otherGrant}
+
+	// The renewal registration remains visible at grant expiry, including its last error.
+	require.Equal(t, []LiveUpdatesStatus{active.status(), retrying.status()}, manager.list("office"))
+	require.Equal(t, []LiveUpdatesStatus{otherGrant.status()}, manager.list("sales"))
+	require.Empty(t, manager.list("unregistered"))
+}
+
 func TestLiveUpdatesSubscribeRejectsDisconnectedDevice(t *testing.T) {
 	manager := newNewsletterLiveUpdatesManager()
 	client := newFakeLiveUpdatesClient(time.Minute)
@@ -134,21 +158,22 @@ func TestLiveUpdatesRenewDeviceRenewsImmediately(t *testing.T) {
 }
 
 func TestLiveUpdatesRenewsBeforeExpiry(t *testing.T) {
-	manager := newNewsletterLiveUpdatesManager()
-	client := newFakeLiveUpdatesClient(liveUpdatesMinRenewDelay)
-	start := time.Now()
-	manager.now = func() time.Time { return start }
+	synctest.Test(t, func(t *testing.T) {
+		manager := newNewsletterLiveUpdatesManager()
+		client := newFakeLiveUpdatesClient(10 * time.Second)
 
-	_, err := manager.subscribe(context.Background(), "device-a", testNewsletterJID, sourceOf(client))
-	require.NoError(t, err)
-	defer manager.stopDevice("device-a")
-	waitCall(t, client)
+		grant, err := manager.subscribe(t.Context(), "device-a", testNewsletterJID, sourceOf(client))
+		require.NoError(t, err)
+		defer manager.stopDevice("device-a")
+		waitCall(t, client)
 
-	select {
-	case <-client.called:
-	case <-time.After(liveUpdatesMinRenewDelay + 3*time.Second):
-		t.Fatal("expected the subscription to be renewed before it expires")
-	}
+		select {
+		case <-client.called:
+			require.Equal(t, 8*time.Second, time.Since(grant.RenewedAt))
+		case <-time.After(grant.Duration):
+			t.Fatal("expected the subscription to be renewed before it expires")
+		}
+	})
 }
 
 func TestLiveUpdatesUnsubscribeStopsRenewal(t *testing.T) {
@@ -254,7 +279,7 @@ func TestLiveUpdatesConnectedRenewsReconciledStartupSlot(t *testing.T) {
 		{DeviceID: "slot-b", JID: adB.ToNonAD().String(), ADJID: adB.String()},
 	}}
 	globalStateMu.Lock()
-	oldManager, oldClient, oldDB, oldKeys := deviceManager, cli, db, keysDB
+	oldManager := deviceManager
 	deviceManager = nil
 	globalStateMu.Unlock()
 	oldNewsletter := newsletterLiveUpdates
@@ -269,15 +294,15 @@ func TestLiveUpdatesConnectedRenewsReconciledStartupSlot(t *testing.T) {
 		config.ChatwootEnabled = oldChatwoot
 		store.DeviceProps.Os, store.DeviceProps.PlatformType = oldOS, oldPlatform
 		globalStateMu.Lock()
-		deviceManager, cli, db, keysDB = oldManager, oldClient, oldDB, oldKeys
+		deviceManager = oldManager
 		globalStateMu.Unlock()
 	})
-	client := InitWaCLI(ctx, container, nil, storage)
-	dispatch := registeredNewsletterEventHandler(t, client)
-	require.NoError(t, newTestStoreDevice(container, adB, "").Save(ctx))
-	manager := GetDeviceManager()
+	manager := InitWaCLI(ctx, container, nil, storage)
 	startup, ok := manager.GetDevice(adA.String())
 	require.True(t, ok)
+	client := startup.GetClient()
+	dispatch := registeredNewsletterEventHandler(t, client)
+	require.NoError(t, newTestStoreDevice(container, adB, "").Save(ctx))
 	require.NoError(t, manager.LoadExistingDevices(ctx))
 	current, ok := manager.GetDevice("slot-a")
 	require.True(t, ok)

@@ -1,7 +1,6 @@
 package usecase
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -47,7 +46,7 @@ func TestScheduleStaleSkipKeepsPendingAssets(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			service, repo := newScheduleTestService(t, &scheduleIDSendStub{})
 			job := claimScheduleTestJob(t, service, repo, newScheduleTestJob("stale-skip", "once", scheduleTestNow))
-			_, err := service.pinOccurrenceMessageID(context.Background(), job)
+			_, err := service.pinOccurrenceMessageID(scheduleTestContext(), job)
 			require.NoError(t, err)
 			service.now = func() time.Time { return job.LeaseUntil.Add(time.Second) }
 			service.recoverInterrupted()
@@ -69,7 +68,7 @@ func TestScheduleStaleSkipKeepsPendingAssets(t *testing.T) {
 }
 
 type scheduleCleanupErrorRepo struct {
-	domainChatStorage.IChatStorageRepository
+	scheduleStore
 	failErr error
 	readErr error
 }
@@ -78,14 +77,14 @@ func (r *scheduleCleanupErrorRepo) FailScheduledSend(id, token, reason string) e
 	if r.failErr != nil {
 		return r.failErr
 	}
-	return r.IChatStorageRepository.FailScheduledSend(id, token, reason)
+	return r.scheduleStore.FailScheduledSend(id, token, reason)
 }
 
 func (r *scheduleCleanupErrorRepo) GetScheduledSend(deviceID, id string) (*domainChatStorage.ScheduledSend, error) {
 	if r.readErr != nil {
 		return nil, r.readErr
 	}
-	return r.IChatStorageRepository.GetScheduledSend(deviceID, id)
+	return r.scheduleStore.GetScheduledSend(deviceID, id)
 }
 
 func TestScheduleTerminalCleanupKeepsAssetsOnDatabaseError(t *testing.T) {
@@ -96,7 +95,7 @@ func TestScheduleTerminalCleanupKeepsAssetsOnDatabaseError(t *testing.T) {
 				service, repo := newScheduleTestService(t, base)
 				job := claimScheduleTestJob(t, service, repo, newScheduleTestJob("db-error", "once", scheduleTestNow))
 				dbErr := errors.New("database unavailable")
-				wrapper := &scheduleCleanupErrorRepo{IChatStorageRepository: repo}
+				wrapper := &scheduleCleanupErrorRepo{scheduleStore: repo}
 				if operation == "write" {
 					wrapper.failErr = dbErr
 				} else {

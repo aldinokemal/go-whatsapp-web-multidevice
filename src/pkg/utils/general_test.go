@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -81,8 +82,9 @@ func (suite *UtilsTestSuite) TestCreateFolder() {
 }
 
 func (suite *UtilsTestSuite) TestPanicIfNeeded() {
-	assert.PanicsWithValue(suite.T(), "test error", func() {
-		utils.PanicIfNeeded("test error")
+	err := fmt.Errorf("test error")
+	assert.PanicsWithValue(suite.T(), err, func() {
+		utils.PanicIfNeeded(err)
 	})
 
 	assert.NotPanics(suite.T(), func() {
@@ -198,16 +200,21 @@ func (suite *UtilsTestSuite) TestGetMetaDataFromURLEdgeCases() {
 	assert.Equal(suite.T(), "Test", meta.Title)
 
 	// Test timeout with slow server
-	slowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(20 * time.Second) // Longer than client timeout
-		w.Write([]byte("slow response"))
-	}))
-	defer slowServer.Close()
+	// The bubble's fake clock passes the client timeout without waiting for it.
+	synctest.Test(suite.T(), func(t *testing.T) {
+		slowServer := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(20 * time.Second) // Longer than client timeout
+			w.Write([]byte("slow response"))
+		}))
+		dial := slowServer.Client().Transport.(*http.Transport).DialContext
+		defer utils.SetUntrustedFetchTestHooks(nil, dial, true)()
 
-	_, err = utils.GetMetaDataFromURL(slowServer.URL)
-	assert.Error(suite.T(), err)
-	errText := strings.ToLower(err.Error())
-	assert.True(suite.T(), strings.Contains(errText, "timeout") || strings.Contains(errText, "deadline exceeded"), err.Error())
+		// A host no other test uses, so the shared transport has no pooled connection.
+		_, err := utils.GetMetaDataFromURL("http://slow-server.test")
+		assert.Error(t, err)
+		errText := strings.ToLower(err.Error())
+		assert.True(t, strings.Contains(errText, "timeout") || strings.Contains(errText, "deadline exceeded"), err.Error())
+	})
 
 	// Test too many redirects
 	redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -303,6 +310,20 @@ func (suite *UtilsTestSuite) TestDownloadImageFromURL() {
 	assert.Equal(suite.T(), "image.jpg", fileName)
 }
 
+func (suite *UtilsTestSuite) TestDownloadFileFromURLSizesItsBuffer() {
+	suite.allowLoopbackFetch()
+	contents := bytes.Repeat([]byte("x"), 5<<20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "report.pdf", time.Time{}, bytes.NewReader(contents))
+	}))
+	defer server.Close()
+
+	data, _, err := utils.DownloadFileFromURL(context.Background(), server.URL+"/report.pdf")
+	assert.NoError(suite.T(), err)
+	assert.True(suite.T(), bytes.Equal(contents, data))
+	assert.Less(suite.T(), cap(data), len(contents)*5/4)
+}
+
 func (suite *UtilsTestSuite) TestRemoveFileEdgeCases() {
 	// Test empty path handling
 	err := utils.RemoveFile(0, "")
@@ -334,11 +355,13 @@ func (suite *UtilsTestSuite) TestRemoveFileEdgeCases() {
 	tempFile3Path := tempFile3.Name()
 	tempFile3.Close()
 
-	start := time.Now()
-	err = utils.RemoveFile(1, tempFile3Path) // 1 second delay
-	duration := time.Since(start)
-	assert.NoError(suite.T(), err)
-	assert.True(suite.T(), duration >= time.Second, "Should respect delay parameter")
+	synctest.Test(suite.T(), func(t *testing.T) {
+		start := time.Now()
+		err := utils.RemoveFile(1, tempFile3Path) // 1 second delay
+		duration := time.Since(start)
+		assert.NoError(t, err)
+		assert.True(t, duration >= time.Second, "Should respect delay parameter")
+	})
 
 	// Test non-existent file error
 	err = utils.RemoveFile(0, "/non/existent/file.txt")
@@ -378,29 +401,6 @@ func (suite *UtilsTestSuite) TestCreateFolderEdgeCases() {
 	assert.NoError(suite.T(), err, "Should handle existing folder gracefully")
 
 	os.RemoveAll(existingFolder)
-}
-
-func (suite *UtilsTestSuite) TestPanicIfNeededEdgeCases() {
-	// Test "record not found" with custom message
-	assert.PanicsWithValue(suite.T(), "Custom not found message", func() {
-		utils.PanicIfNeeded("record not found", "Custom not found message")
-	})
-
-	// Test "record not found" without custom message
-	assert.PanicsWithValue(suite.T(), "record not found", func() {
-		utils.PanicIfNeeded("record not found")
-	})
-
-	// Test other error types
-	assert.PanicsWithValue(suite.T(), "some other error", func() {
-		utils.PanicIfNeeded("some other error")
-	})
-
-	// Test with error interface
-	testErr := fmt.Errorf("test error")
-	assert.PanicsWithValue(suite.T(), testErr, func() {
-		utils.PanicIfNeeded(testErr)
-	})
 }
 
 func (suite *UtilsTestSuite) TestStrToFloat64EdgeCases() {
@@ -459,6 +459,11 @@ func (suite *UtilsTestSuite) TestDownloadImageFromURLEdgeCases() {
 	assert.Error(suite.T(), err)
 	assert.Contains(suite.T(), err.Error(), "unsupported file type")
 
+	sticker, name, err := utils.DownloadStickerFromURL(context.Background(), extServer.URL+"/image.gif?v=1")
+	suite.Require().NoError(err)
+	suite.Equal("image.gif", name)
+	suite.Equal([]byte("gif data"), sticker)
+
 	// Test valid image extensions
 	validExtServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -493,6 +498,32 @@ func (suite *UtilsTestSuite) TestDownloadImageFromURLEdgeCases() {
 	data, filename, err = utils.DownloadImageFromURL(context.Background(), validExtServer.URL+"/test.jpg?v=1&size=large")
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), "test.jpg", filename)
+}
+
+func (suite *UtilsTestSuite) TestDownloadFileKeepsOriginalDisplayName() {
+	suite.allowLoopbackFetch()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/storage/blob" {
+			http.Redirect(w, r, "/storage/blob?key=a/b", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("document"))
+	}))
+	defer server.Close()
+
+	ctx := utils.WithChatwootAttachmentFetch(suite.T().Context())
+	for _, tc := range []struct{ path, want string }{
+		{"or%C3%A7amento%20final.pdf?signature=a/b#fragment", "orçamento final.pdf"},
+		{"A+B%2520C.pdf", "A+B%20C.pdf"},
+		{"dir%2Fsub%5Creport%20copy.pdf", "report copy.pdf"},
+		{"line%0Abreak.pdf", "line%0Abreak.pdf"},
+		{"invalid%FF.pdf", "invalid%FF.pdf"},
+	} {
+		rawURL := server.URL + "/rails/active_storage/blobs/redirect/id/" + tc.path
+		_, name, err := utils.DownloadFileFromURL(ctx, rawURL)
+		suite.Require().NoError(err)
+		suite.Equal(tc.want, name, tc.path)
+	}
 }
 
 func (suite *UtilsTestSuite) TestDownloadAudioFromURL() {
@@ -698,6 +729,85 @@ func (suite *UtilsTestSuite) TestDownloadVideoFromURL() {
 	assert.Contains(suite.T(), err.Error(), "too many redirects")
 }
 
+// WhatsApp sends business hours as minutes after midnight: "540" is 09:00.
+func (suite *UtilsTestSuite) TestFormatBusinessHourTime() {
+	for _, tt := range []struct {
+		value any
+		want  string
+	}{
+		{"0", "00:00"},
+		{"540", "09:00"},
+		{"1050", "17:30"},
+		{"1080", "18:00"},
+		{"1439", "23:59"},
+		{"1440", "24:00"},
+		{480, "08:00"},
+		{"", ""},
+	} {
+		assert.Equal(suite.T(), tt.want, utils.FormatBusinessHourTime(tt.value), "%v", tt.value)
+	}
+}
+
 func TestUtilsTestSuite(t *testing.T) {
 	suite.Run(t, new(UtilsTestSuite))
+}
+
+func (suite *UtilsTestSuite) TestDownloadStickerFromURLRejectsOversizedStream() {
+	suite.allowLoopbackFetch()
+	old := config.WhatsappSettingMaxImageSize
+	config.WhatsappSettingMaxImageSize = 4
+	suite.T().Cleanup(func() { config.WhatsappSettingMaxImageSize = old })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/gif")
+		w.(http.Flusher).Flush()
+		_, _ = w.Write([]byte("12345"))
+	}))
+	defer server.Close()
+	data, _, err := utils.DownloadStickerFromURL(context.Background(), server.URL+"/sticker.gif")
+	suite.ErrorContains(err, "maximum allowed size")
+	suite.Empty(data)
+}
+
+func (suite *UtilsTestSuite) TestMediaDownloadLimitsAndExtensionlessImages() {
+	suite.allowLoopbackFetch()
+	audio, video := config.WhatsappSettingMaxFileSize, config.WhatsappSettingMaxVideoSize
+	config.WhatsappSettingMaxFileSize, config.WhatsappSettingMaxVideoSize = 3, 4
+	suite.T().Cleanup(func() {
+		config.WhatsappSettingMaxFileSize, config.WhatsappSettingMaxVideoSize = audio, video
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", r.URL.Query().Get("type"))
+		w.(http.Flusher).Flush() // Omit Content-Length.
+		_, _ = w.Write([]byte("1234"))
+	}))
+	defer server.Close()
+	ctx := suite.T().Context()
+	data, name, err := utils.DownloadImageFromURL(ctx, server.URL+"/?type=image/png&id=1")
+	suite.Require().NoError(err)
+	suite.Equal([]byte("1234"), data)
+	suite.Equal("image.png", name)
+	_, _, err = utils.DownloadImageFromURL(ctx, server.URL+"/bad.png?type=image/svg%2Bxml")
+	suite.Error(err)
+	data, _, err = utils.DownloadAudioFromURL(ctx, server.URL+"/audio?type=audio/mpeg")
+	suite.ErrorContains(err, "maximum allowed size")
+	suite.Empty(data)
+	videoURL := server.URL + "/video?type=video/mp4"
+	data, _, err = utils.DownloadVideoFromURL(ctx, videoURL)
+	suite.Require().NoError(err)
+	suite.Equal([]byte("1234"), data)
+	dir := suite.T().TempDir()
+	path := filepath.Join(dir, "source")
+	suite.Require().NoError(utils.DownloadVideoToFile(ctx, videoURL, path))
+	root, err := os.OpenRoot(dir)
+	suite.Require().NoError(err)
+	defer root.Close()
+	saved, err := root.ReadFile("source")
+	suite.Require().NoError(err)
+	suite.Equal(data, saved)
+	config.WhatsappSettingMaxVideoSize--
+	suite.ErrorContains(utils.DownloadVideoToFile(ctx, videoURL, path+".large"), "maximum allowed size")
+	suite.NoFileExists(path + ".large")
+	data, _, err = utils.DownloadVideoFromURL(ctx, videoURL)
+	suite.ErrorContains(err, "maximum allowed size")
+	suite.Empty(data)
 }

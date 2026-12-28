@@ -1,13 +1,38 @@
-# Store WhatsApp sessions in Neon
+# Run GOWA with Neon PostgreSQL
 
-Use Neon as managed PostgreSQL storage for GOWA's WhatsApp sessions and encryption
-keys. This guide starts a new GOWA deployment with Docker Compose and a dedicated
-Neon database. You need a repository checkout, Docker with Compose, and a Neon account.
+A single `DB_URI` can store WhatsApp sessions and keys, device registrations, chat
+history, Chatwoot links and retries, scheduled sends, Blast jobs and recipients,
+and [MCP OAuth](mcp-oauth.md) when enabled. Media and queued attachments stay on disk.
 
-Changing `DB_URI` does not migrate existing SQLite sessions. Pair WhatsApp again
-with the new deployment. Stop the previous deployment before switching, and keep
-its storage backup. Do not run multiple deployments against the same WhatsApp
-session or reuse live session data copied into another Neon branch.
+This guide uses a repository checkout, Docker Compose and a dedicated Neon database.
+Check `whatsapp rest --help` for `--chat-storage-uri` if you use a release binary.
+Earlier builds store chat history and OAuth in SQLite even with PostgreSQL sessions.
+
+## Existing installations
+
+Changing a URI does not transfer existing data. Stop GOWA and back up every
+configured database together with `storages/` and `statics/`. Restore the matching
+queue and attachments together before starting GOWA. Startup cleanup can remove
+files that have no matching job in the selected database. GOWA stops before
+initializing a missing queue table if it finds existing upload directories for
+that queue. It cannot detect a mismatch between two initialized databases.
+
+- **Upgrade in place.** Keep the existing volumes and settings. With a
+  PostgreSQL `DB_URI`, GOWA keeps `storages/chatstorage.db` for the registry,
+  chat history and queues if present. It checks `storages/oauth.db` independently
+  and keeps it for OAuth if present. Each missing store defaults to PostgreSQL.
+  Explicit `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI` settings take precedence.
+- **Start fresh on Neon.** Use an empty database and new volumes. Keep the old
+  deployment stopped and retain its backup. Pair WhatsApp again and reauthorize
+  OAuth clients if needed. The old history and pending jobs remain in the old store.
+
+Run only one GOWA server per database. A second server can interfere with paired
+sessions and recovery of in-flight sends. Never reuse live session data copied
+into another Neon branch.
+
+The Blast worker checks for due jobs every second and the scheduler every five
+seconds. These queries can keep the Neon compute active even when no devices
+are connected. Stop development instances when you finish testing.
 
 ## Create the Neon database
 
@@ -19,7 +44,7 @@ session or reuse live session data copied into another Neon branch.
    The direct hostname has no `-pooler` suffix.
 
 See [Neon's connection instructions](https://neon.com/docs/connect/connect-from-any-app).
-GOWA initializes and upgrades its WhatsApp schema at startup. This guide uses a
+GOWA initializes and upgrades its schemas at startup. This guide uses a
 direct connection. See [Neon's guidance on pooled and direct connections](https://neon.com/docs/connect/connection-pooling).
 
 ## Set GOWA's environment
@@ -34,6 +59,8 @@ APP_HOST=0.0.0.0
 APP_BASIC_AUTH='admin:replace-with-strong-password'
 DB_URI='postgres://ROLE:PASSWORD@DIRECT_HOST/DATABASE?sslmode=verify-full'
 DB_KEYS_URI=
+CHAT_STORAGE_URI=
+MCP_OAUTH_DB_URI=
 WHATSAPP_WEBHOOK=
 ```
 
@@ -43,8 +70,7 @@ access with `chmod 600 src/.env`.
 
 Adapt the connection string from Neon before setting `DB_URI`:
 
-- Change the leading `postgresql://` to `postgres://`. GOWA's database selector
-  recognizes the latter PostgreSQL URI scheme.
+- GOWA accepts both `postgresql://` and `postgres://`.
 - Use `DB_URI`. GOWA does not read Neon's conventional `DATABASE_URL` variable.
 - Replace `sslmode=require` with `sslmode=verify-full` to require TLS and verify
   the server certificate and hostname. The driver uses the system CA store by
@@ -58,15 +84,13 @@ Adapt the connection string from Neon before setting `DB_URI`:
   must be percent-encoded. The single quotes in the example also prevent Compose
   from expanding dollar signs in the value.
 
-Leave `DB_KEYS_URI` blank so durable session keys use the primary `DB_URI` database.
-Do not use an in-memory key database for a deployment that must survive restarts.
-Use the environment configuration in this guide and remove any existing
-`--db-uri` or `--db-keys-uri` flags from your startup command.
+On a fresh volume, leave `DB_KEYS_URI`, `CHAT_STORAGE_URI` and `MCP_OAUTH_DB_URI`
+blank to use Neon for every table. Explicit flags override the environment. Check for `--db-uri`,
+`--db-keys-uri`, `--chat-storage-uri` and `--mcp-oauth-db-uri` in the startup command.
 
-Neon stores WhatsApp session and key data only. GOWA still uses local
-`storages/chatstorage.db` for chat history and, when MCP OAuth is enabled,
-`storages/oauth.db` for OAuth state. Downloaded media, uploads, and QR files remain
-under `statics/`. Keep both storage directories persistent.
+Keep both volumes mounted. GOWA stores scheduled and Blast attachments under
+`storages/scheduled/` and `storages/blasts/`. QR images and temporary uploads
+stay local. Downloaded media can use [local or S3 storage](media-storage.md).
 
 ## Start GOWA with Docker Compose
 
@@ -109,40 +133,53 @@ For remote access, configure an authenticated HTTPS reverse proxy separately.
 
 ## Verify the database and restart behavior
 
-1. Open `http://localhost:3000` on the Docker host and sign in with your Basic Auth
-   credentials. Use the UI to add a device and pair WhatsApp.
-2. In Neon's SQL Editor, select the same branch and database and run this query:
+1. In Neon's SQL Editor, select the branch and database from `DB_URI`. This query
+   counts selected table names in the default schema without reading any records.
 
    ```sql
-   SELECT table_name
+   SELECT
+     count(*) FILTER (WHERE table_name IN ('whatsmeow_version', 'whatsmeow_device')) AS session_tables,
+     count(*) FILTER (WHERE table_name IN (
+       'gowa_schema', 'devices', 'chats', 'messages', 'message_edits',
+       'message_reactions', 'poll_definitions', 'chatwoot_device_configs',
+       'chatwoot_message_links', 'chatwoot_forward_queue', 'scheduled_sends',
+       'blasts', 'blast_recipients', 'blast_cooldowns'
+     )) AS application_tables,
+     count(*) FILTER (WHERE table_name IN (
+       'oauth_clients', 'oauth_consents', 'oauth_authorization_codes', 'oauth_tokens'
+     )) AS oauth_tables
    FROM information_schema.tables
-   WHERE table_schema = 'public'
-     AND table_name LIKE 'whatsmeow_%'
-   ORDER BY table_name;
+   WHERE table_schema = 'public' AND table_type = 'BASE TABLE';
    ```
 
-   Confirm that WhatsApp store tables exist. Inspect table names only. Session
-   rows contain private key material and must not appear in screenshots or logs.
-3. Run `docker compose -f compose.neon.yml restart gowa`. Confirm that the device
-   reconnects without pairing again and that local chat and media state remains.
+   On a new database, expect `2` session tables and `14` application tables in this
+   sample. Expect `0` OAuth tables until you first enable MCP OAuth, then `4`.
+   Keep private session keys, message contents and OAuth records out of logs
+   and screenshots.
+2. Open `http://localhost:3000` on the Docker host, sign in with Basic Auth,
+   add a device and pair WhatsApp. Check that the dashboard shows it as connected.
+3. Run `docker compose -f compose.neon.yml restart gowa`. Check that the same
+   device reconnects without pairing again. If you have chat history, schedules,
+   Blasts or downloaded media, confirm they remain available after the restart.
 
 Keep the same Neon database and named volumes on subsequent starts. Do not use
 `docker compose down -v` unless you intend to delete the local state.
 
 ## Troubleshoot startup and persistence
 
-- If GOWA reports an unknown database type, check the `postgres://` prefix.
-- If GOWA still creates `whatsapp.db`, check `DB_URI`, `env_file`, and command-line
-  overrides. After an environment change, run the Compose `up` command again to
+- If GOWA reports an unknown database type, check the `postgresql://` or
+  `postgres://` prefix.
+- If GOWA logs that it kept an existing SQLite file, that store continues
+  to use the local file. Review [existing installations](#existing-installations)
+  before changing the selected store.
+- If GOWA still creates SQLite files, check `DB_URI`, `env_file`, individual store
+  overrides and command-line flags. After an environment change, run the Compose `up` command again to
   recreate the container. A restart alone does not reload container environment.
 - For permission or schema errors, check the selected Neon database and role.
   The role needs permission to create and alter tables, as well as read and write them.
 - For TLS errors, keep TLS enabled and check the hostname, network access, and CA
   configuration. Remove the unsupported `channel_binding` parameter if present.
 - If pairing is lost after restart, confirm that `DB_URI` still points to the same
-  branch and database and that `DB_KEYS_URI` is blank. If chat history or media is
-  missing, check that the same named volumes are mounted.
-
-This guide was checked against GOWA's configuration and driver source. A live Neon
-connection and WhatsApp pairing were not tested. Complete the verification steps
-above in your environment.
+  branch and database and that `DB_KEYS_URI` is blank. If history or jobs are
+  missing, check `CHAT_STORAGE_URI`. If attachments are missing, verify that the
+  original named volumes are mounted.

@@ -39,6 +39,7 @@ func handleArchive(ctx context.Context, evt *events.Archive, chatStorageRepo dom
 	}
 
 	chat.Archived = *evt.Action.Archived
+	chat.TimerPending = true
 	if err = chatStorageRepo.StoreChat(chat); err != nil {
 		logrus.WithError(err).WithFields(logFields).Error("Failed to update chat archive status")
 	}

@@ -31,6 +31,9 @@ func TestPerDeviceSyncServicesAreDistinct(t *testing.T) {
 	if again := GetSyncServiceForDevice("devA", c1, nil, false, 1); again != s1 {
 		t.Fatal("GetSyncServiceForDevice should be idempotent per key")
 	}
+	if rebound := GetSyncServiceForDevice("devA", c1, nil, false, 3); rebound.configID != 3 {
+		t.Fatal("a recreated config must not keep writing links under its deleted predecessor")
+	}
 	// Per-device services must not enable direct-Postgres import; legacy may.
 	if s1.allowPgImport {
 		t.Fatal("per-device service must not allow pg import")

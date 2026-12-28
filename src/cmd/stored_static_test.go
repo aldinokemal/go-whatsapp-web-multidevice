@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"io"
 	"net/http/httptest"
 	"net/url"
@@ -10,9 +11,63 @@ import (
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
 )
+
+func TestStoredStaticAuthentication(t *testing.T) {
+	oldRoot, oldBase, oldUI := storedStaticRoot, config.AppBasePath, config.AppUIEnabled
+	oldAuth, oldRequire, oldURI := config.AppBasicAuthCredential, config.AppStaticsRequireAuth, config.McpOAuthDBURI
+	t.Cleanup(func() {
+		storedStaticRoot, config.AppBasePath, config.AppUIEnabled = oldRoot, oldBase, oldUI
+		config.AppBasicAuthCredential, config.AppStaticsRequireAuth, config.McpOAuthDBURI = oldAuth, oldRequire, oldURI
+	})
+	require.False(t, config.AppStaticsRequireAuth)
+	storedStaticRoot, config.AppBasePath, config.AppUIEnabled = t.TempDir(), "/gowa", false
+	config.AppBasicAuthCredential = []string{"operator:fixture"}
+	config.McpOAuthDBURI = "file:" + filepath.Join(t.TempDir(), "oauth.db")
+	for _, dir := range []string{"media", "qrcode", "senditems"} {
+		require.NoError(t, os.Mkdir(filepath.Join(storedStaticRoot, dir), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(storedStaticRoot, dir, "sample.txt"), []byte("fixture"), 0600))
+	}
+
+	for _, protected := range []bool{false, true} {
+		config.AppStaticsRequireAuth = protected
+		app, err := buildApp(t.Context(), services{dm: whatsapp.NewDeviceManager(nil, nil, nil)})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, app.Shutdown()) })
+		request := func(method, path, password string, want int) []byte {
+			t.Helper()
+			req := httptest.NewRequest(method, "/gowa"+path, nil)
+			if password != "" {
+				req.SetBasicAuth("operator", password)
+			}
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, want, resp.StatusCode, "%s %s protected=%t", method, path, protected)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			return body
+		}
+		request("GET", "/app/info", "", 401)
+		var info struct{ Results map[string]any }
+		require.NoError(t, json.Unmarshal(request("GET", "/app/info", "fixture", 200), &info))
+		require.Equal(t, protected, info.Results["statics_require_auth"])
+		for _, dir := range []string{"media", "qrcode", "senditems"} {
+			path := "/statics/" + dir + "/sample.txt"
+			if protected {
+				request("GET", path, "", 401)
+				request("HEAD", path, "wrong", 401)
+			} else {
+				require.Equal(t, "fixture", string(request("GET", path, "", 200)))
+			}
+			require.Equal(t, "fixture", string(request("GET", path, "fixture", 200)))
+			request("HEAD", path, "fixture", 200)
+		}
+	}
+}
 
 func TestStoredDocumentsAreAttachmentsAndUIStillServesHTML(t *testing.T) {
 	root := t.TempDir()

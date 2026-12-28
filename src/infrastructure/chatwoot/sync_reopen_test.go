@@ -11,30 +11,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 )
-
-// chatwootSyncChatRepo adds message reads to the link repo so syncChat can run
-// against an in-memory chat.
-type chatwootSyncChatRepo struct {
-	*chatwootSyncLinkRepo
-	messages []*domainChatStorage.Message
-}
-
-func (r *chatwootSyncChatRepo) GetMessages(_ *domainChatStorage.MessageFilter) ([]*domainChatStorage.Message, error) {
-	return r.messages, nil
-}
-
-func newChatwootSyncChatRepo(messages ...*domainChatStorage.Message) *chatwootSyncChatRepo {
-	return &chatwootSyncChatRepo{
-		chatwootSyncLinkRepo: newChatwootSyncLinkTestRepo(),
-		messages:             messages,
-	}
-}
 
 func chatwootSyncChatMessage(id string) *domainChatStorage.Message {
 	return &domainChatStorage.Message{
@@ -63,21 +48,21 @@ func seedChatwootLink(t *testing.T, repo *chatwootSyncChatRepo, msg *domainChatS
 // chatwootSyncChatService wires a SyncService whose every REST call fails, and
 // counts them. The failures are deliberate: each test here asserts on whether a
 // request was made at all, so the stub never has to model a real response.
-func chatwootSyncChatService(t *testing.T, repo *chatwootSyncChatRepo) (*SyncService, *atomic.Int32) {
+func chatwootSyncChatService(t *testing.T, repo historyStore) (*SyncService, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
-	t.Cleanup(server.Close)
+	client := server.Client() // starts the in-memory server and sets URL
 
 	return NewSyncService(&Client{
 		BaseURL:    server.URL,
 		APIToken:   "token",
 		AccountID:  1,
 		InboxID:    2,
-		HTTPClient: server.Client(),
+		HTTPClient: client,
 	}, repo), &requests
 }
 
@@ -105,6 +90,39 @@ func TestSyncChatLeavesConversationUntouchedWhenAllMessagesLinked(t *testing.T) 
 	}
 }
 
+// Auto-sync runs on every connect, so a group with nothing new must not query
+// WhatsApp for its subject, while a group with a pending message still must.
+func TestSyncChatLooksUpGroupSubjectOnlyWhenPending(t *testing.T) {
+	const group = "120363000000000001@g.us"
+	lookups := 0
+	original := groupInfo
+	groupInfo = func(*whatsmeow.Client, context.Context, types.JID) (*types.GroupInfo, error) {
+		lookups++
+		return &types.GroupInfo{GroupName: types.GroupName{Name: "Real subject"}}, nil
+	}
+	t.Cleanup(func() { groupInfo = original })
+	sync := func(linked bool) *domainChatStorage.Chat {
+		msg := chatwootSyncChatMessage("wa-group")
+		msg.ChatJID = group
+		repo := newChatwootSyncChatRepo(msg)
+		if linked {
+			seedChatwootLink(t, repo, msg, 777)
+		}
+		svc, _ := chatwootSyncChatService(t, repo)
+		chat := &domainChatStorage.Chat{JID: group, Name: "Group " + group}
+		_ = svc.syncChat(t.Context(), msg.DeviceID, chat, time.Time{}, &whatsmeow.Client{}, DefaultSyncOptions(), NewSyncProgress(msg.DeviceID))
+		return chat
+	}
+
+	sync(true)
+	if lookups != 0 {
+		t.Fatalf("linked group: %d subject lookups, want 0", lookups)
+	}
+	if chat := sync(false); lookups != 1 || chat.Name != "Real subject" {
+		t.Fatalf("pending group: lookups = %d, name = %q", lookups, chat.Name)
+	}
+}
+
 // A chat with no messages inside the time window must not resolve a conversation
 // either — there is nothing to post into it.
 func TestSyncChatLeavesConversationUntouchedWhenNoMessages(t *testing.T) {
@@ -124,24 +142,26 @@ func TestSyncChatLeavesConversationUntouchedWhenNoMessages(t *testing.T) {
 // One unlinked message is enough to make the chat worth a conversation: the
 // contact/conversation lookup must still happen so the message can be posted.
 func TestSyncChatResolvesConversationWhenAMessageIsPending(t *testing.T) {
-	linked := chatwootSyncChatMessage("wa-already-linked")
-	pending := chatwootSyncChatMessage("wa-pending")
-	repo := newChatwootSyncChatRepo(linked, pending)
-	seedChatwootLink(t, repo, linked, 777)
+	synctest.Test(t, func(t *testing.T) {
+		linked := chatwootSyncChatMessage("wa-already-linked")
+		pending := chatwootSyncChatMessage("wa-pending")
+		repo := newChatwootSyncChatRepo(linked, pending)
+		seedChatwootLink(t, repo, linked, 777)
 
-	svc, requests := chatwootSyncChatService(t, repo)
-	progress := NewSyncProgress(pending.DeviceID)
-	chat := &domainChatStorage.Chat{JID: pending.ChatJID, Name: "Contact"}
+		svc, requests := chatwootSyncChatService(t, repo)
+		progress := NewSyncProgress(pending.DeviceID)
+		chat := &domainChatStorage.Chat{JID: pending.ChatJID, Name: "Contact"}
 
-	// The stub server answers 500, so the contact lookup fails and syncChat
-	// returns an error. What matters is that it tried: the conversation is only
-	// resolved when there is something new to post.
-	if err := svc.syncChat(context.Background(), pending.DeviceID, chat, time.Time{}, nil, DefaultSyncOptions(), progress); err == nil {
-		t.Fatal("syncChat: expected an error from the failing contact lookup")
-	}
-	if got := requests.Load(); got == 0 {
-		t.Fatal("Chatwoot received 0 requests, want the contact/conversation lookup for a pending message")
-	}
+		// The stub server answers 500, so the contact lookup fails and syncChat
+		// returns an error. What matters is that it tried: the conversation is only
+		// resolved when there is something new to post.
+		if err := svc.syncChat(context.Background(), pending.DeviceID, chat, time.Time{}, nil, DefaultSyncOptions(), progress); err == nil {
+			t.Fatal("syncChat: expected an error from the failing contact lookup")
+		}
+		if got := requests.Load(); got == 0 {
+			t.Fatal("Chatwoot received 0 requests, want the contact/conversation lookup for a pending message")
+		}
+	})
 }
 
 func chatwootSyncChatMediaMessage(id string) *domainChatStorage.Message {
@@ -200,8 +220,7 @@ func TestSyncChatAbortsWhenLinkLookupFails(t *testing.T) {
 	seedChatwootLink(t, inner, msg, 999)
 	repo := &chatwootFlakyLinkRepo{chatwootSyncChatRepo: inner}
 
-	svc, requests := chatwootSyncChatService(t, repo.chatwootSyncChatRepo)
-	svc.chatStorageRepo = repo
+	svc, requests := chatwootSyncChatService(t, repo)
 
 	progress := NewSyncProgress(msg.DeviceID)
 	chat := &domainChatStorage.Chat{JID: msg.ChatJID, Name: "Contact"}
@@ -246,8 +265,7 @@ func TestSyncChatKeepsLinkedProgressWhenALaterLookupFails(t *testing.T) {
 	seedChatwootLink(t, inner, linked, 555)
 	repo := &chatwootFailingIDLinkRepo{chatwootSyncChatRepo: inner, failFor: broken.ID}
 
-	svc, requests := chatwootSyncChatService(t, repo.chatwootSyncChatRepo)
-	svc.chatStorageRepo = repo
+	svc, requests := chatwootSyncChatService(t, repo)
 
 	progress := NewSyncProgress(linked.DeviceID)
 	chat := &domainChatStorage.Chat{JID: linked.ChatJID, Name: "Contact"}

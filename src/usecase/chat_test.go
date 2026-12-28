@@ -3,6 +3,8 @@ package usecase
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
 	"testing"
 	"time"
 
@@ -10,11 +12,70 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
 )
+
+func TestGetChatMessagesReactionsAcrossVerifiedAliases(t *testing.T) {
+	repo := newScopeFixture(t).repo
+	service := NewChatService(repo)
+	ctx := scopeContext(scopeDeviceA)
+	client := whatsapp.ClientFromContext(ctx)
+	const lid, phone = "111@lid", "628123@s.whatsapp.net"
+	now := time.Unix(1788249600, 0)
+	storeCopy := func(jid string) {
+		t.Helper()
+		require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: scopeDeviceA, JID: jid, LastMessageTime: now}))
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
+			DeviceID: scopeDeviceA, ChatJID: jid, ID: "shared", Sender: jid, Content: jid, Timestamp: now,
+		}))
+	}
+	check := func(jid, emoji string) {
+		t.Helper()
+		got, err := service.GetChatMessages(ctx, domainChat.GetChatMessagesRequest{ChatJID: jid, Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 1, got.Pagination.Total)
+		require.Len(t, got.Data, 1)
+		require.Equal(t, jid, got.Data[0].Content)
+		if emoji == "" {
+			require.Empty(t, got.Data[0].Reactions)
+			return
+		}
+		require.Len(t, got.Data[0].Reactions, 1)
+		require.Equal(t, emoji, got.Data[0].Reactions[0].Emoji)
+	}
+
+	storeCopy(lid)
+	reaction := &domainChatStorage.Reaction{
+		DeviceID: scopeDeviceA, ChatJID: lid, MessageID: "shared", ReactorJID: scopeDeviceA,
+		IsFromMe: true, Emoji: "👍", Timestamp: now,
+	}
+	require.NoError(t, repo.StoreReaction(reaction))
+	storeCopy(phone)
+	check(phone, "") // No verified mapping yet.
+	client.Store.LIDs = callLogsLIDs{}
+	check(phone, "👍") // The reaction still lives on the LID copy.
+	reaction.ChatJID, reaction.ChatAlias = phone, lid
+	reaction.Emoji, reaction.Timestamp = "older", now.Add(-time.Second)
+	require.NoError(t, repo.StoreReaction(reaction))
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID: scopeDeviceB, ChatJID: phone, MessageID: "shared", ReactorJID: scopeDeviceB, Emoji: "other", Timestamp: now,
+	}))
+	check(phone, "👍")
+	check(lid, "👍")
+	client.Store.LIDs = lidStoreStub{err: errors.New("mapping unavailable")}
+	check(lid, "")
+	check(phone, "👍")
+	client.Store.LIDs = callLogsLIDs{}
+	reaction.Emoji, reaction.Timestamp = "", now.Add(time.Second)
+	require.NoError(t, repo.StoreReaction(reaction))
+	check(lid, "")
+	check(phone, "")
+}
 
 func TestGetChatMessagesMapsReactions(t *testing.T) {
 	accountJID := types.NewJID("628999999999", types.DefaultUserServer)
@@ -207,7 +268,6 @@ func TestGetChatMessagesCountsOnlySelectedDevice(t *testing.T) {
 			CreatedAt: now,
 			UpdatedAt: now,
 		}},
-		globalMessageCount: 15,
 		deviceMessageCounts: map[string]int64{
 			deviceID + "\x00" + chatJID: 1,
 		},
@@ -447,17 +507,16 @@ func TestGetChatMessagesExposesReferralMetadata(t *testing.T) {
 }
 
 type chatUsecaseRepoStub struct {
-	domainChatStorage.IChatStorageRepository
-	chat                  *domainChatStorage.Chat
-	chats                 []*domainChatStorage.Chat
-	messages              []*domainChatStorage.Message
-	globalMessageCount    int64
-	deviceMessageCounts   map[string]int64
-	oldestMessage         *domainChatStorage.Message
-	oldestMessageErr      error
-	oldestMessageCalled   bool
-	oldestMessageDeviceID string
-	oldestMessageChatJID  string
+	domainChatStorage.LabelStore // label tests use a real repository
+	chat                         *domainChatStorage.Chat
+	chats                        []*domainChatStorage.Chat
+	messages                     []*domainChatStorage.Message
+	deviceMessageCounts          map[string]int64
+	oldestMessage                *domainChatStorage.Message
+	oldestMessageErr             error
+	oldestMessageCalled          bool
+	oldestMessageDeviceID        string
+	oldestMessageChatJID         string
 }
 
 func (r *chatUsecaseRepoStub) GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error) {
@@ -483,22 +542,39 @@ func (r *chatUsecaseRepoStub) GetMessages(*domainChatStorage.MessageFilter) ([]*
 	return r.messages, nil
 }
 
-func (r *chatUsecaseRepoStub) GetChatMessageCount(string) (int64, error) {
-	if r.globalMessageCount != 0 {
-		return r.globalMessageCount, nil
-	}
-	return int64(len(r.messages)), nil
-}
-
-func (r *chatUsecaseRepoStub) GetChatMessageCountByDevice(deviceID, chatJID string) (int64, error) {
+func (r *chatUsecaseRepoStub) GetFilteredMessageCount(filter *domainChatStorage.MessageFilter) (int64, error) {
 	if r.deviceMessageCounts == nil {
 		return int64(len(r.messages)), nil
 	}
-	return r.deviceMessageCounts[deviceID+"\x00"+chatJID], nil
+	return r.deviceMessageCounts[filter.DeviceID+"\x00"+filter.ChatJID], nil
 }
 
-func (r *chatUsecaseRepoStub) CreateReaction(context.Context, *events.Message) error {
+func (r *chatUsecaseRepoStub) StoreChat(chat *domainChatStorage.Chat) error {
+	r.chat = chat
 	return nil
+}
+
+func (r *chatUsecaseRepoStub) GetPrivateChatNames(string) (map[string]string, error) {
+	names := make(map[string]string, len(r.chats))
+	for _, chat := range r.chats {
+		names[chat.JID] = chat.Name
+	}
+	return names, nil
+}
+
+func (r *chatUsecaseRepoStub) ListChatLabels(string, []string) (map[string][]string, error) {
+	return nil, nil
+}
+
+func (r *chatUsecaseRepoStub) DeleteChatByDevice(string, time.Time, time.Time, ...string) error {
+	panic("unexpected chat deletion")
+}
+
+func (r *chatUsecaseRepoStub) GetNewestMessageAnchor(context.Context, string, ...string) (*domainChatStorage.Message, error) {
+	if len(r.messages) == 0 {
+		return nil, nil
+	}
+	return r.messages[0], nil
 }
 
 // TestChatDisplayName pins the chat-list name fallback (issue #675): a stored
@@ -628,5 +704,372 @@ func TestRequestChatHistoryNoStoredMessages(t *testing.T) {
 	if repo.oldestMessageDeviceID != deviceID || repo.oldestMessageChatJID != chatJID {
 		t.Fatalf("anchor lookup used device=%q chat=%q, want device=%q chat=%q",
 			repo.oldestMessageDeviceID, repo.oldestMessageChatJID, deviceID, chatJID)
+	}
+}
+
+func TestMarkChatAsReadRequiresClient(t *testing.T) {
+	service := NewChatService(&chatUsecaseRepoStub{})
+	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("628999999999@s.whatsapp.net", nil, nil))
+
+	read := false
+	_, err := service.MarkChatAsRead(ctx, domainChat.MarkChatAsReadRequest{ChatJID: "628123456789@s.whatsapp.net", Read: &read})
+	if err != pkgError.ErrWaCLI {
+		t.Fatalf("expected ErrWaCLI, got %v", err)
+	}
+}
+
+type lastMessageRepoStub struct {
+	chatUsecaseRepoStub
+	byChat  map[string][]*domainChatStorage.Message
+	devices []string
+	err     error
+}
+
+func (r *lastMessageRepoStub) GetNewestMessageAnchor(ctx context.Context, deviceID string, keys ...string) (*domainChatStorage.Message, error) {
+	r.devices = append(r.devices, deviceID)
+	if r.err != nil {
+		return nil, r.err
+	}
+	var newest *domainChatStorage.Message
+	for _, key := range keys {
+		for _, m := range r.byChat[key] {
+			if newest == nil || m.Timestamp.After(newest.Timestamp) {
+				newest = m
+			}
+		}
+	}
+	return newest, nil
+}
+
+func TestLastMessageKey(t *testing.T) {
+	deviceID := "628999999999@s.whatsapp.net"
+	sentAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	chat := types.NewJID("628123456789", types.DefaultUserServer)
+
+	t.Run("outgoing message keeps device scope", func(t *testing.T) {
+		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			chat.String(): {
+
+				{ID: "MSG1", IsFromMe: true, Sender: deviceID, Timestamp: sentAt},
+			},
+		}}
+		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
+		require.NoError(t, err)
+		require.NotNil(t, key)
+		assert.Equal(t, "MSG1", key.GetID())
+		assert.True(t, key.GetFromMe())
+		assert.Equal(t, chat.String(), key.GetRemoteJID())
+		assert.Nil(t, key.Participant)
+		assert.True(t, ts.Equal(sentAt))
+		require.NotEmpty(t, repo.devices)
+		assert.Equal(t, deviceID, repo.devices[0])
+	})
+
+	t.Run("group message carries the participant", func(t *testing.T) {
+		group := types.NewJID("120363025982934543", types.GroupServer)
+		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			group.String(): {{ID: "MSG3", Sender: "628111111111", Timestamp: sentAt}},
+		}}
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, group, group.String())
+		require.NoError(t, err)
+		require.NotNil(t, key)
+		assert.Equal(t, "628111111111@s.whatsapp.net", key.GetParticipant())
+		assert.False(t, key.GetFromMe())
+	})
+
+	for _, tc := range []struct{ name, chat, sender, want string }{
+		{"broadcast publisher", "status@broadcast", "123:4@lid", "123@lid"},
+		{"device-qualified group member", "123@g.us", "6281:4@s.whatsapp.net", "6281@s.whatsapp.net"},
+		{"legacy group as sender", "123@g.us", "123@g.us", ""},
+		{"missing participant", "123@g.us", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jid, err := types.ParseJID(tc.chat)
+			require.NoError(t, err)
+			repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{tc.chat: {{ID: "MSG", Sender: tc.sender, Timestamp: sentAt}}}}
+			ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, jid, tc.chat)
+			require.NoError(t, err)
+			assert.True(t, ts.Equal(sentAt))
+			if tc.want == "" {
+				require.Nil(t, key)
+			} else {
+				require.NotNil(t, key)
+				assert.Equal(t, tc.want, key.GetParticipant())
+			}
+		})
+	}
+	t.Run("newest message across keys", func(t *testing.T) {
+		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			chat.String(): {{ID: "OLDER", Timestamp: sentAt}},
+			"123@lid":     {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
+		}}
+		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String(), "123@lid")
+		require.NoError(t, err)
+		require.NotNil(t, key)
+		assert.Equal(t, "NEWER", key.GetID())
+		assert.Equal(t, chat.String(), key.GetRemoteJID())
+		assert.True(t, ts.Equal(sentAt.Add(time.Minute)))
+	})
+
+	t.Run("no stored message", func(t *testing.T) {
+		ts, key, err := serviceChat{chatStorageRepo: &lastMessageRepoStub{}}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
+		require.NoError(t, err)
+		assert.Nil(t, key)
+		assert.True(t, ts.IsZero())
+	})
+
+	t.Run("lookup error", func(t *testing.T) {
+		repo := &lastMessageRepoStub{err: errors.New("database is locked")}
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, chat, chat.String())
+		require.EqualError(t, err, "database is locked")
+		assert.Nil(t, key)
+	})
+
+	t.Run("no device", func(t *testing.T) {
+		repo := &lastMessageRepoStub{}
+		_, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), "", chat, chat.String())
+		require.NoError(t, err)
+		assert.Nil(t, key)
+		assert.Empty(t, repo.devices)
+	})
+}
+
+// lidStoreStub answers LID lookups from a fixed mapping or fails with err.
+type lidStoreStub struct {
+	store.LIDStore
+	lid   types.JID
+	phone types.JID
+	err   error
+}
+
+func (s lidStoreStub) GetLIDForPN(context.Context, types.JID) (types.JID, error) {
+	return s.lid, s.err
+}
+
+func (s lidStoreStub) GetPNForLID(context.Context, types.JID) (types.JID, error) {
+	return s.phone, s.err
+}
+
+func TestSendMarkChatAsRead(t *testing.T) {
+	deviceID := "628999999999@s.whatsapp.net"
+	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance(deviceID, nil, nil))
+	sentAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	chat := types.NewJID("628123456789", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+
+	// An older message is stored under the phone JID and a newer one under
+	// the same contact's LID.
+	newRepo := func() *lastMessageRepoStub {
+		return &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			chat.String(): {{ID: "OLDER", Timestamp: sentAt}},
+			lid.String():  {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
+		}}
+	}
+	rangeEnd := func(t *testing.T, patch appstate.PatchInfo) string {
+		t.Helper()
+		require.Len(t, patch.Mutations, 1)
+		messages := patch.Mutations[0].Value.GetMarkChatAsReadAction().GetMessageRange().GetMessages()
+		require.Len(t, messages, 1)
+		return messages[0].GetKey().GetID()
+	}
+
+	t.Run("LID lookup error sends nothing", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		repo := newRepo()
+		err := serviceChat{chatStorageRepo: repo}.sendMarkChatAsRead(ctx, lidStoreStub{err: errors.New("database is locked")}, send, chat.String(), chat, true)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "database is locked")
+		assert.Empty(t, sent)
+		assert.Empty(t, repo.devices)
+	})
+
+	t.Run("no LID mapping uses the phone JID", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, chat.String(), chat, true)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "OLDER", rangeEnd(t, sent[0]))
+	})
+
+	t.Run("mapped LID picks the newest message", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{lid: lid}, send, chat.String(), chat, false)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "NEWER", rangeEnd(t, sent[0]))
+		assert.False(t, sent[0].Mutations[0].Value.GetMarkChatAsReadAction().GetRead())
+	})
+
+	// For a LID request whose phone number did not resolve, the newer message
+	// sits under the phone JID.
+	newLIDRepo := func() *lastMessageRepoStub {
+		return &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			lid.String():  {{ID: "OLDER", Timestamp: sentAt}},
+			chat.String(): {{ID: "NEWER", Timestamp: sentAt.Add(time.Minute)}},
+		}}
+	}
+
+	t.Run("reverse lookup error on a LID request sends nothing", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		repo := newLIDRepo()
+		err := serviceChat{chatStorageRepo: repo}.sendMarkChatAsRead(ctx, lidStoreStub{err: errors.New("database is locked")}, send, lid.String(), lid, true)
+		require.ErrorContains(t, err, "database is locked")
+		assert.Empty(t, sent)
+		assert.Empty(t, repo.devices)
+	})
+
+	t.Run("LID request reads the mapped phone JID", func(t *testing.T) {
+		var sent []appstate.PatchInfo
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			sent = append(sent, patch)
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newLIDRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{phone: chat}, send, lid.String(), lid, true)
+		require.NoError(t, err)
+		require.Len(t, sent, 1)
+		assert.Equal(t, "NEWER", rangeEnd(t, sent[0]))
+	})
+
+	t.Run("device-qualified LID uses the account chat and its stored aliases", func(t *testing.T) {
+		adLID := lid
+		adLID.Device = 4
+		adPhone := chat
+		adPhone.Device = 4
+		send := func(_ context.Context, patch appstate.PatchInfo) error {
+			require.Equal(t, chat.String(), patch.Mutations[0].Index[1])
+			assert.Equal(t, "NEWER", rangeEnd(t, patch))
+			return nil
+		}
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, adLID.String(), adPhone, true)
+		require.NoError(t, err)
+	})
+	t.Run("send error is returned", func(t *testing.T) {
+		send := func(context.Context, appstate.PatchInfo) error { return errors.New("not connected") }
+		err := serviceChat{chatStorageRepo: newRepo()}.sendMarkChatAsRead(ctx, lidStoreStub{}, send, chat.String(), chat, true)
+		require.EqualError(t, err, "not connected")
+	})
+}
+
+func TestCounterpartJID(t *testing.T) {
+	ctx := context.Background()
+	phone := types.NewJID("628123456789", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	boom := lidStoreStub{err: errors.New("boom")}
+
+	got, err := counterpartJID(ctx, lidStoreStub{lid: lid}, phone)
+	require.NoError(t, err)
+	assert.Equal(t, lid, got)
+
+	got, err = counterpartJID(ctx, lidStoreStub{phone: phone}, lid)
+	require.NoError(t, err)
+	assert.Equal(t, phone, got)
+
+	got, err = counterpartJID(ctx, lidStoreStub{}, phone)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	got, err = counterpartJID(ctx, lidStoreStub{}, lid)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	got, err = counterpartJID(ctx, boom, types.NewJID("120363025982934543", types.GroupServer))
+	require.NoError(t, err, "group chats are not looked up")
+	assert.True(t, got.IsEmpty())
+
+	got, err = counterpartJID(ctx, nil, phone)
+	require.NoError(t, err)
+	assert.True(t, got.IsEmpty())
+
+	_, err = counterpartJID(ctx, boom, phone)
+	require.ErrorContains(t, err, "boom")
+
+	_, err = counterpartJID(ctx, boom, lid)
+	require.ErrorContains(t, err, "boom")
+}
+
+func TestDeleteChatWaitsForWhatsAppAndUsesBothAliases(t *testing.T) {
+	repo := newScopeFixture(t).repo
+	chat, lid := scopeMember, types.NewJID("451", types.HiddenUserServer)
+	at := time.Now().UTC().Truncate(time.Second)
+	for i, jid := range []types.JID{chat, lid} {
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{ID: jid.User, Content: "hello", DeviceID: scopeDeviceA, ChatJID: jid.String(), Sender: chat.String(), Timestamp: at.Add(time.Duration(i) * time.Second)}))
+	}
+	service := serviceChat{chatStorageRepo: repo}
+	ctx := scopeContext(scopeDeviceA)
+	rejected := errors.New("patch rejected")
+	result := rejected
+	send := func(_ context.Context, patch appstate.PatchInfo) error {
+		m := patch.Mutations[0]
+		require.Equal(t, []string{appstate.IndexDeleteChat, chat.String(), "0"}, m.Index)
+		messages := m.Value.GetDeleteChatAction().GetMessageRange().GetMessages()
+		require.Len(t, messages, 1)
+		require.Equal(t, lid.User, messages[0].GetKey().GetID())
+		return result
+	}
+	require.ErrorIs(t, service.sendDeleteChat(ctx, lidStoreStub{lid: lid}, send, chat), rejected)
+	latest, err := repo.GetNewestMessageAnchor(ctx, scopeDeviceA, chat.String(), lid.String())
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	result = nil
+	require.NoError(t, service.sendDeleteChat(ctx, lidStoreStub{lid: lid}, send, chat))
+	latest, err = repo.GetNewestMessageAnchor(ctx, scopeDeviceA, chat.String(), lid.String())
+	require.NoError(t, err)
+	require.Nil(t, latest)
+}
+
+func TestMuteChatValidatesBeforeClient(t *testing.T) {
+	service := NewChatService(nil)
+	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("628999999999@s.whatsapp.net", nil, nil))
+	req := domainChat.MuteChatRequest{ChatJID: "628123456789@s.whatsapp.net", Muted: new(true)}
+	_, err := service.MuteChat(ctx, req)
+	require.ErrorIs(t, err, pkgError.ErrWaCLI)
+
+	req.DurationSeconds = 60
+	_, err = service.MuteChat(ctx, req)
+	require.ErrorAs(t, err, new(pkgError.ValidationError))
+}
+
+func TestBuildMuteChatPatch(t *testing.T) {
+	device := types.JID{User: "12345", Device: 7, Server: types.DefaultUserServer}
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	deadline := now.Add(8 * time.Hour)
+	for _, tc := range []struct {
+		name      string
+		muted     bool
+		duration  time.Duration
+		endMillis *int64
+		until     *time.Time
+	}{
+		{"timed mute", true, 8 * time.Hour, new(deadline.UnixMilli()), &deadline},
+		{"always", true, 0, new(int64(-1)), nil},
+		{"unmute ignores duration", false, 8 * time.Hour, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patch, until := buildMuteChatPatch(device, tc.muted, tc.duration, now)
+			require.Equal(t, appstate.WAPatchRegularHigh, patch.Type)
+			require.Len(t, patch.Mutations, 1)
+			mutation := patch.Mutations[0]
+			require.Equal(t, []string{appstate.IndexMute, "12345@s.whatsapp.net"}, mutation.Index)
+			action := mutation.Value.GetMuteAction()
+			require.Equal(t, new(tc.muted), action.Muted)
+			require.Equal(t, tc.endMillis, action.MuteEndTimestamp)
+			require.Equal(t, tc.until, until)
+		})
 	}
 }

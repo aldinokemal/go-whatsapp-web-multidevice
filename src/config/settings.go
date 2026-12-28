@@ -1,19 +1,23 @@
 package config
 
 import (
+	"path"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 )
 
 var (
-	AppVersion             = "v9.11.0"
+	AppVersion             = "v10.10.0"
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
 	AppOs                  = "GOWA"
+	DeviceName             = AppOs + " " + AppVersion
 	AppPlatform            = waCompanionReg.DeviceProps_PlatformType(1)
 	AppBasicAuthCredential []string
+	AppStaticsRequireAuth  = false
 	// AppAllowUnauthenticated exposes device admin, send, logout, and MCP
 	// routes without Basic Auth. It is required when credentials are empty and
 	// AppHost is not a loopback address (the default 0.0.0.0). Loopback binds
@@ -50,6 +54,7 @@ var (
 	PathQrCode    = "statics/qrcode"
 	PathSendItems = "statics/senditems"
 	PathMedia     = "statics/media"
+	MediaStorage  = "local"
 	PathStorages  = "storages"
 	PathUICache   = "storages/ui"
 
@@ -60,31 +65,38 @@ var (
 	WhatsappAutoMarkRead      = false // Auto-mark incoming messages as read
 	WhatsappAutoDownloadMedia = true  // Auto-download media from incoming messages
 	WhatsappIgnoreStatusMedia = false // Ignore downloading status media
+	WhatsappSendExactNumber   = false // Reject a number registered under another spelling instead of sending to that spelling
 	WhatsappWebhook           []string
 	// WhatsappWebhookSecret signs outbound webhooks. Empty, and the published
 	// default "secret", are replaced at startup with a random per-process key
 	// so receivers are not asked to trust a key that ships in the documentation.
 	WhatsappWebhookSecret             = ""
-	WhatsappWebhookInsecureSkipVerify = false          // Skip TLS certificate verification for webhooks (insecure)
-	WhatsappWebhookEvents             []string         // Whitelist of events to forward to webhook (empty = all events)
-	WhatsappWebhookIgnoreJids         []string         // JIDs (or "@g.us"/"@s.whatsapp.net"/"@lid" wildcards) to skip when forwarding to webhooks
-	WhatsappWebhookAllDeviceReceipts           = false // Forward receipts from all linked devices, not only the primary device
-	WhatsappWebhookDeviceMergeGlobal           = false // Per-device webhook adds to the global WHATSAPP_WEBHOOK targets instead of replacing them
-	WhatsappAutoRejectCall                     = false // Auto-reject incoming calls
-	WhatsappLogLevel                           = "ERROR"
-	WhatsappSettingMaxImageSize       int64    = 20000000  // 20MB
-	WhatsappSettingMaxFileSize        int64    = 50000000  // 50MB
-	WhatsappSettingMaxVideoSize       int64    = 100000000 // 100MB
-	WhatsappSettingMaxDownloadSize    int64    = 500000000 // 500MB
-	WhatsappTypeUser                           = "@s.whatsapp.net"
-	WhatsappTypeGroup                          = "@g.us"
-	WhatsappTypeLid                            = "@lid"
-	WhatsappTypeNewsletter                     = "@newsletter"
-	WhatsappAccountValidation                  = true
-	WhatsappPresenceOnConnect                  = "unavailable" // Presence to send on connect: "available", "unavailable", or "none"
-	WhatsappPresencePulseEnabled               = true          // Periodically pulse presence available, then unavailable
-	WhatsappPresencePulseInterval              = 24 * time.Hour
-	WhatsappPresencePulseDuration              = 5 * time.Minute
+	WhatsappWebhookInsecureSkipVerify = false                    // Skip TLS certificate verification for webhooks (insecure)
+	WhatsappWebhookEvents             []string                   // Whitelist of events to forward to webhook (empty = all events except device.qr)
+	WhatsappWebhookIgnoreJids         []string                   // JIDs (or "@g.us"/"@s.whatsapp.net"/"@lid" wildcards) to skip when forwarding to webhooks
+	WhatsappWebhookAllDeviceReceipts  = false                    // Forward receipts from all linked devices, not only the primary device
+	WhatsappWebhookIncludeOutgoing    = false                    // Forward messages sent through the API as message events with source "api"
+	WhatsappWebhookIncludeRaw         = false                    // Add whatsmeow's MessageInfo and protojson message as "raw" to message events
+	WhatsappWebhookDeviceMergeGlobal  = false                    // Per-device webhook adds to the global WHATSAPP_WEBHOOK targets instead of replacing them
+	WhatsappWebhookMaxAttempts        = 5                        // Delivery attempts per webhook URL, including the first
+	WhatsappWebhookTimeout            = 10 * time.Second         // HTTP timeout of one delivery attempt
+	WhatsappWebhookHeaders            map[string]string          // Extra headers sent to the global WHATSAPP_WEBHOOK URLs only
+	WhatsappAutoRejectCall                               = false // Auto-reject incoming calls
+	WhatsappVoIPEnabled                                  = false // Optional direct voice plugin
+	WhatsappVoIPPluginPath                               = ""
+	WhatsappLogLevel                                     = "ERROR"
+	WhatsappSettingMaxImageSize       int64              = 20000000  // 20MB
+	WhatsappSettingMaxFileSize        int64              = 50000000  // 50MB
+	WhatsappSettingMaxVideoSize       int64              = 100000000 // 100MB
+	WhatsappSettingMaxDownloadSize    int64              = 500000000 // 500MB
+	WhatsappTypeUser                                     = "@s.whatsapp.net"
+	WhatsappTypeGroup                                    = "@g.us"
+	WhatsappTypeLid                                      = "@lid"
+	WhatsappTypeNewsletter                               = "@newsletter"
+	WhatsappPresenceOnConnect                            = "unavailable" // Presence to send on connect: "available", "unavailable", or "none"
+	WhatsappPresencePulseEnabled                         = true          // Periodically pulse presence available, then unavailable
+	WhatsappPresencePulseInterval                        = 24 * time.Hour
+	WhatsappPresencePulseDuration                        = 5 * time.Minute
 
 	// WhatsappProxy is forwarded to whatsmeow's *Client.SetProxyAddress before
 	// Connect. Accepts SOCKS5/HTTP/HTTPS schemes, e.g.
@@ -94,10 +106,11 @@ var (
 	// to the WhatsApp WebSocket dialer.
 	WhatsappProxy = ""
 
-	ChatStorageURI               = "file:storages/chatstorage.db"
+	// Blank keeps the existing chat file or follows a PostgreSQL DBURI on fresh installs.
+	ChatStorageURI               string
 	ChatStorageEnableForeignKeys = true
 	ChatStorageEnableWAL         = true
-	ChatStorageMaxOpenConns      = 5 // Max concurrent SQLite connections for chat storage (WAL allows concurrent readers + 1 writer)
+	ChatStorageMaxOpenConns      = 5 // Application pool only. WhatsApp and OAuth own their connections.
 
 	ChatwootEnabled   = false
 	ChatwootURL       = ""
@@ -177,6 +190,9 @@ var (
 	ChatwootSignMsg       = false
 	ChatwootSignDelimiter = "\n\n"
 
+	// Opt in to mirroring immediate REST text and file sends to Chatwoot.
+	ChatwootForwardRESTSends = false
+
 	// Chatwoot edit/delete propagation. When enabled, WhatsApp message edits and
 	// delete-for-everyone events are mirrored into the Chatwoot conversation as
 	// threaded notes referencing the original message.
@@ -200,3 +216,23 @@ var (
 	// Chatwoot.
 	ChatwootRevokeOnDelete = false
 )
+
+// MediaUploadLimit returns the maximum bytes per send input across REST,
+// MCP and URL downloads. Non-media fields have no upload allowance.
+func MediaUploadLimit(field string) int64 {
+	switch field {
+	case "image", "sticker":
+		return WhatsappSettingMaxImageSize
+	case "audio", "file":
+		return WhatsappSettingMaxFileSize
+	case "video":
+		return WhatsappSettingMaxVideoSize
+	default:
+		return 0
+	}
+}
+
+// StaticPrefix is shared by file URL generation, authorization and serving.
+func StaticPrefix() string {
+	return path.Join("/", strings.TrimSpace(AppBasePath), "statics")
+}

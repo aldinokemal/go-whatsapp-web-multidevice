@@ -1,0 +1,123 @@
+name: Go checks
+
+on:
+  pull_request:
+    paths-ignore: ['**/*.md', 'docs/**', 'gallery/**']
+  push:
+    branches: [main, v10]
+    paths-ignore: ['**/*.md', 'docs/**', 'gallery/**']
+  # Releases always run every check, whatever changed.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A new push cancels the older run of the same pull request. Re-running an old
+# run waits instead. Other runs never share a group.
+concurrency:
+  group: go-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
+
+jobs:
+  setup-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+      - name: Verify setup permissions with native Windows ACLs
+        working-directory: src
+        run: go test -tags purego ./internal/setup -run '^TestWindowsProjectACL$' -count=1
+
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: gowa
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: gowa_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U gowa -d gowa_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Docker excludes secrets and uploads
+        run: |
+          dir=$(mktemp -d)
+          mkdir -p "$dir/context/src/"{storages,statics,tmp,infrastructure/chatstorage}
+          cp ../.dockerignore "$dir/context/"
+          touch "$dir/context/src/"{main.go,.env,storages/session.db,statics/upload.go,tmp/cache.go}
+          cp infrastructure/chatstorage/postgres_schema.sql "$dir/context/src/infrastructure/chatstorage/"
+          printf 'FROM scratch\nCOPY . /\n' | docker build -f - -o "type=local,dest=$dir/out" "$dir/context"
+          test -f "$dir/out/src/main.go"
+          cmp infrastructure/chatstorage/postgres_schema.sql "$dir/out/src/infrastructure/chatstorage/postgres_schema.sql"
+          test "$(find "$dir/out" -type f | wc -l)" -eq 2
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+      - name: Install media tools for tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg webp
+      - run: go test ./...
+        env:
+          GOWA_TEST_POSTGRES_URI: postgres://gowa:test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/gowa_test?sslmode=disable
+      - run: go vet ./...
+      - name: Smoke test the compiled CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          bin="$work/whatsapp"
+          go build -o "$bin" .
+          mkdir "$work/project"
+          cd "$work/project"
+
+          "$bin" > "$work/bare"
+          "$bin" --help > "$work/help"
+          cmp "$work/bare" "$work/help"
+          APP_TIMEZONE=invalid "$bin" rest --help > "$work/rest"
+          grep -q -- '--port' "$work/rest"
+          version=$("$bin" version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+
+          check_report() {
+            local expected=$1 code=$2 rc=0
+            shift 2
+            "$bin" "$@" > "$work/report" 2> "$work/stderr" || rc=$?
+            test "$rc" = "$expected"
+            test ! -s "$work/stderr"
+            jq -es --arg code "$code" --arg version "v$version" '
+              length == 1 and (.[0] | .schema_version == 1 and .cli_version == $version
+                and any(.checks[]; .code == $code))
+            ' "$work/report" > /dev/null
+          }
+          check_report 1 CONFIG_INVALID doctor --json --port=invalid
+          check_report 2 INVALID_ARGUMENTS doctor --json --unknown
+          test -z "$(ls -A)"
+          if [ "$(id -u)" -ne 0 ]; then
+            mkdir -m 500 "$work/read-only"
+            (cd "$work/read-only" && check_report 3 SETUP_IO setup --json --apply)
+          fi
+          check_report 0 SETUP_READY setup --json
+          test -z "$(ls -A)"
+          check_report 0 SETUP_CREATED setup --json --apply
+          cp .env "$work/original"
+          check_report 0 UNCHANGED setup --json --apply
+          check_report 0 CONFIG_OK doctor --json
+          cmp .env "$work/original"
+          test "$(ls -A)" = .env

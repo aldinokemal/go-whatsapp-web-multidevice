@@ -7,5 +7,6 @@ var (
 	McpOAuthEnabled     = false
 	McpOAuthIssuerURL   = ""
 	McpOAuthResourceURL = ""
-	McpOAuthDBURI       = "file:storages/oauth.db"
+	// Blank preserves an existing storages/oauth.db and otherwise follows DB_URI for PostgreSQL.
+	McpOAuthDBURI = ""
 )

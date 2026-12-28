@@ -141,7 +141,7 @@ func TestSQLiteRepositoryChatwootMessageLinksAreDeviceScoped(t *testing.T) {
 		t.Fatalf("device B chatwoot id = %d, want 20", linkB.ChatwootMessageID)
 	}
 
-	if err := repo.DeleteDeviceData("device-a@s.whatsapp.net"); err != nil {
+	if err := repo.PurgeDeviceData("device-a@s.whatsapp.net", "device-a@s.whatsapp.net"); err != nil {
 		t.Fatalf("delete device A data: %v", err)
 	}
 	linkA, err = repo.GetChatwootMessageLinkByWhatsAppID("device-a@s.whatsapp.net", "same-wa-id")

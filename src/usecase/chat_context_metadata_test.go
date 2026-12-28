@@ -31,7 +31,7 @@ func TestGetChatMessagesExposesContextMetadata(t *testing.T) {
 
 			require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
 				ID: "message-1", ChatJID: chatJID, DeviceID: "device-a@s.whatsapp.net",
-				Sender: chatJID, Content: "context with metadata", Timestamp: now,
+				Sender: "device-a@s.whatsapp.net", IsFromMe: true, Content: "context with metadata", Timestamp: now,
 				ContextMetadata: metadata, ReferralMetadata: referral, CallMetadata: call,
 			}))
 			require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
@@ -40,7 +40,7 @@ func TestGetChatMessagesExposesContextMetadata(t *testing.T) {
 			}))
 			require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
 				ID: "message-1", ChatJID: chatJID, DeviceID: "device-b@s.whatsapp.net",
-				Sender: chatJID, Content: "context from another device", Timestamp: now,
+				Sender: "device-b@s.whatsapp.net", IsFromMe: true, Content: "context from another device", Timestamp: now,
 				ContextMetadata: `{"replied_to_id":"other-device-secret"}`,
 			}))
 

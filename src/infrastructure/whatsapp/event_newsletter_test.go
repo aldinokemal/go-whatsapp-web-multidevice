@@ -25,7 +25,7 @@ func TestNewsletterLiveUpdateBodyCountersOnly(t *testing.T) {
 
 	assert.Equal(t, "newsletter.message", body["event"])
 	assert.Equal(t, "2026-10-28T17:36:07Z", body["timestamp"])
-	assert.Equal(t, "628123@s.whatsapp.net", body["device_id"])
+	assert.Equal(t, "628123@s.whatsapp.net", body["device_jid"])
 	payload := body["payload"].(map[string]any)
 	assert.Equal(t, "120363123456789@newsletter", payload["newsletter_id"])
 	messages := payload["messages"].([]map[string]any)

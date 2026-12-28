@@ -1,18 +1,25 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,13 +27,20 @@ import (
 
 func mcpRPC(t *testing.T, app *fiber.App, body string, auth bool) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
+	return mcpRPCOnDevice(t, app, body, auth, "")
+}
+
+func mcpRPCOnDevice(t *testing.T, app *fiber.App, body string, auth bool, device string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
 	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("X-Device-Id", device)
 	if auth {
 		req.SetBasicAuth("user", "secret")
 	}
-	resp, err := app.Test(req)
+	// Multipart fixtures spill to disk and can exceed Fiber's 1s default under -race.
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second, FailOnTimeout: true})
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
@@ -100,22 +114,22 @@ func TestMcpEndpointRequiresBasicAuth(t *testing.T) {
 	assert.Equal(t, 200, rec.Code)
 }
 
-// TestMcpEndpointGetDoesNotHang guards C1: a GET on /mcp must not reach
-// mcp-go's standalone SSE notification stream, which blocks forever behind
-// the fasthttp adaptor (ctx.Done() only fires on server shutdown, never on
-// client disconnect). Only POST and DELETE are mounted, so GET must come
-// back as a client error without app.Test's default timeout ever tripping.
+// Match buildApp's route order. The SSE probe must return 405 before
+// DeviceMiddleware can require a device or app.Test times out.
 func TestMcpEndpointGetDoesNotHang(t *testing.T) {
-	app := newMcpTestApp(false)
+	dm := whatsapp.NewDeviceManager(nil, nil, nil)
+	app := fiber.New()
+	apiGroup := app.Group("")
+	uimcp.Register(apiGroup, dm, uimcp.Deps{})
+	apiGroup.Group("", middleware.DeviceMiddleware(dm))
 
 	req := httptest.NewRequest("GET", "/mcp", nil)
-	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Accept", "text/event-stream")
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	assert.True(t, resp.StatusCode == fiber.StatusNotFound || resp.StatusCode == fiber.StatusMethodNotAllowed,
-		"GET /mcp returned %d, want 404 or 405", resp.StatusCode)
+	assert.Equal(t, fiber.StatusMethodNotAllowed, resp.StatusCode)
 }
 
 // TestMcpToolCallRejectsInvalidArgumentsViaSchema guards I1: with
@@ -177,7 +191,8 @@ func TestMcpChatSchemaDeclaresLimitBounds(t *testing.T) {
 	require.True(t, ok)
 	limit, ok := props["limit"].(map[string]any)
 	require.True(t, ok)
-	assert.EqualValues(t, 1, limit["minimum"])
+	// 0 is valid for list_contacts (all rows); list_chats/get_messages raise it to 1 in allOf.
+	assert.EqualValues(t, 0, limit["minimum"])
 	assert.EqualValues(t, 100, limit["maximum"])
 	offset, ok := props["offset"].(map[string]any)
 	require.True(t, ok)
@@ -205,6 +220,135 @@ func TestMcpChatToolCallRejectsLimitOverMaximum(t *testing.T) {
 	assert.Contains(t, text, "input schema validation failed",
 		"expected mcp-go's validator to reject limit 101 before the handler ran, got: %q", text)
 	assert.Contains(t, text, "limit", "expected the validator error to name the limit field, got: %q", text)
+}
+
+type documentSendProbe struct {
+	domainSend.ISendUsecase
+	key      string
+	device   *whatsapp.DeviceInstance
+	request  domainSend.FileRequest
+	contents []byte
+}
+
+func (p *documentSendProbe) SendFile(ctx context.Context, req domainSend.FileRequest) (domainSend.GenericResponse, error) {
+	if err := validations.ValidateSendFile(ctx, req); err != nil {
+		return domainSend.GenericResponse{}, err
+	}
+	p.device, _ = whatsapp.DeviceFromContext(ctx)
+	p.key = whatsapp.IdempotencyKeyFromContext(ctx)
+	p.request = req
+	if req.File != nil {
+		file, err := req.File.Open()
+		if err != nil {
+			return domainSend.GenericResponse{}, err
+		}
+		defer file.Close()
+		p.contents, err = io.ReadAll(file)
+		if err != nil {
+			return domainSend.GenericResponse{}, err
+		}
+	}
+	return domainSend.GenericResponse{MessageID: "fixture"}, nil
+}
+
+func TestMcpOAuthSendGuardsAndIdempotencyKey(t *testing.T) {
+	dm := whatsapp.NewDeviceManager(nil, nil, nil)
+	dm.AddDevice(whatsapp.NewDeviceInstance("office", nil, nil))
+	app := fiber.New()
+	useMcpOAuthMiddleware(app, newBasicAuthMiddleware(map[string]string{"user": "secret"}))
+	probe := &documentSendProbe{}
+	uimcp.Register(app, dm, uimcp.Deps{Send: probe})
+	for _, tc := range []struct {
+		origin, key string
+		status      int
+	}{
+		{"https://other.example", "blocked", fiber.StatusForbidden},
+		{"", strings.Repeat("a", 256), fiber.StatusBadRequest},
+		{"", "order-42", fiber.StatusOK},
+		{"", "", fiber.StatusOK},
+	} {
+		const rpc = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whatsapp_send","arguments":{"type":"document","phone":"628","device_id":"office","file_url":"https://example.org/report.pdf"}}}`
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(rpc))
+		req.SetBasicAuth("user", "secret")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Idempotency-Key", tc.key)
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, tc.status, resp.StatusCode)
+		if tc.status == fiber.StatusOK {
+			require.Equal(t, tc.key, probe.key)
+		} else {
+			require.Nil(t, probe.device)
+		}
+	}
+}
+
+func TestMcpDocumentUpload(t *testing.T) {
+	headerDevice := whatsapp.NewDeviceInstance("office", nil, nil)
+	override := whatsapp.NewDeviceInstance("sales", nil, nil)
+	dm := whatsapp.NewDeviceManager(nil, nil, nil)
+	dm.AddDevice(headerDevice)
+	dm.AddDevice(override)
+	app := fiber.New(fiber.Config{BodyLimit: int(config.WhatsappSettingMaxVideoSize)})
+	app.Use(newBasicAuthMiddleware(map[string]string{"user": "secret"}))
+	probe := &documentSendProbe{}
+	uimcp.Register(app, dm, uimcp.Deps{Send: probe})
+
+	const document = "%PDF-1.4\nfixture"
+	const publicURL = "https://example.org/report.pdf"
+	args := map[string]string{
+		"type": "document", "phone": "12025550123", "filename": `C:\Documents\report.txt`,
+		"content_base64": base64.StdEncoding.EncodeToString([]byte(document)), "mime_type": "application/pdf",
+	}
+	call := func(auth bool) (int, map[string]any) {
+		t.Helper()
+		encoded, err := json.Marshal(args)
+		require.NoError(t, err)
+		rpc := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whatsapp_send","arguments":` + string(encoded) + `}}`
+		resp, result := mcpRPCOnDevice(t, app, rpc, auth, "office")
+		return resp.Code, result
+	}
+
+	status, _ := call(false)
+	require.Equal(t, fiber.StatusUnauthorized, status)
+	require.Nil(t, probe.device)
+	status, result := call(true)
+	require.Equal(t, fiber.StatusOK, status)
+	require.Contains(t, result["result"], "content")
+	require.Same(t, headerDevice, probe.device)
+	require.Equal(t, []byte(document), probe.contents)
+	require.Equal(t, "application/pdf", probe.request.MIMEType)
+	require.Equal(t, "report.txt", probe.request.File.Filename)
+	require.Nil(t, probe.request.FileURL)
+
+	args["device_id"] = "sales"
+	// The multipart parser spills this fixture to disk. It is readable by the
+	// usecase during dispatch and the handler removes it after the call.
+	large := bytes.Repeat([]byte("document fixture\n"), 1<<17)
+	args["content_base64"] = base64.StdEncoding.EncodeToString(large)
+	status, _ = call(true)
+	require.Equal(t, fiber.StatusOK, status)
+	require.Same(t, override, probe.device)
+	require.True(t, bytes.Equal(large, probe.contents))
+	_, err := probe.request.File.Open()
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	delete(args, "content_base64")
+	args["file_url"] = publicURL
+	call(true)
+	require.Nil(t, probe.request.File)
+	require.NotNil(t, probe.request.FileURL)
+	require.Equal(t, publicURL, *probe.request.FileURL)
+	require.Empty(t, probe.request.MIMEType)
+
+	delete(args, "file_url")
+	// 3 MiB of raw data already occupies the 4 MiB MCP body budget before JSON.
+	args["content_base64"] = strings.Repeat("A", 4<<20)
+	status, _ = call(true)
+	require.Equal(t, fiber.StatusRequestEntityTooLarge, status)
 }
 
 type inlineDownloadProbe struct {

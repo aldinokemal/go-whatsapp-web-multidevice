@@ -617,13 +617,20 @@ func TestNativeFlowAsButtonForwardsPaymentParams(t *testing.T) {
 	params := `{"currency":"BRL","payment_settings":[{"type":"pix_static_code","pix_static_code":{"merchant_name":"Loja","key":"5531900000000","key_type":"PHONE"}}]}`
 
 	pix := nativeFlowAsButton("payment_info", params, "")
-	quick := nativeFlowAsButton("quick_reply", `{"display_text":"Sim","id":"yes"}`, "")
-	broken := nativeFlowAsButton("payment_info", "{", "")
-
 	if string(pix.Params) != params {
-		t.Fatalf("payment_info params not forwarded: %s", pix.Params)
+		t.Fatal("missing payment_info parameters")
 	}
-	if quick.Params != nil || broken.Params != nil {
-		t.Fatalf("params must only be forwarded for valid non-reply native-flow buttons")
+	for _, tc := range []struct{ name, raw string }{
+		{"quick_reply", `{"id":"yes"}`},
+		{"single_select", `{"sections":[]}`},
+		{"payment_info", "{"},
+		{"payment_info", "{}"},
+		{"payment_info", "null"},
+		{"payment_info", "[]"},
+		{"payment_info", `{"x":"` + strings.Repeat("a", 8192) + `"}`},
+	} {
+		if got := nativeFlowAsButton(tc.name, tc.raw, ""); got.Params != nil {
+			t.Errorf("unexpected parameters for %s (%d bytes)", tc.name, len(tc.raw))
+		}
 	}
 }

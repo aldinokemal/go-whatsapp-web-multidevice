@@ -3,21 +3,119 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"net/http"
 	"testing"
 
+	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
+	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
+	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
+
+// Each setting name must reach the whatsmeow category that fills the response field of the same name.
+func TestPrivacySettingNamesMatchResponseFields(t *testing.T) {
+	want := map[string]string{}
+	var categories []waBinary.Node
+	for name, setting := range validations.PrivacySettings {
+		want[name] = name
+		categories = append(categories, waBinary.Node{Tag: "category", Attrs: waBinary.Attrs{"name": string(setting.Type), "value": name}})
+	}
+	var settings types.PrivacySettings
+	(&whatsmeow.Client{}).DangerousInternals().ParsePrivacySettings(&waBinary.Node{Content: categories}, &settings)
+
+	body, err := json.Marshal(privacySettingsResponse(&settings))
+	require.NoError(t, err)
+	got := map[string]string{}
+	require.NoError(t, json.Unmarshal(body, &got))
+	require.Equal(t, want, got)
+}
+
+// mappedLIDs is a LID store holding the given phone-to-LID pairs.
+type mappedLIDs struct {
+	store.LIDStore
+	pairs map[types.JID]types.JID
+	err   error
+}
+
+func (m mappedLIDs) GetLIDForPN(_ context.Context, pn types.JID) (types.JID, error) {
+	return m.pairs[pn], m.err
+}
+
+func (m mappedLIDs) GetPNForLID(_ context.Context, lid types.JID) (types.JID, error) {
+	for pn, mapped := range m.pairs {
+		if mapped == lid {
+			return pn, m.err
+		}
+	}
+	return types.EmptyJID, m.err
+}
+
+func TestLookupLID(t *testing.T) {
+	typed := types.NewJID("5573912345678", types.DefaultUserServer)
+	registered := types.NewJID("557312345678", types.DefaultUserServer)
+	lid := types.NewJID("123456789012345", types.HiddenUserServer)
+	found := domainUser.LIDResponse{LID: "123456789012345@lid", PN: "557312345678@s.whatsapp.net"}
+	lookupErr := errors.New("lookup failed")
+	// IsOnWhatsApp stores the pair it returns, so the store knows the registered spelling afterwards.
+	stored := mappedLIDs{pairs: map[types.JID]types.JID{registered: lid}}
+
+	for _, tc := range []struct {
+		name      string
+		jid       types.JID
+		lids      mappedLIDs
+		lookup    *fakeRecipientLookup
+		want      domainUser.LIDResponse
+		wantErr   error
+		wantCalls int
+	}{
+		{name: "a stored phone mapping costs no lookup", jid: registered, lids: stored, lookup: &fakeRecipientLookup{}, want: found},
+		{
+			// Brazil's ninth digit: the typed spelling is not registered, the other one is.
+			name:      "an unmapped phone uses the spelling WhatsApp registered",
+			jid:       typed,
+			lids:      stored,
+			lookup:    &fakeRecipientLookup{numbers: []types.IsOnWhatsAppResponse{{IsIn: true, JID: lid, PhoneNumber: registered}}},
+			want:      found,
+			wantCalls: 1,
+		},
+		{
+			name:      "a number lookup without a LID falls back to the user info",
+			jid:       typed,
+			lookup:    &fakeRecipientLookup{numbers: []types.IsOnWhatsAppResponse{{IsIn: true, JID: registered}}, userInfo: map[types.JID]types.UserInfo{registered: {LID: lid}}},
+			want:      found,
+			wantCalls: 2,
+		},
+		{name: "a phone not on WhatsApp", jid: typed, lookup: &fakeRecipientLookup{userInfo: map[types.JID]types.UserInfo{}}, wantErr: pkgError.ErrLIDNotFound, wantCalls: 2},
+		{name: "a failed lookup is reported", jid: typed, lookup: &fakeRecipientLookup{err: lookupErr}, wantErr: lookupErr, wantCalls: 1},
+		{name: "a stored LID mapping", jid: lid, lids: stored, lookup: &fakeRecipientLookup{}, want: found},
+		{name: "a LID resolves only from the store", jid: lid, lookup: &fakeRecipientLookup{}, wantErr: pkgError.ErrLIDNotFound},
+		{name: "a store error stops a phone lookup", jid: typed, lids: mappedLIDs{err: lookupErr}, lookup: &fakeRecipientLookup{userInfo: map[types.JID]types.UserInfo{}}, wantErr: lookupErr},
+		{name: "a store error is reported", jid: lid, lids: mappedLIDs{err: lookupErr}, lookup: &fakeRecipientLookup{}, wantErr: lookupErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := lookupLID(t.Context(), tc.lids, tc.lookup, tc.jid)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.wantCalls, tc.lookup.calls)
+		})
+	}
+}
 
 func TestIsOnWhatsAppRejectsInvalidPhoneBeforeLookup(t *testing.T) {
 	ctx := whatsapp.ContextWithDevice(context.Background(), &whatsapp.DeviceInstance{})
@@ -48,6 +146,82 @@ func TestDecodeAvatarImageAcceptsSmallPNG(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 8, img.Bounds().Dx())
 	require.Equal(t, 8, img.Bounds().Dy())
+}
+
+func TestAvatarScalesTheFullCenteredSquare(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 1280, 960))
+	// A stripe just inside the left edge of the centered square would be
+	// lost by a fixed-size 640 px crop.
+	draw.Draw(src, image.Rect(160, 0, 240, 960), image.White, image.Point{}, draw.Src)
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, src))
+	avatar, err := decodeAvatarImage(&encoded)
+	require.NoError(t, err)
+	require.Equal(t, image.Rect(0, 0, 640, 640), avatar.Bounds())
+	require.Equal(t, color.NRGBA{255, 255, 255, 255}, avatar.At(20, 320))
+}
+
+func TestAccountActionsReturnDeviceErrors(t *testing.T) {
+	const group = "123456789@g.us"
+	const channel = "120363123456789@newsletter"
+	actions := map[string]func(context.Context) error{
+		"about": func(ctx context.Context) error {
+			return NewUserService(nil).ChangeAbout(ctx, domainUser.ChangeAboutRequest{About: "Available"})
+		},
+		"member add": func(ctx context.Context) error {
+			return NewGroupService(nil).SetGroupMemberAddMode(ctx, domainGroup.SetGroupMemberAddModeRequest{GroupID: group, MemberAddMode: "admin_add"})
+		},
+		"join approval": func(ctx context.Context) error {
+			return NewGroupService(nil).SetGroupJoinApproval(ctx, domainGroup.SetGroupJoinApprovalRequest{GroupID: group, JoinApproval: new(false)})
+		},
+		"delete chat": func(ctx context.Context) error {
+			return NewChatService(nil).DeleteChat(ctx, domainChat.DeleteChatRequest{ChatJID: group})
+		},
+		"remove avatar": func(ctx context.Context) error {
+			return NewUserService(nil).RemoveAvatar(ctx)
+		},
+		"lid": func(ctx context.Context) error {
+			_, err := NewUserService(nil).LID(ctx, domainUser.LIDRequest{Phone: " 628123456789"}) // a raw + in a query string arrives as a space
+			return err
+		},
+		"privacy": func(ctx context.Context) error {
+			_, err := NewUserService(nil).ChangePrivacySetting(ctx, domainUser.ChangePrivacySettingRequest{Setting: "last_seen", Value: "contacts"})
+			return err
+		},
+		"create channel": func(ctx context.Context) error {
+			_, err := NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: "News"})
+			return err
+		},
+		"mute channel": func(ctx context.Context) error {
+			return NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: channel}, true)
+		},
+		"unmute channel": func(ctx context.Context) error {
+			return NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: channel}, false)
+		},
+	}
+	for name, action := range actions {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, action(t.Context()), pkgError.ErrWaCLI)
+			ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("test", &whatsmeow.Client{}, nil))
+			require.ErrorIs(t, action(ctx), pkgError.ErrNotConnected)
+		})
+	}
+}
+
+func TestProfileChangesRejectMissingInputsBeforeLogin(t *testing.T) {
+	service := NewUserService(nil)
+	ctx := context.Background()
+	var invalid pkgError.ValidationError
+	require.ErrorAs(t, service.ChangeAvatar(ctx, domainUser.ChangeAvatarRequest{}), &invalid)
+	require.ErrorAs(t, service.ChangePushName(ctx, domainUser.ChangePushNameRequest{PushName: " \t "}), &invalid)
+	_, err := service.ChangePrivacySetting(ctx, domainUser.ChangePrivacySettingRequest{Setting: "read_receipts", Value: "contacts"})
+	require.ErrorAs(t, err, &invalid)
+	_, err = service.LID(ctx, domainUser.LIDRequest{Phone: "123@g.us"})
+	require.ErrorAs(t, err, &invalid)
+	_, err = NewNewsletterService().Create(ctx, domainNewsletter.CreateRequest{Name: " \t ", Description: "Daily"})
+	require.ErrorAs(t, err, &invalid)
+	require.ErrorAs(t, NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{NewsletterID: "123456789@g.us"}, true), &invalid)
+	require.ErrorAs(t, NewNewsletterService().SetMute(ctx, domainNewsletter.MuteRequest{}, false), &invalid)
 }
 
 func TestContactDisplayName(t *testing.T) {

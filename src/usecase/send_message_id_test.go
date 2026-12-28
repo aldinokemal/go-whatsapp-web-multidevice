@@ -25,10 +25,13 @@ func TestSendRequestExtrasPinsTheMessageID(t *testing.T) {
 	}
 
 	nodes := []waBinary.Node{{Tag: "biz"}}
-	caller := whatsmeow.SendRequestExtra{Timeout: 5 * time.Second, AdditionalNodes: &nodes}
+	caller := whatsmeow.SendRequestExtra{Timeout: 5 * time.Second, AdditionalNodes: &nodes, MediaHandle: "fixture-upload"}
 	merged := sendRequestExtras(ctx, caller)
 	if len(merged) != 1 || merged[0].ID != "3EB0AAAAAAAAAAAAAAAAAA" || merged[0].Timeout != 5*time.Second || merged[0].AdditionalNodes != &nodes {
 		t.Fatalf("merged = %+v, want pinned id plus the caller extra", merged)
+	}
+	if merged[0].MediaHandle != "fixture-upload" {
+		t.Fatalf("newsletter media handle = %q, want fixture-upload", merged[0].MediaHandle)
 	}
 	if caller.ID != "" {
 		t.Fatalf("caller id = %q, merging must not mutate the caller", caller.ID)

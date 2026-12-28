@@ -23,18 +23,26 @@ The following events can be received via webhook:
 | `chat_presence`      | Typing and recording indicators from contacts           |
 | `presence`           | Online/offline status of subscribed contacts            |
 | `group.participants` | Group member join/leave/promote/demote events           |
-| `group.info`         | Group name (subject) changed                            |
+| `group.info`         | Group settings changed: name, description, photo, permissions, disappearing timer, join approval, invite link |
 | `group.joined`       | You were added to a group                               |
 | `label.edit`         | WhatsApp label metadata changed                         |
 | `label.association`  | Label applied to or removed from a chat                 |
+| `chat.archive`       | Chat archived or unarchived on a linked device          |
 | `newsletter.joined`  | You subscribed to a newsletter/channel                  |
 | `newsletter.left`    | You unsubscribed from a newsletter                      |
 | `newsletter.message` | Live counter updates of a subscribed newsletter         |
 | `newsletter.mute`    | Newsletter mute setting changed                         |
 | `call.offer`         | Incoming call received                                  |
+| `call.accept`        | A call was answered (on any linked device)              |
+| `call.reject`        | A call was declined                                     |
+| `call.terminate`     | A call ended, including unanswered calls                |
 | `device.logged_out`  | The device was logged out, with WhatsApp's reason       |
 | `device.temporary_ban` | WhatsApp temporarily banned the account               |
 | `device.reachout_timelock` | WhatsApp restricted the account from starting new chats |
+| `device.paired`      | A QR code or pairing code was accepted                  |
+| `device.connected`   | The device connected and authenticated                  |
+| `device.disconnected` | The connection closed, with the reason              |
+| `device.qr`          | A new login QR code, or the end of the QR login. Sent only when listed |
 
 ## Event Filtering
 
@@ -62,10 +70,10 @@ WHATSAPP_WEBHOOK_EVENTS=label.edit,label.association
 WHATSAPP_WEBHOOK_EVENTS=newsletter.joined,newsletter.left,newsletter.message,newsletter.mute
 
 # Receive call events
-WHATSAPP_WEBHOOK_EVENTS=call.offer
+WHATSAPP_WEBHOOK_EVENTS=call.offer,call.accept,call.reject,call.terminate
 
 # Receive device events
-WHATSAPP_WEBHOOK_EVENTS=device.logged_out,device.temporary_ban,device.reachout_timelock
+WHATSAPP_WEBHOOK_EVENTS=device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban,device.reachout_timelock,device.qr
 
 # Receive all group and newsletter events
 WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.joined,newsletter.left,newsletter.message
@@ -83,7 +91,8 @@ WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.jo
 
 **Behavior:**
 
-- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** are forwarded (default behavior)
+- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** except `device.qr` are forwarded (default behavior)
+- `device.qr` is forwarded only when `WHATSAPP_WEBHOOK_EVENTS` or the device's `webhook_events` lists it
 - If configured, only the specified events are forwarded to webhooks
 - Event names are case-insensitive
 
@@ -143,6 +152,34 @@ All webhook requests include an HMAC SHA256 signature for security verification:
 - **Algorithm**: HMAC SHA256
 - **Secret**: set `WHATSAPP_WEBHOOK_SECRET` or `--webhook-secret` to a private value. The old published default `secret` is not a signing key. When the secret is unset, the process generates a random key that changes on restart and logs a warning.
 
+### Delivery Headers
+
+Every request also carries:
+
+| Header | Value |
+|--------|-------|
+| `X-Webhook-Request-Id` | A UUID for the delivery. It stays the same across retries of that delivery, so a receiver can drop one it already processed. |
+| `X-Webhook-Attempt` | `1` for the first try, then `2`, `3`, ... |
+| `X-Webhook-Timestamp` | Unix seconds when this attempt was sent. |
+| `X-Webhook-Signature-256` | `sha256=` + HMAC SHA256 of `<X-Webhook-Timestamp>.<raw body>` with the same secret. |
+
+`X-Hub-Signature-256` covers the body alone, so a captured request still verifies when it is replayed later. To reject replays, verify `X-Webhook-Signature-256` and refuse a timestamp older than a few minutes:
+
+```javascript
+function verifyFreshWebhook(rawBody, headers, secret, maxAgeSeconds = 300) {
+    const timestamp = headers['x-webhook-timestamp'];
+    if (Math.abs(Date.now() / 1000 - Number(timestamp)) > maxAgeSeconds) return false;
+    const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
+    const received = (headers['x-webhook-signature-256'] || '').replace('sha256=', '');
+    return received.length === expected.length &&
+        crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(received, 'hex'));
+}
+```
+
+### Custom Headers
+
+`WHATSAPP_WEBHOOK_HEADERS` (`--webhook-headers`) adds headers to the global `WHATSAPP_WEBHOOK` URLs, as comma-separated `Name: value` entries, for example `Authorization: Bearer abc,X-Tenant: 42`. A part that does not start with a header name continues the previous value, so `Accept: a, b` stays one header. A device webhook takes its own `webhook_headers` object (`POST /devices` or `PATCH /devices/{device_id}/webhook`). Global headers are never sent to a device's URLs and device headers are never sent to the global URLs, because they usually hold a receiver's credentials. GOWA refuses names it sets itself: `Content-Type`, `Content-Length`, `Host`, `Transfer-Encoding`, `Connection`, `X-Hub-Signature-256` and any `X-Webhook-*` header.
+
 ### Verification Example (Node.js)
 
 ```javascript
@@ -186,8 +223,9 @@ All webhook payloads follow a consistent top-level structure:
 ```json
 {
   "event": "message",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-12-10T08:00:00Z",
   "payload": {
     // Event-specific fields
   }
@@ -198,9 +236,10 @@ All webhook payloads follow a consistent top-level structure:
 
 | **Field**    | **Type** | **Description**                                                                                                     |
 |--------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
-| `device_id`  | string   | JID of the device that received this event (e.g., `628123456789@s.whatsapp.net`)                                    |
-| `session_id` | string   | ID of the emitting slot. Device events always set this field; auto-created slots may use a WhatsApp JID. Other events may omit it when the JID cannot be mapped to a session. |
+| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `chat.archive`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock`, `device.qr` |
+| `device_id`  | string   | Device ID, the same value REST takes in `X-Device-Id` and `/devices/{device_id}` (the ID registered via `POST /devices`; auto-created slots may use a WhatsApp JID). Device events always set it; other events omit it when the account JID maps to no device. |
+| `device_jid` | string   | WhatsApp JID of the account that received the event (e.g., `628123456789@s.whatsapp.net`); omitted while a device is not paired |
+| `timestamp`  | string   | RFC 3339 time of the event. Every event sets it; `message` events also keep their copy in `payload.timestamp`.      |
 | `payload`    | object   | Event-specific payload data                                                                                         |
 
 ### Common Payload Fields
@@ -217,7 +256,7 @@ Fields commonly found inside the `payload` object:
 | `from_name` | string   | Legacy message-event push name of the sender. It remains available for compatibility and is not replaced by `sender_display_name`. |
 | `timestamp` | string   | RFC3339 formatted timestamp (e.g., `2023-10-15T10:30:00Z`)                    |
 | `is_from_me` | boolean | Whether the message was sent by the current user                              |
-| `is_business` | boolean | `true` when an incoming message carries the sender's verified-name certificate. Omitted otherwise. A missing field does not establish whether the sender is a business. `GET /user/info` can provide additional upstream account metadata, but does not guarantee a definitive business classification. |
+| `is_business` | boolean | `true` when an incoming message carries the sender's verified-name certificate. Omitted otherwise. A missing field does not establish whether the sender is a business. The v10.5.0 device status field `results.is_business` describes your paired account separately. `GET /user/info` can provide additional upstream account metadata, but does not guarantee a definitive business classification. |
 | `verified_name` | string | Business name from the upstream verified-name certificate. Present only with `is_business` and when the name is non-empty. |
 | `verified_level` | string | Raw verification level reported with the certificate, as sent by WhatsApp. GOWA does not interpret this value or guarantee that it identifies an official badge. Present only with `is_business` and when WhatsApp sends it. |
 
@@ -237,12 +276,80 @@ resolution order.
 
 ## Message Events
 
+Messages sent from the phone or another linked device arrive as `message` events with `is_from_me: true`.
+WhatsApp does not echo messages sent through GOWA's send endpoints. Set `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true`
+(`--webhook-include-outgoing=true`) to receive these events over HTTP and WebSocket. The default is `false`.
+The `message` payload includes `is_from_me: true` and `"source": "api"`. HTTP delivery follows
+`WHATSAPP_WEBHOOK_EVENTS` and the ignore-JID rules. Chatwoot mirrors API sends separately.
+This option excludes API revokes, edits, and reactions. Bots should skip events with `is_from_me: true`
+to avoid replying to their own messages.
+
+With outgoing webhooks enabled, the sender reserves one of 64 slots before sending to WhatsApp.
+If all slots are busy, new sends wait for a slot or their request deadline. Delivery runs in
+the background after WhatsApp acknowledges the send. Incoming events use a separate pool.
+GOWA checks the sending slot's webhook configuration before sending and again before
+webhook delivery. If the configuration changed or cannot be verified, GOWA skips
+the HTTP callback and logs a warning. This keeps earlier messages from reaching a
+replacement destination. The WhatsApp send result and WebSocket delivery are unaffected.
+
+### Raw Message
+
+Set `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (`--webhook-include-raw=true`) to add whatsmeow's original message to
+`message`, `message.reaction`, `message.revoked` and `message.edited` events, including API sends when
+`WHATSAPP_WEBHOOK_INCLUDE_OUTGOING` is on. Use it to read fields GOWA does not extract yet. The default is `false`,
+which leaves payloads unchanged.
+
+`payload.raw.info` is whatsmeow's `types.MessageInfo` with its Go field names (`Chat`, `Sender`, `IsFromMe`, `ID`,
+`PushName`, `Timestamp`, ...). `payload.raw.message` is the `waE2E.Message` as protojson with lowerCamelCase names,
+without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
+and WhatsApp, so their fields can change with a GOWA update.
+
+This setting applies to all devices. HTTP webhooks receive `raw` only for events that pass their event and JID filters.
+[WebSocket subscribers](#websocket-events) using Basic Auth receive `raw` for their selected
+device and events, even when no webhook URL is set or `WHATSAPP_WEBHOOK_IGNORE_JIDS` excludes
+the chat from HTTP delivery. GOWA omits `payload.raw` for Device API keys.
+
+Enable this option only if you trust all receiving webhooks and WebSocket subscribers. Raw messages can include media keys, direct paths and
+URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
+which WhatsApp uses to decrypt poll votes and encrypted edits. GOWA omits group sender-key distributions.
+Base64 thumbnails and other raw fields increase payload size.
+
+```json
+{
+  "event": "message",
+  "device_id": "my-device",
+  "payload": {
+    "id": "3EB0C127D7BACC83D6A1",
+    "body": "Hi, I saw your ad",
+    "raw": {
+      "info": {
+        "Chat": "628123456789@s.whatsapp.net",
+        "Sender": "628123456789@s.whatsapp.net",
+        "IsFromMe": false,
+        "ID": "3EB0C127D7BACC83D6A1",
+        "PushName": "John Doe",
+        "Timestamp": "2026-12-18T09:00:00Z"
+      },
+      "message": {
+        "extendedTextMessage": {
+          "text": "Hi, I saw your ad",
+          "contextInfo": {"conversionSource": "FB_Ads"}
+        }
+      }
+    }
+  }
+}
+```
+
+The `info` object above is shortened; it carries every `MessageInfo` field.
+
 ### Text Message
 
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A1",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -262,7 +369,8 @@ resolution order.
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A2",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -289,7 +397,8 @@ resolution order.
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A3",
     "chat_id": "120363012345678901@g.us",
@@ -307,6 +416,10 @@ resolution order.
   resolved to the phone JID where the LID store knows it; one it cannot resolve stays a LID.
 - `mentions_lid` lists the mentions WhatsApp sent as LIDs, as sent. Omitted when there are none; `mentions` is omitted
   when nothing is mentioned.
+- `mentions_everyone` is `true` when the message mentions the whole group (`ContextInfo.nonJIDMentions`). Omitted
+  otherwise, also when `body` only contains the same text typed by hand.
+- `group_mentions` lists the community groups the message @mentions (`ContextInfo.groupMentions`), in order, without
+  duplicates. Omitted when there are none. Like the other mention fields, it applies to `message` events only.
 - Mentions in a media caption are rewritten from `@<lid>` to `@<phone>` in `body`, as they already are in text.
 
 ### Reaction Message
@@ -314,7 +427,8 @@ resolution order.
 ```json
 {
   "event": "message.reaction",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "88760C69D1F35FEB239102699AE9XXXX",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -330,13 +444,14 @@ resolution order.
 ```
 
 For a removal, `reaction` is an empty string. The optional `removed_reaction`
-contains the removed emoji when it was available in local chat storage. It is
+contains the removed emoji when it was available in GOWA's chat storage. It is
 omitted when the original reaction is unknown.
 
 ### Poll Messages
 
 Poll creations, votes, edits, and added options keep the normal `message` event name. The structured `poll` object lets
 existing `WHATSAPP_WEBHOOK_EVENTS=message` subscriptions receive poll interactions without another event allow-list.
+In GOWA v10.5.0, use `payload.poll.poll_id` in `POST /message/{message_id}/poll-vote`, `payload.chat_id` as `phone`, and the event's `device_id` to select the same slot. A vote event's `payload.id` identifies the vote itself. Send the original option names in `options`, or an empty array to withdraw.
 Option hashes are lowercase hexadecimal SHA-256 hashes of the exact option names.
 
 Poll creation:
@@ -344,7 +459,8 @@ Poll creation:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "POLL-1",
     "chat_id": "120363402106XXXXX@g.us",
@@ -369,7 +485,8 @@ Resolved vote:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "VOTE-1",
     "chat_id": "120363402106XXXXX@g.us",
@@ -451,7 +568,8 @@ Triggered when a message is successfully delivered to the recipient's device.
 ```json
 {
   "event": "message.ack",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-18T22:44:20Z",
   "payload": {
     "ids": [
@@ -474,7 +592,8 @@ Triggered when a message is read by the recipient (they opened the chat and saw 
 ```json
 {
   "event": "message.ack",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-18T22:44:44Z",
   "payload": {
     "ids": [
@@ -509,7 +628,7 @@ to use canonical message IDs and sender JIDs without device suffixes.
 | **Field**                          | **Type** | **Description**                                           |
 |------------------------------------|----------|-----------------------------------------------------------|
 | `event`                            | string   | Always `"message.ack"` for receipt events                 |
-| `device_id`                        | string   | JID of the device that received this event                |
+| `device_jid`                       | string   | JID of the device that received this event                |
 | `timestamp`                        | string   | RFC3339 formatted timestamp when the receipt was received |
 | `payload.ids`                      | array    | Array of message IDs that received the acknowledgment     |
 | `payload.chat_id`                  | string   | Chat identifier (group or individual chat). A LID chat whose phone number is known is reported as that phone JID, as on message events |
@@ -538,7 +657,8 @@ Triggered when a user starts typing a text message.
 ```json
 {
   "event": "chat_presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:00:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -558,7 +678,8 @@ Triggered when a user stops typing (pauses or clears the input field).
 ```json
 {
   "event": "chat_presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:00:05Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -578,7 +699,8 @@ Triggered when a user starts recording a voice message.
 ```json
 {
   "event": "chat_presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:01:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -598,7 +720,8 @@ Triggered when a user starts typing in a group chat.
 ```json
 {
   "event": "chat_presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:02:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -617,7 +740,7 @@ Triggered when a user starts typing in a group chat.
 | **Field**          | **Type** | **Description**                                                    |
 |--------------------|----------|--------------------------------------------------------------------|
 | `event`            | string   | Always `"chat_presence"` for typing events                         |
-| `device_id`        | string   | JID of the device that received this event                         |
+| `device_jid`       | string   | JID of the device that received this event                         |
 | `timestamp`        | string   | RFC3339 formatted timestamp when the event was processed           |
 | `payload.from`     | string   | JID of the user who is typing (e.g., `628987654321@s.whatsapp.net`)|
 | `payload.from_lid` | string   | LID of the user (if available, typically in group chats)           |
@@ -652,7 +775,8 @@ notifications matter, run the tracker on a secondary account or accept the trade
 ```json
 {
   "event": "presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:05:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -665,7 +789,8 @@ notifications matter, run the tracker on a secondary account or accept the trade
 ```json
 {
   "event": "presence",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:10:00Z",
   "payload": {
     "from": "628987654321@s.whatsapp.net",
@@ -679,7 +804,7 @@ notifications matter, run the tracker on a secondary account or accept the trade
 | **Field**          | **Type** | **Description**                                                     |
 |--------------------|----------|---------------------------------------------------------------------|
 | `event`            | string   | Always `"presence"` for online/offline events                       |
-| `device_id`        | string   | JID of the device that received this event                          |
+| `device_jid`       | string   | JID of the device that received this event                          |
 | `timestamp`        | string   | RFC3339 formatted timestamp when the event was processed            |
 | `payload.from`     | string   | JID of the user whose presence changed (e.g., `628987654321@s.whatsapp.net`) |
 | `payload.from_lid` | string   | LID of the user (if applicable)                                     |
@@ -701,7 +826,8 @@ Triggered when a WhatsApp label is created, renamed, reordered, activated/deacti
 ```json
 {
   "event": "label.edit",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:03:00Z",
   "payload": {
     "label_id": "9",
@@ -725,7 +851,8 @@ Triggered when a chat-level label is applied to or removed from a chat.
 ```json
 {
   "event": "label.association",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-22T12:04:00Z",
   "payload": {
     "label_id": "9",
@@ -740,7 +867,7 @@ Triggered when a chat-level label is applied to or removed from a chat.
 | **Field**                | **Type** | **Description**                                                                  |
 |--------------------------|----------|----------------------------------------------------------------------------------|
 | `event`                  | string   | `"label.edit"` for label metadata changes, or `"label.association"` for chat labels |
-| `device_id`              | string   | JID of the device that received this event                                       |
+| `device_jid`             | string   | JID of the device that received this event                                       |
 | `timestamp`              | string   | RFC3339 formatted timestamp from the app-state event, or processing time fallback |
 | `payload.label_id`       | string   | WhatsApp label identifier                                                        |
 | `payload.name`           | string   | Label display name (only when included by WhatsApp on `label.edit`)              |
@@ -756,6 +883,44 @@ Triggered when a chat-level label is applied to or removed from a chat.
 | `payload.chat_id`        | string   | Chat JID associated with the label on `label.association`                         |
 | `payload.chat_lid`       | string   | Original LID chat identifier when WhatsApp supplied a LID before normalization    |
 
+## Chat Archive Events
+
+Triggered when a chat is archived or unarchived on any device of the account, including the phone. The event comes
+from WhatsApp app-state sync and is forwarded as `chat.archive`, whether or not the chat is stored in chat storage.
+
+```json
+{
+  "event": "chat.archive",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-11-30T21:40:12.345Z",
+  "payload": {
+    "chat_id": "628987654321@s.whatsapp.net",
+    "archived": true,
+    "from_full_sync": false
+  }
+}
+```
+
+| **Field**                | **Type** | **Description**                                                                                  |
+|--------------------------|----------|--------------------------------------------------------------------------------------------------|
+| `timestamp`              | string   | When the chat was archived or unarchived on the device (RFC3339 with milliseconds, UTC), or the time GOWA received the event if WhatsApp sent none |
+| `payload.chat_id`        | string   | Chat JID without device suffix; `@g.us` for groups. A LID chat is resolved to its phone JID when known, otherwise it stays `@lid` |
+| `payload.chat_lid`       | string   | Original LID chat identifier, present only when WhatsApp supplied a LID                          |
+| `payload.archived`       | boolean  | `true` when the chat was archived, `false` when it was unarchived                                |
+| `payload.from_full_sync` | boolean  | `true` when the state was replayed by a full app-state sync (for example after pairing) rather than changed on a device. whatsmeow only emits these when `EmitAppStateEventsOnFullSync` is enabled, which GOWA does not do today, so it is normally `false` |
+
+Archiving through GOWA's own `POST /chat/{chat_jid}/archive` also produces a `chat.archive` event: after sending the
+change, WhatsApp returns it in the next app-state fetch, which is dispatched like a change from any other device.
+Consumers that archive through the API receive their own change back.
+
+Deliveries are not ordered: a retried delivery can arrive after a later change of the same chat. To keep the latest
+state, compare `timestamp` with the last change applied to the chat and ignore older ones.
+
+WhatsApp can also resend the current archive state of another chat in the same app-state patch, with the timestamp of
+when that chat was originally archived. Such an event is not necessarily a new action; compare `timestamp` with the last
+change applied to the chat.
+
 ## Group Events
 
 Group events are triggered when group metadata changes. Member join/leave events and admin promotions/demotions use the
@@ -768,7 +933,8 @@ Triggered when users join or are added to a group.
 ```json
 {
   "event": "group.participants",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:30:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -788,7 +954,8 @@ Triggered when users leave or are removed from a group.
 ```json
 {
   "event": "group.participants",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:32:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -807,7 +974,8 @@ Triggered when users are promoted to admin.
 ```json
 {
   "event": "group.participants",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:33:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -826,7 +994,8 @@ Triggered when users are demoted from admin.
 ```json
 {
   "event": "group.participants",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:34:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -843,21 +1012,57 @@ Triggered when users are demoted from admin.
 | **Field**         | **Type** | **Description**                                              |
 |-------------------|----------|--------------------------------------------------------------|
 | `event`           | string   | Always `"group.participants"` for participant events         |
-| `device_id`       | string   | JID of the device that received this event                   |
+| `device_jid`      | string   | JID of the device that received this event                   |
 | `timestamp`       | string   | RFC3339 formatted timestamp when the group event occurred    |
 | `payload.chat_id` | string   | Group identifier (e.g., `"120363402106XXXXX@g.us"`)          |
 | `payload.type`    | string   | Action type: `"join"`, `"leave"`, `"promote"`, or `"demote"` |
 | `payload.jids`    | array    | Array of user JIDs affected by this action                   |
 
-### Group Name Change
+### Group Settings Change
 
-Triggered when a group's name (subject) is changed, by any participant or by this device. This event uses the
-`group.info` event type.
+Triggered when a group setting changes, by any participant or by this device. One `group.info` event carries every
+setting changed in the same WhatsApp notification; `changes` lists them and only those fields are set. Participant
+changes in the same notification are sent separately as `group.participants`.
 
 ```json
 {
   "event": "group.info",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-12-10T08:00:00Z",
+  "payload": {
+    "chat_id": "120363402106XXXXX@g.us",
+    "changes": ["announce", "ephemeral"],
+    "announce": true,
+    "disappearing_timer": 86400,
+    "changed_by": "6289685XXXXXX@s.whatsapp.net"
+  }
+}
+```
+
+| **`changes` value** | **Fields**                                    | **Meaning**                                                         |
+|---------------------|-----------------------------------------------|---------------------------------------------------------------------|
+| `name`              | `name`, `name_set_by`                         | Group name (subject)                                                |
+| `topic`             | `topic`, `topic_deleted`, `topic_set_by`      | Group description; `topic_deleted` is `true` when it was removed    |
+| `picture`           | `picture_removed`, `picture_id`               | Group photo; `picture_id` is set when a new photo was set           |
+| `locked`            | `locked`                                      | `true` when only admins can edit group info                         |
+| `announce`          | `announce`                                    | `true` when only admins can send messages                           |
+| `ephemeral`         | `disappearing_timer`                          | Disappearing messages timer in seconds; `0` when turned off         |
+| `join_approval`     | `join_approval_required`                      | `true` when admins must approve new members                         |
+| `invite_link`       | `invite_link`                                 | The invite link was reset; holds the new link                       |
+| `deleted`           | `deleted`, `delete_reason`                    | The group was deleted                                               |
+| `suspended`         | `suspended`                                   | `true` when WhatsApp suspended the group, `false` when it lifted it |
+
+`changed_by` is the JID of the user who made the change, resolved from LID to phone number when possible, and omitted
+when WhatsApp does not say. Photo changes of individual users are not forwarded.
+
+#### Group Name Change
+
+```json
+{
+  "event": "group.info",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2025-07-28T10:35:00Z",
   "payload": {
     "chat_id": "120363402106XXXXX@g.us",
@@ -870,11 +1075,12 @@ Triggered when a group's name (subject) is changed, by any participant or by thi
 | **Field**             | **Type** | **Description**                                                                           |
 |-----------------------|----------|-------------------------------------------------------------------------------------------|
 | `event`               | string   | Always `"group.info"`                                                                     |
-| `device_id`           | string   | JID of the device that received this event                                                |
+| `device_jid`          | string   | JID of the device that received this event                                                |
 | `timestamp`           | string   | RFC3339 formatted timestamp when the name was changed                                     |
 | `payload.chat_id`     | string   | Group identifier (e.g., `"120363402106XXXXX@g.us"`)                                       |
 | `payload.name`        | string   | The new group name                                                                        |
 | `payload.name_set_by` | string   | JID of the user who changed the name, resolved from LID to phone number when possible. Omitted when WhatsApp does not say who changed it |
+| `payload.changes`     | array    | Settings changed in this event, for example `["name"]`                                    |
 
 ## Newsletter Events
 
@@ -888,7 +1094,8 @@ Triggered when you subscribe to a newsletter/channel.
 ```json
 {
   "event": "newsletter.joined",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-18T12:00:00Z",
   "payload": {
     "newsletter_id": "120363123456789@newsletter",
@@ -905,7 +1112,8 @@ Triggered when you unsubscribe from a newsletter/channel.
 ```json
 {
   "event": "newsletter.left",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-18T12:00:00Z",
   "payload": {
     "newsletter_id": "120363123456789@newsletter",
@@ -924,7 +1132,8 @@ followed channels are delivered as regular `message` events whose `chat_id` ends
 ```json
 {
   "event": "newsletter.message",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-18T12:00:00Z",
   "payload": {
     "newsletter_id": "120363123456789@newsletter",
@@ -946,7 +1155,8 @@ Triggered when you mute or unmute a newsletter.
 ```json
 {
   "event": "newsletter.mute",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-01-18T12:00:00Z",
   "payload": {
     "newsletter_id": "120363123456789@newsletter",
@@ -960,7 +1170,7 @@ Triggered when you mute or unmute a newsletter.
 | **Field**                      | **Type** | **Description**                                         |
 |--------------------------------|----------|---------------------------------------------------------|
 | `event`                        | string   | Event type (see table above)                            |
-| `device_id`                    | string   | JID of the device that received this event              |
+| `device_jid`                   | string   | JID of the device that received this event              |
 | `timestamp`                    | string   | RFC3339 formatted timestamp                             |
 | `payload.newsletter_id`        | string   | Newsletter identifier (e.g., `120363...@newsletter`)    |
 | `payload.name`                 | string   | Newsletter name (only in `newsletter.joined`)           |
@@ -992,7 +1202,8 @@ Triggered when an incoming call is received.
 ```json
 {
   "event": "call.offer",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-02-05T12:00:00Z",
   "payload": {
     "call_id": "ABC123DEF456",
@@ -1012,7 +1223,8 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 ```json
 {
   "event": "call.offer",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-02-05T12:00:00Z",
   "payload": {
     "call_id": "ABC123DEF456",
@@ -1031,15 +1243,60 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | **Field**                 | **Type** | **Description**                                            |
 |---------------------------|----------|------------------------------------------------------------|
 | `event`                   | string   | Always `"call.offer"` for call events                      |
-| `device_id`               | string   | JID of the device that received this event                 |
+| `device_jid`              | string   | JID of the device that received this event                 |
 | `timestamp`               | string   | RFC3339 formatted timestamp when the call was received     |
 | `payload.call_id`         | string   | Unique identifier for the call                             |
 | `payload.from`            | string   | JID of the caller                                          |
 | `payload.sender_display_name` | string | Dynamic sender label when `payload.from` is non-empty      |
 | `payload.auto_rejected`   | boolean  | Whether the call was auto-rejected                         |
+| `payload.video`           | boolean  | Present and true for video offers, including unsupported offers. Check `/call/status` before answering. |
 | `payload.remote_platform` | string   | Platform of the caller (e.g., `"android"`, `"ios"`)        |
 | `payload.remote_version`  | string   | WhatsApp version of the caller                             |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)               |
+| `payload.is_call_ended`   | boolean  | Present and true when the call was already over when the offer arrived, for example a call missed while the device was offline |
+| `payload.terminate_reason` | string  | With `is_call_ended` only: WhatsApp's reason, passed through unchanged, when it sends one |
+
+An offer with `is_call_ended` is a record of a past call. It cannot be answered or rejected, and
+`WHATSAPP_AUTO_REJECT_CALL` skips it, so `auto_rejected` is `false`. A `terminate_reason` of `accepted_elsewhere` or
+`rejected_elsewhere` means another linked device of this account handled the call.
+
+### Call Accept, Reject, and Terminate
+
+After the offer, WhatsApp reports what happened to the call. `call.accept` means it was answered, `call.reject` that it
+was declined, and `call.terminate` that it ended, including a call nobody answered. When the call was answered or
+declined on another linked device of this account, `by` is this account's JID.
+
+A `call.reject` with the `reason` `busy` or `enc` means that only the device that sent it could not take the call, and
+the other devices may still ring. Without a `reason`, the call was declined.
+
+```json
+{
+  "event": "call.terminate",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-12-10T08:01:30Z",
+  "payload": {
+    "call_id": "ABC123DEF456",
+    "from": "628987654321@s.whatsapp.net",
+    "by": "628987654321@s.whatsapp.net",
+    "reason": "timeout"
+  }
+}
+```
+
+| **Field**                 | **Type** | **Description**                                                                    |
+|---------------------------|----------|------------------------------------------------------------------------------------|
+| `payload.call_id`         | string   | The `call_id` of the matching `call.offer`                                         |
+| `payload.from`            | string   | JID of the caller, as in `call.offer`                                              |
+| `payload.from_lid`        | string   | LID of the caller when WhatsApp sent one                                           |
+| `payload.by`              | string   | JID of who answered, declined, or ended the call                                   |
+| `payload.by_device`       | integer  | Linked device number of `by`. Absent for the primary phone or when WhatsApp sends no device |
+| `payload.group_jid`       | string   | Group JID if this is a group call (optional)                                       |
+| `payload.remote_platform` | string   | `call.accept` only: platform of the client that answered, when WhatsApp sends it   |
+| `payload.remote_version`  | string   | `call.accept` only: WhatsApp version of that client, when WhatsApp sends it        |
+| `payload.reason`          | string   | `call.reject` and `call.terminate`: WhatsApp's reason, passed through unchanged, when it sends one |
+
+These events are not stored in the chat history.
 
 ### Configuration
 
@@ -1059,15 +1316,10 @@ WHATSAPP_AUTO_REJECT_CALL=true
 
 ### Reject Call via API
 
-In addition to auto-rejecting all calls, you can programmatically reject specific calls using the REST API. This is useful when you want to apply custom logic (e.g., time-of-day rules, caller whitelists, or agent availability checks).
-
-**Endpoint:** `POST /call/reject`
-
-**Headers:**
-```http
-X-Device-Id: <device_id>
-Content-Type: application/json
-```
+Use `POST /call/reject` to decline a ringing call. A [Device API key](device-api.md)
+requires both `whatsapp:read` and `whatsapp:send`. It selects the device automatically.
+For a device without a key, use the server's usual authentication and select the
+device that received the offer with `X-Device-Id`.
 
 **Request Body:**
 ```json
@@ -1084,7 +1336,8 @@ When you receive a `call.offer` webhook event, extract the values from the paylo
 ```json
 {
   "event": "call.offer",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "payload": {
     "call_id": "ABC123DEF456",
     "from": "628987654321@s.whatsapp.net",
@@ -1100,8 +1353,7 @@ When you receive a `call.offer` webhook event, extract the values from the paylo
 **Example (curl):**
 
 ```bash
-curl -X POST http://localhost:3000/call/reject \
-  -H "X-Device-Id: 628123456789@s.whatsapp.net" \
+printf 'Authorization: Bearer %s\n' "$DEVICE_API_KEY" | curl -fsS -H @- http://localhost:3000/call/reject \
   -H "Content-Type: application/json" \
   -d '{
     "caller_jid": "628987654321@s.whatsapp.net",
@@ -1111,45 +1363,65 @@ curl -X POST http://localhost:3000/call/reject \
 
 **Example (JavaScript/Node.js):**
 
+A shared receiver can get offers for several devices. Map each registered
+`device_id` to its own key and verify the webhook signature before dispatch.
+Use the original ID for the lookup and percent-encode it for `X-Device-Id`
+so a literal `+` arrives as `%2B`.
+
+For this synchronous example, set `WHATSAPP_WEBHOOK_TIMEOUT=15s` on GOWA.
+The receiver waits up to 12 seconds for the API, allowing for the native
+rejection timeout of 10 seconds and the round trip. The default webhook
+timeout of 10 seconds could trigger a retry while the request is in flight.
+
 ```javascript
 const axios = require('axios');
+const deviceKeys = new Map([
+  ['my-device', process.env.DEVICE_API_KEY],
+  ['sales+east', process.env.SALES_EAST_API_KEY],
+]);
 
-// When you receive a call.offer webhook event
 app.post('/webhook', async (req, res) => {
   const { event, payload, device_id } = req.body;
 
-  if (event === 'call.offer' && !payload.auto_rejected) {
-    // Apply your custom logic here
-    const shouldReject = checkBusinessHours() || isBlacklisted(payload.from);
-
-    if (shouldReject) {
-      try {
-        await axios.post('http://localhost:3000/call/reject', {
-          caller_jid: payload.from,
-          call_id: payload.call_id
-        }, {
-          headers: {
-            'X-Device-Id': device_id,
-            'Content-Type': 'application/json'
-          }
-        });
-        console.log(`Rejected call from ${payload.from}`);
-      } catch (error) {
-        console.error('Failed to reject call:', error.message);
-      }
-    }
+  if (event !== 'call.offer' || payload.auto_rejected || payload.is_call_ended) {
+    return res.sendStatus(200);
+  }
+  if (!checkBusinessHours() && !isBlacklisted(payload.from)) {
+    return res.sendStatus(200);
   }
 
-  res.sendStatus(200);
+  const key = deviceKeys.get(device_id);
+  if (!key) return res.sendStatus(503);
+
+  try {
+    await axios.post('http://localhost:3000/call/reject', {
+      caller_jid: payload.from,
+      call_id: payload.call_id
+    }, {
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'X-Device-Id': encodeURIComponent(device_id)
+      },
+      maxRedirects: 0,
+      timeout: 12000
+    });
+    res.sendStatus(200);
+  } catch (error) {
+    if (error.response?.status === 504 || error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+      console.warn('Call rejection unconfirmed. Outcome unknown.');
+      return res.sendStatus(202);
+    }
+    res.sendStatus(502);
+  }
 });
 ```
 
 **Important Notes:**
 
 - **Timing:** The call must still be ringing. Rejection will fail if the call has already ended or been answered.
-- **Device-scoped:** The `X-Device-Id` header is required and must match the device that received the call.
-- **Error handling:** If the call has already ended, the API will return an error. Handle this gracefully in your application.
-- **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
+- **Device selection:** If you supply `X-Device-Id` with a key, it must resolve to the same device.
+- **Error handling:** HTTP 504 (`GATEWAY_TIMEOUT`) or a client timeout leaves the outcome unknown. The worker or WhatsApp may have received the rejection. The receiver returns 202 to acknowledge the webhook without repeating the request. Check that the same call is still ringing before trying again. A missing key or other request error returns a non-2xx response so GOWA can retry delivery.
+- **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all ringing calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
 
 **Webhook Integration Pattern:**
 
@@ -1157,30 +1429,30 @@ app.post('/webhook', async (req, res) => {
 2. Set up a webhook receiver endpoint in your application
 3. When a `call.offer` event arrives, apply your business logic
 4. If the call should be rejected, call `POST /call/reject` with the values from the webhook payload
-5. The call is rejected on WhatsApp, and the caller sees a "declined" status
+5. A successful API response means GOWA sent the rejection. It does not confirm what the caller saw.
 
 ## Device Events
 
-Device events report what WhatsApp tells a device about its account: a logout and its reason, a temporary ban, or a
-restriction on starting new chats. Without them a temporary ban only shows as a disconnected device, and a reach-out
+Device events report the device's connection state (paired, connected, disconnected) and what WhatsApp tells a device
+about its account: a logout and its reason, a temporary ban, or a restriction on starting new chats. Without them a temporary ban only shows as a disconnected device, and a reach-out
 timelock only shows as sends failing with error 463.
 
 The codes are WhatsApp's, forwarded unchanged; the reason texts are whatsmeow's descriptions of them. A code whatsmeow
 does not know is still forwarded, with its generic reason text. Device events are not sent to Chatwoot.
 
-`session_id` is always set on device events, to the slot the event is about, so slots that share one WhatsApp number
+`device_id` is always set on device events, to the device the event is about, so slots that share one WhatsApp number
 can be told apart.
 
 ### Device Logged Out
 
 Triggered when the device is logged out remotely: unlinked from the phone, or logged out by WhatsApp. The device slot
-is kept for re-pairing, as before. `device_id` and `session_id` are the ones the device had before the logout.
+is kept for re-pairing, as before. `device_id` and `device_jid` are the ones the device had before the logout.
 
 ```json
 {
   "event": "device.logged_out",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-10-28T09:00:00Z",
   "payload": {
     "code": 401,
@@ -1204,8 +1476,8 @@ device can connect again once the ban expires.
 ```json
 {
   "event": "device.temporary_ban",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-10-28T09:00:00Z",
   "payload": {
     "code": 101,
@@ -1233,8 +1505,8 @@ reports the restriction as no longer active.
 ```json
 {
   "event": "device.reachout_timelock",
-  "device_id": "628123456789@s.whatsapp.net",
-  "session_id": "org_2",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
   "timestamp": "2026-10-28T09:00:00Z",
   "payload": {
     "is_active": true,
@@ -1243,13 +1515,82 @@ reports the restriction as no longer active.
 }
 ```
 
+### Device Paired, Connected, and Disconnected
+
+`device.paired` is sent when a QR code or pairing code is accepted; `jid` is the newly paired account, and `lid`,
+`platform`, and `business_name` are set when WhatsApp sends them. `device.connected` is sent each time the device
+connects and authenticates, including after an automatic reconnect; its payload is empty.
+
+`device.disconnected` is sent when the connection closes without a logout or ban:
+
+| **`reason`**      | **`auto_reconnect`** | **Meaning**                                                                                 |
+|-------------------|----------------------|---------------------------------------------------------------------------------------------|
+| `connection_lost` | `true`               | The server closed the connection unexpectedly; GOWA reconnects and sends `device.connected`. A slot that is not paired yet reports `false` and stays disconnected |
+| `stream_replaced` | `false`              | Another client connected with the same session; this device stays disconnected               |
+| `connect_failure` | `false`              | WhatsApp refused the connection with a code GOWA does not handle; `code` and `message` hold it |
+| `client_outdated` | `false`              | WhatsApp rejected this GOWA version; update GOWA                                             |
+
+A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ban` instead.
+
+```json
+{
+  "event": "device.disconnected",
+  "device_id": "org_2",
+  "device_jid": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-12-10T08:00:00Z",
+  "payload": {
+    "reason": "connection_lost",
+    "auto_reconnect": true
+  }
+}
+```
+
+### Device QR
+
+Sent during a QR login (`GET /devices/{device_id}/login`) for every QR code, including the one the login request
+returns, and for the states that end or interrupt it:
+
+| **`status`**                      | **Meaning**                                                                              |
+|-----------------------------------|------------------------------------------------------------------------------------------|
+| `code`                            | A new QR code to show                                                                    |
+| `timeout`                         | The codes ran out without a scan, or the server closed the connection; the login ended   |
+| `error`                           | Pairing failed after a scan, or a passkey step failed                                    |
+| `err-unexpected-state`            | A connect, connect failure or ban arrived during the login; the login ended              |
+| `err-client-outdated`             | WhatsApp rejected this GOWA version; the login ended                                     |
+| `err-scanned-without-multidevice` | A phone without multi-device support scanned the code; new codes still follow            |
+
+A successful scan is sent only as `device.paired`, so list that event as well. No final status is sent when a new login
+or a logout replaces the login, or when its three-minute limit passes, so stop showing a code at `expires_at`. Webhooks
+can arrive late or out of order: ignore an expired code, and any `device.qr` or `device.paired` with a lower `sequence`
+than the highest one you handled for that device. Pairing codes (`POST /devices/{device_id}/login/code`) have no event.
+
+**Treat `qr_code` as a secret.** Until it expires, anyone who scans it links their own account to this device slot.
+Webhooks receive `device.qr` only when an event list names it. WebSockets can subscribe through
+`events=device.qr` or `events=*`. Device API subscribers need both `whatsapp:read` and
+`whatsapp:session` to receive it.
+
+```json
+{
+  "event": "device.qr",
+  "device_id": "org_2",
+  "timestamp": "2026-12-25T09:00:00Z",
+  "payload": {
+    "status": "code",
+    "sequence": 1798185600007,
+    "qr_code": "https://wa.me/settings/linked_devices#2@AbCdEf...",
+    "expires_in_seconds": 60,
+    "expires_at": "2026-12-25T09:01:00Z"
+  }
+}
+```
+
 ### Device Event Fields
 
 | **Field**                    | **Type** | **Description**                                                                                                     |
 |------------------------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`                      | string   | `device.logged_out`, `device.temporary_ban` or `device.reachout_timelock`                                           |
-| `device_id`                  | string   | JID of the device the event is about; omitted when the slot has no JID yet                                          |
-| `session_id`                 | string   | Slot ID: the ID registered via `POST /devices`, or a WhatsApp JID for slots gowa created; always set                |
+| `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` or `device.qr` |
+| `device_id`                  | string   | Device ID: the ID registered via `POST /devices`, or a WhatsApp JID for devices gowa created; always set            |
+| `device_jid`                 | string   | WhatsApp JID of the device the event is about; omitted when the device has no JID yet                                |
 | `timestamp`                  | string   | RFC3339 formatted timestamp when the event was received                                                             |
 | `payload.code`               | number   | Logged out and temporary ban: the reason code                                                                       |
 | `payload.reason`             | string   | Logged out and temporary ban: whatsmeow's description of the code                                                   |
@@ -1259,8 +1600,28 @@ reports the restriction as no longer active.
 | `payload.is_active`          | boolean  | Reach-out timelock: whether the restriction is in force                                                             |
 | `payload.enforcement_type`   | string   | Reach-out timelock: WhatsApp's enforcement type, passed through unchanged; omitted when empty                       |
 | `payload.ends_at`            | string   | Reach-out timelock: RFC3339 time the restriction ends; omitted when WhatsApp gave none                              |
+| `payload.jid`                | string   | Paired: JID of the paired account                                                                                   |
+| `payload.reason`             | string   | Disconnected: `connection_lost`, `stream_replaced`, `connect_failure` or `client_outdated`                          |
+| `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
+| `payload.status`             | string   | QR: `code` for a new QR code, otherwise the state from the table above                                              |
+| `payload.sequence`           | number   | QR and paired: a higher number is a newer event, also after a restart unless the server clock was set back          |
+| `payload.qr_code`            | string   | QR: the text to render as a QR code; only with `code`                                                               |
+| `payload.expires_in_seconds` | number   | QR: seconds until the next code replaces this one; only with `code`                                                 |
+| `payload.expires_at`         | string   | QR: approximate RFC3339 end time, computed from `expires_in_seconds` when GOWA reads the code; only with `code`     |
 
 ## Media Messages
+
+Webhook payloads use the same relative `statics/media/…` paths for [local and S3 storage](media-storage.md).
+If the server has no [Device API keys](../README.md#device-api), resolve those paths against
+the GOWA base URL. Files are public by default. With `APP_STATICS_REQUIRE_AUTH=true`, send
+Basic Auth when fetching a file over HTTPS.
+
+While any Device API key is active, GOWA rejects bare paths for every device. Request
+the message through `GET /message/{message_id}/download` with the chat's `phone` parameter,
+then fetch the complete signed `results.file_url` with the same `Authorization` header.
+Use a Device API key with `whatsapp:read` for a protected slot or Basic Auth for an
+unprotected one. Never append credentials to the URL. Obtain a fresh link after a server
+restart, key change, device replacement or change of WhatsApp account.
 
 ### Image Message
 
@@ -1276,7 +1637,8 @@ With auto-download enabled (no caption):
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A3",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1297,7 +1659,8 @@ With auto-download enabled (with caption):
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A3",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1318,7 +1681,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A3",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1339,7 +1703,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A4",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1360,7 +1725,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A5",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1377,7 +1743,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A6",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1398,7 +1765,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A6",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1419,7 +1787,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "446AC2BAF2061B53E24CA526DBDFBD4E",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1436,7 +1805,8 @@ With auto-download disabled:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A7",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1450,6 +1820,9 @@ With auto-download disabled:
 
 ## Special Message Types
 
+In v10, shared contacts use `display_name`. Lists, locations, live locations and orders expose the fields documented below.
+They exclude embedded WhatsApp context and thumbnail bytes. Read quote information from the message's `replied_to_id` and `quoted_body` fields.
+
 ### Contact Message
 
 When a user shares a single contact:
@@ -1457,7 +1830,8 @@ When a user shares a single contact:
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "56B3DFF4994284634E7AAFEEF6F1A0A2",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1465,7 +1839,7 @@ When a user shares a single contact:
     "from_name": "John Doe",
     "timestamp": "2025-07-13T11:10:19Z",
     "contact": {
-      "displayName": "3Care",
+      "display_name": "3Care",
       "vcard": "BEGIN:VCARD\nVERSION:3.0\nN:;3Care;;;\nFN:3Care\nTEL;type=Mobile:+62 132\nEND:VCARD",
       "phone_number": "+62 132"
     }
@@ -1480,7 +1854,8 @@ When a user shares multiple contacts at once (via WhatsApp's multi-contact share
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "A1B2C3D4E5F6789012345678",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1489,12 +1864,12 @@ When a user shares multiple contacts at once (via WhatsApp's multi-contact share
     "timestamp": "2025-07-13T11:10:19Z",
     "contacts_array": [
       {
-        "displayName": "Alice",
+        "display_name": "Alice",
         "vcard": "BEGIN:VCARD\nVERSION:3.0\nN:;Alice;;;\nFN:Alice\nTEL;type=Mobile:+62 812 3456 7890\nEND:VCARD",
         "phone_number": "+62 812 3456 7890"
       },
       {
-        "displayName": "Bob",
+        "display_name": "Bob",
         "vcard": "BEGIN:VCARD\nVERSION:3.0\nN:;Bob;;;\nFN:Bob\nTEL;type=Mobile:+62 813 9876 5432\nEND:VCARD",
         "phone_number": "+62 813 9876 5432"
       }
@@ -1512,7 +1887,8 @@ Sent by WhatsApp Business / Cloud API senders (order confirmations, OTPs, bookin
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0A1B2C3D4E5F60718",
     "chat_id": "628123456789@s.whatsapp.net",
@@ -1536,11 +1912,13 @@ Sent by WhatsApp Business / Cloud API senders (order confirmations, OTPs, bookin
 ```
 
 - `body` is the whole message as plain text: title, body and footer, then one line per button. Chat storage keeps the same text, and Chatwoot receives it with its usual WhatsApp-to-Markdown conversion. A template with no text gets `Template message`.
-- `buttons[].type` is `url`, `call`, `quick_reply` or `copy` (`code` holds the value to copy). Other native-flow buttons keep their name as the type. Those other native-flow buttons (e.g. `payment_info`, a Pix card) also carry their raw `buttonParamsJSON` as `params`. `params` is omitted (never truncated) when the JSON is invalid, larger than 8192 bytes, or exactly `{}`, and for `quick_reply` and `single_select` buttons (their data is already in `id` and `rows`). To answer a list or button, use `POST /send/interactive-reply`; its `kind` also accepts the `interactive_reply.kind` values `button` and `template_button`.
+- `buttons[].type` is `url`, `call`, `quick_reply` or `copy` (`code` holds the value to copy). Other native-flow buttons keep their name as the type.
+- For other native-flow buttons, `params` contains the original JSON object. GOWA omits it for `quick_reply`, `single_select`, invalid or non-object JSON, `{}` and inputs over 8192 bytes. A `payment_info` object can contain a merchant name and Pix key. Treat these fields as sensitive.
+- Use `POST /send/interactive-reply` to answer a list or button. It accepts the webhook aliases `button` and `template_button`.
 - A `single_select` button lists its options in `rows` (`id`, `title`, `description`).
 - `header_type` is set when the header is media: `image`, `video`, `document`, `location` or `product`. The header media itself is not included.
 - Templates wrapping an interactive message use the same shape, plus `subtitle`, and `cards` for carousels. Their `body` is rendered like an interactive message (`[quick_reply] Stop updates`, `Card 1: …`, and `Interactive message` when empty).
-- Interactive, list and order messages keep their `interactive` (the same text as `body`), `list` and `order` (raw WhatsApp message fields) keys, and get a plain-text `body` too: `List: <title>` or `Order: <title>` first, then the remaining text and list rows.
+- Interactive messages include the same text in `interactive` and `body`. Lists and orders have a plain-text `body` with the title, remaining text and any list rows.
 
 ### Buttons Message
 
@@ -1574,9 +1952,29 @@ Prices are in WhatsApp's unit (amount × 1000). `body` is `Product: <title> (<cu
 }
 ```
 
+### List Message
+
+The `list` object can include `title`, `description`, `button_text`, `footer_text`, `list_type` and `sections`.
+For a single selection (`list_type: 1`), read the available options from `sections[].rows[]`.
+
+```json
+{
+  "title": "Menu",
+  "button_text": "Choose",
+  "list_type": 1,
+  "sections": [
+    {"title": "Drinks", "rows": [{"id": "tea", "title": "Tea", "description": "Black tea"}]}
+  ]
+}
+```
+
+Product lists (`list_type: 2`) can include `product_list_info` with `business_owner_jid`, `header_product_id`
+and `product_sections`. Each product section contains `title` and an array of `product_ids`.
+
 ### List / Button Reply
 
-A tap on a list row, a button, a template quick reply or a native-flow button. `selected_id` matches the list row's `rowID` or the button `id`:
+A tap on a list row, a button, a template quick reply or a native-flow button produces a selection.
+The `selected_id` matches the row or button `id`.
 
 ```json
 "selection": {
@@ -1592,10 +1990,15 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
 
 ### Location Message
 
+Both `location` and `live_location` use `latitude` and `longitude` in degrees. Optional measurements are
+`accuracy_in_meters`, `speed_in_mps` and `degrees_clockwise_from_magnetic_north`. A location can also include
+`name`, `address`, `url`, `is_live` and `comment`.
+
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6A9",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1603,8 +2006,8 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
     "from_name": "John Doe",
     "timestamp": "2023-10-15T11:15:00Z",
     "location": {
-      "degreesLatitude": -6.2088,
-      "degreesLongitude": 106.8456,
+      "latitude": -6.2088,
+      "longitude": 106.8456,
       "name": "Jakarta, Indonesia",
       "address": "Central Jakarta, DKI Jakarta, Indonesia"
     }
@@ -1614,10 +2017,13 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
 
 ### Live Location Message
 
+Live locations can also include `caption`, `sequence_number` and `time_offset`.
+
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "94D13237B4D7F33EE4A63228BBD79EC0",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1625,12 +2031,17 @@ A tap on a list row, a button, a template quick reply or a native-flow button. `
     "from_name": "John Doe",
     "timestamp": "2025-07-13T11:11:22Z",
     "live_location": {
-      "degreesLatitude": -7.8050297,
-      "degreesLongitude": 110.4549165
+      "latitude": -7.8050297,
+      "longitude": 110.4549165
     }
   }
 }
 ```
+
+### Group Invite Message
+
+A private group invite, such as the one `POST /group/participants` sends with `send_invite`, carries its
+caption in `body`. The invite code is absent from the standard payload. Enabling `WHATSAPP_WEBHOOK_INCLUDE_RAW` can expose it in `payload.raw`.
 
 ## Protocol Messages
 
@@ -1641,7 +2052,8 @@ Triggered when a message is deleted for the current user (DeleteForMe event).
 ```json
 {
   "event": "message.deleted",
-  "device_id": "628123456789@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
   "payload": {
     "deleted_message_id": "3EB0C127D7BACC83D6A1",
     "timestamp": "2025-07-13T11:12:00Z",
@@ -1679,7 +2091,8 @@ Triggered when a message is deleted for the current user (DeleteForMe event).
 ```json
 {
   "event": "message.revoked",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "F4062F2BBCB19B7432195AD7080DA4E2",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1701,7 +2114,8 @@ When a message is edited, the webhook includes the original message ID to track 
 ```json
 {
   "event": "message.edited",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "D6271D8223A05B4DA6AE9FE3CD632543",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1728,7 +2142,8 @@ When a message is edited, the webhook includes the original message ID to track 
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B2",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1749,7 +2164,8 @@ follow, then each item as a regular image or video message. The header is forwar
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0A1B2C3D4E5F6A7B8",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1769,7 +2185,8 @@ Each item carries `album_id`, the `id` of its header, so the items can be groupe
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0F1E2D3C4B5A6F7E8",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1789,7 +2206,8 @@ The header is not forwarded to Chatwoot, since it has no content of its own.
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B3",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1809,7 +2227,8 @@ When a conversation starts from a Meta Click-to-WhatsApp ad, the first inbound m
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B4",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1874,7 +2293,8 @@ containers. Every field is optional: a key is present only when WhatsApp sent a 
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B5",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1957,7 +2377,8 @@ values `button`, `template_button`, and `native_flow`. The `list` value stays th
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B7",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -1987,14 +2408,16 @@ values `button`, `template_button`, and `native_flow`. The `list` value stays th
 | `name`          | string   | Name of the native flow (`native_flow` only)                                                     |
 | `response_json` | string   | Raw JSON string with the submitted flow parameters (`native_flow` only)                          |
 
-Order messages keep the existing `order` object, which mirrors the WhatsApp `OrderMessage` (`orderID`, `orderTitle`,
-`itemCount`, ...), and add the snake_case fields below to it. `body` keeps the rendered order text described under
-[Business Template Message](#business-template-message); the raw text is in `order.title` and `order.message`.
+### Order Message
+
+The `order` object uses snake_case fields. Read the rendered summary from `body` and the original text from
+`order.title` and `order.message`.
 
 ```json
 {
   "event": "message",
-  "device_id": "628987654321@s.whatsapp.net",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
   "payload": {
     "id": "3EB0C127D7BACC83D6B8",
     "chat_id": "628987654321@s.whatsapp.net",
@@ -2003,12 +2426,7 @@ Order messages keep the existing `order` object, which mirrors the WhatsApp `Ord
     "is_from_me": false,
     "body": "Order: Jane's Store\nI'd like these, please",
     "order": {
-      "orderID": "1234567890",
-      "orderTitle": "Jane's Store",
       "message": "I'd like these, please",
-      "itemCount": 2,
-      "totalAmount1000": 150000,
-      "totalCurrencyCode": "BRL",
       "order_id": "1234567890",
       "title": "Jane's Store",
       "item_count": 2,
@@ -2019,7 +2437,7 @@ Order messages keep the existing `order` object, which mirrors the WhatsApp `Ord
 }
 ```
 
-**Order fields** (added to `order`):
+**Order fields**
 
 | **Field**           | **Type** | **Description**                                                |
 |---------------------|----------|----------------------------------------------------------------|
@@ -2030,7 +2448,11 @@ Order messages keep the existing `order` object, which mirrors the WhatsApp `Ord
 | `total_amount_1000` | integer  | Order total multiplied by 1000 (e.g., `150000` is 150.00)      |
 | `currency`          | string   | ISO 4217 currency code of the total                            |
 | `seller_jid`        | string   | JID of the seller                                              |
-| `token`             | string   | Order token, needed to fetch the order details                 |
+| `token`             | string   | Order token needed to fetch the order details                  |
+| `status`            | integer  | Inquiry (1), accepted (2) or declined (3)                        |
+| `surface`           | integer  | Catalog (1)                                                    |
+| `catalog_type`      | string   | Catalog type provided by the sender                            |
+| `order_request_message_id` | string | ID of the original order request message                  |
 
 ## Integration Guide
 
@@ -2182,18 +2604,79 @@ app.listen(3001, () => {
 
 ### Error Handling
 
-The webhook system includes retry logic with exponential backoff:
+GOWA sends the first request immediately. Starting in v10.4.0, retries after network
+errors or non-2xx responses use exponential backoff with equal jitter. Each URL independently picks a random
+wait between half the current limit and the full limit. The limit starts at 1 second
+and doubles after each failure up to 60 seconds. Set the attempt count to 1 to disable retries.
 
-- **Timeout**: 10 seconds per request
-- **Max Attempts**: 5 retries
-- **Backoff**: Exponential (1s, 2s, 4s, 8s, 16s)
+| Setting | Default | Environment / flag |
+|---------|---------|--------------------|
+| Attempts per URL, the first included (1-20) | `5` | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` / `--webhook-max-attempts` |
+| HTTP timeout of one attempt (at most 2 minutes) | `10s` | `WHATSAPP_WEBHOOK_TIMEOUT` / `--webhook-timeout` |
+
+The four default retry waits are 0.5–1, 1–2, 2–4 and 4–8 seconds after each failure.
+If every attempt times out, delivery can take up to **65 seconds per URL** (five 10-second attempts
+plus up to 15 seconds of waiting). Payload preparation has a separate deadline. GOWA delivers to
+all URLs in parallel and keeps retries in memory. Pending retries are lost when the process exits.
 
 Ensure your webhook endpoint:
 
-- Responds within 10 seconds
+- Responds within the webhook timeout (10 seconds by default)
 - Returns HTTP 2xx status for successful processing
 - Handles duplicate events gracefully
 - Validates signatures for security
+
+## WebSocket Events
+
+Authenticated `/ws` clients can subscribe without a webhook URL. With Basic Auth, select
+one device slot with `device_id` and list event names with `events`. Use `events=*` for
+all permitted events.
+
+```
+/ws?device_id=org_2&events=message,message.ack
+```
+
+A [Device API key](../README.md#device-api) with `whatsapp:read` selects its own slot.
+If supplied, `device_id` must be that slot's ID or a JID that resolves to it. Use the
+`Authorization: Bearer gowa_dev_...` header or, for browsers, offer the following
+WebSocket subprotocols over WSS.
+
+```js
+const url = "wss://gowa.example.com/ws?events=message,message.ack"
+const socket = new WebSocket(url, ["gowa.device", deviceApiKey])
+```
+
+GOWA echoes only `gowa.device`. The same authentication options apply to `/call/audio`
+and `/call/video`, which also need `whatsapp:send` and their own one-use call tokens.
+Never put a Device API key in a URL. The legacy `authorization` query parameter accepts
+only Base64-encoded Basic Auth credentials. Exclude `Authorization`, `Sec-WebSocket-Protocol`
+and credential-bearing queries from application and proxy logs.
+
+Each event arrives as a text frame:
+
+```json
+{
+  "code": "WEBHOOK_EVENT",
+  "message": "message.ack",
+  "result": {
+    "event": "message.ack",
+    "device_id": "org_2",
+    "device_jid": "628123456789@s.whatsapp.net",
+    "timestamp": "2026-12-18T09:00:00Z",
+    "payload": {}
+  }
+}
+```
+
+`result` contains the webhook body. GOWA omits `payload.raw` on Device API sockets and
+requires `whatsapp:session` for QR and passkey notifications, even with `events=*`.
+A socket receives only the events of its resolved device and only those it listed.
+Names are case-insensitive and unknown names are ignored. Send one
+comma-separated `events` parameter. Without `events` the socket keeps receiving only
+the existing device codes. Webhook URLs, `WHATSAPP_WEBHOOK_EVENTS`, device `webhook_events` and
+`WHATSAPP_WEBHOOK_IGNORE_JIDS` do not filter websocket delivery. Events that occur while the socket is disconnected are
+not replayed, and a socket that falls behind is disconnected. Issuing, rotating or revoking a key
+disconnects existing sockets for that device. `/app/info` reports `ws_events: true` when the server supports this.
 
 ## Configuration
 
@@ -2208,6 +2691,11 @@ WHATSAPP_WEBHOOK=https://app1.com/webhook,https://app2.com/webhook
 
 # Webhook secret for HMAC verification
 WHATSAPP_WEBHOOK_SECRET=your-super-secret-key
+
+# Extra headers for the global URLs, and retry settings
+WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"
+WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8
+WHATSAPP_WEBHOOK_TIMEOUT=15s
 ```
 
 ### Command Line Flags
@@ -2253,9 +2741,8 @@ WHATSAPP_WEBHOOK_SECRET=your-super-secret-key
     - Return response quickly, process in background
 
 4. **Missing media files**:
-    - Check media storage path configuration
-    - Ensure sufficient disk space
-    - Verify file permissions
+    - Check `MEDIA_STORAGE`, temporary disk space and local file permissions.
+    - For S3, check the bucket, prefix, endpoint, region and read/write permissions.
 
 ### Debug Logging
 

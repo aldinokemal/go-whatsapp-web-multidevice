@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"database/sql"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,7 +11,94 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/lib/pq"
+	"github.com/stretchr/testify/require"
 )
+
+func TestCheckSQLiteFileModeSequence(t *testing.T) {
+	t.Chdir(t.TempDir())
+	// Use an existing file so a missing database cannot mask a mode error.
+	require.NoError(t, os.WriteFile("store.db", nil, 0600))
+	for _, tc := range []struct {
+		modes string
+		valid bool
+	}{
+		{"ro&mode=rwc", false},
+		{"rw&mode=rwc", false},
+		{"rwc&mode=ro", true},
+		{"rwc&mode=rw&mode=ro", true},
+		{"rwc&mode=ro&mode=rw", false},
+		{"rw&mode=rw", true},
+		{"ro&mode=memory", true},
+		{"memory&mode=rwc", true},
+	} {
+		t.Run(tc.modes, func(t *testing.T) {
+			uri := "file:store.db?mode=" + tc.modes
+			db, err := sql.Open(sqlite.DriverName, uri)
+			require.NoError(t, err)
+			defer db.Close()
+			err = db.PingContext(t.Context())
+			require.Equal(t, tc.valid, err == nil, "driver %s: %v", sqlite.DriverName, err)
+			require.Equal(t, tc.valid, CheckSQLiteFile(uri, true) == nil, "Doctor must match the driver")
+		})
+	}
+}
+
+func TestCheckSQLiteFileURIOptions(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "store.db")
+	require.NoError(t, os.WriteFile(filename, nil, 0600))
+	path := filepath.ToSlash(filename)
+	if runtime.GOOS == "windows" {
+		path = "/" + path
+	}
+	uri := (&url.URL{Scheme: "file", Path: path}).String()
+	native := "unix"
+	if runtime.GOOS == "windows" {
+		native = "win32"
+	}
+	for name, tc := range map[string]struct {
+		uri   string
+		valid bool
+	}{
+		"empty authority":    {uri + "?mode=rw", true},
+		"localhost":          {strings.Replace(uri, "file://", "file://localhost", 1) + "?mode=rw", true},
+		"remote authority":   {strings.Replace(uri, "file://", "file://backup", 1) + "?mode=rw", false},
+		"remote memory":      {"file://backup/temp?mode=memory", false},
+		"unknown vfs":        {uri + "?vfs=bogus", false},
+		"empty vfs":          {uri + "?vfs=", false},
+		"unknown memory vfs": {"file:tmp?mode=memory&vfs=bogus", false},
+		"native vfs":         {uri + "?vfs=" + native, true},
+		"repeated vfs":       {uri + "?vfs=" + native + "&vfs=" + native, true},
+		// The CGO driver uses the final VFS. Modernc rejects conflicting names.
+		"conflicting vfs":                {uri + "?vfs=bogus&vfs=" + native, sqlite.DriverName == "sqlite3"},
+		"invalid cache":                  {uri + "?cache=bogus", false},
+		"valid cache":                    {uri + "?cache=shared", true},
+		"private cache":                  {uri + "?cache=private", true},
+		"terminated cache value":         {uri + "?cache=shared%00ignored", true},
+		"invalid terminated cache value": {uri + "?cache=bogus%00shared", false},
+		"invalid later cache":            {uri + "?cache=shared%00ignored&cache=bogus", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := sql.Open(sqlite.DriverName, tc.uri)
+			require.NoError(t, err)
+			defer db.Close()
+			err = db.PingContext(t.Context())
+			require.Equal(t, tc.valid, err == nil, "driver %s: %v", sqlite.DriverName, err)
+			require.Equal(t, tc.valid, CheckSQLiteFile(tc.uri, true) == nil, "Doctor must match the driver")
+		})
+	}
+}
+
+func TestInitDatabaseDoesNotDiscloseCredentials(t *testing.T) {
+	for _, scheme := range []string{"mysql", "postgres", "postgresql"} {
+		_, err := initDatabase(t.Context(), nil, scheme+"://user:secret@host:bad-port/db")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "secret")
+		if scheme != "mysql" {
+			require.ErrorContains(t, err, "parse postgres dsn")
+		}
+	}
+}
 
 func TestApplyPostgresTLSDefault(t *testing.T) {
 	isolatePostgresDialEnv(t)
@@ -344,7 +432,8 @@ func TestApplyPostgresTLSDefaultErrorsOmitPassword(t *testing.T) {
 	isolatePostgresDialEnv(t)
 
 	for _, dsn := range []string{
-		"postgres://user:secret@host:abc/db",   // url.Parse quotes the input
+		"postgres://user:secret@host:abc/db", // url.Parse quotes the input
+		"postgres:user:secret@host/db?sslmode=require",
 		"postgres:user:secret@host/db",         // lib/pq quotes an opaque URI as a key
 		"postgres://user:99999#secret@host/db", // '#' leaves "99999" as an invalid port
 	} {
@@ -410,6 +499,89 @@ func mustPostgresConfig(t *testing.T, dsn string) pq.Config {
 		t.Fatalf("pq.NewConfig(%q): %v", dsn, err)
 	}
 	return cfg
+}
+
+func TestExistingSQLiteFileURIReopensOnlyTheOriginalFile(t *testing.T) {
+	cases := map[string]string{
+		"escaped path and options":  "file:oauth%20%23%25.db?cache=private&mode=rwc#old-backup",
+		"bare filename":             "oauth fixture.db",
+		"legacy bare memory option": "oauth.db?mode=memory",
+		"final mode is persistent":  "file:oauth.db?cache=private&mode=memory&mode=rwc",
+	}
+	if runtime.GOOS != "windows" {
+		// Join the components without cleaning away the extra leading slash.
+		cases["bare path with leading slashes"] = strings.Join([]string{"", t.TempDir(), "oauth.db"}, "/")
+	}
+	for name, uri := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI(uri, true, true))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			_, err = db.Exec(`CREATE TABLE fixture (id INTEGER PRIMARY KEY)`)
+			require.NoError(t, err)
+			var seq int
+			var schema, filename string
+			require.NoError(t, db.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &filename))
+			require.NoError(t, db.Close())
+
+			existing, err := ExistingSQLiteFileURI(uri)
+			require.NoError(t, err)
+			require.NotEmpty(t, existing)
+			u, err := url.Parse(existing)
+			require.NoError(t, err)
+			modes := u.Query()["mode"]
+			require.NotEmpty(t, modes)
+			require.Equal(t, "rw", modes[len(modes)-1])
+			require.Empty(t, u.Fragment)
+			if strings.HasPrefix(uri, "file:") {
+				require.Equal(t, "private", u.Query().Get("cache"))
+			}
+			reopened, err := sql.Open(sqlite.DriverName, existing)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+			_, err = reopened.Exec(`INSERT INTO fixture VALUES (1)`)
+			require.NoError(t, err)
+			require.NoError(t, reopened.Close())
+
+			require.NoError(t, os.Remove(filename))
+			gone, err := sql.Open(sqlite.DriverName, existing)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, gone.Close()) })
+			require.Error(t, gone.Ping(), "a file removed after the lookup must stay absent")
+			require.NoFileExists(t, filename)
+			missing, err := ExistingSQLiteFileURI(uri)
+			require.NoError(t, err)
+			require.Empty(t, missing)
+		})
+	}
+}
+
+func TestExistingSQLiteFileURISkipsMemory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("fixture.db", nil, 0o600))
+	for _, uri := range []string{":memory:", "file::memory:", "file:fixture.db?mode=memory&cache=shared", "file:fixture.db?mode=rwc&mode=memory"} {
+		existing, err := ExistingSQLiteFileURI(uri)
+		require.NoError(t, err)
+		require.Empty(t, existing, "memory DSN %s", uri)
+	}
+}
+
+func TestExistingSQLiteFileURIPreservesBareReadOnlyOptions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("fixture.db", nil, 0o600))
+	uri, err := ExistingSQLiteFileURI("fixture.db?mode=ro&cache=private&immutable=1")
+	require.NoError(t, err)
+	u, err := url.Parse(uri)
+	require.NoError(t, err)
+	require.Equal(t, "ro", u.Query().Get("mode"))
+	require.Equal(t, "private", u.Query().Get("cache"))
+	require.Equal(t, "1", u.Query().Get("immutable"))
+	db, err := sql.Open(sqlite.DriverName, uri)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.Exec("CREATE TABLE fixture (id INTEGER)")
+	require.Error(t, err)
 }
 
 func TestSQLiteDatabasePathSurvivesPragmas(t *testing.T) {

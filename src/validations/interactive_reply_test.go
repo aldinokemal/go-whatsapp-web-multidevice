@@ -52,6 +52,10 @@ func TestValidateInteractiveReply(t *testing.T) {
 			r.Kind, r.Name = "native_flow", "payment_info"
 			r.ParamsJSON = `{"x":"` + strings.Repeat("é", 4093) + `"}`
 		}, false},
+		{"adding the selected id exceeds the byte cap", func(r *domainSend.InteractiveReplyRequest) {
+			r.Kind, r.Name = "native_flow", "quick_reply"
+			r.ParamsJSON = `{"x":"` + strings.Repeat("a", 8184) + `"}`
+		}, false},
 		{"params up to the webhook cap", func(r *domainSend.InteractiveReplyRequest) {
 			r.Kind, r.SelectedID, r.Name = "native_flow", "", "payment_info"
 			r.ParamsJSON = `{"x":"` + strings.Repeat("a", 6000) + `"}`
@@ -60,7 +64,7 @@ func TestValidateInteractiveReply(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := base()
 			tc.mutate(&req)
-			err := ValidateInteractiveReply(context.Background(), req)
+			err := ValidateInteractiveReply(context.Background(), &req)
 			if tc.valid {
 				require.NoError(t, err)
 			} else {

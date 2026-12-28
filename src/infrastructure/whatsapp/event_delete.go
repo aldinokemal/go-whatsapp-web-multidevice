@@ -17,7 +17,7 @@ func forwardDeleteToWebhook(ctx context.Context, evt *events.DeleteForMe, messag
 		return err
 	}
 
-	return forwardPayloadToConfiguredWebhooks(ctx, payload, "message.deleted")
+	return forwardPayloadToConfiguredWebhooks(ctx, payload, EventTypeMessageDeleted)
 }
 
 // createDeletePayload creates a webhook payload for delete events
@@ -50,9 +50,10 @@ func createDeletePayload(ctx context.Context, evt *events.DeleteForMe, message *
 		}
 	}
 
-	body["event"] = "message.deleted"
+	body["event"] = EventTypeMessageDeleted
+	body["timestamp"] = payload["timestamp"]
 	if deviceID != "" {
-		body["device_id"] = deviceID
+		body["device_jid"] = deviceID
 	}
 	body["payload"] = payload
 

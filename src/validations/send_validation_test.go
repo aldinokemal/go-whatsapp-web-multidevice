@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -248,6 +249,35 @@ func TestValidateSendFile(t *testing.T) {
 	}
 }
 
+func TestValidateSendVideoNote(t *testing.T) {
+	const contact, combined, recipient = "1728937129312@s.whatsapp.net",
+		"as_note cannot be combined with caption, view_once or gif_playback", "as_note is not supported for channels or status"
+	file := &multipart.FileHeader{Filename: "note.mp4", Size: 100, Header: map[string][]string{"Content-Type": {"video/mp4"}}}
+	for name, tt := range map[string]struct {
+		phone   string
+		request domainSend.VideoRequest
+		reason  string
+	}{
+		"contact":       {contact, domainSend.VideoRequest{Compress: true, HD: true}, ""},
+		"group":         {"120363000000000000@g.us", domainSend.VideoRequest{}, ""},
+		"caption":       {contact, domainSend.VideoRequest{Caption: "hi"}, combined},
+		"view once":     {contact, domainSend.VideoRequest{ViewOnce: true}, combined},
+		"gif playback":  {contact, domainSend.VideoRequest{GifPlayback: true}, combined},
+		"channel":       {"120363000000000000@newsletter", domainSend.VideoRequest{}, recipient},
+		"padded status": {" status@broadcast ", domainSend.VideoRequest{}, recipient},
+		"status with +": {"+status@broadcast", domainSend.VideoRequest{}, recipient},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.request.Phone, tt.request.Video, tt.request.AsNote = tt.phone, file, true
+			var want error
+			if tt.reason != "" {
+				want = pkgError.ValidationError(tt.reason)
+			}
+			assert.Equal(t, want, ValidateSendVideo(t.Context(), tt.request))
+		})
+	}
+}
+
 func TestValidateSendVideo(t *testing.T) {
 	file := &multipart.FileHeader{
 		Filename: "sample-video.mp4",
@@ -369,6 +399,24 @@ func TestValidateSendVideo(t *testing.T) {
 			err := ValidateSendVideo(context.Background(), tt.args.request)
 			assert.Equal(t, tt.err, err)
 		})
+	}
+}
+
+func TestMediaAndPreviewURLUserInfo(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{
+		{"http://example.com/image.png?name=user@example.com", true},
+		{"https://demo@example.com/image.png", true},
+		{"http://demo@example.com/image.png", false},
+	} {
+		link := domainSend.LinkRequest{
+			BaseRequest: domainSend.BaseRequest{Phone: "1728937129312@s.whatsapp.net"},
+			Link:        "https://example.com", Caption: "News", PreviewThumbnailURL: tc.raw,
+		}
+		assert.Equal(t, tc.valid, ValidateSendLink(t.Context(), link) == nil)
+		assert.Equal(t, tc.valid, validateMediaSource("image", nil, &tc.raw) == nil)
 	}
 }
 
@@ -823,7 +871,7 @@ func TestValidateSendAudio(t *testing.T) {
 					Header:   map[string][]string{"Content-Type": {"text/plain"}},
 				},
 			}},
-			err: pkgError.ValidationError("your audio type is not allowed. please use (audio/aac,audio/amr,audio/flac,audio/m4a,audio/m4r,audio/mp3,audio/mpeg,audio/ogg,audio/vnd.wav,audio/vnd.wave,audio/wav,audio/wave,audio/wma,audio/x-ms-wma,audio/x-pn-wav,audio/x-wav,)"),
+			err: pkgError.ValidationError("your audio type is not allowed. please use (audio/aac,audio/amr,audio/flac,audio/m4a,audio/m4r,audio/mp3,audio/mp4,audio/mpeg,audio/ogg,audio/vnd.wav,audio/vnd.wave,audio/wav,audio/wave,audio/wma,audio/x-ms-wma,audio/x-pn-wav,audio/x-wav,)"),
 		},
 	}
 
@@ -1002,6 +1050,14 @@ func TestValidateSendChatPresence(t *testing.T) {
 			args: args{request: domainSend.ChatPresenceRequest{
 				Phone:  "1728937129312@s.whatsapp.net",
 				Action: "stop",
+			}},
+			err: nil,
+		},
+		{
+			name: "should success with recording action",
+			args: args{request: domainSend.ChatPresenceRequest{
+				Phone:  "1728937129312@s.whatsapp.net",
+				Action: "recording",
 			}},
 			err: nil,
 		},
@@ -1316,5 +1372,47 @@ func TestValidateForwardMessage(t *testing.T) {
 			err := ValidateForwardMessage(context.Background(), tt.args.request)
 			assert.Equal(t, tt.err, err)
 		})
+	}
+}
+
+func TestValidateMediaSources(t *testing.T) {
+	ctx := t.Context()
+	base := domainSend.BaseRequest{Phone: "628123456789"}
+	url := "https://cdn.example.com/?id=1"
+	for _, tt := range []struct {
+		name, mime string
+		max        int64
+		validate   func(*multipart.FileHeader, *string) error
+	}{
+		{"image", "image/png", config.WhatsappSettingMaxImageSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendImage(ctx, domainSend.ImageRequest{BaseRequest: base, Image: file, ImageURL: url})
+		}},
+		{"sticker", "image/webp", config.WhatsappSettingMaxImageSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendSticker(ctx, domainSend.StickerRequest{BaseRequest: base, Sticker: file, StickerURL: url})
+		}},
+		{"audio", "audio/mpeg", config.WhatsappSettingMaxFileSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendAudio(ctx, domainSend.AudioRequest{BaseRequest: base, Audio: file, AudioURL: url})
+		}},
+		{"video", "video/mp4", config.WhatsappSettingMaxVideoSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: file, VideoURL: url})
+		}},
+		{"file", "application/pdf", config.WhatsappSettingMaxFileSize, func(file *multipart.FileHeader, url *string) error {
+			return ValidateSendFile(ctx, domainSend.FileRequest{BaseRequest: base, File: file, FileURL: url})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file := &multipart.FileHeader{Size: tt.max, Header: map[string][]string{"Content-Type": {tt.mime}}}
+			assert.NoError(t, tt.validate(file, nil))
+			assert.NoError(t, tt.validate(nil, &url))
+			assert.ErrorContains(t, tt.validate(file, &url), "cannot provide both")
+			file.Size++
+			assert.ErrorContains(t, tt.validate(file, nil), "size")
+			for _, invalid := range []string{"example.com/file", "ftp://example.com/file", "http:///file"} {
+				assert.Error(t, tt.validate(nil, &invalid), invalid)
+			}
+		})
+	}
+	for _, invalid := range []string{"example.com", "ftp://example.com"} {
+		assert.Error(t, ValidateSendLink(ctx, domainSend.LinkRequest{BaseRequest: base, Caption: "test", Link: invalid}))
 	}
 }

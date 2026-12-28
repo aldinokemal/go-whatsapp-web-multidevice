@@ -82,3 +82,35 @@ func TestRevokeMessageUsesCurrentDeviceAndChat(t *testing.T) {
 		})
 	}
 }
+
+// A status post is revoked like any own message: BuildRevoke to status@broadcast,
+// with whatsmeow resolving the recipients from the status privacy list.
+func TestRevokeMessageDeletesOwnStatus(t *testing.T) {
+	service, _, ctx := newMessageActionTestService(t, nil)
+	service.validateJIDFn = func(_ *whatsmeow.Client, jid string) (types.JID, error) {
+		require.Equal(t, types.StatusBroadcastJID.String(), jid)
+		return types.StatusBroadcastJID, nil
+	}
+	sent := false
+	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+		sent = true
+		assert.Equal(t, types.StatusBroadcastJID, recipient)
+		revoke := message.GetProtocolMessage()
+		require.NotNil(t, revoke)
+		assert.Equal(t, waE2E.ProtocolMessage_REVOKE, revoke.GetType())
+		assert.Equal(t, "status-1", revoke.GetKey().GetID())
+		assert.Equal(t, types.StatusBroadcastJID.String(), revoke.GetKey().GetRemoteJID())
+		assert.True(t, revoke.GetKey().GetFromMe())
+		assert.Empty(t, revoke.GetKey().GetParticipant())
+		return whatsmeow.SendResponse{ID: "revoke-status"}, nil
+	}
+
+	// The status post is not in chat storage, which must still revoke it as our own.
+	response, err := service.RevokeMessage(ctx, domainMessage.RevokeRequest{
+		MessageID: "status-1",
+		Phone:     types.StatusBroadcastJID.String(),
+	})
+	require.NoError(t, err)
+	assert.True(t, sent)
+	assert.Equal(t, "revoke-status", response.MessageID)
+}

@@ -40,13 +40,10 @@ func TestContextMetadataAllMessageProjections(t *testing.T) {
 			_, err := repo.db.Exec(`UPDATE messages SET context_metadata = ?`, tc.stored)
 			require.NoError(t, err)
 			reads := map[string]func() (*domainChatStorage.Message, error){
-				"global ID": func() (*domainChatStorage.Message, error) { return repo.GetMessageByID("reply") },
+
 				"device ID": func() (*domainChatStorage.Message, error) { return repo.GetMessageByIDAndDevice("device-a", "reply") },
 				"oldest history anchor": func() (*domainChatStorage.Message, error) {
 					return repo.GetOldestMessageByDevice("device-a", "chat@s.whatsapp.net")
-				},
-				"internal edit lookup": func() (*domainChatStorage.Message, error) {
-					return repo.getMessageByDeviceAndChatIDAndMessageID("device-a", "chat@s.whatsapp.net", "reply")
 				},
 				"device chat ID": func() (*domainChatStorage.Message, error) {
 					return repo.GetMessageByIDChatAndDevice("device-a", "chat@s.whatsapp.net", "reply")
@@ -64,7 +61,7 @@ func TestContextMetadataAllMessageProjections(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, messages, 1)
 			require.Equal(t, tc.want, messages[0].ContextMetadata)
-			messages, err = repo.SearchMessages("device-a", "chat@s.whatsapp.net", "reply", 10)
+			messages, err = repo.GetMessages(&domainChatStorage.MessageFilter{DeviceID: "device-a", ChatJID: "chat@s.whatsapp.net", Search: "reply", Limit: 10})
 			require.NoError(t, err)
 			require.Len(t, messages, 1)
 			require.Equal(t, tc.want, messages[0].ContextMetadata)
@@ -81,7 +78,7 @@ func TestContextMetadataWritesPreserveOmittedContextAndIsolation(t *testing.T) {
 				case "batch":
 					return repo.StoreMessagesBatch([]*domainChatStorage.Message{message})
 				case "sent":
-					return repo.storeSentMessagePreservingEdits(message)
+					return repo.StoreSentMessage(t.Context(), message)
 				default:
 					return repo.StoreMessage(message)
 				}
@@ -171,9 +168,9 @@ func TestContextMetadataLiveAndSentIngestion(t *testing.T) {
 					msg = &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: msg}}
 				}
 				if ingestion == "sent" {
-					require.NoError(t, repo.StoreSentMessageWithContext(ctx, "reply", "sender@s.whatsapp.net", "chat@s.whatsapp.net", "reply content", time.Now(), msg))
+					require.NoError(t, whatsapp.StoreSentMessage(ctx, repo, "reply", "sender@s.whatsapp.net", "chat@s.whatsapp.net", "reply content", time.Now(), msg))
 				} else {
-					require.NoError(t, repo.CreateMessage(ctx, &events.Message{
+					require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, &events.Message{
 						Info: types.MessageInfo{ID: "reply", Timestamp: time.Now(), MessageSource: types.MessageSource{
 							Chat: types.NewJID("chat", types.DefaultUserServer), Sender: types.NewJID("sender", types.DefaultUserServer),
 						}}, Message: msg,
@@ -203,10 +200,10 @@ func TestContextMetadataSentEditOrdering(t *testing.T) {
 			repo, ctx := orderTestRepo(t)
 			now := time.Now().UTC()
 			store := func() {
-				require.NoError(t, repo.StoreSentMessageWithContext(ctx, orderMsgID, orderDevice, orderChatJID, "original", now, replyProto()))
+				require.NoError(t, whatsapp.StoreSentMessage(ctx, repo, orderMsgID, orderDevice, orderChatJID, "original", now, replyProto()))
 			}
 			edit := func() {
-				require.NoError(t, repo.CreateMessage(ctx, editEvent(orderMsgID, "edited", now.Add(time.Second))))
+				require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, editEvent(orderMsgID, "edited", now.Add(time.Second))))
 			}
 			if editFirst {
 				edit()
@@ -219,7 +216,7 @@ func TestContextMetadataSentEditOrdering(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "edited", got.Content)
 			require.Equal(t, replyContextJSON, got.ContextMetadata)
-			require.NoError(t, repo.StoreSentMessageWithContext(ctx, orderMsgID, orderDevice, orderChatJID, "original", now, nil))
+			require.NoError(t, whatsapp.StoreSentMessage(ctx, repo, orderMsgID, orderDevice, orderChatJID, "original", now, nil))
 			got, err = repo.GetMessageByIDAndDevice(orderDevice, orderMsgID)
 			require.NoError(t, err)
 			require.Equal(t, "edited", got.Content)
@@ -246,7 +243,7 @@ func TestContextMetadataEditCanSupplyMissingReply(t *testing.T) {
 			}
 			evt := editEvent(orderMsgID, "edited", time.Now())
 			evt.Message.ProtocolMessage.EditedMessage = replyProto()
-			require.NoError(t, repo.CreateMessage(ctx, evt))
+			require.NoError(t, whatsapp.StoreMessageEvent(ctx, repo, evt))
 			got, err := repo.GetMessageByIDAndDevice(orderDevice, orderMsgID)
 			require.NoError(t, err)
 			require.Equal(t, replyContextJSON, got.ContextMetadata)

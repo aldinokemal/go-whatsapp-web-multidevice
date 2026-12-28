@@ -15,9 +15,16 @@ type IAppUsecase interface {
 	PasskeyConfirm(ctx context.Context, deviceID string) (err error)
 	Logout(ctx context.Context, deviceID string) (err error)
 	Reconnect(ctx context.Context, deviceID string) (err error)
-	Status(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
-	FirstDevice(ctx context.Context) (response DevicesResponse, err error)
+	Status(ctx context.Context, deviceID string) (StatusResponse, error)
 	FetchDevices(ctx context.Context) (response []DevicesResponse, err error)
+}
+
+type StatusResponse struct {
+	DeviceID    string `json:"device_id"`
+	IsConnected bool   `json:"is_connected"`
+	IsLoggedIn  bool   `json:"is_logged_in"`
+	JID         string `json:"jid"`
+	IsBusiness  bool   `json:"is_business"`
 }
 
 type DevicesResponse struct {

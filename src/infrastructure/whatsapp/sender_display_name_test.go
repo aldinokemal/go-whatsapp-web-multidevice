@@ -5,9 +5,11 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 type senderDisplayNameContactGetter struct {
@@ -23,6 +25,35 @@ func (g *senderDisplayNameContactGetter) GetContact(_ context.Context, jid types
 		return types.ContactInfo{}, g.err
 	}
 	return g.contacts[jid], nil
+}
+
+func TestContactCallbacksDuringRemoteLogout(t *testing.T) {
+	device := &store.Device{Container: &store.NoopStore{}}
+	client := &whatsmeow.Client{Store: device}
+	slot := NewDeviceInstance("sales", client, nil)
+	// A new pairing only has contacts after whatsmeow initializes the store.
+	device.ID = &mentionAccount
+	device.Contacts = &senderDisplayNameContactGetter{contacts: map[types.JID]types.ContactInfo{
+		mentionPhone: {Found: true, FullName: "Saved name"},
+	}}
+	require.Nil(t, slot.PairedSender())
+	ctx := ContextWithDevice(t.Context(), slot.snapshotForEvent(client, &events.PairSuccess{ID: mentionAccount}))
+	done := make(chan error, 1)
+	go func() { done <- device.Delete(ctx) }()
+	peer := mentionPhone.String()
+	info, err := extractChatwootContactInfo(ctx, map[string]any{
+		"from": mentionAccount.String(), "is_from_me": true, "chat_id": peer,
+	})
+	payload := map[string]any{"from": peer}
+	addSenderDisplayName(ctx, client, payload, false, "Live name")
+	require.NoError(t, <-done)
+	require.NoError(t, err)
+	require.Equal(t, "Saved name", info.Name)
+	require.Equal(t, "Saved name", payload["sender_display_name"])
+
+	slot.ResetClient()
+	require.Empty(t, lookupContactDisplayName(ContextWithDevice(t.Context(), slot), peer))
+	require.Equal(t, "Saved name", lookupContactDisplayName(ctx, peer))
 }
 
 func TestPreferredContactDisplayName(t *testing.T) {

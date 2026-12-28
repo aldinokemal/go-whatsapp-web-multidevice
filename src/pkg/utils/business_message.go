@@ -255,8 +255,8 @@ func interactiveHeaderType(h *waE2E.InteractiveMessage_Header) string {
 	return ""
 }
 
-// maxNativeFlowParams caps the raw params forwarded to webhooks.
-const maxNativeFlowParams = 8192
+// MaxNativeFlowParams bounds native-flow JSON in webhook buttons and replies.
+const MaxNativeFlowParams = 8192
 
 func nativeFlowAsButton(name, paramsJSON, fallbackID string) BusinessButton {
 	var params nativeFlowButtonParams
@@ -271,7 +271,8 @@ func nativeFlowAsButton(name, paramsJSON, fallbackID string) BusinessButton {
 		return BusinessButton{Type: "copy", Text: text, Code: params.Copy}
 	}
 	button := BusinessButton{Type: name, Text: text, ID: cmp.Or(params.ID, fallbackID)}
-	if name != "quick_reply" && name != "single_select" && len(paramsJSON) <= maxNativeFlowParams && json.Valid([]byte(paramsJSON)) && paramsJSON != "{}" {
+	if name != "quick_reply" && name != "single_select" && len(paramsJSON) <= MaxNativeFlowParams &&
+		strings.HasPrefix(strings.TrimSpace(paramsJSON), "{") && paramsJSON != "{}" && json.Valid([]byte(paramsJSON)) {
 		button.Params = json.RawMessage(paramsJSON)
 	}
 	for _, section := range params.Sections {

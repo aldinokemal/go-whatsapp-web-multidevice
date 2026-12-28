@@ -4,16 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mau.fi/whatsmeow/types"
 )
 
 type newsletterServiceStub struct {
@@ -24,7 +25,21 @@ type newsletterServiceStub struct {
 	updatesRequest   *domainNewsletter.GetMessageUpdatesRequest
 	liveRequest      *domainNewsletter.LiveUpdatesRequest
 	followRequest    *domainNewsletter.FollowRequest
+	createRequest    *domainNewsletter.CreateRequest
+	muted            map[string]bool
 	contextDevice    *whatsapp.DeviceInstance
+}
+
+func (stub *newsletterServiceStub) Create(ctx context.Context, request domainNewsletter.CreateRequest) (domainNewsletter.Metadata, error) {
+	stub.createRequest = &request
+	stub.contextDevice, _ = whatsapp.DeviceFromContext(ctx)
+	return domainNewsletter.Metadata{ID: "120363123456789@newsletter"}, nil
+}
+
+func (stub *newsletterServiceStub) SetMute(ctx context.Context, request domainNewsletter.MuteRequest, mute bool) error {
+	stub.muted[request.NewsletterID] = mute
+	stub.contextDevice, _ = whatsapp.DeviceFromContext(ctx)
+	return nil
 }
 
 func (stub *newsletterServiceStub) Follow(ctx context.Context, request domainNewsletter.FollowRequest) error {
@@ -33,14 +48,14 @@ func (stub *newsletterServiceStub) Follow(ctx context.Context, request domainNew
 	return nil
 }
 
-func (stub *newsletterServiceStub) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (types.NewsletterMetadata, error) {
+func (stub *newsletterServiceStub) GetInfo(ctx context.Context, request domainNewsletter.GetInfoRequest) (domainNewsletter.Metadata, error) {
 	stub.infoRequest = &request
-	return types.NewsletterMetadata{ID: types.NewJID("120363123456789", types.NewsletterServer)}, nil
+	return domainNewsletter.Metadata{ID: "120363123456789@newsletter"}, nil
 }
 
 func (stub *newsletterServiceStub) Directory(ctx context.Context, request domainNewsletter.DirectoryRequest) (domainNewsletter.DirectoryResponse, error) {
 	stub.directoryRequest = &request
-	return domainNewsletter.DirectoryResponse{Data: []types.NewsletterMetadata{}}, nil
+	return domainNewsletter.DirectoryResponse{Data: []domainNewsletter.Metadata{}}, nil
 }
 
 func (stub *newsletterServiceStub) GetMessageUpdates(ctx context.Context, request domainNewsletter.GetMessageUpdatesRequest) (domainNewsletter.GetMessagesResponse, error) {
@@ -84,7 +99,7 @@ func TestDownloadNewsletterMediaRoute(t *testing.T) {
 	service := &newsletterServiceStub{}
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		c.Locals("device", device)
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
 		return c.Next()
 	})
 	InitRestNewsletter(app, service)
@@ -113,7 +128,7 @@ func TestDownloadNewsletterMediaRoute(t *testing.T) {
 func newNewsletterTestApp(service *newsletterServiceStub, device *whatsapp.DeviceInstance) *fiber.App {
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		c.Locals("device", device)
+		c.SetContext(whatsapp.ContextWithDevice(c.Context(), device))
 		return c.Next()
 	})
 	InitRestNewsletter(app, service)
@@ -136,6 +151,60 @@ func TestNewsletterFollowRoute(t *testing.T) {
 	assert.Same(t, device, service.contextDevice)
 }
 
+func TestNewsletterCreateRoute(t *testing.T) {
+	device := whatsapp.NewDeviceInstance("device-a", nil, nil)
+	service := &newsletterServiceStub{}
+	app := newNewsletterTestApp(service, device)
+
+	request := httptest.NewRequest("POST", "/newsletter/create", strings.NewReader(`{"name":"News","description":"Daily"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response, err := app.Test(request)
+
+	require.NoError(t, err)
+	require.Equal(t, fiber.StatusOK, response.StatusCode)
+	require.Equal(t, &domainNewsletter.CreateRequest{Name: "News", Description: "Daily"}, service.createRequest)
+	assert.Same(t, device, service.contextDevice)
+	var body struct {
+		Results domainNewsletter.Metadata `json:"results"`
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
+	assert.Equal(t, "120363123456789@newsletter", body.Results.ID)
+}
+
+func TestNewsletterMuteRoutes(t *testing.T) {
+	device := whatsapp.NewDeviceInstance("device-a", nil, nil)
+	service := &newsletterServiceStub{muted: map[string]bool{}}
+	app := newNewsletterTestApp(service, device)
+
+	for _, test := range []struct {
+		path  string
+		muted bool
+	}{{"/newsletter/mute", true}, {"/newsletter/unmute", false}} {
+		request := httptest.NewRequest("POST", test.path, strings.NewReader(`{"newsletter_id":"120363123456789@newsletter"}`))
+		request.Header.Set("Content-Type", "application/json")
+		response, err := app.Test(request)
+
+		require.NoError(t, err)
+		require.Equal(t, fiber.StatusOK, response.StatusCode, test.path)
+		require.Contains(t, service.muted, "120363123456789@newsletter", test.path)
+		assert.Equal(t, test.muted, service.muted["120363123456789@newsletter"], test.path)
+		assert.Same(t, device, service.contextDevice, test.path)
+	}
+}
+
+func TestNewsletterOwnerRoutesRejectMalformedBodies(t *testing.T) {
+	app := fiber.New()
+	app.Use(middleware.Recovery())
+	InitRestNewsletter(app, &newsletterServiceStub{muted: map[string]bool{}})
+	for _, path := range []string{"/newsletter/create", "/newsletter/mute", "/newsletter/unmute"} {
+		request := httptest.NewRequest("POST", path, strings.NewReader("{"))
+		request.Header.Set("Content-Type", "application/json")
+		response, err := app.Test(request)
+		require.NoError(t, err)
+		assert.Equal(t, fiber.StatusBadRequest, response.StatusCode, path)
+	}
+}
+
 func TestNewsletterInfoRouteByInvite(t *testing.T) {
 	service := &newsletterServiceStub{}
 	app := newNewsletterTestApp(service, whatsapp.NewDeviceInstance("device-a", nil, nil))
@@ -153,11 +222,13 @@ func TestNewsletterDirectoryRouteBindsFilters(t *testing.T) {
 	service := &newsletterServiceStub{}
 	app := newNewsletterTestApp(service, whatsapp.NewDeviceInstance("device-a", nil, nil))
 
-	response, err := app.Test(httptest.NewRequest("GET", "/newsletter/directory?view=TRENDING&limit=10&country_codes=BR&country_codes=ID&search_text=news", nil))
+	cursor := " +/&=?% opaque "
+	response, err := app.Test(httptest.NewRequest("GET", "/newsletter/directory?view=TRENDING&limit=10&country_codes=BR&country_codes=ID&search_text=news&cursor="+url.QueryEscape(cursor), nil))
 
 	require.NoError(t, err)
 	require.Equal(t, fiber.StatusOK, response.StatusCode)
 	require.NotNil(t, service.directoryRequest)
+	assert.Equal(t, cursor, service.directoryRequest.Cursor)
 	assert.Equal(t, "TRENDING", service.directoryRequest.View)
 	assert.Equal(t, 10, service.directoryRequest.Limit)
 	assert.Equal(t, "news", service.directoryRequest.SearchText)

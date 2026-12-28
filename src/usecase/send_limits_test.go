@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -45,36 +46,36 @@ func withSendItemsDir(t *testing.T) {
 	t.Cleanup(func() { config.PathSendItems = orig })
 }
 
-func TestOpenImageForSendRejectsOversizedDimensions(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "huge.png")
-	require.NoError(t, os.WriteFile(path, pngWithIHDR(20000, 20000), 0600))
-	img, err := openImageForSend(path, false)
+func TestPrepareImageUploadBoundsDecode(t *testing.T) {
+	data := pngWithIHDR(20000, 20000)
+	_, img, err := prepareImageUpload(data, true, false)
 	require.ErrorIs(t, err, utils.ErrImageTooLarge)
 	require.Nil(t, img)
+	got, img, err := prepareImageUpload(data, false, false)
+	require.NoError(t, err)
+	require.Nil(t, img)
+	require.Equal(t, data, got)
 }
 
-func TestOpenImageForSendStillDecodesSmallImage(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "small.png")
+func TestPrepareImageUploadKeepsOriginal(t *testing.T) {
 	var encoded bytes.Buffer
 	require.NoError(t, png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 4, 5))))
-	require.NoError(t, os.WriteFile(path, encoded.Bytes(), 0600))
-	img, err := openImageForSend(path, false)
+	got, img, err := prepareImageUpload(encoded.Bytes(), false, false)
 	require.NoError(t, err)
+	require.Equal(t, encoded.Bytes(), got)
 	require.Equal(t, 4, img.Bounds().Dx())
 	require.Equal(t, 5, img.Bounds().Dy())
 }
 
 func TestGenerateImageDocThumbnailRejectsOversizedImage(t *testing.T) {
-	withSendItemsDir(t)
-	got := generateImageDocThumbnail(pngWithIHDR(9000, 9000), "big.png", "oversize")
+	got := generateImageDocThumbnail(pngWithIHDR(9000, 9000))
 	require.Nil(t, got)
 }
 
 func TestGenerateImageDocThumbnailKeepsSmallImage(t *testing.T) {
-	withSendItemsDir(t)
 	var encoded bytes.Buffer
 	require.NoError(t, jpeg.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 32, 16)), &jpeg.Options{Quality: 80}))
-	got := generateImageDocThumbnail(encoded.Bytes(), "photo.jpg", "small")
+	got := generateImageDocThumbnail(encoded.Bytes())
 	require.NotEmpty(t, got)
 	require.Equal(t, "image/jpeg", httpContentType(got))
 }
@@ -120,7 +121,7 @@ func TestGeneratePDFThumbnailDoesNotRenderOversizedPage(t *testing.T) {
 		runExternalOutput = origOut
 	})
 
-	got := generatePDFThumbnail(pdfWithMediaBox(200000, 200000), "huge")
+	got := generatePDFThumbnail(pdfWithMediaBox(200000, 200000))
 	require.Nil(t, got)
 	require.NotContains(t, rendered, "pdftoppm")
 	require.NotContains(t, rendered, "convert")
@@ -143,7 +144,7 @@ func TestGeneratePDFThumbnailRejectsWhenPDFInfoDisagrees(t *testing.T) {
 		runExternalOutput = origOut
 	})
 
-	got := generatePDFThumbnail(pdfWithMediaBox(612, 792), "lie")
+	got := generatePDFThumbnail(pdfWithMediaBox(612, 792))
 	require.Nil(t, got)
 	require.NotContains(t, rendered, "pdftoppm")
 	require.NotContains(t, rendered, "convert")
@@ -169,19 +170,20 @@ func TestGeneratePDFThumbnailAttemptsRenderForLetterPage(t *testing.T) {
 
 	// Only page 1 is measured, so a later oversized page does not block it.
 	pdf := append(pdfWithMediaBox(612, 792), "4 0 obj<</Type/Page/MediaBox[0 0 14400 14400]>>endobj\n"...)
-	got := generatePDFThumbnail(pdf, "letter")
+	got := generatePDFThumbnail(pdf)
 	require.Nil(t, got)
 	require.Contains(t, rendered, "pdftoppm")
 	require.Contains(t, rendered, "-cropbox")
 	require.Contains(t, rendered, "-scale-to-x")
 	require.Contains(t, rendered, "-scale-to-y")
-	require.Contains(t, rendered, "1275")
-	require.Contains(t, rendered, "1650")
+	require.Contains(t, rendered, "400")
+	require.Contains(t, rendered, "517")
 	require.NotContains(t, rendered, "-r")
 }
 
 func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 	withSendItemsDir(t)
+	var dir string
 	var rendered []string
 	origRun := runExternal
 	origOut := runExternalOutput
@@ -190,6 +192,18 @@ func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 		return nil
 	}
 	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		path := args[len(args)-1]
+		dir = filepath.Dir(path)
+		require.NotEqual(t, config.PathSendItems, dir)
+		require.Equal(t, filepath.Clean(os.TempDir()), filepath.Dir(dir))
+		if runtime.GOOS != "windows" {
+			f, err := os.Stat(path)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0600), f.Mode().Perm())
+			d, err := os.Stat(dir)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0700), d.Mode().Perm())
+		}
 		return nil, fmt.Errorf("pdfinfo failed")
 	}
 	t.Cleanup(func() {
@@ -198,8 +212,10 @@ func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 	})
 
 	// A decoy small MediaBox must not authorize pdftoppm when pdfinfo errors.
-	got := generatePDFThumbnail(pdfWithMediaBox(612, 792), "decoy")
+	got := generatePDFThumbnail(pdfWithMediaBox(612, 792))
 	require.Nil(t, got)
+	require.NotEmpty(t, dir)
+	require.NoDirExists(t, dir)
 	require.NotContains(t, rendered, "pdftoppm")
 	require.NotContains(t, rendered, "convert")
 }

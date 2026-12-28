@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -19,6 +20,14 @@ type Config struct {
 	IssuerURL   string
 	ResourceURL string
 	StorageURI  string
+	// Usernames enables startup reconciliation and bounds which subjects may use grants.
+	// Leave nil for a custom credential validator that does not expose an account roster.
+	Usernames []string
+	// DeviceIDs lists the devices offered after sign-in on the consent step.
+	// Nil offers none, so a grant can only allow every device.
+	DeviceIDs func() []string
+	// DeviceProtected excludes slots that require a Device API key from Basic Auth consent.
+	DeviceProtected func(context.Context, string) (bool, error)
 }
 
 type Client struct {

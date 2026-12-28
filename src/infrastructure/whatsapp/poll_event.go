@@ -68,19 +68,6 @@ func pollOptionsFromProto(options []*waE2E.PollCreationMessage_Option) []domainC
 	return result
 }
 
-func pollDeviceID(ctx context.Context, client *whatsmeow.Client) string {
-	if instance, ok := DeviceFromContext(ctx); ok && instance != nil {
-		if jid := instance.JID(); jid != "" {
-			return jid
-		}
-		return instance.ID()
-	}
-	if client != nil && client.Store != nil && client.Store.ID != nil {
-		return client.Store.ID.ToNonAD().String()
-	}
-	return ""
-}
-
 func pollChatIDs(ctx context.Context, client *whatsmeow.Client, evt *events.Message, referencedChats ...string) []string {
 	if evt == nil {
 		return nil
@@ -218,7 +205,7 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 	// reads during vote/edit decryption survive, keeping device-scoped values.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	deviceID := pollDeviceID(ctx, client)
+	deviceID := StorageDeviceID(ctx, client)
 	chatIDs := pollChatIDs(ctx, client, evt)
 	chatJID := ""
 	if len(chatIDs) > 0 {
@@ -228,11 +215,7 @@ func preparePollWebhookPayload(ctx context.Context, client *whatsmeow.Client, st
 
 	if poll, version := utils.ExtractPollCreationMessage(msg); poll != nil {
 		definition := pollDefinitionFromCreation(deviceID, chatJID, evt.Info.ID, version, poll, evt.Info.Timestamp)
-		if store != nil && definition.DeviceID != "" && definition.ChatJID != "" {
-			if err := store.UpsertPollDefinition(definition); err != nil {
-				logrus.Warnf("Failed to persist poll definition %s: %v", evt.Info.ID, err)
-			}
-		}
+		// StoreMessageEvent commits the creation and its options together.
 		return webhookPollFromDefinition("creation", definition)
 	}
 

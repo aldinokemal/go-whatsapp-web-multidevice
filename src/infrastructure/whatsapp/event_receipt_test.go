@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -14,6 +15,42 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
+
+type statusReceiptLogger struct {
+	waLog.Logger
+	lines []string
+}
+
+func (l *statusReceiptLogger) Debugf(format string, args ...any) {
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func TestHandleReceiptDebugStatusOnly(t *testing.T) {
+	previous := log
+	t.Cleanup(func() { log = previous })
+	capture := &statusReceiptLogger{Logger: waLog.Noop}
+	log = capture
+
+	own := types.NewJID("123456789", types.HiddenUserServer)
+	evt := &events.Receipt{
+		MessageSource: types.MessageSource{Chat: types.StatusBroadcastJID, Sender: own, IsFromMe: true},
+		MessageIDs:    []types.MessageID{"A", "B"},
+		Type:          types.ReceiptTypeSender,
+	}
+	handleReceipt(context.Background(), evt, "", nil)
+	evt.Type = types.ReceiptTypeRetry
+	evt.Sender.Device = 23
+	handleReceipt(context.Background(), evt, "", nil)
+
+	evt.Chat = own
+	handleReceipt(context.Background(), evt, "", nil)
+	evt.Type = types.ReceiptTypeSender
+	handleReceipt(context.Background(), evt, "", nil)
+	assert.Equal(t, []string{
+		`[STATUS_RECEIPT] type=sender message_ids=["A" "B"] from_me=true sender_device=0 sender_server=lid`,
+		`[STATUS_RECEIPT] type=retry message_ids=["A" "B"] from_me=true sender_device=23 sender_server=lid`,
+	}, capture.lines)
+}
 
 func TestShouldForwardReceipt(t *testing.T) {
 	original := config.WhatsappWebhookAllDeviceReceipts

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"unicode"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainNewsletter "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/newsletter"
@@ -36,15 +37,28 @@ func ValidateUnfollowNewsletter(ctx context.Context, request domainNewsletter.Un
 	return nil
 }
 
-func ValidateGetNewsletterMessages(ctx context.Context, request *domainNewsletter.GetMessagesRequest) error {
-	// Set default count if not provided
-	if request.Count == 0 {
-		request.Count = 50
+func ValidateCreateNewsletter(ctx context.Context, request domainNewsletter.CreateRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Name, validation.Required),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
 	}
+	return nil
+}
 
+func ValidateMuteNewsletter(ctx context.Context, request domainNewsletter.MuteRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.NewsletterID, validation.Required, validation.By(validateNewsletterJIDShape)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+	return nil
+}
+
+func ValidateGetNewsletterMessages(ctx context.Context, request *domainNewsletter.GetMessagesRequest) error {
 	err := validation.ValidateStructWithContext(ctx, request,
 		validation.Field(&request.NewsletterID, validation.Required, validation.By(validateNewsletterJIDShape)),
-		validation.Field(&request.Count, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Count),
 		validation.Field(&request.Before, validation.Min(0)),
 	)
 
@@ -73,13 +87,9 @@ func ValidateGetNewsletterInfo(ctx context.Context, request domainNewsletter.Get
 }
 
 func ValidateGetNewsletterMessageUpdates(ctx context.Context, request *domainNewsletter.GetMessageUpdatesRequest) error {
-	if request.Count == 0 {
-		request.Count = 50
-	}
-
 	err := validation.ValidateStructWithContext(ctx, request,
 		validation.Field(&request.NewsletterID, validation.Required, validation.By(validateNewsletterJIDShape)),
-		validation.Field(&request.Count, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Count),
 		validation.Field(&request.Since, validation.Min(int64(0))),
 		validation.Field(&request.After, validation.Required.Error("must be a message server ID; WhatsApp does not answer message_updates without it"), validation.Min(1)),
 	)
@@ -138,8 +148,12 @@ func validateNewsletterJIDShape(value any) error {
 		// checking on empty/non-string values here.
 		return nil
 	}
-	if !strings.HasSuffix(id, config.WhatsappTypeNewsletter) {
+	local, ok := strings.CutSuffix(id, config.WhatsappTypeNewsletter)
+	if !ok {
 		return pkgError.ValidationError("must end with " + config.WhatsappTypeNewsletter)
+	}
+	if local == "" || strings.ContainsAny(local, "@.:+") || strings.ContainsFunc(local, unicode.IsSpace) {
+		return pkgError.ValidationError("must be a valid newsletter JID")
 	}
 	return nil
 }
@@ -155,7 +169,7 @@ func ValidateNewsletterDirectory(ctx context.Context, request *domainNewsletter.
 		request.View = "RECOMMENDED"
 	}
 	if request.Limit == 0 {
-		request.Limit = 20
+		request.Limit = defaultPageSize
 	}
 	request.CountryCodes = normalizeUpperList(request.CountryCodes)
 	request.Categories = normalizeUpperList(request.Categories)

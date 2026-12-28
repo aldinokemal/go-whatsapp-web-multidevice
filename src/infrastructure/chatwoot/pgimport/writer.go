@@ -45,7 +45,7 @@ type ImportChatRequest struct {
 // update its progress tracker in the same shape as the REST path.
 type ImportResult struct {
 	ContactID       int
-	ConversationID  int
+	ConversationID  int // Account-scoped display_id used by the API and webhooks.
 	MessagesWrote   int
 	MessagesSkipped int // already present (idempotent replay)
 	MessagesFailed  int
@@ -91,18 +91,12 @@ func (i *Importer) ImportChat(ctx context.Context, req ImportChatRequest) (*Impo
 	}
 	res.ContactID = contactID
 
-	contactInboxID, err := i.upsertContactInbox(ctx, tx, contactID, req.ChatJID)
-	if err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("pgimport: upsert contact_inbox: %w", err)
-	}
-
-	convID, wasResolved, err := i.findOrCreateConversation(ctx, tx, contactID, contactInboxID, req.Messages)
+	conv, wasResolved, err := i.findOrCreateConversation(ctx, tx, contactID, req)
 	if err != nil {
 		_ = tx.Rollback()
 		return nil, fmt.Errorf("pgimport: conversation: %w", err)
 	}
-	res.ConversationID = convID
+	res.ConversationID = conv.displayID
 
 	var lastActivity time.Time
 	for _, msg := range req.Messages {
@@ -111,7 +105,7 @@ func (i *Importer) ImportChat(ctx context.Context, req ImportChatRequest) (*Impo
 			return res, err
 		}
 
-		link, wrote, err := i.insertMessageSavepoint(ctx, tx, convID, contactID, msg, isGroup)
+		link, wrote, err := i.insertMessageSavepoint(ctx, tx, conv, contactID, msg, isGroup)
 		switch {
 		case errors.As(err, &txFatalError{}):
 			// Transaction is broken — abort the loop. The caller (syncChatPG)
@@ -143,15 +137,15 @@ func (i *Importer) ImportChat(ctx context.Context, req ImportChatRequest) (*Impo
 		if lastActivity.IsZero() {
 			lastActivity = time.Now()
 		}
-		if err := i.touchConversation(ctx, tx, convID, lastActivity); err != nil {
+		if err := i.touchConversation(ctx, tx, conv.id, lastActivity); err != nil {
 			_ = tx.Rollback()
-			return res, fmt.Errorf("pgimport: touch conversation %d: %w", convID, err)
+			return res, fmt.Errorf("pgimport: touch conversation %d: %w", conv.id, err)
 		}
 		// Reopen only now, once something was actually added. A replay whose
 		// every row hit the idempotency probe reaches neither this branch nor
 		// the reopen, so a thread the agent resolved stays resolved.
 		if config.ChatwootReopenConversation && wasResolved {
-			if err := i.reopenConversation(ctx, tx, convID); err != nil {
+			if err := i.reopenConversation(ctx, tx, conv.id); err != nil {
 				_ = tx.Rollback()
 				return res, fmt.Errorf("pgimport: %w", err)
 			}
@@ -250,32 +244,11 @@ func (i *Importer) upsertContact(ctx context.Context, tx *sql.Tx, jid, name stri
 	return newID, nil
 }
 
-// upsertContactInbox links a contact to the configured inbox. Chatwoot
-// requires this row before a conversation can be opened — the inbox-side
-// `source_id` uniquely identifies the customer within an API channel.
-// Uses ON CONFLICT on the (inbox_id, source_id) UNIQUE index so a race
-// with the live REST path (which may create the same row concurrently)
-// resolves to a single winning row instead of a 23505 violation.
+// A contact may have several sources in an API inbox. Open a thread only
+// with this JID, and never claim the row if another contact owns it.
 func (i *Importer) upsertContactInbox(ctx context.Context, tx *sql.Tx, contactID int, jid string) (int, error) {
 	var id int
 	err := tx.QueryRowContext(ctx, `
-		SELECT id
-		FROM contact_inboxes
-		WHERE contact_id = $1 AND inbox_id = $2
-		LIMIT 1
-	`, contactID, i.inboxID).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if err != sql.ErrNoRows {
-		return 0, err
-	}
-
-	// Chatwoot's Rails model generates pubsub_token via a callback. In raw
-	// SQL we produce our own — gen_random_uuid() is guaranteed present:
-	// Chatwoot's schema.rb calls `enable_extension "pgcrypto"` at the top.
-	var newID int
-	err = tx.QueryRowContext(ctx, `
 		INSERT INTO contact_inboxes
 			(contact_id, inbox_id, source_id, hmac_verified,
 			 pubsub_token, created_at, updated_at)
@@ -284,12 +257,16 @@ func (i *Importer) upsertContactInbox(ctx context.Context, tx *sql.Tx, contactID
 			 replace(gen_random_uuid()::text, '-', ''), now(), now())
 		ON CONFLICT (inbox_id, source_id) DO UPDATE
 			SET updated_at = EXCLUDED.updated_at
+			WHERE contact_inboxes.contact_id = EXCLUDED.contact_id
 		RETURNING id
-	`, contactID, i.inboxID, jid).Scan(&newID)
+	`, contactID, i.inboxID, jid).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, fmt.Errorf("contact_inbox source belongs to another contact")
+	}
 	if err != nil {
 		return 0, fmt.Errorf("insert contact_inbox: %w", err)
 	}
-	return newID, nil
+	return id, nil
 }
 
 // conversationStatusForNew returns the Chatwoot conversation status enum a
@@ -304,7 +281,13 @@ func conversationStatusForNew() int {
 	return conversationStatusOpen
 }
 
-// findOrCreateConversation returns the id of the most recent conversation
+type conversationRef struct {
+	id        int    // Postgres foreign key
+	displayID int    // Chatwoot API and webhooks
+	sourceID  string // Contact inbox source used for read receipts
+}
+
+// findOrCreateConversation returns the most recent conversation
 // for (account, inbox, contact), opening a fresh one if none exists, and
 // whether it reused a *resolved* one. We
 // match regardless of `status` so that a conversation resolved by an agent
@@ -332,32 +315,41 @@ func conversationStatusForNew() int {
 func (i *Importer) findOrCreateConversation(
 	ctx context.Context,
 	tx *sql.Tx,
-	contactID, contactInboxID int,
-	msgs []*domainChatStorage.Message,
-) (int, bool, error) {
-	var id, status int
+	contactID int,
+	req ImportChatRequest,
+) (conversationRef, bool, error) {
+	var conv conversationRef
+	var status int
+	// Existing REST threads can have a generated source ID. A missing or
+	// foreign contact inbox must fail the scan, not look like a new thread.
 	err := tx.QueryRowContext(ctx, `
-		SELECT id, status
-		FROM conversations
-		WHERE account_id = $1
-		  AND inbox_id = $2
-		  AND contact_id = $3
-		ORDER BY id DESC
+		SELECT c.id, c.display_id, ci.source_id, c.status
+		FROM conversations c
+		LEFT JOIN contact_inboxes ci ON ci.id = c.contact_inbox_id
+			AND ci.inbox_id = c.inbox_id AND ci.contact_id = c.contact_id
+		WHERE c.account_id = $1 AND c.inbox_id = $2 AND c.contact_id = $3
+		ORDER BY c.id DESC
 		LIMIT 1
-	`, i.accountID, i.inboxID, contactID).Scan(&id, &status)
+	`, i.accountID, i.inboxID, contactID).Scan(&conv.id, &conv.displayID, &conv.sourceID, &status)
 	if err == nil {
-		return id, status == conversationStatusResolved, nil
+		return conv, status == conversationStatusResolved, nil
 	}
 	if err != sql.ErrNoRows {
-		return 0, false, err
+		return conversationRef{}, false, err
+	}
+
+	conv.sourceID = req.ChatJID
+	contactInboxID, err := i.upsertContactInbox(ctx, tx, contactID, conv.sourceID)
+	if err != nil {
+		return conversationRef{}, false, err
 	}
 
 	// Anchor the new conversation's created_at at the first message's
 	// timestamp when available, so Chatwoot's UI sorts it correctly. Fall
 	// back to now() for empty or zero-time message slices.
 	var createdAt time.Time
-	if len(msgs) > 0 && !msgs[0].Timestamp.IsZero() {
-		createdAt = msgs[0].Timestamp
+	if len(req.Messages) > 0 && !req.Messages[0].Timestamp.IsZero() {
+		createdAt = req.Messages[0].Timestamp
 	} else {
 		createdAt = time.Now()
 	}
@@ -365,7 +357,6 @@ func (i *Importer) findOrCreateConversation(
 	// `waiting_since = created_at` matches Rails' before_create callback
 	// (`ensure_waiting_since`). Without it, every imported conversation
 	// is perpetually flagged as "unattended" in Chatwoot's dashboard scope.
-	var newID int
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO conversations
 			(account_id, inbox_id, status, contact_id, contact_inbox_id,
@@ -376,13 +367,13 @@ func (i *Importer) findOrCreateConversation(
 			 gen_random_uuid(),
 			 '{}'::jsonb, '{}'::jsonb,
 			 $6, $6, $6, now())
-		RETURNING id
-	`, i.accountID, i.inboxID, conversationStatusForNew(), contactID, contactInboxID, createdAt).Scan(&newID)
+		RETURNING id, display_id
+	`, i.accountID, i.inboxID, conversationStatusForNew(), contactID, contactInboxID, createdAt).Scan(&conv.id, &conv.displayID)
 	if err != nil {
-		return 0, false, fmt.Errorf("insert conversation: %w", err)
+		return conversationRef{}, false, fmt.Errorf("insert conversation: %w", err)
 	}
-	logrus.Debugf("Chatwoot pgimport: created conversation id=%d contact=%d", newID, contactID)
-	return newID, false, nil
+	logrus.Debugf("Chatwoot pgimport: created conversation id=%d contact=%d", conv.displayID, contactID)
+	return conv, false, nil
 }
 
 // reopenConversation flips a resolved conversation back to the new-message
@@ -410,7 +401,8 @@ func (i *Importer) reopenConversation(ctx context.Context, tx *sql.Tx, convID in
 func (i *Importer) insertMessageSavepoint(
 	ctx context.Context,
 	tx *sql.Tx,
-	convID, contactID int,
+	conv conversationRef,
+	contactID int,
 	msg *domainChatStorage.Message,
 	isGroup bool,
 ) (*domainChatStorage.ChatwootMessageLink, bool, error) {
@@ -422,7 +414,7 @@ func (i *Importer) insertMessageSavepoint(
 		return nil, false, txFatalError{err}
 	}
 
-	link, wrote, err := i.insertMessage(ctx, tx, convID, contactID, msg, isGroup)
+	link, wrote, err := i.insertMessage(ctx, tx, conv, contactID, msg, isGroup)
 	if err != nil {
 		if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+savepoint); rbErr != nil {
 			return nil, false, txFatalError{fmt.Errorf("%v (rollback failed: %v)", err, rbErr)}
@@ -444,7 +436,8 @@ func (i *Importer) insertMessageSavepoint(
 func (i *Importer) insertMessage(
 	ctx context.Context,
 	tx *sql.Tx,
-	convID, contactID int,
+	conv conversationRef,
+	contactID int,
 	msg *domainChatStorage.Message,
 	isGroup bool,
 ) (*domainChatStorage.ChatwootMessageLink, bool, error) {
@@ -465,12 +458,12 @@ func (i *Importer) insertMessage(
 	// cycle keeps the contact and changes the conversation id. An inbox-wide
 	// source_id collision in some other contact's conversation must not become
 	// a routing link for this chat.
-	existingID, existingConvID, reuse, err := i.existingMessageForChat(ctx, tx, contactID, sourceID)
+	existingID, existingConv, reuse, err := i.existingMessageForChat(ctx, tx, contactID, sourceID)
 	if err != nil {
 		return nil, false, err
 	}
 	if reuse {
-		return i.buildMessageLink(msg, existingConvID, existingID, sourceID, messageTypeForWA(msg.IsFromMe)), false, nil
+		return i.buildMessageLink(msg, existingConv, existingID, sourceID, messageTypeForWA(msg.IsFromMe)), false, nil
 	}
 
 	content := buildContent(msg, isGroup)
@@ -536,7 +529,7 @@ func (i *Importer) insertMessage(
 		RETURNING id
 	`,
 		content,
-		i.accountID, i.inboxID, convID,
+		i.accountID, i.inboxID, conv.id,
 		mType, msg.Timestamp, status,
 		sourceID, contentTypeText,
 		senderType, senderID, string(addl),
@@ -544,7 +537,7 @@ func (i *Importer) insertMessage(
 	if err != nil {
 		return nil, false, err
 	}
-	return i.buildMessageLink(msg, convID, chatwootMessageID, sourceID, mType), true, nil
+	return i.buildMessageLink(msg, conv, chatwootMessageID, sourceID, mType), true, nil
 }
 
 // existingMessageForChat reports an inbox source_id hit in one of this chat
@@ -552,24 +545,26 @@ func (i *Importer) insertMessage(
 // hits sit on other contacts' conversations; the caller then inserts instead
 // of linking a foreign conversation. The contact filter runs before LIMIT 1,
 // so another contact's copy of the source_id cannot hide this contact's row.
-func (i *Importer) existingMessageForChat(ctx context.Context, tx *sql.Tx, contactID int, sourceID string) (existingID, existingConvID int, reuse bool, err error) {
+func (i *Importer) existingMessageForChat(ctx context.Context, tx *sql.Tx, contactID int, sourceID string) (existingID int, conv conversationRef, reuse bool, err error) {
 	err = tx.QueryRowContext(ctx, `
-		SELECT m.id, m.conversation_id FROM messages m
+		SELECT m.id, c.display_id, ci.source_id FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
+		LEFT JOIN contact_inboxes ci ON ci.id = c.contact_inbox_id
+			AND ci.inbox_id = c.inbox_id AND ci.contact_id = c.contact_id
 		WHERE m.inbox_id = $1 AND m.source_id = $2
 			AND c.account_id = $3 AND c.inbox_id = $1 AND c.contact_id = $4
 		LIMIT 1
-	`, i.inboxID, sourceID, i.accountID, contactID).Scan(&existingID, &existingConvID)
+	`, i.inboxID, sourceID, i.accountID, contactID).Scan(&existingID, &conv.displayID, &conv.sourceID)
 	if err == sql.ErrNoRows {
-		return 0, 0, false, nil
+		return 0, conversationRef{}, false, nil
 	}
 	if err != nil {
-		return 0, 0, false, err
+		return 0, conversationRef{}, false, err
 	}
-	return existingID, existingConvID, true, nil
+	return existingID, conv, true, nil
 }
 
-func (i *Importer) buildMessageLink(msg *domainChatStorage.Message, convID, chatwootMessageID int, sourceID string, messageType int) *domainChatStorage.ChatwootMessageLink {
+func (i *Importer) buildMessageLink(msg *domainChatStorage.Message, conv conversationRef, chatwootMessageID int, sourceID string, messageType int) *domainChatStorage.ChatwootMessageLink {
 	if msg == nil || msg.ID == "" || msg.DeviceID == "" || chatwootMessageID == 0 {
 		return nil
 	}
@@ -584,9 +579,9 @@ func (i *Importer) buildMessageLink(msg *domainChatStorage.Message, convID, chat
 		WhatsAppMessageID:            msg.ID,
 		WhatsAppChatJID:              msg.ChatJID,
 		ChatwootMessageID:            chatwootMessageID,
-		ChatwootConversationID:       convID,
+		ChatwootConversationID:       conv.displayID,
 		ChatwootInboxID:              i.inboxID,
-		ChatwootContactInboxSourceID: msg.ChatJID,
+		ChatwootContactInboxSourceID: conv.sourceID,
 		SourceID:                     sourceID,
 		Direction:                    direction,
 		IsRead:                       false,

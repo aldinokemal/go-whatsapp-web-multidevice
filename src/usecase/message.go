@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -13,8 +14,10 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/sirupsen/logrus"
@@ -23,6 +26,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -30,12 +34,28 @@ import (
 
 type markReadFunc func(context.Context, *whatsmeow.Client, []types.MessageID, time.Time, types.JID, types.JID, ...types.ReceiptType) error
 
+type messageLookup interface {
+	GetMessageByIDAndDevice(deviceID, id string) (*domainChatStorage.Message, error)
+}
+
+type messageStore interface {
+	messageLookup
+	GetPollDefinition(deviceID, chatJID, pollMessageID string) (*domainChatStorage.PollDefinition, error)
+	domainChatStorage.MessageEventStore
+	domainChatStorage.MediaUpdater
+}
+
 type serviceMessage struct {
-	chatStorageRepo domainChatStorage.IChatStorageRepository
+	chatStorageRepo messageStore
+	pollGroupInfoFn func(context.Context, types.JID) (*types.GroupInfo, error)
 	validateJIDFn   func(client *whatsmeow.Client, jid string) (types.JID, error)
 	markReadFn      markReadFunc
 	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error)
 	sendAppStateFn  func(ctx context.Context, client *whatsmeow.Client, patch appstate.PatchInfo) error
+	// sendChannelReactionFn reacts to a channel post; nil uses whatsapp.SendChannelReaction.
+	sendChannelReactionFn func(ctx context.Context, client *whatsmeow.Client, channel types.JID, serverID types.MessageServerID, emoji string) (whatsmeow.SendResponse, error)
+	// newsletterMessagesFn lists a channel's latest messages; nil uses whatsmeow.
+	newsletterMessagesFn func(ctx context.Context, client *whatsmeow.Client, channel types.JID) ([]*types.NewsletterMessage, error)
 
 	// Media download seams; nil uses the real whatsmeow/CDN implementations.
 	extractMediaFn         extractMediaFunc
@@ -43,7 +63,7 @@ type serviceMessage struct {
 	fetchReuploadedMediaFn fetchReuploadedMediaFunc
 }
 
-func NewMessageService(chatStorageRepo domainChatStorage.IChatStorageRepository) domainMessage.IMessageUsecase {
+func NewMessageService(chatStorageRepo messageStore) domainMessage.IMessageUsecase {
 	return &serviceMessage{
 		chatStorageRepo: chatStorageRepo,
 	}
@@ -74,14 +94,10 @@ func (service serviceMessage) sendAppState(ctx context.Context, client *whatsmeo
 	if service.sendAppStateFn != nil {
 		return service.sendAppStateFn(ctx, client, patch)
 	}
-	return client.SendAppState(ctx, patch)
+	return whatsapp.SendAppState(ctx, client, patch)
 }
 
-func (service serviceMessage) deleteStoredMessage(ctx context.Context, client *whatsmeow.Client, messageID, chatJID string) error {
-	deviceID := deviceIDFromContext(ctx)
-	if deviceID == "" && client != nil && client.Store != nil && client.Store.ID != nil {
-		deviceID = client.Store.ID.ToNonAD().String()
-	}
+func (service serviceMessage) deleteStoredMessage(deviceID, messageID, chatJID string) error {
 	if deviceID == "" {
 		return fmt.Errorf("WhatsApp action succeeded, but local message %s could not be deleted without a device ID", messageID)
 	}
@@ -110,7 +126,7 @@ func (service serviceMessage) storedMessageForAction(ctx context.Context, chatJI
 	return service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, chatJID.ToNonAD().String(), messageID)
 }
 
-func isGroupReadSenderServer(server string) bool {
+func isUserSenderServer(server string) bool {
 	switch server {
 	case types.DefaultUserServer, types.HiddenUserServer, types.LegacyUserServer, types.MessengerServer:
 		return true
@@ -133,7 +149,7 @@ func normalizeGroupReadSender(ctx context.Context, client *whatsmeow.Client, raw
 	if senderJID.Server == types.HiddenUserServer {
 		senderJID = utils.ResolveLIDToPhone(ctx, senderJID, client).ToNonAD()
 	}
-	if senderJID.User == "" || !isGroupReadSenderServer(senderJID.Server) {
+	if senderJID.User == "" || !isUserSenderServer(senderJID.Server) {
 		return types.JID{}, fmt.Errorf("invalid sender JID %s for group message %s", senderJID.String(), messageID)
 	}
 	return senderJID, nil
@@ -161,7 +177,7 @@ func (service serviceMessage) MarkAsRead(ctx context.Context, request domainMess
 		}
 
 		message, lookupErr := service.chatStorageRepo.GetMessageByIDChatAndDevice(
-			deviceIDFromContext(ctx),
+			storageDeviceID(ctx),
 			chatJID.ToNonAD().String(),
 			request.MessageID,
 		)
@@ -219,7 +235,7 @@ func (service serviceMessage) MarkAsPlayed(ctx context.Context, request domainMe
 	if service.chatStorageRepo == nil {
 		return response, fmt.Errorf("cannot mark message %s as played without chat storage", request.MessageID)
 	}
-	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(deviceIDFromContext(ctx), request.MessageID)
+	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(storageDeviceID(ctx), request.MessageID)
 	if err != nil {
 		return response, fmt.Errorf("failed to resolve message %s: %w", request.MessageID, err)
 	}
@@ -272,6 +288,165 @@ func (service serviceMessage) MarkAsPlayed(ctx context.Context, request domainMe
 	return response, nil
 }
 
+func (service serviceMessage) PollVote(ctx context.Context, request domainMessage.PollVoteRequest) (domainMessage.GenericResponse, error) {
+	var response domainMessage.GenericResponse
+	if err := validations.ValidatePollVote(ctx, request); err != nil {
+		return response, err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return response, pkgError.ErrWaCLI
+	}
+	device := sentMessageDevice(ctx, client)
+	release, ok := device.BeginSend()
+	if !ok {
+		return response, pkgError.ErrNotLoggedIn
+	}
+	defer release()
+	ctx = whatsapp.ContextWithDevice(ctx, device)
+	chat, err := service.validateJID(client, request.Phone)
+	if err != nil {
+		return response, err
+	}
+	if chat.Server == types.NewsletterServer {
+		return response, pkgError.ValidationError("phone: voting in a channel poll is not supported.")
+	}
+	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chat, request.MessageID)
+	if err != nil {
+		return response, err
+	}
+	chat = utils.FormatJID(key.GetRemoteJID())
+	if err := service.checkPollOptions(ctx, client, device.JID(), chat, request); err != nil {
+		return response, err
+	}
+
+	msg, err := service.buildPollVote(ctx, device, chat, key, request.Options)
+	if err != nil {
+		return response, err
+	}
+	sent, err := service.sendMessage(ctx, client, chat, msg)
+	if err != nil {
+		return response, err
+	}
+	return domainMessage.GenericResponse{MessageID: sent.ID, Status: "Poll vote sent"}, nil
+}
+
+// Scope the builder to one verified poll. A second lookup can pick the
+// wrong author when a legacy keyed poll has both phone and LID rows.
+type pollVoteSecret struct {
+	store.NoopStore
+	store.MessageSecretInsert
+}
+
+func (p *pollVoteSecret) GetMessageSecret(_ context.Context, chat, sender types.JID, id types.MessageID) ([]byte, types.JID, error) {
+	if chat != p.Chat || sender != p.Sender || id != p.ID {
+		return nil, types.EmptyJID, whatsmeow.ErrOriginalMessageSecretNotFound
+	}
+	return p.Secret, p.Sender, nil
+}
+
+func (service serviceMessage) buildPollVote(ctx context.Context, device *whatsapp.DeviceInstance, chat types.JID, key *waCommon.MessageKey, options []string) (*waE2E.Message, error) {
+	// GOWA normalizes LIDs in history. The secret store retains the original author.
+	client := device.GetClient()
+	secrets, me := device.PollSecretStore()
+	if client == nil || secrets == nil {
+		return nil, pkgError.ValidationError("poll secret store unavailable")
+	}
+	source := types.MessageSource{Chat: chat, IsGroup: chat.Server == types.GroupServer, IsFromMe: key.GetFromMe()}
+	sender := chat
+	if source.IsFromMe {
+		sender = me.ToNonAD()
+	} else if source.IsGroup {
+		sender = utils.FormatJID(key.GetParticipant())
+	}
+	secret, original, err := secrets.GetMessageSecret(ctx, chat, sender, key.GetID())
+	if err != nil {
+		return nil, fmt.Errorf("look up poll sender: %w", err)
+	}
+	if len(secret) == 0 || original.IsEmpty() {
+		return nil, pkgError.ValidationError("poll secret unavailable for this device")
+	}
+	source.Sender = original.ToNonAD()
+	voter := device.LID()
+	switch {
+	case source.IsGroup && original.Server == types.DefaultUserServer:
+		// A phone-addressed poll may predate group migration. GetGroupInfo
+		// refreshes the same addressing mode SendMessage uses for the vote.
+		getInfo := service.pollGroupInfoFn
+		if getInfo == nil {
+			getInfo = client.GetGroupInfo
+		}
+		group, err := getInfo(ctx, chat)
+		if err != nil {
+			return nil, fmt.Errorf("get poll group addressing mode: %w", err)
+		}
+		if group == nil || group.JID != chat {
+			return nil, fmt.Errorf("could not confirm poll group identity")
+		}
+		if group.AddressingMode != types.AddressingModeLID {
+			voter = me
+		}
+	case chat.Server == types.DefaultUserServer || chat.Server == types.HiddenUserServer:
+		// A direct vote references the original creator via RemoteJID.
+		if source.IsFromMe {
+			source.Sender = voter.ToNonAD()
+		} else {
+			source.Chat = source.Sender
+		}
+	}
+	if voter.IsEmpty() {
+		return nil, pkgError.ValidationError("poll voter identity unavailable for this device")
+	}
+
+	// EncryptPollVote chooses ID for a PN author, even in a now-LID group.
+	// This offline builder uses the outgoing identity for either lookup.
+	// The poll participant stays unchanged. Only the paired client sends.
+	pinned := &pollVoteSecret{MessageSecretInsert: store.MessageSecretInsert{
+		Chat: source.Chat, Sender: source.Sender, ID: key.GetID(), Secret: secret,
+	}}
+	builder := &whatsmeow.Client{Store: &store.Device{ID: &voter, LID: voter, MsgSecrets: pinned}}
+	info := &types.MessageInfo{MessageSource: source, ID: key.GetID()}
+	msg, err := builder.BuildPollVote(ctx, info, options)
+	if err != nil {
+		return nil, fmt.Errorf("build poll vote: %w", err)
+	}
+	return msg, nil
+}
+
+func (service serviceMessage) checkPollOptions(ctx context.Context, client *whatsmeow.Client, deviceID string, chat types.JID, request domainMessage.PollVoteRequest) error {
+	poll, err := service.chatStorageRepo.GetPollDefinition(deviceID, chat.String(), request.MessageID)
+	if err == nil && poll == nil {
+		// The catalogue and message can have been saved under different aliases.
+		alias, lookupErr := counterpartJID(ctx, client.Store.LIDs, chat)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if !alias.IsEmpty() {
+			poll, err = service.chatStorageRepo.GetPollDefinition(deviceID, alias.String(), request.MessageID)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("look up poll: %w", err)
+	}
+	if poll == nil {
+		return pkgError.ValidationError("poll not found for current device and chat")
+	}
+	if poll.SelectableOptionCount > 0 && len(request.Options) > int(poll.SelectableOptionCount) {
+		return pkgError.ValidationError("too many options selected for this poll")
+	}
+	available := make(map[string]bool, len(poll.Options))
+	for _, option := range poll.Options {
+		available[option.Name] = true
+	}
+	for _, option := range request.Options {
+		if !available[option] {
+			return pkgError.ValidationError("poll options must be distinct and match the original names")
+		}
+		delete(available, option)
+	}
+	return nil
+}
+
 func (service serviceMessage) ReactMessage(ctx context.Context, request domainMessage.ReactionRequest) (response domainMessage.GenericResponse, err error) {
 	if err = validations.ValidateReactMessage(ctx, request); err != nil {
 		return response, err
@@ -287,6 +462,10 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 		return response, err
 	}
 
+	if dataWaRecipient.Server == types.NewsletterServer {
+		return service.reactToChannelMessage(ctx, client, dataWaRecipient, request)
+	}
+
 	// Determine the sender of the original message for BuildReaction.
 	// BuildReaction uses BuildMessageKey internally, which correctly sets the
 	// Participant field for group chats — required by the WhatsApp protocol.
@@ -294,18 +473,9 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 	senderJID := types.EmptyJID
 	// IsFromMe is relative to the receiving device, so another device's copy
 	// of the same message cannot determine the reaction's sender.
-	message, err := service.chatStorageRepo.GetMessageByIDChatAndDevice(
-		deviceIDFromContext(ctx),
-		dataWaRecipient.ToNonAD().String(),
-		request.MessageID,
-	)
+	message, err := service.storedMessageForAction(ctx, dataWaRecipient, request.MessageID)
 	if err != nil {
-		logrus.Warnf("Failed to lookup message %s for reaction: %v, using heuristic", request.MessageID, err)
-		if len(request.MessageID) > 22 {
-			if dataWaRecipient.Server == types.GroupServer {
-				logrus.Warnf("Cannot determine original sender for group reaction to %s — reaction may not be delivered", request.MessageID)
-			}
-		}
+		return response, fmt.Errorf("failed to resolve reaction target: %w", err)
 	} else if message != nil {
 		if !message.IsFromMe && message.Sender != "" {
 			parsed, parseErr := utils.ParseJID(message.Sender)
@@ -332,6 +502,32 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 	return response, nil
 }
 
+// reactToChannelMessage names the post by its server ID. WhatsApp rejects the
+// ordinary reaction message in a channel with error 479.
+func (service serviceMessage) reactToChannelMessage(ctx context.Context, client *whatsmeow.Client, channel types.JID, request domainMessage.ReactionRequest) (response domainMessage.GenericResponse, err error) {
+	posts, err := service.latestNewsletterMessages(ctx, client, channel)
+	if err != nil {
+		return response, err
+	}
+	i := slices.IndexFunc(posts, func(post *types.NewsletterMessage) bool {
+		return post != nil && string(post.MessageID) == request.MessageID
+	})
+	if i < 0 {
+		return response, newsletterMessageNotFound(request.MessageID)
+	}
+	react := whatsapp.SendChannelReaction
+	if service.sendChannelReactionFn != nil {
+		react = service.sendChannelReactionFn
+	}
+	ts, err := react(ctx, client, channel, posts[i].MessageServerID, request.Emoji)
+	if err != nil {
+		return response, err
+	}
+	response.MessageID = ts.ID
+	response.Status = fmt.Sprintf("Reaction sent to %s (server timestamp: %s)", request.Phone, ts.Timestamp)
+	return response, nil
+}
+
 func (service serviceMessage) RevokeMessage(ctx context.Context, request domainMessage.RevokeRequest) (response domainMessage.GenericResponse, err error) {
 	if err = validations.ValidateRevokeMessage(ctx, request); err != nil {
 		return response, err
@@ -353,13 +549,17 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 	// IsFromMe belongs to a device's copy of the message, so resolve it
 	// within the current device and chat before choosing self- or admin-revoke.
 	senderJID := types.EmptyJID
+	deviceID := storageDeviceID(ctx)
+	if service.chatStorageRepo == nil || deviceID == "" {
+		return response, fmt.Errorf("cannot revoke without device-scoped chat storage")
+	}
 	message, lookupErr := service.chatStorageRepo.GetMessageByIDChatAndDevice(
-		deviceIDFromContext(ctx),
+		deviceID,
 		dataWaRecipient.ToNonAD().String(),
 		request.MessageID,
 	)
 	if lookupErr != nil {
-		logrus.Warnf("Failed to lookup message %s for revoke: %v, assuming self-revoke", request.MessageID, lookupErr)
+		return response, fmt.Errorf("failed to resolve revoke target: %w", lookupErr)
 	} else if message != nil && !message.IsFromMe && message.Sender != "" {
 		parsed, parseErr := utils.ParseJID(message.Sender)
 		if parseErr != nil {
@@ -375,7 +575,7 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 	if err != nil {
 		return response, err
 	}
-	if err := service.deleteStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD().String()); err != nil {
+	if err := service.deleteStoredMessage(deviceID, request.MessageID, dataWaRecipient.ToNonAD().String()); err != nil {
 		return response, err
 	}
 
@@ -399,20 +599,27 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 		return err
 	}
 
-	isFromMe := "1"
-	if len(request.MessageID) > 22 {
-		isFromMe = "0"
+	key, target, err := service.storedMessageKey(ctx, client, request.Phone, dataWaRecipient, request.MessageID)
+	if err != nil {
+		return err
+	}
+	isFromMe, participant := "0", key.GetParticipant()
+	if key.GetFromMe() {
+		isFromMe = "1"
+	}
+	if participant == "" {
+		participant = "0"
 	}
 
 	patchInfo := appstate.PatchInfo{
-		Timestamp: time.Now(),
-		Type:      appstate.WAPatchRegularHigh,
+		Type: appstate.WAPatchRegularHigh,
 		Mutations: []appstate.MutationInfo{{
-			Index: []string{appstate.IndexDeleteMessageForMe, dataWaRecipient.String(), request.MessageID, isFromMe, client.Store.ID.String()},
+			Index:   []string{appstate.IndexDeleteMessageForMe, key.GetRemoteJID(), request.MessageID, isFromMe, participant},
+			Version: 3,
 			Value: &waSyncAction.SyncActionValue{
 				DeleteMessageForMeAction: &waSyncAction.DeleteMessageForMeAction{
 					DeleteMedia:      proto.Bool(true),
-					MessageTimestamp: proto.Int64(time.Now().UnixMilli()),
+					MessageTimestamp: proto.Int64(target.Timestamp.Unix()),
 				},
 			},
 		}},
@@ -421,41 +628,13 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 	if err = service.sendAppState(ctx, client, patchInfo); err != nil {
 		return err
 	}
-	return service.deleteStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD().String())
+	return service.deleteStoredMessage(target.DeviceID, request.MessageID, key.GetRemoteJID())
 }
 
-// updateStoredMessage mirrors an edit sent through the API into local chat
-// storage, the same way deleteStoredMessage does for a revoke or delete.
-//
-// An edit that ARRIVES from another device is already applied: CreateMessage
-// spots the MESSAGE_EDIT protocol message and calls storeEditedMessage. An edit
-// we send ourselves is never echoed back to us, so nothing applied it, and the
-// stored copy keeps the text as first sent — indefinitely.
-//
-// That matters beyond the chat viewer, because mergeReplyContext builds a
-// reply's quoted context from the stored copy. Quoting a message that was edited
-// therefore sends the recipient the PRE-EDIT text, so the quote can show wording
-// the message no longer contains.
-//
-// The edit is replayed in the ProtocolMessage shape CreateMessage already
-// recognises, so it runs through the existing, tested edit path (content update
-// plus a message_edits history row) rather than a second implementation that
-// could drift from it.
-//
-// This is an adapter for local storage, not a claim of equivalence with a
-// dispatched event. whatsmeow's ParseWebMessage unwraps MESSAGE_EDIT before a
-// history-synced edit is handled (Info.ID becomes the target id and Message
-// becomes the edited content); only the live receive path leaves the
-// ProtocolMessage intact.
-func (service serviceMessage) updateStoredMessage(
-	ctx context.Context,
-	client *whatsmeow.Client,
-	messageID string,
-	recipient types.JID,
-	newContent string,
-	editEventID string,
-	editedAt time.Time,
-) error {
+// API edits are not echoed. Replay the sent protocol locally so the same
+// storage path sees the original key, replacement media and millisecond time.
+func (service serviceMessage) updateStoredMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, edit *waE2E.Message, ack whatsmeow.SendResponse) error {
+	messageID := edit.GetProtocolMessage().GetKey().GetID()
 	if service.chatStorageRepo == nil {
 		return fmt.Errorf("WhatsApp action succeeded, but local message %s could not be updated without chat storage", messageID)
 	}
@@ -472,23 +651,13 @@ func (service serviceMessage) updateStoredMessage(
 				Sender:   senderJID,
 				IsFromMe: true,
 			},
-			ID:        editEventID,
-			Timestamp: editedAt,
+			ID:        ack.ID,
+			Timestamp: ack.Timestamp,
 		},
-		Message: &waE2E.Message{
-			ProtocolMessage: &waE2E.ProtocolMessage{
-				Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
-				Key: &waCommon.MessageKey{
-					ID:        proto.String(messageID),
-					RemoteJID: proto.String(recipient.String()),
-					FromMe:    proto.Bool(true),
-				},
-				EditedMessage: &waE2E.Message{Conversation: proto.String(newContent)},
-			},
-		},
+		Message: edit,
 	}
 
-	if err := service.chatStorageRepo.CreateMessage(ctx, evt); err != nil {
+	if err := whatsapp.StoreMessageEvent(ctx, service.chatStorageRepo, evt); err != nil {
 		return fmt.Errorf("WhatsApp action succeeded, but failed to update local message %s: %w", messageID, err)
 	}
 	return nil
@@ -533,31 +702,44 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	}
 
 	text := request.Message
-	msg := &waE2E.Message{Conversation: proto.String(text)}
-	// WhatsApp applies a caption edit only when it carries the media message's own
-	// type; a Conversation edit of an image or document is accepted and then ignored.
-	switch request.MediaType {
-	case "image":
-		msg = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String(text)}}
-	case "document":
-		msg = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Caption: proto.String(text)}}
-	}
-	if link := strings.TrimSpace(request.Link); link != "" {
+	link := strings.TrimSpace(request.Link)
+	var msg *waE2E.Message
+	switch {
+	case link != "":
 		if !containsLinkToken(text, link) {
 			text = buildLinkMessageText(text, link)
 		}
-		msg, err = buildLinkPreviewMessage(ctx, client, dataWaRecipient, text, link)
-		if err != nil {
-			return response, err
-		}
+		msg, err = buildLinkPreviewMessage(ctx, client, dataWaRecipient, text, domainSend.LinkRequest{Link: link})
+	case dataWaRecipient.Server == types.NewsletterServer:
+		msg, err = service.newsletterEdit(ctx, client, dataWaRecipient, request.MessageID, text)
+	// WhatsApp applies a caption edit only when it carries the media message's own
+	// type; a Conversation edit of an image or document is accepted and then ignored.
+	case request.MediaType == "image":
+		msg = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String(text)}}
+	case request.MediaType == "document":
+		msg = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Caption: proto.String(text)}}
+	default:
+		msg = &waE2E.Message{Conversation: proto.String(text)}
 	}
-	ts, err := service.sendMessage(ctx, client, dataWaRecipient, client.BuildEdit(dataWaRecipient, request.MessageID, msg))
+	if err != nil {
+		return response, err
+	}
+	edit := client.BuildEdit(dataWaRecipient, request.MessageID, msg)
+	if dataWaRecipient.Server == types.NewsletterServer {
+		// shortcut: whatsmeow takes a channel edit's stanza type from the unwrapped
+		// edit, which holds only the ProtocolMessage and reads as "text", so a media
+		// edit fails with error 479. Copying the content beside it gives the stanza
+		// the content's type; sendNewsletter still sends only the inner content.
+		// Remove once the pinned whatsmeow includes tulir/whatsmeow#1300.
+		proto.Merge(edit.GetEditedMessage().GetMessage(), msg)
+	}
+	ts, err := service.sendMessage(ctx, client, dataWaRecipient, edit)
 	if err != nil {
 		return response, err
 	}
 
 	if !uncachedCaptionEdit {
-		if err := service.updateStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD(), text, ts.ID, ts.Timestamp); err != nil {
+		if err := service.updateStoredMessage(ctx, client, dataWaRecipient.ToNonAD(), edit.GetEditedMessage().GetMessage(), ts); err != nil {
 			return response, err
 		}
 	}
@@ -565,6 +747,64 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	response.MessageID = ts.ID
 	response.Status = fmt.Sprintf("Update message success %s (server timestamp: %s)", request.Phone, ts.Timestamp)
 	return response, nil
+}
+
+// newsletterLookback is how many of a channel's latest messages an edit or
+// reaction searches for its target. It is the largest page GOWA requests elsewhere.
+const newsletterLookback = 100
+
+func (service serviceMessage) latestNewsletterMessages(ctx context.Context, client *whatsmeow.Client, channel types.JID) (messages []*types.NewsletterMessage, err error) {
+	if service.newsletterMessagesFn != nil {
+		messages, err = service.newsletterMessagesFn(ctx, client, channel)
+	} else {
+		messages, err = client.GetNewsletterMessages(ctx, channel, &whatsmeow.GetNewsletterMessagesParams{Count: newsletterLookback})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get channel messages: %w", err)
+	}
+	return messages, nil
+}
+
+func newsletterMessageNotFound(messageID string) error {
+	return pkgError.ValidationError(fmt.Sprintf("message_id: %s is not among the channel's latest %d messages.", messageID, newsletterLookback))
+}
+
+// newsletterEdit returns the content of a channel edit. whatsmeow sends it as a
+// plaintext stanza with edit="3", the target's ID and no edit key, and WhatsApp
+// replaces the whole post with it: a caption-only ImageMessage drops the image
+// and a Conversation turns an image or link preview into plain text. The edit
+// copies the original from the channel and replaces only its text or caption.
+func (service serviceMessage) newsletterEdit(ctx context.Context, client *whatsmeow.Client, channel types.JID, messageID, text string) (*waE2E.Message, error) {
+	messages, err := service.latestNewsletterMessages(ctx, client, channel)
+	if err != nil {
+		return nil, err
+	}
+	for _, original := range messages {
+		if original == nil || string(original.MessageID) != messageID || original.Message == nil {
+			continue
+		}
+		msg := proto.Clone(original.Message).(*waE2E.Message)
+		switch {
+		case msg.Conversation != nil:
+			msg.Conversation = proto.String(text)
+		case msg.ExtendedTextMessage != nil:
+			// A preview whose URL is no longer in the text would show a stale card.
+			if matched := msg.ExtendedTextMessage.GetMatchedText(); matched != "" && !containsLinkToken(text, matched) {
+				return &waE2E.Message{Conversation: proto.String(text)}, nil
+			}
+			msg.ExtendedTextMessage.Text = proto.String(text)
+		case msg.ImageMessage != nil:
+			msg.ImageMessage.Caption = proto.String(text)
+		case msg.VideoMessage != nil:
+			msg.VideoMessage.Caption = proto.String(text)
+		case msg.DocumentMessage != nil:
+			msg.DocumentMessage.Caption = proto.String(text)
+		default:
+			return nil, pkgError.ValidationError(fmt.Sprintf("message_id: channel message %s has no text or caption to edit.", messageID))
+		}
+		return msg, nil
+	}
+	return nil, newsletterMessageNotFound(messageID)
 }
 
 // containsLinkToken reports whether link already appears in text as a complete
@@ -644,22 +884,125 @@ func (service serviceMessage) StarMessage(ctx context.Context, request domainMes
 		return pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
+	chatJID, err := service.validateJID(client, request.Phone)
+	if err != nil {
+		return err
+	}
+	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chatJID, request.MessageID)
 	if err != nil {
 		return err
 	}
 
-	isFromMe := true
-	if len(request.MessageID) > 22 {
-		isFromMe = false
+	// BuildStar emits "0" for an absent participant when sender == chat.
+	chat := utils.FormatJID(key.GetRemoteJID())
+	sender := chat
+	if participant := key.GetParticipant(); participant != "" {
+		sender = utils.FormatJID(participant)
+	}
+	return service.sendAppState(ctx, client, appstate.BuildStar(chat, sender, request.MessageID, key.GetFromMe(), request.IsStarred))
+}
+
+// storedMessageKey resolves a pin, star or delete-for-me against the same device,
+// chat and sender that received the message. Only incoming group messages need a participant.
+func (service serviceMessage) storedMessageKey(ctx context.Context, client *whatsmeow.Client, phone string, chatJID types.JID, messageID string) (*waCommon.MessageKey, *domainChatStorage.Message, error) {
+	chatJID = chatJID.ToNonAD()
+	if service.chatStorageRepo == nil {
+		return nil, nil, fmt.Errorf("cannot resolve a message target without chat storage")
+	}
+	// A chat may have stored messages under its LID before its phone mapping was known.
+	storedChat := chatJID
+	if requested := utils.FormatJID(phone); requested.Server == types.HiddenUserServer {
+		storedChat = requested
+	}
+	target, err := service.storedMessageForAction(ctx, storedChat, messageID)
+	if err == nil && target == nil {
+		if storedChat == chatJID {
+			storedChat = utils.ResolvePhoneToLID(ctx, chatJID, client).ToNonAD()
+		} else {
+			storedChat = chatJID
+		}
+		if !storedChat.IsEmpty() {
+			target, err = service.storedMessageForAction(ctx, storedChat, messageID)
+		}
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to resolve message target: %w", err)
+	}
+	if target == nil {
+		return nil, nil, pkgError.ValidationError("message not found for current device and chat")
 	}
 
-	patchInfo := appstate.BuildStar(dataWaRecipient.ToNonAD(), *client.Store.ID, request.MessageID, isFromMe, request.IsStarred)
-
-	if err = client.SendAppState(ctx, patchInfo); err != nil {
-		return err
+	sender := types.EmptyJID // BuildMessageKey interprets an empty sender as an outgoing message.
+	if !target.IsFromMe {
+		sender, err = utils.ParseJID(target.Sender)
+		if err != nil || sender.User == "" || strings.Trim(sender.User, "0123456789") != "" ||
+			strings.Count(target.Sender, "@") > 1 || !isUserSenderServer(sender.Server) {
+			return nil, nil, fmt.Errorf("invalid sender for incoming message %s", messageID)
+		}
 	}
-	return nil
+	key := client.BuildMessageKey(storedChat, sender, messageID)
+	if key.GetFromMe() != target.IsFromMe {
+		return nil, nil, fmt.Errorf("sender conflicts with stored message direction for %s", messageID)
+	}
+	return key, target, nil
+}
+
+// PinMessage sends a pin or unpin request for a message stored for this device and chat.
+func (service serviceMessage) PinMessage(ctx context.Context, request domainMessage.PinRequest) (response domainMessage.GenericResponse, err error) {
+	if err = validations.ValidatePinMessage(ctx, request); err != nil {
+		return response, err
+	}
+
+	client := whatsapp.ClientFromContext(ctx)
+	if client == nil {
+		return response, pkgError.ErrWaCLI
+	}
+	chatJID, err := service.validateJID(client, request.Phone)
+	if err != nil {
+		return response, err
+	}
+	chatJID = chatJID.ToNonAD()
+	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chatJID, request.MessageID)
+	if err != nil {
+		return response, err
+	}
+
+	action := "Unpin"
+	pinType := waE2E.PinInChatMessage_UNPIN_FOR_ALL
+	duration := uint32(0)
+	if request.IsPinned {
+		action = "Pin"
+		pinType = waE2E.PinInChatMessage_PIN_FOR_ALL
+		duration = domainMessage.PinDuration7Days
+		if request.Duration != nil {
+			duration = *request.Duration
+		}
+	}
+	msg := &waE2E.Message{
+		PinInChatMessage: &waE2E.PinInChatMessage{
+			Key:               key,
+			Type:              pinType.Enum(),
+			SenderTimestampMS: proto.Int64(time.Now().UnixMilli()),
+		},
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAddOnDurationInSecs: proto.Uint32(duration)},
+	}
+	ack, err := service.sendMessage(ctx, client, chatJID, msg)
+	if err != nil {
+		return response, err
+	}
+	response.MessageID = request.MessageID
+	response.Status = fmt.Sprintf("%s request sent for message %s (server timestamp: %s)", action, request.MessageID, ack.Timestamp)
+	return response, nil
+}
+
+func mediaDownloadDir(jid string, timestamp time.Time) (string, error) {
+	dir := filepath.Join(config.PathMedia, utils.ExtractPhoneNumber(jid), timestamp.Format("2006-01-02"))
+	if mediastore.Remote == nil {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return "", fmt.Errorf("failed to create media directory: %w", err)
+		}
+	}
+	return dir, nil
 }
 
 // DownloadMedia implements message.IMessageService.
@@ -707,13 +1050,9 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 		ctx = utils.WithInlineMediaLimit(ctx, message.MediaType)
 	}
 
-	// Create directory structure for organized storage
-	chatDir := filepath.Join(config.PathMedia, utils.ExtractPhoneNumber(message.ChatJID))
-	dateDir := filepath.Join(chatDir, message.Timestamp.Format("2006-01-02"))
-
-	err = os.MkdirAll(dateDir, 0755)
+	dateDir, err := mediaDownloadDir(message.ChatJID, message.Timestamp)
 	if err != nil {
-		return response, fmt.Errorf("failed to create directory: %v", err)
+		return response, err
 	}
 
 	downloadableMsg, err := utils.BuildStoredDownloadableMessage(message, directPath)
@@ -730,12 +1069,6 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 		return response, fmt.Errorf("failed to download media: %w", err)
 	}
 
-	// Get file size
-	fileInfo, err := os.Stat(extractedMedia.MediaPath)
-	if err != nil {
-		logrus.Warnf("Could not get file size for %s: %v", extractedMedia.MediaPath, err)
-	}
-
 	// Build response
 	response.MessageID = request.MessageID
 	response.Status = fmt.Sprintf("Media downloaded successfully to %s", extractedMedia.MediaPath)
@@ -743,9 +1076,7 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 	response.MIMEType = extractedMedia.MimeType
 	response.Filename = filepath.Base(extractedMedia.MediaPath)
 	response.FilePath = extractedMedia.MediaPath
-	if fileInfo != nil {
-		response.FileSize = fileInfo.Size()
-	}
+	response.FileSize = extractedMedia.FileSize
 
 	logrus.Info(map[string]any{
 		"message_id": request.MessageID,

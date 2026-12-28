@@ -14,16 +14,16 @@ import (
 
 type exportGroupStub struct {
 	domainGroup.IGroupUsecase
-	result domainGroup.GetGroupParticipantsResponse
+	result domainGroup.GroupParticipantsExport
 }
 
-func (s exportGroupStub) GetGroupParticipants(context.Context, domainGroup.GetGroupParticipantsRequest) (domainGroup.GetGroupParticipantsResponse, error) {
+func (s exportGroupStub) ExportGroupParticipants(context.Context, string) (domainGroup.GroupParticipantsExport, error) {
 	return s.result, nil
 }
 
 func TestExportParticipantsQuotesFormulaCells(t *testing.T) {
 	app := fiber.New()
-	controller := Group{Service: exportGroupStub{result: domainGroup.GetGroupParticipantsResponse{
+	controller := Group{Service: exportGroupStub{result: domainGroup.GroupParticipantsExport{
 		GroupID: "120363@g.us",
 		Participants: []domainGroup.GroupParticipant{
 			{
@@ -44,7 +44,7 @@ func TestExportParticipantsQuotesFormulaCells(t *testing.T) {
 	}}}
 	app.Get("/group/participants/export", controller.ExportParticipants)
 
-	resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, "/group/participants/export?group_id=120363@g.us", nil))
+	resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, "/group/participants/export?group_id=120363@g.us&limit=1&offset=1", nil))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, resp.Body.Close()) }()
 	require.Equal(t, fiber.StatusOK, resp.StatusCode)

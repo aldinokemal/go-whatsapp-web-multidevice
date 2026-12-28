@@ -66,7 +66,7 @@ func EnsureInbox(client *Client) error {
 	if config.ChatwootWebhookURL == "" {
 		logrus.Warnf("Chatwoot auto-create: created inbox %q (id=%d) WITHOUT a webhook URL — set CHATWOOT_WEBHOOK_URL so Chatwoot agent replies reach WhatsApp", created.Name, created.ID)
 	} else {
-		logrus.Infof("Chatwoot auto-create: created inbox %q (id=%d) with webhook %s", created.Name, created.ID, config.ChatwootWebhookURL)
+		logrus.Infof("Chatwoot auto-create: created inbox %q (id=%d) with webhook configured", created.Name, created.ID)
 	}
 	return nil
 }
@@ -81,4 +81,20 @@ func applyResolvedInbox(client *Client, inbox Inbox) {
 	if inbox.InboxIdentifier != "" {
 		client.setInboxIdentifier(inbox.InboxIdentifier)
 	}
+}
+
+// EnsureDeviceInbox matches the device webhook because inbox names are not
+// unique. The caller serializes config writes through the subsequent save.
+func (c *Client) EnsureDeviceInbox(name, webhookURL string) (*Inbox, bool, error) {
+	inboxes, err := c.ListInboxes()
+	if err != nil {
+		return nil, false, err
+	}
+	for _, inbox := range inboxes {
+		if strings.EqualFold(inbox.ChannelType, "Channel::Api") && strings.TrimRight(strings.TrimSpace(inbox.WebhookURL), "/") == webhookURL {
+			return &inbox, false, nil
+		}
+	}
+	inbox, err := c.CreateInbox(name, webhookURL)
+	return inbox, err == nil, err
 }

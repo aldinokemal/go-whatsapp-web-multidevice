@@ -7,7 +7,6 @@ import (
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
-	"github.com/go-ozzo/ozzo-validation/v4/is"
 )
 
 func ValidateMarkAsRead(ctx context.Context, request domainMessage.MarkAsReadRequest) error {
@@ -45,7 +44,7 @@ func ValidateUpdateMessage(ctx context.Context, request domainMessage.UpdateMess
 		validation.Field(&request.Phone, validation.Required),
 		validation.Field(&request.MessageID, validation.Required),
 		validation.Field(&request.Message, validation.Required),
-		validation.Field(&request.Link, is.URL),
+		validation.Field(&request.Link, httpURL),
 		validation.Field(&request.MediaType, validation.In("image", "document")),
 	)
 
@@ -101,6 +100,25 @@ func ValidateStarMessage(ctx context.Context, request domainMessage.StarRequest)
 	return nil
 }
 
+// ValidatePinMessage checks the target and any explicit pin duration.
+func ValidatePinMessage(ctx context.Context, request domainMessage.PinRequest) error {
+	err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Phone, validation.Required),
+		validation.Field(&request.MessageID, validation.Required),
+		validation.Field(&request.Duration, validation.When(request.IsPinned && request.Duration != nil,
+			validation.Required,
+			validation.In(domainMessage.PinDuration24Hours, domainMessage.PinDuration7Days, domainMessage.PinDuration30Days).
+				Error("duration must be 86400 (24h), 604800 (7d) or 2592000 (30d)"),
+		)),
+	)
+
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	return nil
+}
+
 func ValidateDownloadMedia(ctx context.Context, request domainMessage.DownloadMediaRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
@@ -111,5 +129,16 @@ func ValidateDownloadMedia(ctx context.Context, request domainMessage.DownloadMe
 		return pkgError.ValidationError(err.Error())
 	}
 
+	return nil
+}
+
+func ValidatePollVote(ctx context.Context, request domainMessage.PollVoteRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Phone, validation.Required),
+		validation.Field(&request.MessageID, validation.Required),
+		validation.Field(&request.Options, validation.NotNil, validation.Each(validation.Required)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
 	return nil
 }

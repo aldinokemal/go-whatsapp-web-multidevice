@@ -6,6 +6,12 @@ import (
 	"testing"
 )
 
+var QuietEventLogForTest = quietLog
+
+func handler(ctx context.Context, instance *DeviceInstance, evt any) {
+	handleClientEvent(ctx, instance, instance.GetClient(), evt)
+}
+
 var HandleDeviceEventForTest = handler
 
 func CaptureDeviceEventsForTest(t *testing.T, repo domain.IChatStorageRepository, receive func(map[string]any, string, *domain.DeviceWebhookConfig)) {

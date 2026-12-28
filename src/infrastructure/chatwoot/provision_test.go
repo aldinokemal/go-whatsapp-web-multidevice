@@ -1,6 +1,7 @@
 package chatwoot
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/sirupsen/logrus"
 )
 
 // saveProvisionConfig snapshots every config global EnsureInbox reads or writes
@@ -233,7 +235,10 @@ func TestEnsureInbox_CreatesWhenNoNameMatch(t *testing.T) {
 	config.ChatwootAutoCreate = true
 	config.ChatwootInboxID = 0
 	config.ChatwootInboxName = "Support"
-	config.ChatwootWebhookURL = "https://hook.example/webhook"
+	config.ChatwootWebhookURL = "https://hook.example/webhook?secret=private-key"
+	var logs bytes.Buffer
+	defer logrus.SetOutput(logrus.StandardLogger().Out)
+	logrus.SetOutput(&logs)
 
 	createCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +257,7 @@ func TestEnsureInbox_CreatesWhenNoNameMatch(t *testing.T) {
 				t.Errorf("create name = %v, want Support", body["name"])
 			}
 			ch, _ := body["channel"].(map[string]any)
-			if ch["webhook_url"] != "https://hook.example/webhook" {
+			if ch["webhook_url"] != config.ChatwootWebhookURL {
 				t.Errorf("webhook_url = %v, want config value", ch["webhook_url"])
 			}
 			writeJSON(t, w, http.StatusOK, map[string]any{"id": 123, "name": "Support"})
@@ -274,6 +279,9 @@ func TestEnsureInbox_CreatesWhenNoNameMatch(t *testing.T) {
 	}
 	if c.InboxID != 123 {
 		t.Errorf("client.InboxID = %d, want 123", c.InboxID)
+	}
+	if strings.Contains(logs.String(), "private-key") {
+		t.Fatal("provisioning logged the webhook secret")
 	}
 }
 
@@ -364,7 +372,7 @@ func TestEnsureInbox_WrapsCreateInboxError(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/accounts/1/inboxes":
 			writeJSON(t, w, http.StatusOK, map[string]any{"payload": []Inbox{}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/accounts/1/inboxes":
-			writeJSON(t, w, http.StatusUnprocessableEntity, map[string]any{"error": "taken"})
+			writeJSON(t, w, http.StatusUnprocessableEntity, map[string]any{"error": "taken", "webhook_url": "https://hook.example/?secret=private-key"})
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
 		}
@@ -378,6 +386,9 @@ func TestEnsureInbox_WrapsCreateInboxError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "create inbox") {
 		t.Errorf("err = %v, want it to mention 'create inbox'", err)
+	}
+	if strings.Contains(err.Error(), "private-key") {
+		t.Fatal("provisioning error exposed the webhook secret")
 	}
 	if config.ChatwootInboxID != 0 {
 		t.Errorf("config.ChatwootInboxID = %d, want 0 (unchanged on error)", config.ChatwootInboxID)

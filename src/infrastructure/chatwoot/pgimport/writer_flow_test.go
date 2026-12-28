@@ -53,8 +53,7 @@ func TestImportChat_HappyPath(t *testing.T) {
 	// End-to-end happy path for a 1:1 chat with two messages, both new:
 	//   Begin
 	//   upsertContact   (JID miss -> phone miss -> INSERT id=100)
-	//   upsertContactInbox (SELECT miss -> INSERT id=200)
-	//   findOrCreateConversation (SELECT miss -> INSERT id=300)
+	//   findOrCreateConversation (SELECT miss -> contact inbox 200 -> conversation 300, display 12)
 	//   msg1: probe miss -> INSERT
 	//   msg2: probe miss -> INSERT
 	//   touchConversation UPDATE
@@ -68,28 +67,23 @@ func TestImportChat_HappyPath(t *testing.T) {
 	t1 := time.Date(2026, 5, 9, 10, 0, 0, 0, time.UTC)
 	t2 := t1.Add(time.Minute)
 	msgs := []*domainChatStorage.Message{
-		{ID: "wa-1", Content: "hello", Timestamp: t1},
+		{ID: "wa-1", DeviceID: "device", ChatJID: jid, Content: "hello", Timestamp: t1},
 		{ID: "wa-2", Content: "world", Timestamp: t2},
 	}
 
 	mock.ExpectBegin()
 	expectContactCreatePath(t, mock, imp, jid, phone, 100)
 
-	// contact_inbox: SELECT miss -> INSERT ... ON CONFLICT RETURNING id.
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(100, imp.inboxID).
+	// conversation: miss -> upsert contact inbox -> INSERT, created_at pinned to t1.
+	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
+		WithArgs(imp.accountID, imp.inboxID, 100).
 		WillReturnError(noRowsError())
 	mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
 		WithArgs(100, imp.inboxID, jid).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(200))
-
-	// conversation: SELECT miss -> INSERT RETURNING id, created_at pinned to t1.
-	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
-		WithArgs(imp.accountID, imp.inboxID, 100).
-		WillReturnError(noRowsError())
 	mock.ExpectQuery(regexp.QuoteMeta(insertConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, conversationStatusOpen, 100, 200, t1).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(300))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id"}).AddRow(300, 12))
 
 	// msg1 — savepoint, probe miss, insert, release.
 	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -125,8 +119,8 @@ func TestImportChat_HappyPath(t *testing.T) {
 	if res.ContactID != 100 {
 		t.Errorf("ContactID = %d, want 100", res.ContactID)
 	}
-	if res.ConversationID != 300 {
-		t.Errorf("ConversationID = %d, want 300", res.ConversationID)
+	if res.ConversationID != 12 || len(res.Links) != 1 || res.Links[0].ChatwootConversationID != 12 || res.Links[0].ChatwootContactInboxSourceID != jid {
+		t.Errorf("expected new conversation display ID 12 and JID source, got %+v", res)
 	}
 	if res.MessagesWrote != 2 {
 		t.Errorf("MessagesWrote = %d, want 2", res.MessagesWrote)
@@ -141,29 +135,24 @@ func TestImportChat_HappyPath(t *testing.T) {
 
 func TestImportChat_HappyPathExistingContactFastPath(t *testing.T) {
 	// Variant where the contact already exists (JID fast-path hit) and the
-	// contact_inbox + conversation also already exist. This exercises the
-	// no-insert branches of all three upsert helpers in a single flow, with a
-	// single new message written.
+	// conversation already has a source ID assigned by the REST API.
+	// Importing into it uses that same source without creating another one.
 	imp, mock, cleanup := newUpsertContactTestImporter(t)
 	defer cleanup()
 
 	const jid = "6281234567890@s.whatsapp.net"
 	ts := time.Date(2026, 5, 9, 10, 0, 0, 0, time.UTC)
-	msgs := []*domainChatStorage.Message{{ID: "wa-1", Content: "hi", Timestamp: ts}}
+	msgs := []*domainChatStorage.Message{{ID: "wa-1", DeviceID: "device", ChatJID: jid, Content: "hi", Timestamp: ts}}
 
 	mock.ExpectBegin()
 	// Contact fast path hits (1:1, isGroup=false => no name refresh UPDATE).
 	mock.ExpectQuery(regexp.QuoteMeta(upsertContactByJIDSQL)).
 		WithArgs(imp.accountID, jid).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(100))
-	// contact_inbox exists.
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(100, imp.inboxID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(200))
 	// conversation exists.
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(300, conversationStatusOpen))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(300, 12, "rest-generated", conversationStatusOpen))
 	// single message written.
 	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(idempotencyProbeSQL)).
@@ -184,11 +173,47 @@ func TestImportChat_HappyPathExistingContactFastPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportChat: %v", err)
 	}
-	if res.ContactID != 100 || res.ConversationID != 300 || res.MessagesWrote != 1 {
-		t.Errorf("res = %+v, want contact=100 conv=300 wrote=1", res)
+	if res.ContactID != 100 || res.ConversationID != 12 || res.MessagesWrote != 1 {
+		t.Errorf("res = %+v, want contact=100 conv=12 wrote=1", res)
+	}
+	if len(res.Links) != 1 || res.Links[0].ChatwootConversationID != 12 || res.Links[0].ChatwootContactInboxSourceID != "rest-generated" {
+		t.Errorf("wrong link for existing thread: %+v", res.Links)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet sqlmock expectations: %v", err)
+	}
+}
+
+func TestImportChat_RejectsForeignContactInbox(t *testing.T) {
+	const jid = "628@s.whatsapp.net"
+	for _, existing := range []bool{false, true} {
+		imp, mock, cleanup := newUpsertContactTestImporter(t)
+		defer cleanup()
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(upsertContactByJIDSQL)).
+			WithArgs(imp.accountID, jid).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(100))
+		find := mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
+			WithArgs(imp.accountID, imp.inboxID, 100)
+		if existing {
+			// An older thread references another contact's inbox. The scoped join returns NULL.
+			find.WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).
+				AddRow(300, 12, nil, conversationStatusOpen))
+		} else {
+			// The guarded upsert cannot return a row when another contact owns the JID.
+			find.WillReturnError(noRowsError())
+			mock.ExpectQuery(regexp.QuoteMeta(insertContactInboxSQL)).
+				WithArgs(100, imp.inboxID, jid).
+				WillReturnError(noRowsError())
+		}
+		mock.ExpectRollback()
+
+		if _, err := imp.ImportChat(context.Background(), ImportChatRequest{ChatJID: jid}); err == nil {
+			t.Fatalf("accepted foreign contact inbox, existing=%t", existing)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -208,18 +233,15 @@ func TestImportChat_IdempotentSkip(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(upsertContactByJIDSQL)).
 		WithArgs(imp.accountID, jid).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(100))
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(100, imp.inboxID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(200))
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(300, conversationStatusOpen))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(300, 12, "rest-generated", conversationStatusOpen))
 
 	// Savepoint + probe HIT -> RELEASE, but no INSERT and no touchConversation.
 	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(idempotencyProbeSQL)).
 		WithArgs(imp.inboxID, "WAID:wa-dup", imp.accountID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "conversation_id"}).AddRow(1, 300))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id"}).AddRow(1, 9, "older-source"))
 	mock.ExpectExec(regexp.QuoteMeta("RELEASE SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))
 
 	mock.ExpectCommit()
@@ -265,12 +287,9 @@ func TestImportChat_PerMessageFailureCountedNotFatal(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(upsertContactByJIDSQL)).
 		WithArgs(imp.accountID, jid).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(100))
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(100, imp.inboxID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(200))
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(300, conversationStatusOpen))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(300, 12, "rest-generated", conversationStatusOpen))
 
 	// msg1 fails the INSERT -> ROLLBACK TO SAVEPOINT, not fatal.
 	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -401,12 +420,9 @@ func TestImportChat_FatalSavepointErrorAbortsLoopAndRollsBack(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(upsertContactByJIDSQL)).
 		WithArgs(imp.accountID, jid).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(100))
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(100, imp.inboxID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(200))
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(300, conversationStatusOpen))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(300, 12, "rest-generated", conversationStatusOpen))
 
 	// First message's SAVEPOINT fails => txFatalError => loop aborts before
 	// touching msg2. Only one SAVEPOINT is expected; a second would be unmet.
@@ -487,12 +503,9 @@ func TestImportChat_GroupSkipsTouchWhenAllZeroTimestampsFallBackToNow(t *testing
 	mock.ExpectExec(regexp.QuoteMeta(refreshContactNameSQL)).
 		WithArgs("Team", 100, imp.accountID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(100, imp.inboxID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(200))
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(300, conversationStatusOpen))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(300, 12, "rest-generated", conversationStatusOpen))
 
 	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(idempotencyProbeSQL)).
@@ -548,18 +561,15 @@ func TestImportChat_ResolvedConversationStaysResolvedWhenEveryRowSkips(t *testin
 	mock.ExpectQuery(regexp.QuoteMeta(upsertContactByJIDSQL)).
 		WithArgs(imp.accountID, jid).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(100))
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(100, imp.inboxID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(200))
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(300, conversationStatusResolved))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(300, 12, "rest-generated", conversationStatusResolved))
 
 	// Probe HIT -> skip. No INSERT, no touch, and -- the point -- no reopen.
 	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(idempotencyProbeSQL)).
 		WithArgs(imp.inboxID, "WAID:wa-orphan", imp.accountID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "conversation_id"}).AddRow(1, 300))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id"}).AddRow(1, 9, "older-source"))
 	mock.ExpectExec(regexp.QuoteMeta("RELEASE SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))
 
 	mock.ExpectCommit()
@@ -573,8 +583,8 @@ func TestImportChat_ResolvedConversationStaysResolvedWhenEveryRowSkips(t *testin
 	}
 	// The skipped row still yields a link, so the caller can repair the
 	// missing local link without the import having reopened anything.
-	if len(res.Links) != 1 {
-		t.Errorf("len(Links) = %d, want 1 (the skipped row's link, for local repair)", len(res.Links))
+	if len(res.Links) != 1 || res.Links[0].ChatwootConversationID != 9 || res.Links[0].ChatwootContactInboxSourceID != "older-source" {
+		t.Errorf("expected repaired link to original conversation, got %+v", res.Links)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet sqlmock expectations: %v", err)
@@ -605,12 +615,9 @@ func TestImportChat_ReopensResolvedConversationOnlyAfterAWrite(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(upsertContactByJIDSQL)).
 		WithArgs(imp.accountID, jid).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(100))
-	mock.ExpectQuery(regexp.QuoteMeta(selectContactInboxSQL)).
-		WithArgs(100, imp.inboxID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(200))
 	mock.ExpectQuery(regexp.QuoteMeta(selectConversationSQL)).
 		WithArgs(imp.accountID, imp.inboxID, 100).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(300, conversationStatusResolved))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "display_id", "source_id", "status"}).AddRow(300, 12, "rest-generated", conversationStatusResolved))
 
 	// Probe miss -> INSERT.
 	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT cw_msg")).WillReturnResult(sqlmock.NewResult(0, 0))

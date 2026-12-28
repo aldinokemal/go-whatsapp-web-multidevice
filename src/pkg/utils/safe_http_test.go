@@ -70,6 +70,8 @@ func TestUntrustedFetchBlocksPrivateAndNonHTTPDestinations(t *testing.T) {
 			require.Error(t, metaErr)
 			_, _, imageErr := utils.DownloadImageFromURL(context.Background(), raw)
 			require.Error(t, imageErr)
+			_, _, stickerErr := utils.DownloadStickerFromURL(context.Background(), raw)
+			require.Error(t, stickerErr)
 			_, _, audioErr := utils.DownloadAudioFromURL(context.Background(), raw)
 			require.Error(t, audioErr)
 			_, _, videoErr := utils.DownloadVideoFromURL(context.Background(), raw)
@@ -390,7 +392,7 @@ func TestUntrustedFetchServesOwnStaticsFromDisk(t *testing.T) {
 	data, name, err := utils.DownloadFileFromURL(context.Background(), "http://gowa:3000/statics/media/a%20b.pdf")
 	require.NoError(t, err)
 	require.Equal(t, "%PDF-1.4", string(data))
-	require.Equal(t, "a%20b.pdf", name)
+	require.Equal(t, "a b.pdf", name)
 
 	for _, target := range []string{
 		"http://gowa:3000/statics/../storages/whatsapp.db",
@@ -401,5 +403,10 @@ func TestUntrustedFetchServesOwnStaticsFromDisk(t *testing.T) {
 		_, _, err = utils.DownloadFileFromURL(context.Background(), target)
 		require.ErrorContains(t, err, "non-public address", target)
 	}
+	oldRequire := config.AppStaticsRequireAuth
+	t.Cleanup(func() { config.AppStaticsRequireAuth = oldRequire })
+	config.AppStaticsRequireAuth = true
+	_, _, err = utils.DownloadFileFromURL(t.Context(), "http://gowa:3000/statics/media/a%20b.pdf")
+	require.ErrorContains(t, err, "non-public address")
 	require.Zero(t, dialed.Load())
 }

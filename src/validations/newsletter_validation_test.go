@@ -10,6 +10,13 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestValidateMuteNewsletter(t *testing.T) {
+	for _, id := range []string{"", "@newsletter", "1@g.us@newsletter", "1 2@newsletter", "1:2@newsletter", "1@g.us"} {
+		assert.Error(t, ValidateMuteNewsletter(t.Context(), domainNewsletter.MuteRequest{NewsletterID: id}), id)
+	}
+	assert.NoError(t, ValidateMuteNewsletter(t.Context(), domainNewsletter.MuteRequest{NewsletterID: "123@newsletter"}))
+}
+
 func TestValidateUnfollowNewsletter(t *testing.T) {
 	type args struct {
 		request domainNewsletter.UnfollowRequest
@@ -62,7 +69,7 @@ func TestValidateGetNewsletterMessages(t *testing.T) {
 			name:      "should success with valid newsletter id and default count",
 			request:   domainNewsletter.GetMessagesRequest{NewsletterID: "120363123456789@newsletter"},
 			err:       nil,
-			wantCount: 50,
+			wantCount: 25,
 		},
 		{
 			name:       "should success with explicit count and before",
@@ -86,19 +93,19 @@ func TestValidateGetNewsletterMessages(t *testing.T) {
 			name:      "should error with negative before",
 			request:   domainNewsletter.GetMessagesRequest{NewsletterID: "120363123456789@newsletter", Before: -1},
 			err:       pkgError.ValidationError("before: must be no less than 0."),
-			wantCount: 50,
+			wantCount: 25,
 		},
 		{
 			name:      "should error with a non-newsletter jid (phone)",
 			request:   domainNewsletter.GetMessagesRequest{NewsletterID: "6289685028129@s.whatsapp.net"},
 			err:       pkgError.ValidationError("newsletter_id: must end with @newsletter."),
-			wantCount: 50,
+			wantCount: 25,
 		},
 		{
 			name:      "should error with a non-newsletter jid (group)",
 			request:   domainNewsletter.GetMessagesRequest{NewsletterID: "120363123456789@g.us"},
 			err:       pkgError.ValidationError("newsletter_id: must end with @newsletter."),
-			wantCount: 50,
+			wantCount: 25,
 		},
 	}
 
@@ -218,7 +225,7 @@ func TestValidateGetNewsletterInfo(t *testing.T) {
 func TestValidateGetNewsletterMessageUpdates(t *testing.T) {
 	request := domainNewsletter.GetMessageUpdatesRequest{NewsletterID: "120363123456789@newsletter", After: 100}
 	assert.NoError(t, ValidateGetNewsletterMessageUpdates(context.Background(), &request))
-	assert.Equal(t, 50, request.Count)
+	assert.Equal(t, 25, request.Count)
 
 	request = domainNewsletter.GetMessageUpdatesRequest{NewsletterID: "120363123456789@newsletter"}
 	assert.Equal(t, pkgError.ValidationError("after: must be a message server ID; WhatsApp does not answer message_updates without it."),
@@ -247,7 +254,7 @@ func TestValidateNewsletterDirectory(t *testing.T) {
 	request := domainNewsletter.DirectoryRequest{CountryCodes: []string{" br,id ", "us"}, Categories: []string{"news"}}
 	assert.NoError(t, ValidateNewsletterDirectory(context.Background(), &request))
 	assert.Equal(t, "RECOMMENDED", request.View)
-	assert.Equal(t, 20, request.Limit)
+	assert.Equal(t, 25, request.Limit)
 	assert.Equal(t, []string{"BR", "ID", "US"}, request.CountryCodes)
 	assert.Equal(t, []string{"NEWS"}, request.Categories)
 

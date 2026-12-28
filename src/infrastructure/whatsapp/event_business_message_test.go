@@ -43,10 +43,7 @@ func businessOrderTemplate() *waE2E.TemplateMessage {
 }
 
 func TestBuildEventPayloadTemplateCarriesStructuredFieldsAndBody(t *testing.T) {
-	_, payload, err := buildEventPayload(context.Background(), nil, businessEvent("TPL1", &waE2E.Message{TemplateMessage: businessOrderTemplate()}))
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	_, payload := buildEventPayload(context.Background(), nil, businessEvent("TPL1", &waE2E.Message{TemplateMessage: businessOrderTemplate()}))
 	template, ok := payload["template"].(utils.BusinessMessage)
 	if !ok {
 		t.Fatalf("expected template payload, got %T", payload["template"])
@@ -64,10 +61,7 @@ func TestBuildEventPayloadListReplyWithoutTitle(t *testing.T) {
 	reply := &waE2E.ListResponseMessage{
 		SingleSelectReply: &waE2E.ListResponseMessage_SingleSelectReply{SelectedRowID: proto.String("row-void-pnr")},
 	}
-	_, payload, err := buildEventPayload(context.Background(), nil, businessEvent("LR1", &waE2E.Message{ListResponseMessage: reply}))
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	_, payload := buildEventPayload(context.Background(), nil, businessEvent("LR1", &waE2E.Message{ListResponseMessage: reply}))
 	selection, ok := payload["selection"].(utils.BusinessSelection)
 	if !ok || selection.Kind != "list" || selection.SelectedID != "row-void-pnr" {
 		t.Fatalf("selected row not kept: %#v", payload["selection"])
@@ -88,7 +82,7 @@ func TestBusinessMessagesAreRecognized(t *testing.T) {
 		"template reply": {TemplateButtonReplyMessage: &waE2E.TemplateButtonReplyMessage{}},
 		"native reply":   {InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{}},
 	} {
-		if !hasRecognizedMessageType(msg) {
+		if !buildMessageContent(t.Context(), nil, businessEvent("test", msg), msg, map[string]any{}) {
 			t.Errorf("%s should be a recognized message type", name)
 		}
 	}
@@ -155,10 +149,7 @@ func TestChatwootContentForBusinessMessages(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, payload, err := buildEventPayload(context.Background(), nil, businessEvent("CW1", tt.msg))
-			if err != nil {
-				t.Fatalf("buildEventPayload: %v", err)
-			}
+			_, payload := buildEventPayload(context.Background(), nil, businessEvent("CW1", tt.msg))
 			if live, _ := buildChatwootMessageContent(payload, false, ""); live != tt.want {
 				t.Fatalf("live content = %q, want %q", live, tt.want)
 			}

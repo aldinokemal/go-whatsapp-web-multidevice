@@ -2,6 +2,8 @@ package whatsapp
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 
 	"go.mau.fi/whatsmeow"
@@ -9,23 +11,26 @@ import (
 )
 
 // chatContactInfoGetter is the subset of the WhatsApp contact store needed to
-// resolve chat labels. GetContact keeps single-chat requests cheap, while
-// GetAllContacts lets list requests collapse repeated lookups into one snapshot.
+// resolve chat labels. GetContact keeps chat requests cheap, while
+// GetAllContacts lets full scans collapse repeated lookups into one snapshot.
 type chatContactInfoGetter interface {
 	GetContact(context.Context, types.JID) (types.ContactInfo, error)
 	GetAllContacts(context.Context) (map[types.JID]types.ContactInfo, error)
 }
 
+// maxPointContactLookups is the largest page the chat endpoints return.
+const maxPointContactLookups = 100
+
 // ChatDisplayNameResolver resolves a human-readable chat label from the chat
 // metadata already stored by GOWA and the address book synced by whatsmeow.
-// It starts with point lookups, then switches to a contact snapshot when a
-// second distinct contact is needed. This keeps chat detail requests O(1)
-// without turning chat lists into N+1 database reads.
+// It starts with point lookups, then switches to a contact snapshot after
+// maxPointContactLookups distinct contacts, which only a full scan reaches.
 type ChatDisplayNameResolver struct {
 	client        *whatsmeow.Client
 	contacts      chatContactInfoGetter
 	contactCache  map[types.JID]types.ContactInfo
 	allContacts   map[types.JID]types.ContactInfo
+	aliases       map[types.JID]types.JID
 	pointLookups  int
 	bulkAttempted bool
 }
@@ -33,12 +38,25 @@ type ChatDisplayNameResolver struct {
 // NewChatDisplayNameResolver builds a resolver scoped to one response. Contact
 // store failures are deliberately non-fatal: callers still receive the existing
 // deterministic JID-derived fallback instead of failing the chat API.
-func NewChatDisplayNameResolver(_ context.Context, client *whatsmeow.Client) *ChatDisplayNameResolver {
-	var contacts chatContactInfoGetter
-	if client != nil && client.Store != nil {
-		contacts = client.Store.Contacts
+func NewChatDisplayNameResolver(ctx context.Context, client *whatsmeow.Client) *ChatDisplayNameResolver {
+	return newChatDisplayNameResolver(sessionContacts(ctx, client), client)
+}
+
+// A delayed write or callback keeps its original session's address book,
+// even when whatsmeow swaps the live store out during remote logout.
+func sessionContacts(ctx context.Context, client *whatsmeow.Client) chatContactInfoGetter {
+	if device, _ := DeviceFromContext(ctx); device != nil {
+		device.mu.RLock()
+		defer device.mu.RUnlock()
+		if device.client != client {
+			return nil
+		}
+		return device.contacts
 	}
-	return newChatDisplayNameResolver(contacts, client)
+	if client != nil && client.Store != nil {
+		return client.Store.Contacts
+	}
+	return nil
 }
 
 func newChatDisplayNameResolver(contacts chatContactInfoGetter, client *whatsmeow.Client) *ChatDisplayNameResolver {
@@ -49,23 +67,113 @@ func newChatDisplayNameResolver(contacts chatContactInfoGetter, client *whatsmeo
 	}
 }
 
-// Resolve applies the shared chat display-name policy:
-//   - preserve meaningful stored chat names (group subjects, newsletter names,
-//     or another explicit label),
-//   - for empty/number/JID placeholders use synced FullName,
-//   - then synced PushName and BusinessName,
-//   - finally use the JID-derived label.
-//
-// status@broadcast, groups, and newsletters retain their existing GOWA fallback
-// semantics. LID identifiers are normalized through the active device mapping
-// before contact lookup when possible.
+func isPrivateChat(jid types.JID) bool {
+	return jid.Server == types.DefaultUserServer || jid.Server == types.HiddenUserServer
+}
+
+// PrivateChatName prefers this device's address book and the peer's push name.
+func (r *ChatDisplayNameResolver) PrivateChatName(ctx context.Context, jid types.JID, livePushName, fallback string) string {
+	if !isPrivateChat(jid) {
+		return fallback
+	}
+	contact, _ := r.contactInfo(ctx, jid)
+	if hasDisplayName(contact.FullName) {
+		return contact.FullName
+	}
+	// A contact can still be saved under its LID after chat storage switched to its phone JID.
+	var alternate types.ContactInfo
+	if jid.Server == types.DefaultUserServer && r != nil && r.contacts != nil {
+		if lid := r.alternateJID(ctx, jid.ToNonAD()); !lid.IsEmpty() {
+			if r.allContacts != nil {
+				alternate = r.allContacts[lid]
+			} else {
+				alternate, _ = r.contacts.GetContact(ctx, lid)
+			}
+		}
+	}
+	if !usableContactInfo(contact) && !usableContactInfo(alternate) {
+		return fallback
+	}
+	storedPushName := fallback
+	if storedPushName == jid.User || storedPushName == jid.String() {
+		storedPushName = ""
+	}
+	return firstDisplayName(alternate.FullName, livePushName, contact.PushName, alternate.PushName, storedPushName,
+		contact.BusinessName, alternate.BusinessName, fallback)
+}
+
+func (r *ChatDisplayNameResolver) alternateJID(ctx context.Context, jid types.JID) types.JID {
+	if r != nil && r.aliases != nil {
+		return r.aliases[jid]
+	}
+	if r != nil && r.client != nil && r.client.Store != nil && r.client.Store.LIDs != nil {
+		other, _ := r.client.Store.GetAltJID(ctx, jid)
+		return other
+	}
+	return types.EmptyJID
+}
+
+// SearchNames reduces the stored name map to overrides before SQLite filters and paginates.
+func (r *ChatDisplayNameResolver) SearchNames(ctx context.Context, stored map[string]string) map[string]string {
+	if len(stored) == 0 || r == nil || r.contacts == nil {
+		return nil
+	}
+	contacts, err := r.contacts.GetAllContacts(ctx)
+	r.bulkAttempted = true
+	r.allContacts, r.aliases = nil, nil
+	if err == nil {
+		r.allContacts = contacts
+	}
+	if err == nil && r.client != nil && r.client.Store != nil && r.client.Store.LIDs != nil {
+		r.aliases = make(map[types.JID]types.JID)
+		// A phone chat may have only a LID contact, or an old LID chat only a phone contact.
+		phones := make(map[types.JID]struct{})
+		for jid := range contacts {
+			if jid.Server == types.DefaultUserServer {
+				phones[jid.ToNonAD()] = struct{}{}
+			}
+		}
+		for raw := range stored {
+			if jid, ok := parseChatJID(raw); ok && jid.Server == types.DefaultUserServer {
+				phones[jid] = struct{}{}
+			}
+		}
+		// whatsmeow binds each phone as one SQL parameter when its mapping cache is cold.
+		for batch := range slices.Chunk(slices.Collect(maps.Keys(phones)), 500) {
+			aliases, err := r.client.Store.LIDs.GetManyLIDsForPNs(ctx, batch)
+			if err != nil {
+				// An incomplete snapshot would hide names saved under the other JID.
+				r.aliases = nil
+				break
+			}
+			for pn, lid := range aliases {
+				r.aliases[pn], r.aliases[lid] = lid, pn
+			}
+		}
+	}
+	for raw, old := range stored {
+		if name := r.Resolve(ctx, raw, old); name != old {
+			stored[raw] = name
+		} else {
+			delete(stored, raw)
+		}
+	}
+	return stored
+}
+
+// Resolve keeps group and newsletter subjects and prefers the synced contact for private chats.
 func (r *ChatDisplayNameResolver) Resolve(ctx context.Context, rawJID, storedName string) string {
 	if rawJID == "status@broadcast" {
 		return "Status"
 	}
 
-	originalJID, originalValid := parseChatJID(rawJID)
-	jid, validJID := r.normalizeJID(ctx, rawJID)
+	originalJID, validJID := parseChatJID(rawJID)
+	jid := originalJID
+	if jid.Server == types.HiddenUserServer {
+		if phone := r.alternateJID(ctx, jid); !phone.IsEmpty() && hasDisplayName(phone.User) {
+			jid = phone.ToNonAD()
+		}
+	}
 	if validJID {
 		switch jid.Server {
 		case types.GroupServer:
@@ -81,10 +189,17 @@ func (r *ChatDisplayNameResolver) Resolve(ctx context.Context, rawJID, storedNam
 		}
 	}
 
-	if hasDisplayName(storedName) && !isJIDFallbackName(rawJID, originalJID, originalValid, jid, validJID, storedName) {
+	meaningful := hasDisplayName(storedName) && !isJIDFallbackName(rawJID, originalJID, validJID, jid, validJID, storedName)
+	if validJID && isPrivateChat(jid) {
+		fallback := jid.User
+		if meaningful {
+			fallback = storedName
+		}
+		return r.PrivateChatName(ctx, jid, "", fallback)
+	}
+	if meaningful {
 		return storedName
 	}
-
 	if validJID {
 		if contact, ok := r.contactInfo(ctx, jid); ok {
 			if name := PreferredContactDisplayName(contact, ""); name != "" {
@@ -110,52 +225,29 @@ func parseChatJID(rawJID string) (types.JID, bool) {
 	return jid.ToNonAD(), true
 }
 
-func (r *ChatDisplayNameResolver) normalizeJID(ctx context.Context, rawJID string) (types.JID, bool) {
-	jid, valid := parseChatJID(rawJID)
-	if !valid {
-		return types.EmptyJID, false
-	}
-	if jid.Server == types.HiddenUserServer && r != nil && r.client != nil && r.client.Store != nil && r.client.Store.LIDs != nil {
-		jid = NormalizeJIDFromLID(ctx, jid, r.client).ToNonAD()
-	}
-	if jid.IsEmpty() || !hasDisplayName(jid.User) {
-		return types.EmptyJID, false
-	}
-	return jid, true
-}
-
 func (r *ChatDisplayNameResolver) contactInfo(ctx context.Context, jid types.JID) (types.ContactInfo, bool) {
 	if r == nil || r.contacts == nil {
 		return types.ContactInfo{}, false
 	}
 	jid = jid.ToNonAD()
 
+	if r.allContacts != nil {
+		contact := r.allContacts[jid]
+		return contact, usableContactInfo(contact)
+	}
 	if contact, ok := r.contactCache[jid]; ok {
 		return contact, usableContactInfo(contact)
 	}
-	if r.allContacts != nil {
-		contact, ok := r.allContacts[jid]
-		if !ok {
-			r.contactCache[jid] = types.ContactInfo{}
-			return types.ContactInfo{}, false
-		}
-		r.contactCache[jid] = contact
-		return contact, usableContactInfo(contact)
-	}
 
-	// A single chat detail only needs one point lookup. When a response asks for
-	// another distinct contact (typical for chat lists), switch to one bulk read
-	// and serve the rest from memory.
-	if r.pointLookups > 0 && !r.bulkAttempted {
+	// whatsmeow caches point lookups, misses included, so a page of chats is
+	// cheap. Only a full scan, such as history sync, is worth one bulk read of
+	// the whole address book.
+	if r.pointLookups >= maxPointContactLookups && !r.bulkAttempted {
 		r.bulkAttempted = true
 		if allContacts, err := r.contacts.GetAllContacts(ctx); err == nil {
 			r.allContacts = allContacts
-			if contact, ok := allContacts[jid]; ok {
-				r.contactCache[jid] = contact
-				return contact, usableContactInfo(contact)
-			}
-			r.contactCache[jid] = types.ContactInfo{}
-			return types.ContactInfo{}, false
+			contact := allContacts[jid]
+			return contact, usableContactInfo(contact)
 		}
 	}
 

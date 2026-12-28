@@ -2,6 +2,22 @@ package cmd
 
 import "testing"
 
+func TestParseBasicAuthAccounts(t *testing.T) {
+	accounts, err := parseBasicAuthAccounts([]string{"fixture:first", "Fixture:other", "fixture:last"})
+	if err != nil || len(accounts) != 2 || !accounts.validate("fixture", "last") || !accounts.validate("Fixture", "other") {
+		t.Fatal("expected case-sensitive usernames with the last credential for each account")
+	}
+	credentials := []string{"user:secret:field"}
+	accounts, err = parseBasicAuthAccounts(credentials)
+	if !basicAuthComplete(credentials) || err != nil || !accounts.validate("user", "secret:field") || accounts.validate("user", "secret") {
+		t.Fatal("a colon in the password must be preserved")
+	}
+	accounts, err = parseBasicAuthAccounts([]string{"fixture:secret", "missing-secret"})
+	if err == nil || accounts != nil {
+		t.Fatal("malformed configuration returned a partial roster")
+	}
+}
+
 func TestBasicAuthComplete(t *testing.T) {
 	for _, tt := range []struct {
 		credentials []string

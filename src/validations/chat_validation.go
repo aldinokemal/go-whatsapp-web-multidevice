@@ -2,6 +2,7 @@ package validations
 
 import (
 	"context"
+	"regexp"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -9,13 +10,8 @@ import (
 )
 
 func ValidateListChats(ctx context.Context, request *domainChat.ListChatsRequest) error {
-	// Set default limit if not provided
-	if request.Limit == 0 {
-		request.Limit = 25
-	}
-
 	err := validation.ValidateStructWithContext(ctx, request,
-		validation.Field(&request.Limit, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Limit),
 		validation.Field(&request.Offset, validation.Min(0)),
 	)
 
@@ -27,14 +23,9 @@ func ValidateListChats(ctx context.Context, request *domainChat.ListChatsRequest
 }
 
 func ValidateGetChatMessages(ctx context.Context, request *domainChat.GetChatMessagesRequest) error {
-	// Set default limit if not provided
-	if request.Limit == 0 {
-		request.Limit = 50
-	}
-
 	err := validation.ValidateStructWithContext(ctx, request,
 		validation.Field(&request.ChatJID, validation.Required),
-		validation.Field(&request.Limit, validation.Min(1), validation.Max(100)),
+		listLimit(&request.Limit),
 		validation.Field(&request.Offset, validation.Min(0)),
 	)
 
@@ -91,6 +82,35 @@ func validateTimerValue(value any) error {
 	return pkgError.ValidationError("timer_seconds must be one of: 0 (off), 86400 (24h), 604800 (7d), 7776000 (90d)")
 }
 
+func ValidateMarkChatAsRead(ctx context.Context, request *domainChat.MarkChatAsReadRequest) error {
+	err := validation.ValidateStructWithContext(ctx, request,
+		validation.Field(&request.ChatJID, validation.Required),
+		validation.Field(&request.Read, validation.NotNil),
+	)
+
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	return nil
+}
+
+func ValidateMuteChat(ctx context.Context, request *domainChat.MuteChatRequest) error {
+	err := validation.ValidateStructWithContext(ctx, request,
+		validation.Field(&request.ChatJID, validation.Required),
+		validation.Field(&request.Muted, validation.NotNil),
+	)
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	switch request.DurationSeconds {
+	case 0, 28800, 604800:
+		return nil
+	}
+	return pkgError.ValidationError("duration_seconds must be one of: 28800 (8h), 604800 (1 week), 0 (always)")
+}
+
 // MaxRequestChatHistoryCount caps how many older messages can be requested
 // from the phone in a single on-demand history sync request.
 const MaxRequestChatHistoryCount = 500
@@ -122,5 +142,16 @@ func ValidateArchiveChat(ctx context.Context, request *domainChat.ArchiveChatReq
 		return pkgError.ValidationError(err.Error())
 	}
 
+	return nil
+}
+
+var deletableChat = regexp.MustCompile(`^([1-9][0-9]{0,14}@s\.whatsapp\.net|[0-9]+@lid|[0-9]+(-[0-9]+)?@g\.us)$`)
+
+func ValidateDeleteChat(ctx context.Context, request domainChat.DeleteChatRequest) error {
+	if err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.ChatJID, validation.Required, validation.Match(deletableChat)),
+	); err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
 	return nil
 }

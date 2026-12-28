@@ -11,8 +11,50 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
 )
+
+func TestScheduledMessageIDDuringRemoteLogout(t *testing.T) {
+	owner := types.NewADJID("12025550101", 0, 7)
+	device := &store.Device{ID: &owner, Container: &store.NoopStore{}}
+	client := whatsmeow.NewClient(device, nil)
+	slot := whatsapp.NewDeviceInstance("device-a", client, nil)
+	ctx := whatsapp.ContextWithDevice(t.Context(), slot)
+	service, repo := newScheduleTestService(t, &scheduleIDSendStub{})
+	job := claimScheduleTestJob(t, service, repo, newScheduleTestJob("job", "once", scheduleTestNow))
+	done := make(chan error, 1)
+	service.newMessageID = func(ctx context.Context) string {
+		go func() { done <- device.Delete(ctx) }()
+		return newScheduledMessageID(ctx)
+	}
+	pinned, err := service.pinOccurrenceMessageID(ctx, job)
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	stored, err := repo.GetScheduledSend(slot.ID(), job.ID)
+	require.NoError(t, err)
+	require.Regexp(t, "^3EB0[0-9A-F]{18}$", stored.PendingMessageID)
+	require.Equal(t, stored.PendingMessageID, whatsapp.SendMessageIDFromContext(pinned))
+	slot.ResetClient()
+	require.True(t, client == whatsapp.ClientFromContext(pinned), "a pinned send cannot switch clients")
+}
+
+func TestScheduledSendRequiresPairedSenderBeforePinning(t *testing.T) {
+	base := &scheduleIDSendStub{}
+	service, repo := newScheduleTestService(t, base)
+	job := claimScheduleTestJob(t, service, repo, newScheduleTestJob("job", "once", scheduleTestNow))
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("device-a", nil, nil))
+	require.ErrorIs(t, service.deliver(ctx, job), pkgError.ErrNotLoggedIn)
+	require.Empty(t, base.ids)
+	stored, err := repo.GetScheduledSend(job.DeviceID, job.ID)
+	require.NoError(t, err)
+	require.Empty(t, stored.PendingMessageID)
+	require.Zero(t, stored.Attempts)
+	require.Equal(t, scheduleStatusActive, stored.Status)
+}
 
 // scheduleIDSendStub records the WhatsApp message id each scheduled send was
 // asked to use and fails as the test dictates.
@@ -35,7 +77,7 @@ func (s *scheduleIDSendStub) SendText(ctx context.Context, _ domainSend.MessageR
 
 // reclaimScheduleTestJob leases a stored job again, as the worker does once
 // its retry comes due.
-func reclaimScheduleTestJob(t *testing.T, repo domainChatStorage.IChatStorageRepository, token string) *domainChatStorage.ScheduledSend {
+func reclaimScheduleTestJob(t *testing.T, repo scheduleStore, token string) *domainChatStorage.ScheduledSend {
 	t.Helper()
 	far := scheduleTestNow.Add(365 * 24 * time.Hour)
 	claimed, err := repo.ClaimNextScheduledSend(far, far.Add(2*time.Minute), token)
@@ -143,7 +185,7 @@ func TestScheduledOfflineWaitKeepsTheMessageID(t *testing.T) {
 
 // scheduleFailingPinRepo fails to store the occurrence's message id.
 type scheduleFailingPinRepo struct {
-	domainChatStorage.IChatStorageRepository
+	scheduleStore
 }
 
 func (r scheduleFailingPinRepo) SetScheduledSendPendingAttempt(string, string, string, []byte, time.Time) (bool, error) {
@@ -157,7 +199,7 @@ func TestScheduledSendNeverGoesOutUnderAnUnstoredID(t *testing.T) {
 	base := &scheduleIDSendStub{}
 	service, repo := newScheduleTestService(t, base)
 	claimed := claimScheduleTestJob(t, service, repo, newScheduleTestJob("job", "once", scheduleTestNow.Add(-time.Minute)))
-	service.repo = scheduleFailingPinRepo{IChatStorageRepository: repo}
+	service.repo = scheduleFailingPinRepo{scheduleStore: repo}
 
 	require.Error(t, service.deliver(scheduleTestContext(), claimed))
 
