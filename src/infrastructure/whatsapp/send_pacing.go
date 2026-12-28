@@ -150,6 +150,7 @@ func (p *SendPacing) check(ctx context.Context, repo domainChatStorage.SendPacin
 		return nil, ctx.Err()
 	}
 	pinned := SendMessageIDFromContext(ctx)
+	var slotID string
 	for ctx.Err() == nil {
 		a.mu.Lock()
 		now := p.now().UTC()
@@ -198,6 +199,20 @@ func (p *SendPacing) check(ctx context.Context, repo domainChatStorage.SendPacin
 				return nil, err
 			}
 		}
+		// Finish disk I/O before checking the day, phone writes and ACKs
+		// one last time. Reuse the same slot if the snapshot changed.
+		if config.SendPacingPerMinute > 0 && slotID == "" && (chat == "" || used+held < chatLimit) {
+			id, err := repo.ReserveSendSlot(ctx, deviceID, pinned, now)
+			if err != nil {
+				return nil, err
+			}
+			slotID = id
+			defer func() {
+				if slotID != "" {
+					finishSendSlot(repo, slotID, "", time.Time{})
+				}
+			}()
+		}
 		a.mu.Lock()
 		now = p.now().UTC()
 		if !now.Truncate(utcDay).Equal(day) || a.settled != changed || revision != repo.OutgoingRevision(deviceID) {
@@ -223,18 +238,10 @@ func (p *SendPacing) check(ctx context.Context, repo domainChatStorage.SendPacin
 			a.pending++
 		}
 		hold := &PacingHold{pacing: p, account: a, day: day, chat: chat, replay: replay}
-		// The gate serializes admissions. Do not block ACKs on disk I/O.
-		if config.SendPacingPerMinute > 0 {
+		if slotID != "" {
 			a.inFlight++
-			a.mu.Unlock()
-			id, err := repo.ReserveSendSlot(ctx, deviceID, pinned, now)
-			a.mu.Lock()
-			if err != nil {
-				a.inFlight--
-				hold.releaseDaily()
-				return nil, err
-			}
-			hold.repo, hold.slotID = repo, id
+			hold.repo, hold.slotID = repo, slotID
+			slotID = ""
 		}
 		return hold, nil
 	}
@@ -267,16 +274,18 @@ func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendP
 	if !a.day.Equal(day) {
 		return nil
 	}
-	// An ACK can race the query before its slot is written to disk.
-	for id, at := range phone {
-		_, seen := a.seen[id]
-		if prior, linked := a.phone[id]; seen && !linked {
-			delete(phone, id)
-		} else if linked && prior.Before(at) {
-			phone[id] = prior
+	// Keep each phone send until expiry even if its history row is deleted.
+	// An ACK can race the query, so skip IDs already charged locally.
+	if a.phone == nil {
+		a.phone = phone
+	} else {
+		for id, at := range phone {
+			_, seen := a.seen[id]
+			if _, linked := a.phone[id]; !seen && !linked {
+				a.phone[id] = at
+			}
 		}
 	}
-	a.phone = phone
 	for _, id := range ids {
 		a.seen[id] = struct{}{}
 	}
@@ -456,13 +465,17 @@ func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 	}
 	at := h.settle(resp, err)
 	if h.slotID != "" {
-		// A timed-out send still needs a durable outcome. An interrupted
-		// write leaves a pending slot for recovery, never a reason to resend.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := h.repo.FinishSendSlot(ctx, h.slotID, resp.ID, at); err != nil {
-			logrus.WithError(err).Warn("failed to settle send pacing slot")
-		}
+		finishSendSlot(h.repo, h.slotID, resp.ID, at)
+	}
+}
+
+// A timed-out send still needs a durable outcome. An interrupted write
+// leaves a pending slot for recovery, never a reason to resend.
+func finishSendSlot(repo domainChatStorage.SendPacingStore, slotID, messageID string, at time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := repo.FinishSendSlot(ctx, slotID, messageID, at); err != nil {
+		logrus.WithError(err).Warn("failed to settle send pacing slot")
 	}
 }
 

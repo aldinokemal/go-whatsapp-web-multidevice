@@ -326,6 +326,51 @@ func TestSendPacingMinuteRecoversInterruptedDispatchWithEcho(t *testing.T) {
 	requirePaced(t, f.send(to), time.Minute, "minute")
 }
 
+type delayedSlotWrite struct {
+	domainChatStorage.IChatStorageRepository
+	after func()
+}
+
+func (r delayedSlotWrite) ReserveSendSlot(ctx context.Context, account, id string, now time.Time) (string, error) {
+	slot, err := r.IChatStorageRepository.ReserveSendSlot(ctx, account, id, now)
+	r.after()
+	return slot, err
+}
+
+func TestSendPacingRechecksPhoneSendsAfterReservation(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, nil)
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 2
+	to := pacingContact(1)
+	f.stored("first", to, true, f.now)
+	f.service.chatStorageRepo = delayedSlotWrite{f.repo, sync.OnceFunc(func() {
+		f.stored("second", to, true, f.now)
+	})}
+	requirePaced(t, f.send(to), time.Minute, "minute")
+	require.Zero(t, f.sends.Load())
+	require.NoError(t, f.repo.RecoverSendSlots(f.ctx, f.now))
+	recent, err := f.repo.RecentSendTimes(f.ctx, scopeDeviceA, f.now, 2)
+	require.NoError(t, err)
+	require.Empty(t, recent, "a rejected reservation must not survive a restart")
+}
+
+func TestSendPacingKeepsDeletedPhoneSendsUntilExpiry(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, nil)
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 3
+	to := pacingContact(1)
+	f.stored("first", to, true, f.now)
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	require.NoError(t, f.repo.DeleteMessageByDevice(scopeDeviceA, "first", to.String()))
+	f.stored("second", to, true, f.now)
+	requirePaced(t, f.send(to), time.Minute, "minute")
+	f.now = f.now.Add(time.Minute)
+	require.NoError(t, f.send(to))
+}
+
 func TestSendPacingNewConversationCap(t *testing.T) {
 	f := newPacingFixture(t, []int{100}, []int{1, 2})
 	// callLogsLIDs knows this one contact under both forms.
