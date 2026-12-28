@@ -479,7 +479,7 @@ func (service serviceUser) ChangePushName(ctx context.Context, request domainUse
 	}
 	utils.MustLogin(client)
 
-	return client.SendAppState(ctx, appstate.BuildSettingPushName(request.PushName))
+	return whatsapp.SendAppState(ctx, client, appstate.BuildSettingPushName(request.PushName))
 }
 
 func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.CheckRequest) (response domainUser.CheckResponse, err error) {
