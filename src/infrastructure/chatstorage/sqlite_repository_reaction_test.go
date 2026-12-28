@@ -18,9 +18,13 @@ func TestReactionAliasMessageRead(t *testing.T) {
 }
 
 func testReactionAliasMessageRead(t *testing.T, repo *SQLRepository) {
-	const phone, lid = "15550101140@s.whatsapp.net", "123456@lid"
+	const phone, lid, stranger = "15550101140@s.whatsapp.net", "123456@lid", "15550101141@s.whatsapp.net"
 	now := time.Unix(1788249600, 0)
 	seedChatMessage(t, repo, "a", phone, "m", "hello", now)
+	// Senders choose message IDs, so an unrelated chat can reuse one. Its
+	// reaction must stay out of every aliased read below.
+	seedChatMessage(t, repo, "a", stranger, "m", "unrelated", now)
+	require.NoError(t, repo.StoreReaction(&domain.Reaction{DeviceID: "a", ChatJID: stranger, MessageID: "m", ReactorJID: "them", Emoji: "theirs", Timestamp: now}))
 	r := &domain.Reaction{DeviceID: "a", ChatJID: lid, MessageID: "m", ReactorJID: "me", Emoji: "first", Timestamp: now}
 	require.NoError(t, repo.StoreReaction(r))
 	r.ChatJID, r.ChatAlias = phone, lid
@@ -69,6 +73,11 @@ func testReactionAliasMessageRead(t *testing.T, repo *SQLRepository) {
 	peer.Timestamp = peer.Timestamp.Add(time.Second)
 	require.NoError(t, repo.StoreReaction(peer))
 	checkBoth("second", "replay")
+	rows, err = repo.GetMessages(&domain.MessageFilter{DeviceID: "a", ChatJID: stranger, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Len(t, rows[0].Reactions, 1)
+	require.Equal(t, "theirs", rows[0].Reactions[0].Emoji)
 
 	// A stale removal can reconcile the key but cannot claim the emoji.
 	r.MessageID, r.ChatJID, r.ChatAlias = "other", lid, ""
