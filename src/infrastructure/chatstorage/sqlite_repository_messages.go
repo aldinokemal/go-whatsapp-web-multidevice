@@ -280,11 +280,16 @@ func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.T
 
 // StoreReaction creates, updates, or removes a message reaction.
 func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) error {
+	_, err := r.ApplyReaction(reaction)
+	return err
+}
+
+func (r *SQLRepository) ApplyReaction(reaction *domainChatStorage.Reaction) (bool, error) {
 	if reaction == nil {
-		return nil
+		return false, nil
 	}
 	if reaction.MessageID == "" || reaction.ChatJID == "" || reaction.DeviceID == "" || reaction.ReactorJID == "" {
-		return fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
+		return false, fmt.Errorf("reaction requires message_id, chat_jid, device_id, and reactor_jid")
 	}
 	// Compare time first, then removal status. At equal times the last
 	// emoji wins unless a removal (empty emoji) has already been recorded.
@@ -303,19 +308,31 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 	}
 	reaction.UpdatedAt = now
 
-	_, err := r.bind(`
+	// A verified alias can change the chat key. Keep the old key only
+	// when it is the sole stored copy of the parent message.
+	result, err := r.bind(`
 		INSERT INTO message_reactions (
 			message_id, chat_jid, device_id, reactor_jid, emoji, is_from_me,
 			reaction_timestamp, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
+			chat_jid = CASE WHEN message_reactions.chat_jid <> excluded.chat_jid
+				AND EXISTS (SELECT 1 FROM messages WHERE id = excluded.message_id
+					AND device_id = excluded.device_id AND chat_jid = message_reactions.chat_jid)
+				AND NOT EXISTS (SELECT 1 FROM messages WHERE id = excluded.message_id
+					AND device_id = excluded.device_id AND chat_jid = excluded.chat_jid)
+				THEN message_reactions.chat_jid ELSE excluded.chat_jid END,
 			emoji = excluded.emoji, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
 		WHERE message_reactions.chat_jid IN (excluded.chat_jid, ?)
 		  AND (? OR (`+stored+`, message_reactions.emoji = '') <= (excluded.reaction_timestamp, excluded.emoji = ''))
 	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
 		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.ChatAlias, reaction.Timestamp.IsZero())
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (r *SQLRepository) filteredMessagesQuery(filter *domainChatStorage.MessageFilter, count bool) (sqlTemplate, []any, error) {

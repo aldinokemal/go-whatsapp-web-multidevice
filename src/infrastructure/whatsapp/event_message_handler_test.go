@@ -53,7 +53,7 @@ func TestHandleMessageReactionStoresReactionAndForwardsWebhook(t *testing.T) {
 	handleMessage(ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil)), evt, repo, nil)
 
 	if got := repo.createReactionCount(); got != 1 {
-		t.Fatalf("expected reaction path to call StoreReaction once, got %d", got)
+		t.Fatalf("expected reaction path to call ApplyReaction once, got %d", got)
 	}
 	if got := repo.createMessageCount(); got != 0 {
 		t.Fatalf("expected reaction path not to call StoreMessage, got %d", got)
@@ -94,8 +94,31 @@ func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 		done <- payload
 		return nil
 	}
-	repo := &messageHandlerRepoSpy{IChatStorageRepository: eventTestStore(t), storedReaction: &domainChatStorage.Reaction{Emoji: "👍"}}
-	handleMessage(ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil)), reactionEventForTest("removal", "msg-1", ""), repo, nil)
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil))
+	add := reactionEventForTest("add", "msg-1", "👍")
+	stored, err := reactionFromEvent(ctx, add)
+	require.NoError(t, err)
+	require.NoError(t, repo.StoreReaction(stored))
+
+	// A delayed removal must not claim the newer emoji was removed.
+	removal := reactionEventForTest("late", "msg-1", "")
+	removal.Info.Timestamp = add.Info.Timestamp.Add(-time.Second)
+	handleMessage(ctx, removal, repo, nil)
+	select {
+	case delivered := <-done:
+		payload := delivered["payload"].(map[string]any)
+		require.NotContains(t, payload, "removed_reaction")
+		got, err := repo.GetReaction(ctx, stored)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.Equal(t, "👍", got.Emoji)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for delayed removal webhook")
+	}
+
+	// Equal-time removals win and can report the actual stored emoji.
+	handleMessage(ctx, reactionEventForTest("removal", "msg-1", ""), repo, nil)
 	select {
 	case delivered := <-done:
 		payload := delivered["payload"].(map[string]any)
@@ -105,16 +128,16 @@ func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 		if got := buildReactionChatwootContent(payload, "Alice"); got != "Alice removed 👍" {
 			t.Fatalf("unexpected Chatwoot note: %q", got)
 		}
-		if repo.createReactionCount() != 1 || repo.storedReaction != nil {
-			t.Fatal("reaction was not deleted after lookup")
-		}
+		got, err := repo.GetReaction(ctx, stored)
+		require.NoError(t, err)
+		require.Nil(t, got)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for reaction webhook")
 	}
 }
 
 func TestReactionRemovalWithoutStoredEmoji(t *testing.T) {
-	ctx := withRemovedReactionEmoji(t.Context(), &domainChatStorage.Reaction{MessageID: "msg-1"}, &messageHandlerRepoSpy{IChatStorageRepository: eventTestStore(t)})
+	ctx := withRemovedReactionEmoji(t.Context(), &domainChatStorage.Reaction{MessageID: "msg-1"}, eventTestStore(t))
 	_, payload := buildEventPayload(ctx, nil, reactionEventForTest("removal", "msg-1", ""))
 	if _, ok := payload["removed_reaction"]; ok {
 		t.Fatalf("unexpected removed reaction: %+v", payload)
@@ -269,7 +292,6 @@ type messageHandlerRepoSpy struct {
 	mu                  sync.Mutex
 	createMessageCalls  int
 	createReactionCalls int
-	storedReaction      *domainChatStorage.Reaction
 }
 
 func (r *messageHandlerRepoSpy) StoreMessage(*domainChatStorage.Message) error {
@@ -279,18 +301,11 @@ func (r *messageHandlerRepoSpy) StoreMessage(*domainChatStorage.Message) error {
 	return nil
 }
 
-func (r *messageHandlerRepoSpy) StoreReaction(*domainChatStorage.Reaction) error {
+func (r *messageHandlerRepoSpy) ApplyReaction(*domainChatStorage.Reaction) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createReactionCalls++
-	r.storedReaction = nil
-	return nil
-}
-
-func (r *messageHandlerRepoSpy) GetReaction(context.Context, *domainChatStorage.Reaction) (*domainChatStorage.Reaction, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.storedReaction, nil
+	return true, nil
 }
 
 func (r *messageHandlerRepoSpy) createMessageCount() int {

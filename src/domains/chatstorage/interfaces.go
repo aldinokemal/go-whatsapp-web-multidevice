@@ -161,6 +161,8 @@ type IChatStorageRepository interface {
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
 	StoreReaction(reaction *Reaction) error
+	// ApplyReaction reports whether the chat and timestamp guards accepted the write.
+	ApplyReaction(reaction *Reaction) (bool, error)
 	GetReaction(ctx context.Context, target *Reaction) (*Reaction, error)
 
 	// Poll definition operations

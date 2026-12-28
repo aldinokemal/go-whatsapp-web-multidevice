@@ -192,44 +192,31 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 		}
 
-		var reactionAlias string
-		if len(reactions) > 0 {
-			reactionAlias = utils.ResolvePhoneToLID(ctx, jid, client).ToNonAD().String()
-		}
-		for _, reaction := range reactions {
-			reaction.ChatAlias = reactionAlias
-			if err := chatStorageRepo.StoreReaction(reaction); err != nil {
-				log.Warnf("Failed to store history reaction for %s: %v", sanitizeLogText(reaction.MessageID), err)
+		if !latestTimestamp.IsZero() && (len(messageBatch) > 0 || len(edits) > 0) {
+			chat := &domainChatStorage.Chat{
+				DeviceID:            deviceID,
+				JID:                 chatJID,
+				Name:                chatName,
+				LastMessageTime:     latestTimestamp,
+				Archived:            conv.GetArchived(),
+				EphemeralExpiration: ephemeralExpiration,
+				Backfill:            backfill,
+				TimerPending:        conv.EphemeralExpiration == nil,
+				ArchivePending:      conv.Archived == nil,
 			}
-		}
-		if len(messageBatch) == 0 && len(edits) == 0 {
-			continue
-		}
-		chat := &domainChatStorage.Chat{
-			DeviceID:            deviceID,
-			JID:                 chatJID,
-			Name:                chatName,
-			LastMessageTime:     latestTimestamp,
-			Archived:            conv.GetArchived(),
-			EphemeralExpiration: ephemeralExpiration,
-			Backfill:            backfill,
-			TimerPending:        conv.EphemeralExpiration == nil,
-			ArchivePending:      conv.Archived == nil,
-		}
-
-		if !latestTimestamp.IsZero() {
 			if err := StoreChatWithGroupSubject(ctx, chatStorageRepo, chat); err != nil {
 				log.Warnf("Failed to store chat %s: %v", chatJID, err)
 				continue
 			}
 		}
 
-		// Store messages in batch
-		if err := chatStorageRepo.StoreMessagesBatch(messageBatch); err != nil {
-			log.Warnf("Failed to store messages batch for chat %s: %v", chatJID, err)
-			continue
+		if len(messageBatch) > 0 {
+			if err := chatStorageRepo.StoreMessagesBatch(messageBatch); err != nil {
+				log.Warnf("Failed to store messages batch for chat %s: %v", chatJID, err)
+				continue
+			}
+			log.Debugf("Stored %d messages for chat %s", len(messageBatch), chatJID)
 		}
-		log.Debugf("Stored %d messages for chat %s", len(messageBatch), chatJID)
 
 		// History can arrive newest first. Store originals before their edits.
 		slices.SortStableFunc(edits, func(a, b *domainChatStorage.HistoryEdit) int {
@@ -238,6 +225,17 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		for _, edit := range edits {
 			if err := chatStorageRepo.StoreHistoryEdit(ctx, edit); err != nil {
 				log.Warnf("Failed to store history edit %s: %v", sanitizeLogText(edit.EventID), err)
+			}
+		}
+
+		// Alias updates need to see the parent, including same-batch snapshots.
+		if len(reactions) > 0 {
+			alias := utils.ResolvePhoneToLID(ctx, jid, client).ToNonAD().String()
+			for _, reaction := range reactions {
+				reaction.ChatAlias = alias
+				if err := chatStorageRepo.StoreReaction(reaction); err != nil {
+					log.Warnf("Failed to store history reaction for %s: %v", sanitizeLogText(reaction.MessageID), err)
+				}
 			}
 		}
 	}

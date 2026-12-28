@@ -12,6 +12,28 @@ func TestReactionReplay(t *testing.T) { testReactionReplay(t, newTestSQLiteRepos
 
 func TestPostgresReactionReplay(t *testing.T) { testReactionReplay(t, newPostgresTestRepository(t)) }
 
+func TestReactionAliasMessageRead(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { testReactionAliasMessageRead(t, newTestSQLiteRepository(t)) })
+	t.Run("postgres", func(t *testing.T) { testReactionAliasMessageRead(t, newPostgresTestRepository(t)) })
+}
+
+func testReactionAliasMessageRead(t *testing.T, repo *SQLRepository) {
+	const phone, lid = "15550101140@s.whatsapp.net", "123456@lid"
+	now := time.Unix(1788249600, 0)
+	seedChatMessage(t, repo, "a", phone, "m", "hello", now)
+	r := &domain.Reaction{DeviceID: "a", ChatJID: lid, MessageID: "m", ReactorJID: "me", Emoji: "first", Timestamp: now}
+	require.NoError(t, repo.StoreReaction(r))
+	r.ChatJID, r.ChatAlias = phone, lid
+	r.Emoji, r.Timestamp = "second", now.Add(time.Second)
+	require.NoError(t, repo.StoreReaction(r))
+	rows, err := repo.GetMessages(&domain.MessageFilter{DeviceID: "a", ChatJID: phone, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Len(t, rows[0].Reactions, 1)
+	require.Equal(t, "second", rows[0].Reactions[0].Emoji)
+	require.Equal(t, phone, rows[0].Reactions[0].ChatJID)
+}
+
 func testReactionReplay(t *testing.T, repo *SQLRepository) {
 	now := time.Unix(1788249600, 0).UTC()
 	reaction := &domain.Reaction{DeviceID: "a", ChatJID: "chat", MessageID: "m", ReactorJID: "peer", Emoji: "live", Timestamp: now}
@@ -23,7 +45,9 @@ func testReactionReplay(t *testing.T, repo *SQLRepository) {
 	}
 	for _, older := range []string{"old", ""} {
 		reaction.Emoji, reaction.Timestamp = older, now.Add(-time.Second)
-		require.NoError(t, repo.StoreReaction(reaction))
+		applied, err := repo.ApplyReaction(reaction)
+		require.NoError(t, err)
+		require.False(t, applied)
 		got, err := repo.GetReaction(t.Context(), reaction)
 		require.NoError(t, err)
 		require.NotNil(t, got)
@@ -45,7 +69,9 @@ func testReactionReplay(t *testing.T, repo *SQLRepository) {
 	reaction.Timestamp = removedAt
 	require.NoError(t, repo.StoreReaction(reaction))
 	reaction.Emoji = ""
-	require.NoError(t, repo.StoreReaction(reaction))
+	applied, err := repo.ApplyReaction(reaction)
+	require.NoError(t, err)
+	require.True(t, applied)
 	for _, at := range []time.Time{now, removedAt} {
 		reaction.Emoji, reaction.Timestamp = "stale", at
 		require.NoError(t, repo.StoreReaction(reaction))

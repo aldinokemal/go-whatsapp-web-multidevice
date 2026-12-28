@@ -8,6 +8,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/pgtest"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -37,6 +38,11 @@ func TestReactionAfterChatLIDResolved(t *testing.T) {
 			first, err := reactionFromEvent(ctx, evt)
 			require.NoError(t, err)
 			require.Equal(t, lid.String(), first.ChatJID)
+			// The only copy of this target is still in the original LID chat.
+			require.NoError(t, repo.StoreMessage(&domain.Message{
+				ID: first.MessageID, DeviceID: first.DeviceID, ChatJID: first.ChatJID,
+				Sender: first.ReactorJID, Content: "hello", Timestamp: first.Timestamp,
+			}))
 			require.NoError(t, repo.StoreReaction(first))
 
 			// A phone JID alone cannot identify an earlier LID reaction.
@@ -62,11 +68,25 @@ func TestReactionAfterChatLIDResolved(t *testing.T) {
 			require.NotNil(t, saved)
 			require.Equal(t, "second", saved.Emoji)
 
+			// A later batch can supply both the phone copy and the next reaction.
+			target := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, phone.String(),
+				&waE2E.Message{Conversation: proto.String("hello")}).Conversations[0].Messages[0]
+			target.Message.Key.ID = proto.String(first.MessageID)
+			data.Conversations[0].Messages = append(data.Conversations[0].Messages, target)
+			msg.MessageTimestamp = proto.Uint64(uint64(evt.Info.Timestamp.Unix()))
+			msg.Message.ReactionMessage.Text = proto.String("third")
+			require.NoError(t, processHistorySync(ctx, data, repo, client))
+			rows, err := repo.GetMessages(&domain.MessageFilter{DeviceID: first.DeviceID, ChatJID: phone.String(), Limit: 10})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Len(t, rows[0].Reactions, 1)
+			require.Equal(t, "third", rows[0].Reactions[0].Emoji)
+
 			remove, err := reactionFromEvent(ctx, evt)
 			require.NoError(t, err)
-			require.Equal(t, "second", removedReactionEmojiFromContext(withRemovedReactionEmoji(ctx, remove, repo)))
+			require.Equal(t, "third", removedReactionEmojiFromContext(withRemovedReactionEmoji(ctx, remove, repo)))
 			require.NoError(t, repo.StoreReaction(remove))
-			saved, err = repo.GetReaction(ctx, first)
+			saved, err = repo.GetReaction(ctx, remove)
 			require.NoError(t, err)
 			require.Nil(t, saved)
 		})
