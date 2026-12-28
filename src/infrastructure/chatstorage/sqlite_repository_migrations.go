@@ -514,7 +514,13 @@ func (r *SQLRepository) getMigrations() []string {
 		// Migration 73: archive and timer settings can arrive independently.
 		chatPendingSettings,
 
-		// Migration 74: a rolling minute counts dispatches independently of message history.
+		// Migration 74: Per-device agent signature (NULL inherits CHATWOOT_SIGN_MSG)
+		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_msg BOOLEAN DEFAULT NULL`,
+
+		// Migration 75: Per-device signature delimiter (NULL inherits CHATWOOT_SIGN_DELIMITER)
+		`ALTER TABLE chatwoot_device_configs ADD COLUMN sign_delimiter TEXT DEFAULT NULL`,
+
+		// Migration 76: a rolling minute counts dispatches independently of message history.
 		sendPacingSlots,
 	}
 }

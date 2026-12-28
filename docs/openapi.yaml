@@ -1953,6 +1953,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /user/lid:
     get:
       x-device-scopes: [whatsapp:read]
@@ -2002,6 +2004,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /user/business-profile:
     get:
       x-device-scopes: [whatsapp:read]
@@ -2129,6 +2133,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/image:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2223,6 +2229,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/audio:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2292,6 +2300,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/file:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2370,6 +2380,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/sticker:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2440,6 +2452,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/video:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2542,6 +2556,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/contact:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2603,6 +2619,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/link:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2677,6 +2695,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/location:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2746,6 +2766,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/poll:
     post:
       x-device-scopes: [whatsapp:send]
@@ -2818,6 +2840,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /send/presence:
     post:
       x-device-scopes: [whatsapp:send]
@@ -4069,6 +4093,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /message/{message_id}/download:
     get:
       x-device-scopes: [whatsapp:read]
@@ -5488,6 +5514,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants:
     get:
       x-device-scopes: [whatsapp:read]
@@ -5571,6 +5599,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/export:
     get:
       x-device-scopes: [whatsapp:read]
@@ -5645,6 +5675,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/promote:
     post:
       x-device-scopes: [whatsapp:manage]
@@ -5680,6 +5712,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/demote:
     post:
       x-device-scopes: [whatsapp:manage]
@@ -5715,6 +5749,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/join-with-link:
     post:
       x-device-scopes: [whatsapp:manage]
@@ -5881,6 +5917,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/participant-requests/reject:
     post:
       x-device-scopes: [whatsapp:manage]
@@ -5930,6 +5968,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
   /group/leave:
     post:
       x-device-scopes: [whatsapp:delete]
@@ -7331,6 +7371,16 @@ paths:
                     that secret, supply it explicitly or the save fails with CHATWOOT_UNAUTHORIZED.
                     An empty string clears the device secret and requires a configured global
                     secret during automatic setup. Never returned by the API.
+                sign_msg:
+                  type: boolean
+                  nullable: true
+                  description: Prefix agent replies sent from this device with the agent's name. Replaces CHATWOOT_SIGN_MSG. Omitted keeps the stored value; null goes back to the global setting.
+                  example: false
+                sign_delimiter:
+                  type: string
+                  nullable: true
+                  description: Text between the agent's name and the reply; a literal `\n` is a line break. Replaces CHATWOOT_SIGN_DELIMITER. Omitted keeps the stored value; null goes back to the global setting.
+                  example: ': '
                 enabled:
                   type: boolean
                   default: true
@@ -7459,6 +7509,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
 
 components:
   responses:
@@ -7604,6 +7656,26 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/VoiceCallResponse'
+    RecipientLookupFailed:
+      description: >
+        A timeout, lost connection, rate limit or WhatsApp server error interrupted
+        the phone number lookup. Retry with backoff. The operation stopped before
+        dispatch. This can happen on sends, group participant changes, `/user/check`
+        and `/user/lid`. A refused lookup returns 500.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code:
+                type: string
+                example: RECIPIENT_LOOKUP_FAILED
+              message:
+                type: string
+                example: 'failed to check 6289685028129 on WhatsApp: context deadline exceeded'
+              results:
+                type: object
+                example: null
   parameters:
     DeviceKeySlot:
       name: device_id
@@ -7847,6 +7919,16 @@ components:
           type: boolean
           description: Whether this device has its own webhook secret (the secret itself is never returned)
           example: true
+        sign_msg:
+          type: boolean
+          nullable: true
+          description: This device's agent signature setting, or null while CHATWOOT_SIGN_MSG applies
+          example: false
+        sign_delimiter:
+          type: string
+          nullable: true
+          description: This device's signature delimiter, or null while CHATWOOT_SIGN_DELIMITER applies
+          example: ': '
         inbox_created:
           type: boolean
           description: Only on a PUT with `auto_create` that resolved the inbox; true when a new inbox was created

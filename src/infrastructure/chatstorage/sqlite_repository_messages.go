@@ -477,14 +477,14 @@ func (r *SQLRepository) GetMessages(filter *domainChatStorage.MessageFilter) ([]
 		return nil, err
 	}
 
-	if err := r.loadMessageReactions(filter.DeviceID, filter.ChatJID, messages); err != nil {
+	if err := r.loadMessageReactions(filter, messages); err != nil {
 		return nil, err
 	}
 
 	return messages, nil
 }
 
-func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages []*domainChatStorage.Message) error {
+func (r *SQLRepository) loadMessageReactions(filter *domainChatStorage.MessageFilter, messages []*domainChatStorage.Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -499,6 +499,8 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 		return nil
 	}
 
+	alias := cmp.Or(filter.ReactionChatAlias, filter.ChatJID)
+	hasAlias := alias != filter.ChatJID
 	reactionsByMessageID := make(map[string][]domainChatStorage.Reaction)
 	for start := 0; start < len(messageIDs); start += 500 {
 		end := start + 500
@@ -511,11 +513,12 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			return err
 		}
 		query := r.selectReactions() + `
-			WHERE device_id = ? AND chat_jid = ? AND emoji <> '' AND message_id IN (` + r.jsonArrayValues() + `)
+			WHERE device_id = ? AND chat_jid IN (?, ?) AND (emoji <> '' OR ?)
+			  AND message_id IN (` + r.jsonArrayValues() + `)
 			ORDER BY reaction_timestamp ASC, created_at ASC
 		`
 
-		rows, err := r.bind(query).query(r.db, deviceID, chatJID, string(ids))
+		rows, err := r.bind(query).query(r.db, filter.DeviceID, filter.ChatJID, alias, hasAlias, string(ids))
 		if err != nil {
 			return err
 		}
@@ -543,9 +546,37 @@ func (r *SQLRepository) loadMessageReactions(deviceID, chatJID string, messages 
 			continue
 		}
 		message.Reactions = reactionsByMessageID[message.ID]
+		if hasAlias {
+			message.Reactions = visibleAliasReactions(message.Reactions, filter.ChatJID, alias)
+		}
 	}
 
 	return nil
+}
+
+// A direct chat's peer can have one row per JID. Compare both before hiding
+// removals so an older emoji cannot reappear after the peer clears it.
+func visibleAliasReactions(rows []domainChatStorage.Reaction, chat, alias string) []domainChatStorage.Reaction {
+	var peer *domainChatStorage.Reaction
+	for i := range rows {
+		r := &rows[i]
+		if r.IsFromMe || (r.ReactorJID != chat && r.ReactorJID != alias) {
+			continue
+		}
+		if peer == nil {
+			peer = r
+			continue
+		}
+		// At equal event times a removal wins, then the last update.
+		if r.Timestamp.After(peer.Timestamp) || (r.Timestamp.Equal(peer.Timestamp) &&
+			peer.Emoji != "" && (r.Emoji == "" || r.UpdatedAt.After(peer.UpdatedAt))) {
+			peer.Emoji = ""
+		} else {
+			r.Emoji = ""
+		}
+		break
+	}
+	return slices.DeleteFunc(rows, func(r domainChatStorage.Reaction) bool { return r.Emoji == "" })
 }
 
 // DeleteMessageByDevice deletes a specific message for a specific device.

@@ -77,28 +77,39 @@ func TestReactionAfterChatLIDResolved(t *testing.T) {
 			msg.MessageTimestamp = proto.Uint64(uint64(first.Timestamp.Unix()))
 			msg.Message.ReactionMessage.Text = proto.String("older")
 			require.NoError(t, processHistorySync(ctx, data, repo, client))
-			filter := &domain.MessageFilter{DeviceID: first.DeviceID, ChatJID: phone.String(), Limit: 10}
-			rows, err := repo.GetMessages(filter)
-			require.NoError(t, err)
-			require.Len(t, rows, 1)
-			require.Len(t, rows[0].Reactions, 1)
-			require.Equal(t, "second", rows[0].Reactions[0].Emoji)
-			require.True(t, rows[0].Reactions[0].Timestamp.Equal(saved.Timestamp))
+			checkBoth := func(emoji string, at time.Time) {
+				t.Helper()
+				for _, jid := range []types.JID{phone, lid} {
+					alias, err := client.Store.GetAltJID(ctx, jid)
+					require.NoError(t, err)
+					rows, err := repo.GetMessages(&domain.MessageFilter{
+						DeviceID: first.DeviceID, ChatJID: jid.String(), ReactionChatAlias: alias.String(), Limit: 10,
+					})
+					require.NoError(t, err)
+					require.Len(t, rows, 1)
+					require.Equal(t, jid.String(), rows[0].ChatJID)
+					if emoji == "" {
+						require.Empty(t, rows[0].Reactions)
+						continue
+					}
+					require.Len(t, rows[0].Reactions, 1)
+					require.Equal(t, emoji, rows[0].Reactions[0].Emoji)
+					require.True(t, rows[0].Reactions[0].Timestamp.Equal(at))
+				}
+			}
+			checkBoth("second", saved.Timestamp)
 
 			msg.MessageTimestamp = proto.Uint64(uint64(evt.Info.Timestamp.Unix()))
 			msg.Message.ReactionMessage.Text = proto.String("third")
 			require.NoError(t, processHistorySync(ctx, data, repo, client))
-			rows, err = repo.GetMessages(filter)
-			require.NoError(t, err)
-			require.Len(t, rows, 1)
-			require.Len(t, rows[0].Reactions, 1)
-			require.Equal(t, "third", rows[0].Reactions[0].Emoji)
+			checkBoth("third", evt.Info.Timestamp)
 
 			remove, err := reactionFromEvent(ctx, evt)
 			require.NoError(t, err)
 			removed, err := repo.RemoveReaction(ctx, remove)
 			require.NoError(t, err)
 			require.Equal(t, "third", removed)
+			checkBoth("", time.Time{})
 			saved, err = repo.GetReaction(ctx, remove)
 			require.NoError(t, err)
 			require.Nil(t, saved)
