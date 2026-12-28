@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1130,4 +1131,9 @@ func TestSendVideoNote(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, stored)
 	require.Equal(t, "video_note", stored.MediaType)
+}
+
+// client.SendMessage cannot send channel polls, and both answer alike while offline.
+func TestSendServiceUsesTheChannelAwareSender(t *testing.T) {
+	require.Equal(t, reflect.ValueOf(whatsapp.SendMessage).Pointer(), reflect.ValueOf(NewSendService(nil).sendMessage).Pointer())
 }

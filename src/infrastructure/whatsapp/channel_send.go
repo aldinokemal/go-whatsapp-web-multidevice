@@ -40,17 +40,21 @@ func SendMessage(client *whatsmeow.Client, ctx context.Context, to types.JID, ms
 	if err := client.Store.MsgSecrets.PutMessageSecret(ctx, to, client.Store.GetJID(), id, msg.GetMessageContextInfo().GetMessageSecret()); err != nil {
 		logrus.WithError(err).Warnf("Failed to store the secret of channel poll %s", id)
 	}
-	return awaitChannelAck(ctx, client, to, id, func() error {
-		return client.DangerousInternals().SendNode(ctx, node)
+	return awaitChannelAck(ctx, client, to, id, func() ([]byte, error) {
+		return sendChannelNode(ctx, client, node)
 	})
+}
+
+var sendChannelNode = func(ctx context.Context, client *whatsmeow.Client, node waBinary.Node) ([]byte, error) {
+	return client.DangerousInternals().SendNodeAndGetData(ctx, node)
 }
 
 // SendChannelReaction reacts to a channel post, or removes the reaction when
 // emoji is empty. whatsmeow does not wait for WhatsApp to accept it.
 func SendChannelReaction(ctx context.Context, client *whatsmeow.Client, channel types.JID, serverID types.MessageServerID, emoji string) (whatsmeow.SendResponse, error) {
 	id := client.GenerateMessageID()
-	return awaitChannelAck(ctx, client, channel, id, func() error {
-		return client.NewsletterSendReaction(ctx, channel, serverID, emoji, id)
+	return awaitChannelAck(ctx, client, channel, id, func() ([]byte, error) {
+		return nil, client.NewsletterSendReaction(ctx, channel, serverID, emoji, id)
 	})
 }
 
@@ -70,12 +74,15 @@ func channelPollNode(channel types.JID, id types.MessageID, poll *waE2E.Message)
 }
 
 // awaitChannelAck runs send and waits until WhatsApp accepts or rejects the
-// channel message with that ID.
-func awaitChannelAck(ctx context.Context, client *whatsmeow.Client, channel types.JID, id types.MessageID, send func() error) (whatsmeow.SendResponse, error) {
+// channel message with that ID. If the connection drops first, the frame that
+// send returned goes out once more after a reconnect, as in client.SendMessage.
+// It keeps its ID, so WhatsApp can recognize a post it already accepted.
+func awaitChannelAck(ctx context.Context, client *whatsmeow.Client, channel types.JID, id types.MessageID, send func() ([]byte, error)) (whatsmeow.SendResponse, error) {
 	resp := whatsmeow.SendResponse{ID: id, Chat: channel}
 	internals := client.DangerousInternals()
 	acks := internals.WaitResponse(id)
-	if err := send(); err != nil {
+	data, err := send()
+	if err != nil {
 		internals.CancelResponse(id, acks)
 		return resp, err
 	}
@@ -84,7 +91,12 @@ func awaitChannelAck(ctx context.Context, client *whatsmeow.Client, channel type
 	select {
 	case ack := <-acks:
 		if ack.Tag != "ack" {
-			return resp, &whatsmeow.DisconnectedError{Action: "channel send", Node: ack}
+			if data == nil {
+				return resp, &whatsmeow.DisconnectedError{Action: "channel send", Node: ack}
+			}
+			if ack, err = internals.RetryFrame(ctx, "channel send", id, data, ack, channelAckTimeout); err != nil {
+				return resp, err
+			}
 		}
 		attrs := ack.AttrGetter()
 		resp.ServerID = types.MessageServerID(attrs.OptionalInt("server_id"))

@@ -33,14 +33,26 @@ func TestChannelPollNodeNamesThePollType(t *testing.T) {
 	require.True(t, proto.Equal(poll, &sent))
 }
 
-// client.SendMessage stores a poll's secret before sending it.
-func TestSendMessageKeepsTheSecretOfAChannelPoll(t *testing.T) {
+// client.SendMessage would send the poll without its marker. It also stores the
+// poll's secret before sending it.
+func TestSendMessageSendsChannelPollsItself(t *testing.T) {
 	me := types.JID{User: "628123456789", Device: 3, Server: types.DefaultUserServer}
 	client := newPollCryptoClient(t, "channel-poll", me)
 	poll := client.BuildPollCreation("Lunch?", []string{"Pizza", "Sushi"}, 1)
+	original := sendChannelNode
+	t.Cleanup(func() { sendChannelNode = original })
+	var sent []waBinary.Node
+	sendChannelNode = func(ctx context.Context, _ *whatsmeow.Client, node waBinary.Node) ([]byte, error) {
+		sent = append(sent, node)
+		client.DangerousInternals().ReceiveResponse(ctx, &waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": "POLL1", "server_id": "111", "t": "1798367165"}})
+		return nil, nil
+	}
 
-	_, err := SendMessage(client, t.Context(), channelTestJID, poll, whatsmeow.SendRequestExtra{ID: "POLL1"})
-	require.ErrorIs(t, err, whatsmeow.ErrNotConnected)
+	resp, err := SendMessage(client, t.Context(), channelTestJID, poll, whatsmeow.SendRequestExtra{ID: "POLL1"})
+	require.NoError(t, err)
+	require.EqualValues(t, 111, resp.ServerID)
+	require.Len(t, sent, 1)
+	require.Equal(t, "creation", sent[0].GetChildByTag("meta").Attrs["polltype"])
 
 	secret, sender, err := client.Store.MsgSecrets.GetMessageSecret(t.Context(), channelTestJID, me.ToNonAD(), "POLL1")
 	require.NoError(t, err)
@@ -51,10 +63,10 @@ func TestSendMessageKeepsTheSecretOfAChannelPoll(t *testing.T) {
 func TestAwaitChannelAck(t *testing.T) {
 	const id = "SEND1"
 	client := whatsmeow.NewClient(&store.Device{}, nil)
-	reply := func(node waBinary.Node) func() error {
-		return func() error {
+	reply := func(node waBinary.Node) func() ([]byte, error) {
+		return func() ([]byte, error) {
 			client.DangerousInternals().ReceiveResponse(t.Context(), &node)
-			return nil
+			return nil, nil
 		}
 	}
 
@@ -70,24 +82,38 @@ func TestAwaitChannelAck(t *testing.T) {
 		require.ErrorContains(t, err, "479")
 	})
 
-	t.Run("reports a lost connection", func(t *testing.T) {
-		_, err := awaitChannelAck(t.Context(), client, channelTestJID, id, func() error {
-			client.DangerousInternals().ClearResponseWaiters(&waBinary.Node{Tag: "xmlstreamend"})
-			return nil
+	// whatsmeow waits 5 seconds for a reconnect before it gives up on a resend.
+	for name, tc := range map[string]struct {
+		data []byte
+		wait time.Duration
+	}{
+		"waits for a reconnect to resend after a lost connection": {[]byte("frame"), 5 * time.Second},
+		"reports a lost connection when nothing can be resent":    {nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := whatsmeow.NewClient(&store.Device{}, nil)
+				start := time.Now()
+				_, err := awaitChannelAck(t.Context(), client, channelTestJID, id, func() ([]byte, error) {
+					client.DangerousInternals().ClearResponseWaiters(&waBinary.Node{Tag: "xmlstreamend"})
+					return tc.data, nil
+				})
+				var disconnected *whatsmeow.DisconnectedError
+				require.ErrorAs(t, err, &disconnected)
+				require.Equal(t, tc.wait, time.Since(start))
+			})
 		})
-		var disconnected *whatsmeow.DisconnectedError
-		require.ErrorAs(t, err, &disconnected)
-	})
+	}
 
 	t.Run("returns a failed send", func(t *testing.T) {
 		offline := errors.New("offline")
-		_, err := awaitChannelAck(t.Context(), client, channelTestJID, id, func() error { return offline })
+		_, err := awaitChannelAck(t.Context(), client, channelTestJID, id, func() ([]byte, error) { return nil, offline })
 		require.ErrorIs(t, err, offline)
 	})
 
 	t.Run("does not wait forever", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			sent := func() error { return nil }
+			sent := func() ([]byte, error) { return []byte("frame"), nil }
 			_, err := awaitChannelAck(t.Context(), client, channelTestJID, id, sent)
 			require.ErrorIs(t, err, whatsmeow.ErrMessageTimedOut)
 
