@@ -1,21 +1,46 @@
 package chatstorage
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	domain "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSendPacingStore(t *testing.T) { testSendPacingStore(t, newTestSQLiteRepository(t)) }
+
+func TestSendPacingMessageLookupsUseIndexes(t *testing.T) {
+	r := newTestSQLiteRepository(t)
+	for query, args := range map[sqlTemplate][]any{
+		r.pruneSendSlotsSQL():   {0, "cutoff"},
+		r.recentPhoneSendsSQL(): {"a", "cutoff", "a", "[]"},
+	} {
+		rows, err := r.bind("EXPLAIN QUERY PLAN "+query).query(r.db, args...)
+		require.NoError(t, err)
+		var plans []string
+		for rows.Next() {
+			var detail string
+			var i, parent, unused int
+			require.NoError(t, rows.Scan(&i, &parent, &unused, &detail))
+			plans = append(plans, detail)
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		plan := strings.Join(plans, "\n")
+		assert.NotContains(t, plan, "idx_messages_device ")
+		assert.Contains(t, plan, "sqlite_autoindex_messages_1 (id=?)")
+	}
+}
 
 func TestPostgresSendPacingStore(t *testing.T) { testSendPacingStore(t, newPostgresTestRepository(t)) }
 
 func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	const direct, lid = "628111@s.whatsapp.net", "111@lid"
 	initial := r.OutgoingRevision("a")
-	day := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	day := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
 	wib := time.FixedZone("WIB", 7*3600)
 	for _, m := range []domain.Message{
 		// An older chat: its first message of the day lands exactly on UTC midnight.
@@ -90,4 +115,73 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	count, err = r.CountChatStarts(t.Context(), "a", nil)
 	require.NoError(t, err)
 	require.Zero(t, count)
+
+	// The minute window counts attempts, including simultaneous outcomes and
+	// interrupted sends. The message history above cannot reconstruct them.
+	ctx := t.Context()
+	now := day.Add(time.Hour)
+	at := now.Add(-time.Minute + time.Nanosecond)
+	reserve := func(account string) string {
+		t.Helper()
+		id, err := r.ReserveSendSlot(ctx, account, "dispatched", day)
+		require.NoError(t, err)
+		return id
+	}
+	for _, stamp := range []time.Time{now.Add(-time.Minute), at, at, time.Time{}} {
+		require.NoError(t, r.FinishSendSlot(ctx, reserve("a"), "dispatched", stamp))
+	}
+	phone, err := r.RecentPhoneSends(ctx, "a", day.Add(11*time.Hour), nil)
+	require.NoError(t, err)
+	require.Equal(t, map[string]time.Time{"group": day.Add(11 * time.Hour), "tie-answer": day.Add(14 * time.Hour), "new-lid": day.Add(12*time.Hour + time.Millisecond)}, phone)
+	reserve("a")
+	reserve("b")
+	require.NoError(t, r.RecoverSendSlots(ctx, now))
+	recent, err := r.RecentSendTimes(ctx, "a", now, 15)
+	require.NoError(t, err)
+	require.Equal(t, []time.Time{at, at, now}, recent)
+	recent, err = r.RecentSendTimes(ctx, "a", now, 2)
+	require.NoError(t, err)
+	require.Equal(t, []time.Time{at, now}, recent)
+
+	for _, slot := range []string{"sales", "support"} {
+		require.NoError(t, r.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: slot, JID: "shared"}))
+	}
+	require.NoError(t, r.FinishSendSlot(ctx, reserve("shared"), "message-id", now))
+	require.NoError(t, r.PurgeDeviceData("sales", "shared"))
+	recent, err = r.RecentSendTimes(ctx, "shared", now, 15)
+	require.NoError(t, err)
+	require.Equal(t, []time.Time{now}, recent)
+	require.NoError(t, r.PurgeDeviceData("support", "shared"))
+	slots, err := r.getCount("SELECT COUNT(*) FROM send_pacing_slots WHERE account = ?", "shared")
+	require.NoError(t, err)
+	require.Zero(t, slots)
+
+	later := now.Add(time.Minute)
+	_, err = r.ReserveSendSlot(ctx, "c", "other", later)
+	require.NoError(t, err)
+	remaining, err := r.getCount("SELECT COUNT(*) FROM send_pacing_slots WHERE account = ?", "a")
+	require.NoError(t, err)
+	require.Zero(t, remaining)
+	recent, err = r.RecentSendTimes(ctx, "b", later, 15)
+	require.NoError(t, err)
+	require.Empty(t, recent, "idle accounts do not start a new wait on their first request")
+
+	// The server timestamp can lead the local completion time.
+	sent := day.Add(12 * time.Hour)
+	require.NoError(t, r.FinishSendSlot(ctx, reserve("a"), "new-lid", sent))
+	_, err = r.ReserveSendSlot(ctx, "b", "another", sent.Add(time.Minute))
+	require.NoError(t, err)
+	phone, err = r.RecentPhoneSends(ctx, "a", sent, []string{"group"})
+	require.NoError(t, err)
+	require.NotContains(t, phone, "new-lid")
+	require.Equal(t, day.Add(11*time.Hour), phone["group"])
+
+	// A future server timestamp on an expired send cannot hide a later
+	// arrival, even when the account is allowed just one send per minute.
+	_, err = r.bind("UPDATE messages SET created_at=? WHERE device_id=? AND id=?").
+		exec(r.db, day.Add(10*time.Hour), "a", "tie-answer")
+	require.NoError(t, err)
+	phone, err = r.RecentPhoneSends(ctx, "a", day.Add(11*time.Hour-30*time.Second), nil)
+	require.NoError(t, err)
+	require.Equal(t, day.Add(11*time.Hour), phone["group"])
 }
