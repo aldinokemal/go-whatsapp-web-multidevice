@@ -117,6 +117,20 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	recent, err = r.RecentSendTimes(ctx, "a", now, 2)
 	require.NoError(t, err)
 	require.Equal(t, []time.Time{at, now}, recent)
+
+	for _, slot := range []string{"sales", "support"} {
+		require.NoError(t, r.SaveDeviceRecord(&domain.DeviceRecord{DeviceID: slot, JID: "shared"}))
+	}
+	require.NoError(t, r.FinishSendSlot(ctx, reserve("shared"), "message-id", now))
+	require.NoError(t, r.PurgeDeviceData("sales", "shared"))
+	recent, err = r.RecentSendTimes(ctx, "shared", now, 15)
+	require.NoError(t, err)
+	require.Equal(t, []time.Time{now}, recent)
+	require.NoError(t, r.PurgeDeviceData("support", "shared"))
+	slots, err := r.getCount("SELECT COUNT(*) FROM send_pacing_slots WHERE account = ?", "shared")
+	require.NoError(t, err)
+	require.Zero(t, slots)
+
 	later := now.Add(time.Minute)
 	_, err = r.ReserveSendSlot(ctx, "c", later)
 	require.NoError(t, err)
