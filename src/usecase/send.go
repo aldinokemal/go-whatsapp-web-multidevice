@@ -583,13 +583,13 @@ func (service *serviceSend) interactiveReplyContext(ctx context.Context, req dom
 		return nil, fmt.Errorf("cannot quote a menu without device-scoped chat storage")
 	}
 	to = to.ToNonAD()
-	alias, err := counterpartJID(ctx, client.Store.LIDs, to)
-	if err != nil {
-		return nil, err
-	}
+	alias, aliasErr := counterpartJID(ctx, client.Store.LIDs, to)
 	alias = alias.ToNonAD()
 	// Prefer an explicitly requested LID only while it still maps to the recipient.
 	if requested := utils.FormatJID(req.Phone); requested.Server == types.HiddenUserServer && requested != to {
+		if aliasErr != nil {
+			return nil, aliasErr
+		}
 		if requested != alias {
 			return nil, pkgError.ValidationError("reply chat no longer matches the recipient")
 		}
@@ -600,6 +600,7 @@ func (service *serviceSend) interactiveReplyContext(ctx context.Context, req dom
 	// disables disappearing messages, so only fall back for an unknown timer.
 	var message *domainChatStorage.Message
 	var settings *domainChatStorage.Chat
+	var err error
 	for _, chat := range []types.JID{to, alias} {
 		if chat.IsEmpty() {
 			continue
@@ -616,6 +617,10 @@ func (service *serviceSend) interactiveReplyContext(ctx context.Context, req dom
 				return nil, err
 			}
 		}
+	}
+	// An exact match with a known timer needs no reverse mapping.
+	if aliasErr != nil && (message == nil || settings == nil || settings.TimerPending) {
+		return nil, aliasErr
 	}
 	if message == nil {
 		return nil, pkgError.ValidationError("reply_message_id not found for this device and chat")

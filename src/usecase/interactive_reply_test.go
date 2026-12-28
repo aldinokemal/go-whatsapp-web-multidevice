@@ -163,6 +163,23 @@ func TestInteractiveReplyUsesKnownChatTimerAcrossAliases(t *testing.T) {
 	req.Phone = lid.String()
 	check(86400)
 
+	// The direct LID is sufficient when the reverse lookup is unavailable.
+	direct := scopeContext(scopeDeviceA)
+	whatsapp.ClientFromContext(direct).Store.LIDs = mappedLIDs{err: errors.New("mapping unavailable")}
+	info, err := service.interactiveReplyContext(direct, req, lid)
+	require.NoError(t, err)
+	require.Equal(t, uint32(86400), info.GetExpiration())
+	_, err = service.interactiveReplyContext(direct, req, scopeMember)
+	require.ErrorContains(t, err, "mapping unavailable")
+
+	// Acknowledged timer changes apply to both existing copies in either direction.
+	require.NoError(t, f.repo.UpdateChatTimer(scopeDeviceA, lid.String(), scopeMember.String(), 3600))
+	req.Phone = scopeMember.String()
+	check(3600)
+	require.NoError(t, f.repo.UpdateChatTimer(scopeDeviceA, scopeMember.String(), lid.String(), 0))
+	req.Phone = lid.String()
+	check(0)
+
 	// A reassigned LID must never supply a quote for the original recipient.
 	other := types.NewJID("628555555555", types.DefaultUserServer)
 	whatsapp.ClientFromContext(ctx).Store.LIDs = mappedLIDs{pairs: map[types.JID]types.JID{other: lid}}

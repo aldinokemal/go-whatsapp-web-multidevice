@@ -566,6 +566,10 @@ func (r *chatUsecaseRepoStub) ListChatLabels(string, []string) (map[string][]str
 	return nil, nil
 }
 
+func (r *chatUsecaseRepoStub) UpdateChatTimer(string, string, string, uint32) error {
+	panic("unexpected timer change")
+}
+
 func (r *chatUsecaseRepoStub) DeleteChatByDevice(string, time.Time, time.Time, ...string) error {
 	panic("unexpected chat deletion")
 }

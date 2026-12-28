@@ -1,6 +1,7 @@
 package chatstorage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -67,6 +68,17 @@ func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatSt
 	return r.bind(upsertChat).execCached(ctx, r, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
 		now, now, chat.Archived, chat.TimerPending, chat.ArchivePending, !group, meaningful, groupID, groupID,
 		stamp, chat.Backfill, chat.Backfill)
+}
+
+// UpdateChatTimer changes both existing copies of a chat without rewriting
+// message activity, archive state or names from an earlier read.
+func (r *SQLRepository) UpdateChatTimer(deviceID, chatJID, alias string, seconds uint32) error {
+	if deviceID == "" || chatJID == "" {
+		return fmt.Errorf("device and chat are required to update the timer")
+	}
+	_, err := r.bind(`UPDATE chats SET ephemeral_expiration = ?, timer_pending = FALSE, updated_at = ?
+		WHERE device_id = ? AND jid IN (?, ?)`).exec(r.db, seconds, time.Now(), deviceID, chatJID, cmp.Or(alias, chatJID))
+	return err
 }
 
 // UpdateGroupSubject updates only the name and timestamp of an existing group row.

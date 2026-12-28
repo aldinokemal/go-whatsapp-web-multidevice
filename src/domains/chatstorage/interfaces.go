@@ -165,6 +165,7 @@ type IChatStorageRepository interface {
 	GetOldestMessageByDevice(deviceID, chatJID string) (*Message, error)
 	// GetNewestMessageAnchor returns only the identity, sender, direction and time of the newest non-call message.
 	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*Message, error)
+	UpdateChatTimer(deviceID, chatJID, alias string, seconds uint32) error
 	DeleteChatByDevice(deviceID string, through, storedBefore time.Time, chatJIDs ...string) error
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)

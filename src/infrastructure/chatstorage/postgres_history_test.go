@@ -164,3 +164,25 @@ func TestPostgresSentMessagePreservesConcurrentEdit(t *testing.T) {
 		require.Len(t, edits, 1)
 	}
 }
+
+func TestPostgresChatTimerUpdatesOnlyThePairedChats(t *testing.T) {
+	r := newPostgresTestRepository(t)
+	const phone, lid = "123@s.whatsapp.net", "456@lid"
+	for _, device := range []string{"a", "b"} {
+		for _, jid := range []string{phone, lid} {
+			require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: device, JID: jid, Name: "Peer", Archived: true, TimerPending: true}))
+		}
+	}
+	require.NoError(t, r.UpdateChatTimer("a", phone, lid, 3600))
+	for _, jid := range []string{phone, lid} {
+		chat, err := r.GetChatByDevice("a", jid)
+		require.NoError(t, err)
+		require.EqualValues(t, 3600, chat.EphemeralExpiration)
+		require.False(t, chat.TimerPending)
+		require.True(t, chat.Archived)
+		other, err := r.GetChatByDevice("b", jid)
+		require.NoError(t, err)
+		require.True(t, other.TimerPending)
+		require.Zero(t, other.EphemeralExpiration)
+	}
+}
