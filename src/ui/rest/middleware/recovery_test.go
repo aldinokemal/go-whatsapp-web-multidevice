@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -43,8 +43,12 @@ func TestRecoveryMapsWrappedDeadlineToGatewayTimeout(t *testing.T) {
 	})
 
 	resp, err := app.Test(httptest.NewRequest("GET", "/slow", nil))
-	assert.NoError(t, err)
-	assert.Equal(t, 504, resp.StatusCode)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, fiber.StatusGatewayTimeout, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"code":"GATEWAY_TIMEOUT","message":"Request timed out waiting for WhatsApp server response"}`, string(body))
 }
 
 // failedRecipientLookup fails both lookup steps, or only the second one.
@@ -110,8 +114,8 @@ func TestRecipientLookupFailureResponses(t *testing.T) {
 				defer resp.Body.Close()
 				var body utils.ResponseData
 				require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
-				assert.Equal(t, tc.status, resp.StatusCode)
-				assert.Equal(t, tc.code, body.Code)
+				require.Equal(t, tc.status, resp.StatusCode)
+				require.Equal(t, tc.code, body.Code)
 			})
 		}
 	}
@@ -131,4 +135,21 @@ func TestRecoveryMapsUnregisteredRecipientToInvalidJID(t *testing.T) {
 	resp.Body.Close()
 	require.NoError(t, err)
 	require.Contains(t, string(body), "INVALID_JID")
+}
+
+func TestRecoveryTellsWhenAPacedSendCanBeRetried(t *testing.T) {
+	app := fiber.New()
+	app.Use(Recovery())
+	app.Post("/send/message", func(fiber.Ctx) error {
+		panic(pkgError.SendPacingError{Reason: "the daily allowance of 20 sends is used up", RetryAfter: 90*time.Second + time.Millisecond})
+	})
+
+	resp, err := app.Test(httptest.NewRequest("POST", "/send/message", nil))
+	require.NoError(t, err)
+	require.Equal(t, fiber.StatusTooManyRequests, resp.StatusCode)
+	require.Equal(t, "91", resp.Header.Get(fiber.HeaderRetryAfter))
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"code":"SEND_PACING_LIMITED","message":"Send pacing: the daily allowance of 20 sends is used up. Retry in 91 seconds.","results":{"retry_after":91}}`, string(body))
 }

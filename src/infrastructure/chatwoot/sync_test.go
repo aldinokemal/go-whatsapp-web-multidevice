@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -350,32 +351,36 @@ func TestRetrySyncOp_DoesNotRetry4xx(t *testing.T) {
 }
 
 func TestRetrySyncOp_Retries5xxUntilSuccess(t *testing.T) {
-	attempts := 0
-	err := retrySyncOp(context.Background(), Retryable, func() error {
-		attempts++
-		if attempts < 2 {
-			return &HTTPStatusError{StatusCode: 503, Op: "test", Body: "unavailable"}
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		err := retrySyncOp(context.Background(), Retryable, func() error {
+			attempts++
+			if attempts < 2 {
+				return &HTTPStatusError{StatusCode: 503, Op: "test", Body: "unavailable"}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("expected success after retry, got %v", err)
 		}
-		return nil
+		if attempts != 2 {
+			t.Errorf("expected 2 attempts, got %d", attempts)
+		}
 	})
-	if err != nil {
-		t.Fatalf("expected success after retry, got %v", err)
-	}
-	if attempts != 2 {
-		t.Errorf("expected 2 attempts, got %d", attempts)
-	}
 }
 
 func TestRetrySyncOp_RetriesUnknownErrors(t *testing.T) {
-	// Non-HTTP errors (network, timeout) should retry.
-	attempts := 0
-	_ = retrySyncOp(context.Background(), Retryable, func() error {
-		attempts++
-		return fmt.Errorf("connection refused")
+	synctest.Test(t, func(t *testing.T) {
+		// Non-HTTP errors (network, timeout) should retry.
+		attempts := 0
+		_ = retrySyncOp(context.Background(), Retryable, func() error {
+			attempts++
+			return fmt.Errorf("connection refused")
+		})
+		if attempts != 3 {
+			t.Errorf("expected 3 attempts on generic error, got %d", attempts)
+		}
 	})
-	if attempts != 3 {
-		t.Errorf("expected 3 attempts on generic error, got %d", attempts)
-	}
 }
 
 func TestHTTPStatusError_Message(t *testing.T) {

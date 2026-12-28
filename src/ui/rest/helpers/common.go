@@ -8,7 +8,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Restore paired sessions once. whatsmeow owns reconnects after startup.
+// Restore paired sessions once. Later retries belong to whatsmeow and the
+// device manager's reconnect watchdog.
 func SetAutoConnectAfterBooting(ctx context.Context, service domainApp.IAppUsecase) {
 	select {
 	case <-ctx.Done():
@@ -16,8 +17,12 @@ func SetAutoConnectAfterBooting(ctx context.Context, service domainApp.IAppUseca
 	case <-time.After(2 * time.Second):
 	}
 	devices, err := service.FetchDevices(ctx)
-	if err != nil || len(devices) == 0 {
-		logrus.Warn("auto-connect skipped: no devices available")
+	if err != nil {
+		logrus.Warnf("auto-connect skipped: failed to fetch devices: %v", err)
+		return
+	}
+	if len(devices) == 0 {
+		logrus.Info("auto-connect skipped: no devices available")
 		return
 	}
 	for _, device := range devices {

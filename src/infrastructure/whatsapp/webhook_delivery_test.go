@@ -7,16 +7,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 )
 
 // setWebhookDeliveryConfig sets the delivery settings for one test.
@@ -83,12 +86,51 @@ func TestSubmitWebhookDeliveryHeaders(t *testing.T) {
 	if first.Get("X-Webhook-Attempt") != "1" || second.Get("X-Webhook-Attempt") != "2" {
 		t.Errorf("attempt headers = %q, %q", first.Get("X-Webhook-Attempt"), second.Get("X-Webhook-Attempt"))
 	}
+	if ts := first.Get("X-Webhook-Timestamp"); ts == "" || first.Get("X-Webhook-Signature-256") != "sha256="+hmacHex("global-secret", ts+"."+capture.bodies[0]) {
+		t.Error("missing or incorrect first attempt timestamp signature")
+	}
 	ts := second.Get("X-Webhook-Timestamp")
 	if want := "sha256=" + hmacHex("global-secret", ts+"."+capture.bodies[1]); second.Get("X-Webhook-Signature-256") != want {
 		t.Errorf("timestamp signature = %q, want %q", second.Get("X-Webhook-Signature-256"), want)
 	}
 	if want := "sha256=" + hmacHex("global-secret", capture.bodies[1]); second.Get("X-Hub-Signature-256") != want {
 		t.Errorf("body signature = %q, want %q", second.Get("X-Hub-Signature-256"), want)
+	}
+}
+
+func TestSubmitWebhookReusesConnectionsBetweenBursts(t *testing.T) {
+	setWebhookDeliveryConfig(t, 1, nil)
+	const burst = 20
+	var opened atomic.Int32
+	var arrived sync.WaitGroup
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		// Hold every request until the whole burst is in flight.
+		arrived.Done()
+		arrived.Wait()
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	for range 5 {
+		arrived.Add(burst)
+		var sent sync.WaitGroup
+		for range burst {
+			sent.Go(func() {
+				if err := submitWebhook(t.Context(), map[string]any{"event": "message"}, srv.URL, nil); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		sent.Wait()
+	}
+	// A connection returns to the pool just after its response, so a few may dial again.
+	if got := opened.Load(); got > 2*burst {
+		t.Fatalf("5 bursts of %d opened %d connections", burst, got)
 	}
 }
 
@@ -116,6 +158,27 @@ func TestSubmitWebhookHonoursMaxAttempts(t *testing.T) {
 	}
 	if len(capture.headers) != 2 {
 		t.Fatalf("attempts = %d, want 2", len(capture.headers))
+	}
+}
+
+func TestDeviceQRRetryStopsWhenLoginIsReplaced(t *testing.T) {
+	setWebhookDeliveryConfig(t, 2, nil)
+	slot := NewDeviceInstance("slot-qr", nil, nil)
+	slot.SetClient(&whatsmeow.Client{})
+	ctx := ContextWithDevice(t.Context(), slot.eventDevice(slot.GetClient()))
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		slot.SetClient(nil)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	if err := submitWebhook(ctx, map[string]any{"event": EventTypeDeviceQR}, srv.URL, nil); err == nil {
+		t.Fatal("an undelivered code must not count as delivered")
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempts = %d, want 1: the code belongs to a replaced login", got)
 	}
 }
 

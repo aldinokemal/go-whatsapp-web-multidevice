@@ -93,19 +93,20 @@ func (r *SQLRepository) ClaimBlastRecipient(deviceID, id, messageID string, now 
 
 // ReleaseBlastRecipient returns an unsent claim to the queue. A concurrent
 // cancellation owns the row instead, and a pause must remain in force.
-func (r *SQLRepository) ReleaseBlastRecipient(deviceID, id, messageID string, now time.Time) error {
+func (r *SQLRepository) ReleaseBlastRecipient(deviceID, id, messageID string, now time.Time, retryAfter time.Duration) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var cancelled bool
+	var account string
 	err = r.bind(`UPDATE blasts SET sending=0,
 		status=CASE WHEN status='running' AND sent+failed+unknown=0 THEN 'queued' ELSE status END,
 		pending=pending+CASE WHEN status='cancelled' THEN 0 ELSE 1 END,
 		cancelled=cancelled+CASE WHEN status='cancelled' THEN 1 ELSE 0 END,
 		updated_at=? WHERE device_id=? AND id=? AND sending=1
-		RETURNING status='cancelled'`).row(tx, formatMessageTime(now), deviceID, id).Scan(&cancelled)
+		RETURNING status='cancelled',account`).row(tx, formatMessageTime(now), deviceID, id).Scan(&cancelled, &account)
 	if err != nil {
 		return err
 	}
@@ -120,7 +121,19 @@ func (r *SQLRepository) ReleaseBlastRecipient(deviceID, id, messageID string, no
 	if err != nil {
 		return err
 	}
+	if retryAfter > 0 {
+		if err := r.extendBlastCooldown(tx, account, now.Add(retryAfter)); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func (r *SQLRepository) extendBlastCooldown(tx *sql.Tx, account string, until time.Time) error {
+	_, err := r.bind(`INSERT INTO blast_cooldowns(account,next_at) VALUES(?,?)
+		ON CONFLICT(account) DO UPDATE SET next_at=excluded.next_at
+		WHERE excluded.next_at>blast_cooldowns.next_at`).exec(tx, account, formatMessageTime(until))
+	return err
 }
 
 func (r *SQLRepository) FinishBlastRecipient(deviceID, id, messageID, status, reason string, now time.Time) error {
@@ -171,8 +184,7 @@ func (r *SQLRepository) finishBlastAttempt(tx *sql.Tx, id, status, reason string
 	// Database date functions would round fractional seconds. Store the exact
 	// deadline even on the final row so subsequent blasts respect the interval.
 	next := now.Add(time.Duration(interval) * time.Second)
-	if _, err := r.bind(`INSERT INTO blast_cooldowns(account,next_at) VALUES(?,?)
-		ON CONFLICT(account) DO UPDATE SET next_at=excluded.next_at`).exec(tx, account, formatMessageTime(next)); err != nil {
+	if err := r.extendBlastCooldown(tx, account, next); err != nil {
 		return err
 	}
 	_, err := r.bind(`UPDATE blasts SET sending=0,

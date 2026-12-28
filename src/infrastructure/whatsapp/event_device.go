@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -44,6 +45,49 @@ func disconnectedPayload(reason string, autoReconnect bool) map[string]any {
 // close only for a paired client with auto-reconnect on.
 func reconnectsByItself(client *whatsmeow.Client) bool {
 	return client != nil && client.EnableAutoReconnect && client.Store != nil && client.Store.ID != nil
+}
+
+// qrPayload uses whatsmeow's QR channel event names as the status.
+func qrPayload(item whatsmeow.QRChannelItem, sequence int64, now time.Time) map[string]any {
+	payload := map[string]any{"status": item.Event, "sequence": sequence}
+	if item.Event == whatsmeow.QRChannelEventCode {
+		payload["qr_code"] = item.Code
+		payload["expires_in_seconds"] = int64(item.Timeout / time.Second)
+		payload["expires_at"] = now.Add(item.Timeout).UTC().Format(time.RFC3339)
+	}
+	return payload
+}
+
+// loginSequence orders device.qr and device.paired events. It starts from the clock so
+// that a restart does not lower it, unless the clock was set back.
+var loginSequence atomic.Int64
+
+func init() { loginSequence.Store(time.Now().UnixMilli()) }
+
+// ForwardLoginQR reports one QR channel item of client's login as device.qr, unless the
+// slot has paired or replaced client: whatsmeow leaves unread items in the channel.
+// The code is a pairing secret: never log it.
+func ForwardLoginQR(ctx context.Context, instance *DeviceInstance, client *whatsmeow.Client, item whatsmeow.QRChannelItem) {
+	sequence := loginSequence.Add(1) // before the snapshot, so a pairing that follows it gets a higher one
+	device := instance.eventDevice(client)
+	if device == nil || device.PairedSender() != nil {
+		return
+	}
+	ctx = ContextWithDevice(ctx, device)
+	body := publishDeviceEvent(ctx, EventTypeDeviceQR, device, qrPayload(item, sequence, time.Now()))
+	// Waiting for the webhook config lookup would age the next code in the channel.
+	go deliverDeviceEvent(ctx, EventTypeDeviceQR, device, body)
+}
+
+// qrLoginOver reports whether body is a device.qr event of a login that has paired or
+// that its slot has replaced.
+func qrLoginOver(ctx context.Context, body map[string]any) bool {
+	emitter, _ := DeviceFromContext(ctx)
+	if body["event"] != EventTypeDeviceQR || emitter == nil || emitter.sendOwner == nil {
+		return false
+	}
+	slot := emitter.sendOwner
+	return slot.GetClient() != emitter.GetClient() || slot.PairedSender() != nil
 }
 
 func connectFailurePayload(evt *events.ConnectFailure) map[string]any {
@@ -151,20 +195,46 @@ func broadcastDeviceEvent(code, message, deviceID string, payload map[string]any
 	}
 }
 
+// Delayed events can outlive their client. Keep the slot stable until the
+// frame is queued. PublishEvent leaves network writes to the subscribers.
+func publishWebSocketEvent(ctx context.Context, slotID, eventName string, body map[string]any) {
+	if emitter, _ := DeviceFromContext(ctx); emitter != nil && emitter.sendOwner != nil {
+		owner := emitter.sendOwner
+		client := emitter.GetClient()
+		owner.mu.RLock()
+		defer owner.mu.RUnlock()
+		if owner.client != client {
+			return
+		}
+	}
+	websocket.PublishEvent(slotID, eventName, body)
+}
+
 // forwardDeviceEvent sends a device event to the webhooks. The webhook config and session
 // id come from the emitting slot and are read before this returns, because a remote logout
 // clears its JID right after (keep-slot reset). Any lookup retry runs alongside delivery
 // work in the background, without delaying the reset.
 func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, payload map[string]any) {
+	deliverDeviceEvent(ctx, eventName, instance, publishDeviceEvent(ctx, eventName, instance, payload))
+}
+
+// publishDeviceEvent builds the event body and streams it to the subscribed sockets.
+func publishDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, payload map[string]any) map[string]any {
 	body := map[string]any{
 		"event":     eventName,
 		"payload":   payload,
 		"timestamp": time.Now().Format(time.RFC3339),
 		"device_id": instance.ID(),
 	}
-	if jid := instance.JID(); jid != "" {
+	// Identity leaves out a previous account's JID while the slot waits for a new pairing.
+	if jid, _, _ := instance.Identity(); jid != "" {
 		body["device_jid"] = jid
 	}
+	publishWebSocketEvent(ctx, instance.ID(), eventName, body)
+	return body
+}
+
+func deliverDeviceEvent(ctx context.Context, eventName string, instance *DeviceInstance, body map[string]any) {
 	repo, slotID := instance.GetChatStorage(), instance.ID()
 	webhookConfig, lookupErr := slotWebhookConfig(context.WithoutCancel(ctx), repo, slotID, false)
 	if lookupErr == nil && webhookConfig == nil && len(config.WhatsappWebhook) == 0 {
@@ -182,6 +252,9 @@ func forwardDeviceEvent(ctx context.Context, eventName string, instance *DeviceI
 				logrus.Errorf("Failed to resolve webhook policy for %s: %v", eventName, lookupErr)
 				return
 			}
+		}
+		if qrLoginOver(ctx, body) {
+			return // possibly during the lookup
 		}
 		if err := forwardPayloadWithWebhookConfig(webhookCtx, body, eventName, webhookConfig); err != nil {
 			logrus.Errorf("Failed to forward %s event to webhook: %v", eventName, err)

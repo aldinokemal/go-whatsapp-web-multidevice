@@ -452,6 +452,16 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 	if limit < math.MaxInt64 {
 		limit++
 	}
+	if buf, ok := dst.(*bytes.Buffer); ok && resp.ContentLength > 0 {
+		// Limit what an untrusted header can reserve before any data arrives.
+		// Halve the hint so the buffer's doubling still lands near the file size.
+		hint := resp.ContentLength
+		for hint > (256<<10)-bytes.MinRead {
+			hint /= 2
+		}
+		// The spare bytes let ReadFrom see EOF without doubling the buffer.
+		buf.Grow(int(hint) + bytes.MinRead)
+	}
 	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return "", err
@@ -462,7 +472,7 @@ func downloadMedia(ctx context.Context, rawURL, kind string, dst io.Writer) (str
 	return name, nil
 }
 
-// FormatBusinessHourTime converts numeric time format (e.g., 600, 1200) to HH:MM format (e.g., "06:00", "12:00")
+// FormatBusinessHourTime converts minutes after midnight, as WhatsApp sends business hours (e.g., 540, 1080), to HH:MM format (e.g., "09:00", "18:00")
 func FormatBusinessHourTime(timeValue any) string {
 	var timeInt int
 
@@ -490,8 +500,8 @@ func FormatBusinessHourTime(timeValue any) string {
 	}
 
 	// Extract hours and minutes
-	hours := timeInt / 100
-	minutes := timeInt % 100
+	hours := timeInt / 60
+	minutes := timeInt % 60
 
 	return fmt.Sprintf("%02d:%02d", hours, minutes)
 }

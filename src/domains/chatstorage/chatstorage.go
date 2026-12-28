@@ -15,6 +15,11 @@ type Chat struct {
 	CreatedAt           time.Time `db:"created_at"`
 	UpdatedAt           time.Time `db:"updated_at"`
 	Archived            bool      `db:"archived"`
+	// Backfill imports older history without resetting current chat settings.
+	Backfill bool `db:"-" json:"-"`
+	// A write may omit either setting. Zero and false can also be explicit choices.
+	TimerPending   bool `db:"-" json:"-"`
+	ArchivePending bool `db:"-" json:"-"`
 }
 
 // Message represents a WhatsApp message
@@ -74,6 +79,15 @@ func MessageAuthorMatches(storedSender string, storedFromMe bool, eventSender, e
 		}
 	}
 	return false
+}
+
+// HistoryEdit keeps the message's send time separate from the edit time.
+// A snapshot has the same outer event ID as the original message.
+type HistoryEdit struct {
+	Message
+	EventID     string
+	SenderAlias string
+	EditedAt    time.Time
 }
 
 // MessageEdit represents a single edit applied to an existing WhatsApp message.
@@ -190,6 +204,8 @@ type ChatwootForwardEvent struct {
 // pairing (the :NN suffix is only known once the socket authenticates).
 type DeviceRecord struct {
 	DeviceID                  string  `db:"device_id"`
+	HasAPIKey                 bool    `json:"-"` // Startup reconciliation must not guess a keyed slot's owner.
+	PurgeAccount              string  `json:"-"` // Confirmed before unlink for a retry of an interrupted purge.
 	DisplayName               string  `db:"display_name"`
 	JID                       string  `db:"jid"`
 	ADJID                     string  `db:"ad_jid"`
@@ -198,8 +214,19 @@ type DeviceRecord struct {
 	WebhookEvents             string  `db:"webhook_events"`
 	WebhookInsecureSkipVerify bool    `db:"webhook_insecure_skip_verify"`
 	WebhookHeaders            map[string]string
+	LastPairedJID             string    `db:"last_paired_jid"` // Retained on logout for send pacing only.
+	PairedAt                  time.Time `db:"paired_at"`
 	CreatedAt                 time.Time `db:"created_at"`
 	UpdatedAt                 time.Time `db:"updated_at"`
+}
+
+// DeviceAPIKey belongs to one registry slot. CreatedAt identifies the slot
+// generation, so a delayed key change cannot affect a reused device ID.
+type DeviceAPIKey struct {
+	DeviceID  string
+	Hash      string `json:"-"`
+	Scopes    string
+	CreatedAt time.Time
 }
 
 // DeviceWebhookPatch distinguishes omitted fields from explicit empty values.
@@ -233,6 +260,8 @@ type MessageFilter struct {
 	EndTime   *time.Time
 	MediaOnly bool
 	IsFromMe  *bool
+	// Verified alternate JID for reaction reads only. Messages stay scoped to ChatJID.
+	ReactionChatAlias string `json:"-"`
 }
 
 // CallRecordFilter represents query filters for stored call records
@@ -265,4 +294,31 @@ type ChatFilter struct {
 	UnnamedGroups bool              // only group chats eligible for FillGroupSubject
 	HasMedia      bool
 	IsArchived    *bool
+	LabelID       string // only chats carrying this label
+}
+
+// Label is one of an account's WhatsApp labels. WhatsApp keeps its chat lists
+// (Unread, Favorites, ...) in the same place; Type tells them apart.
+type Label struct {
+	ID    string
+	Name  string
+	Color int
+	Type  string
+	// Deleted keeps a tombstone that is hidden from lists but keeps its ID taken.
+	Deleted bool
+	// Action is WhatsApp's whole encoded label value; edits start from it so
+	// fields GOWA does not model survive.
+	Action []byte
+	// UpdatedAt is the WhatsApp mutation time in milliseconds. whatsmeow
+	// delivers app state events asynchronously, so storage keeps the newest.
+	UpdatedAt int64
+}
+
+// ChatLabel keeps the WhatsApp association under its original key.
+// AliasJID is for matching stored chats only, never a second assignment.
+type ChatLabel struct {
+	ChatJID   string
+	AliasJID  string
+	LabelID   string
+	UpdatedAt int64
 }

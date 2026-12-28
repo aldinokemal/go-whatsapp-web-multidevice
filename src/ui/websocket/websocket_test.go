@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -135,7 +136,7 @@ func TestHubDoesNotBlockWhenClientStopsReading(t *testing.T) {
 	healthy := &recordingConn{}
 	// The healthy queue holds both broadcasts, so only the stalled client can
 	// be dropped as slow.
-	subs := []*subscriber{newSubscriber(stalled), {conn: healthy, send: make(chan []byte, 2), done: make(chan struct{})}}
+	subs := []*subscriber{newSubscriber(stalled, nil), {conn: healthy, send: make(chan []byte, 2), done: make(chan struct{})}}
 	// Runs before the cleanup above: the writers read writeTimeout, so they
 	// must exit before it is restored.
 	t.Cleanup(func() {
@@ -188,7 +189,11 @@ func websocketTestServer(t *testing.T, service deviceReader) string {
 		return c.Next()
 	})
 	RegisterRoutes(app, service)
+	return listenWebsocketTest(t, app)
+}
 
+func listenWebsocketTest(t *testing.T, app *fiber.App) string {
+	t.Helper()
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -205,6 +210,84 @@ func websocketTestServer(t *testing.T, service deviceReader) string {
 	}()
 
 	return ln.Addr().String()
+}
+
+func TestSocketAccessPinsFiltersAndInvalidates(t *testing.T) {
+	changed := make(chan struct{})
+	app := fiber.New()
+	app.Use(func(c fiber.Ctx) error {
+		if c.Query("access") != "missing" {
+			c.Locals("device_id", "a")
+		}
+		SetAccess(c, c.Query("access") != "basic", c.Query("access") == "session", changed)
+		return c.Next()
+	})
+	RegisterRoutes(app, testDevices{})
+	endpoint := "ws://" + listenWebsocketTest(t, app) + "/ws?events=*&access="
+	for _, query := range []string{"read&device_id=b", "missing&device_id=a"} {
+		_, resp, err := websocket.DefaultDialer.Dial(endpoint+query, nil)
+		require.Error(t, err)
+		require.NotNil(t, resp)
+		resp.Body.Close()
+		require.Equal(t, fiber.StatusForbidden, resp.StatusCode)
+	}
+
+	t.Cleanup(func() { waitForSockets(t, 0) })
+	dial := func(query string) *websocket.Conn {
+		conn, resp, err := websocket.DefaultDialer.Dial(endpoint+query, nil)
+		require.NoError(t, err)
+		resp.Body.Close()
+		t.Cleanup(func() { _ = conn.Close() })
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+		return conn
+	}
+	reader, session, basic := dial("read"), dial("session"), dial("basic&device_id=a")
+	waitForSockets(t, 3)
+
+	PublishEvent("b", "message", map[string]any{"payload": "other"})
+	PublishEvent("a", "device.qr", map[string]any{"payload": "private"})
+	for _, code := range []string{"PASSKEY_REQUEST", "PASSKEY_CONFIRMATION", "PASSKEY_ERROR"} {
+		broadcastMessage(BroadcastMessage{DeviceID: "a", Code: code}, "")
+	}
+	body := map[string]any{"payload": map[string]any{"body": "hello", "raw": "private"}}
+	PublishEvent("a", "message", body)
+	for _, conn := range []*websocket.Conn{reader, session, basic} {
+		var frame BroadcastMessage
+		if conn != reader {
+			for _, code := range []string{"WEBHOOK_EVENT", "PASSKEY_REQUEST", "PASSKEY_CONFIRMATION", "PASSKEY_ERROR"} {
+				require.NoError(t, conn.ReadJSON(&frame))
+				require.Equal(t, code, frame.Code)
+			}
+		}
+		require.NoError(t, conn.ReadJSON(&frame))
+		require.Equal(t, "message", frame.Message)
+		if conn == basic {
+			require.Equal(t, body, frame.Result)
+		} else {
+			require.Equal(t, map[string]any{"payload": map[string]any{"body": "hello"}}, frame.Result)
+		}
+	}
+	require.Equal(t, "private", body["payload"].(map[string]any)["raw"])
+	require.NoError(t, reader.WriteJSON(BroadcastMessage{Code: "FETCH_DEVICES", Result: "b"}))
+	var reply struct{ Result []domainApp.DevicesResponse }
+	require.NoError(t, reader.ReadJSON(&reply))
+	require.Equal(t, []domainApp.DevicesResponse{{Device: "a"}}, reply.Result)
+
+	close(changed)
+	PublishEvent("a", "message", body)
+	for _, conn := range []*websocket.Conn{reader, session, basic} {
+		_, _, err := conn.ReadMessage()
+		require.Error(t, err)
+		require.NotErrorIs(t, err, os.ErrDeadlineExceeded)
+	}
+	waitForSockets(t, 0)
+	// A rotation between the middleware check and the upgrade must also
+	// refuse an already invalidated authorization.
+	_, resp, err := websocket.DefaultDialer.Dial(endpoint+"read", nil)
+	require.Error(t, err)
+	require.NotNil(t, resp)
+	resp.Body.Close()
+	require.Equal(t, fiber.StatusForbidden, resp.StatusCode)
 }
 
 func TestWebsocketRejectsUntrustedOrigin(t *testing.T) {
@@ -313,5 +396,50 @@ func TestDeviceEventsAndInventoryStayOnTheirSocket(t *testing.T) {
 		} else {
 			require.Equal(t, []domainApp.DevicesResponse{{Device: check.id}}, reply.Result)
 		}
+	}
+}
+
+func TestWebhookEventsReachOnlySubscribedSocketsOfTheSlot(t *testing.T) {
+	endpoint := "ws://" + websocketTestServer(t, testDevices{}) + "/ws?device_id="
+	dial := func(query string) *websocket.Conn {
+		conn, resp, err := websocket.DefaultDialer.Dial(endpoint+query, nil)
+		require.NoError(t, err)
+		resp.Body.Close()
+		t.Cleanup(func() { conn.Close() })
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+		return conn
+	}
+	t.Cleanup(func() { waitForSockets(t, 0) })
+	messages, legacy, all, other := dial("a&events=presence,%20MESSAGE,"), dial("a"), dial("a&events=*"), dial("b&events=message")
+	waitForSockets(t, 4)
+
+	PublishEvent("", "message", nil)
+	for _, event := range []string{"message", "message.ack"} {
+		PublishEvent("a", event, map[string]any{"event": event})
+	}
+	broadcastMessage(BroadcastMessage{DeviceID: "a", Code: "LOGIN_SUCCESS"}, "")
+
+	// FETCH_DEVICES is answered after everything already queued on that socket.
+	for _, check := range []struct {
+		conn *websocket.Conn
+		want []string
+	}{
+		{messages, []string{"WEBHOOK_EVENT message", "LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{legacy, []string{"LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{all, []string{"WEBHOOK_EVENT message", "WEBHOOK_EVENT message.ack", "LOGIN_SUCCESS", "LIST_DEVICES"}},
+		{other, []string{"LIST_DEVICES"}},
+	} {
+		require.NoError(t, check.conn.WriteJSON(BroadcastMessage{Code: "FETCH_DEVICES"}))
+		var got []string
+		for range check.want {
+			var msg BroadcastMessage
+			require.NoError(t, check.conn.ReadJSON(&msg))
+			if msg.Code == "WEBHOOK_EVENT" {
+				require.Equal(t, map[string]any{"event": msg.Message}, msg.Result)
+				msg.Code += " " + msg.Message
+			}
+			got = append(got, msg.Code)
+		}
+		require.Equal(t, check.want, got)
 	}
 }

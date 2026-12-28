@@ -31,12 +31,13 @@ var (
 // Acquire before spawning so a slow receiver cannot accumulate goroutines.
 // Only a full pool applies backpressure, after local storage. DisconnectAll
 // waits for admitted work after removing the event handlers.
-func startMessageTask(ctx context.Context, slots chan struct{}, timeout time.Duration, run func(context.Context)) {
+// It reports whether run was started.
+func startMessageTask(ctx context.Context, slots chan struct{}, timeout time.Duration, run func(context.Context)) bool {
 	select {
 	case slots <- struct{}{}:
 	case <-ctx.Done():
 		log.Warnf("Message task cancelled before dispatch: %v", ctx.Err())
-		return
+		return false
 	}
 	incomingMessageTasks.Go(func() {
 		defer func() { <-slots }()
@@ -44,6 +45,7 @@ func startMessageTask(ctx context.Context, slots chan struct{}, timeout time.Dur
 		defer cancel()
 		run(workCtx)
 	})
+	return true
 }
 
 func handleMessage(ctx context.Context, evt *events.Message, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
@@ -68,8 +70,7 @@ func handleMessage(ctx context.Context, evt *events.Message, chatStorageRepo dom
 		ctx = effectiveStorageContext(ctx, chatStorageRepo)
 		reaction, err := reactionFromEvent(ctx, evt)
 		if err == nil && reaction != nil {
-			ctx = withRemovedReactionEmoji(ctx, reaction, chatStorageRepo)
-			err = chatStorageRepo.StoreReaction(reaction)
+			ctx, err = storeReactionEvent(ctx, reaction, chatStorageRepo)
 		}
 		if err != nil {
 			log.Errorf("Failed to store incoming reaction %s: %v", sanitizeLogText(evt.Info.ID), err)
@@ -167,13 +168,17 @@ func downloadBroadcastImage(ctx context.Context, evt *events.Message, client *wh
 	})
 }
 
-func handleAutoMarkRead(ctx context.Context, evt *events.Message, client *whatsmeow.Client) {
-	// Only mark read if auto-mark read is enabled and message is incoming
-	if !config.WhatsappAutoMarkRead || evt.Info.IsFromMe {
-		return
-	}
+// A read receipt on status@broadcast tells the poster that this account
+// viewed their status, so auto mark read leaves statuses unread. Compare the
+// user and server so AD JIDs are skipped too.
+func shouldAutoMarkRead(enabled bool, evt *events.Message) bool {
+	chat := evt.Info.Chat
+	isStatus := chat.Server == types.BroadcastServer && chat.User == types.StatusBroadcastJID.User
+	return enabled && !evt.Info.IsFromMe && !isStatus
+}
 
-	if client == nil {
+func handleAutoMarkRead(ctx context.Context, evt *events.Message, client *whatsmeow.Client) {
+	if client == nil || !shouldAutoMarkRead(config.WhatsappAutoMarkRead, evt) {
 		return
 	}
 
@@ -248,9 +253,30 @@ func handleWebhookForward(ctx context.Context, evt *events.Message, client *what
 		return
 	}
 
-	startMessageTask(ctx, messageWebhookSlots, MessageWebhookTimeout, func(ctx context.Context) {
+	// Reserved here, where a device's messages still arrive one by one.
+	var turn *chatwootTurn
+	if config.ChatwootEnabled {
+		deviceID := ""
+		if instance, ok := DeviceFromContext(ctx); ok && instance != nil {
+			deviceID = instance.ID()
+		}
+		// The chat Chatwoot knows: WhatsApp can deliver one contact's messages
+		// under both its LID and its phone JID.
+		chat := NormalizeJIDFromLID(ctx, evt.Info.Chat, client).ToNonAD()
+		turn = chatwootChatTurns.reserve(deviceID, chat.String())
+		ctx = contextWithChatwootTurn(ctx, turn)
+	}
+	started := startMessageTask(ctx, messageWebhookSlots, MessageWebhookTimeout, func(ctx context.Context) {
+		defer func() {
+			if turn != nil && !turn.handedOver {
+				turn.finish()
+			}
+		}()
 		if err := forwardMessageToWebhook(ctx, client, evt, preparedPoll...); err != nil {
 			logrus.Error("Failed to forward message to webhook: ", err)
 		}
 	})
+	if turn != nil && !started {
+		turn.finish()
+	}
 }

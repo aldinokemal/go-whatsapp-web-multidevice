@@ -212,6 +212,38 @@ func TestBlastPacingAndCancel(t *testing.T) {
 	require.Equal(t, 10, calls)
 }
 
+func TestBlastResumesAfterSendPacingRefusal(t *testing.T) {
+	var calls int
+	refuse := true
+	s, ctx, req := blastFixture(t, blastFake{send: func(context.Context, send.MessageRequest) error {
+		calls++
+		if refuse {
+			return pkgError.SendPacingError{Reason: "the daily allowance of 1 sends is used up", RetryAfter: time.Hour}
+		}
+		return nil
+	}}, 2)
+	now := scheduleTestNow
+	s.now = func() time.Time { return now }
+	s.online = func(*whatsmeow.Client) bool { return true }
+	job, err := s.Create(ctx, req)
+	require.NoError(t, err)
+	tick := func(wantCalls, wantPending, wantSent int) {
+		t.Helper()
+		s.runDue(ctx)
+		s.writes.Wait()
+		b, err := s.Get(ctx, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, []int{wantCalls, wantPending, wantSent, 0}, []int{calls, b.Pending, b.Sent, b.Failed + b.Unknown + b.Sending})
+	}
+	// The refused recipient stays pending and is not claimed again early.
+	tick(1, 2, 0)
+	refuse = false
+	now = now.Add(time.Hour - time.Second)
+	tick(1, 2, 0)
+	now = now.Add(time.Second)
+	tick(2, 1, 1)
+}
+
 func TestBlastFailures(t *testing.T) {
 	for _, tt := range []struct {
 		err     error

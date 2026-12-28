@@ -366,6 +366,16 @@ func TestCreateMessagePeerEditOfUnstoredMessageGrantsNoRevoke(t *testing.T) {
 	require.False(t, revokeOK)
 }
 
+func TestPurgeDeviceDataSeeksMessagesByDevice(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	var id, parent, unused int
+	var plan string
+	err := repo.bind("EXPLAIN QUERY PLAN DELETE FROM messages WHERE device_id = ?").
+		row(repo.db, "account").Scan(&id, &parent, &unused, &plan)
+	require.NoError(t, err)
+	require.Contains(t, plan, "SEARCH messages")
+}
+
 func TestPurgeDeviceDataRollsBackAllLocalChanges(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	const slot, account, peer = "sales", "628111@s.whatsapp.net", "628222@s.whatsapp.net"

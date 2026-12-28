@@ -14,8 +14,8 @@ import (
 
 // InitRestAppInfo registers /app/info outside the device-scoped group so
 // standalone UIs can read server metadata before any device exists.
-func InitRestAppInfo(app fiber.Router, dm *whatsapp.DeviceManager) {
-	app.Get("/app/info", AppInfo)
+func InitRestAppInfo(app fiber.Router, dm *whatsapp.DeviceManager, deviceAPIKeys bool) {
+	app.Get("/app/info", func(c fiber.Ctx) error { return appInfo(c, deviceAPIKeys) })
 	app.Get("/app/metrics", func(c fiber.Ctx) error { return appMetrics(c, dm) })
 	app.Get("/metrics", func(c fiber.Ctx) error { return prometheusMetrics(c, dm) })
 }
@@ -104,38 +104,45 @@ func appMetrics(c fiber.Ctx, dm *whatsapp.DeviceManager) error {
 	})
 }
 
-func AppInfo(c fiber.Ctx) error {
+func appInfo(c fiber.Ctx, deviceAPIKeys bool) error {
 	voice := voip.Status(config.WhatsappVoIPEnabled)
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Fetch app info success",
 		Results: map[string]any{
-			"version":                   config.AppVersion,
-			"os":                        config.AppOs,
-			"base_path":                 config.AppBasePath,
-			"statics_require_auth":      config.AppStaticsRequireAuth,
-			"max_file_size":             config.WhatsappSettingMaxFileSize,
-			"max_video_size":            config.WhatsappSettingMaxVideoSize,
-			"max_image_size":            config.WhatsappSettingMaxImageSize,
-			"chatwoot_enabled":          config.ChatwootEnabled,
-			"scheduled_sends":           true,
-			"blast_sends":               true,
-			"remove_avatar":             true,
-			"newsletter_management":     true,
-			"profile_about":             true,
-			"group_membership_settings": true,
-			"poll_vote":                 true,
-			"delete_chat":               true,
-			"status_styling":            true,
-			"custom_link_preview":       true,
-			"device_proxy":              true,
-			"webhook_headers":           true,
-			"login_code_body":           true,
-			"voip":                      voice,
-			"voice_calls":               voice.Available,
-			"video_calls":               voice.VideoAvailable(),
-			"call_media":                voice.Available,
+			"version":                     config.AppVersion,
+			"os":                          config.AppOs,
+			"base_path":                   config.AppBasePath,
+			"statics_require_auth":        config.AppStaticsRequireAuth,
+			"max_file_size":               config.WhatsappSettingMaxFileSize,
+			"max_video_size":              config.WhatsappSettingMaxVideoSize,
+			"max_image_size":              config.WhatsappSettingMaxImageSize,
+			"chatwoot_enabled":            config.ChatwootEnabled,
+			"chatwoot_device_auto_create": canProvisionDeviceInboxes(), // device configs can use auto_create in place of inbox_id
+			"scheduled_sends":             true,
+			"blast_sends":                 true,
+			"remove_avatar":               true,
+			"newsletter_management":       true,
+			"profile_about":               true,
+			"group_membership_settings":   true,
+			"poll_vote":                   true,
+			"chat_mute":                   true,
+			"delete_chat":                 true,
+			"status_styling":              true,
+			"custom_link_preview":         true,
+			"device_proxy":                true,
+			"device_api_keys":             deviceAPIKeys, // complete Basic Auth and protected statics
+			"webhook_headers":             true,
+			"login_code_body":             true,
+			"labels":                      true,
+			"privacy_update":              true,
+			"video_note":                  true,
+			"ws_events":                   true,
+			"voip":                        voice,
+			"voice_calls":                 voice.Available,
+			"video_calls":                 voice.VideoAvailable(),
+			"call_media":                  voice.Available,
 		},
 	})
 }

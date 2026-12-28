@@ -144,7 +144,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 	}
 	req.ChatwootURL, _ = chatwoot.CanonicalizeChatwootURL(req.ChatwootURL)
 	if req.AccountID <= 0 || req.InboxID < 0 || (req.InboxID == 0 && !req.AutoCreate) {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)"})
+		return utils.ResponseError(c, "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)")
 	}
 
 	// Serialize manual and automatic saves from the first read through cache
@@ -176,7 +176,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		}
 	}
 	if cfg.APIToken == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "api_token is required"})
+		return utils.ResponseError(c, "api_token is required")
 	}
 
 	provision := cfg.InboxID == 0
@@ -238,6 +238,22 @@ func (req chatwootConfigRequest) deviceConfig(deviceID string, existing *domainC
 	return cfg
 }
 
+// publicDeviceWebhookURL returns the device's webhook URL and whether Chatwoot
+// can call it. Without CHATWOOT_WEBHOOK_URL the URL is a relative path, so
+// automatic inbox setup cannot register it.
+func publicDeviceWebhookURL(deviceID string) (string, bool) {
+	webhookURL := perDeviceWebhookURL(deviceID)
+	u, err := url.Parse(webhookURL)
+	return webhookURL, err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// canProvisionDeviceInboxes reports whether a device config can create or
+// reuse its Chatwoot inbox (auto_create) on this server.
+func canProvisionDeviceInboxes() bool {
+	_, public := publicDeviceWebhookURL("device")
+	return config.ChatwootEnabled && public
+}
+
 func chatwootConfigConflict(c fiber.Ctx) error {
 	return c.Status(fiber.StatusConflict).JSON(utils.ResponseData{
 		Status: fiber.StatusConflict, Code: "CONFIG_HAS_LINKED_CONVERSATIONS", Message: domainChatStorage.ErrChatwootConfigLinked.Error(),
@@ -246,14 +262,13 @@ func chatwootConfigConflict(c fiber.Ctx) error {
 
 func provisionDeviceInbox(cfg *domainChatStorage.ChatwootDeviceConfig, req chatwootConfigRequest, jid string) (bool, *utils.ResponseData) {
 	if cfg.DeviceID == "." || cfg.DeviceID == ".." {
-		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "a dot segment cannot identify a device in a webhook URL"}
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "VALIDATION_ERROR", Message: "a dot segment cannot identify a device in a webhook URL"}
 	}
 	if req.WebhookSecret != nil && cfg.WebhookSecret == "" && strings.TrimSpace(config.ChatwootWebhookSecret) == "" {
-		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "omit webhook_secret to use the inbox signing secret"}
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "VALIDATION_ERROR", Message: "omit webhook_secret to use the inbox signing secret"}
 	}
-	webhookURL := perDeviceWebhookURL(cfg.DeviceID)
-	u, err := url.Parse(webhookURL)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	webhookURL, public := publicDeviceWebhookURL(cfg.DeviceID)
+	if !public {
 		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "WEBHOOK_URL_REQUIRED", Message: "auto_create needs a public HTTP(S) webhook URL for this device"}
 	}
 	client := chatwoot.NewClientFromConfig(cfg.ChatwootURL, cfg.APIToken, cfg.AccountID, 0)

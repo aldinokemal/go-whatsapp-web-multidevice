@@ -127,6 +127,17 @@ func TestHandleGroupDispatch(t *testing.T) {
 		assert.Equal(t, []string{"628"}, svc.created.Participants)
 	})
 
+	t.Run("add_participants passes the invite options", func(t *testing.T) {
+		svc, h := newHandler()
+		_, err := h.handleGroup(deviceCtx(), callReq(map[string]any{
+			"action": "add_participants", "group_id": "123@g.us", "participants": []any{"628"}, "send_invite": true, "invite_caption": "Join us",
+		}))
+		require.NoError(t, err)
+		require.NotNil(t, svc.managed)
+		assert.True(t, svc.managed.SendInvite)
+		assert.Equal(t, "Join us", svc.managed.InviteCaption)
+	})
+
 	t.Run("join_with_link", func(t *testing.T) {
 		svc, h := newHandler()
 		_, err := h.handleGroup(deviceCtx(), callReq(map[string]any{

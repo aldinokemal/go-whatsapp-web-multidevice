@@ -210,6 +210,16 @@ func TestWebsocketQueryAuth(t *testing.T) {
 		})
 	}
 
+	t.Run("browser Basic header still wins over Basic query", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/ws?authorization="+wrongQuery, nil)
+		setUpgradeHeaders(req)
+		req.SetBasicAuth("user", "secret")
+		resp, err := newApp().Test(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+	})
+
 	t.Run("plus signs decoded as spaces are restored", func(t *testing.T) {
 		app := fiber.New()
 		app.Use(middleware.WebsocketQueryAuth())
@@ -231,7 +241,7 @@ func TestWebsocketQueryAuth(t *testing.T) {
 func TestAppInfo(t *testing.T) {
 	t.Run("returns server metadata", func(t *testing.T) {
 		app := fiber.New()
-		rest.InitRestAppInfo(app, nil)
+		rest.InitRestAppInfo(app, nil, false)
 
 		resp, err := app.Test(httptest.NewRequest("GET", "/app/info", nil))
 		require.NoError(t, err)
@@ -245,16 +255,55 @@ func TestAppInfo(t *testing.T) {
 		assert.Equal(t, "SUCCESS", payload.Code)
 		assert.Equal(t, config.AppVersion, payload.Results["version"])
 		assert.Equal(t, true, payload.Results["remove_avatar"])
+		assert.Equal(t, true, payload.Results["chat_mute"])
 		assert.Equal(t, true, payload.Results["newsletter_management"])
+		assert.Equal(t, true, payload.Results["labels"])
+		assert.Equal(t, true, payload.Results["privacy_update"])
+		assert.Equal(t, true, payload.Results["video_note"])
+		assert.Equal(t, true, payload.Results["ws_events"])
+		assert.Equal(t, false, payload.Results["device_api_keys"])
 		assert.EqualValues(t, config.WhatsappSettingMaxFileSize, payload.Results["max_file_size"])
 		assert.EqualValues(t, config.WhatsappSettingMaxVideoSize, payload.Results["max_video_size"])
 		assert.EqualValues(t, config.WhatsappSettingMaxImageSize, payload.Results["max_image_size"])
 	})
 
+	t.Run("reports device inbox auto-create only when the server can provision", func(t *testing.T) {
+		enabled, webhook := config.ChatwootEnabled, config.ChatwootWebhookURL
+		t.Cleanup(func() { config.ChatwootEnabled, config.ChatwootWebhookURL = enabled, webhook })
+
+		cases := []struct {
+			name    string
+			enabled bool
+			webhook string
+			want    bool
+		}{
+			{"public webhook base", true, "https://gowa.example/chatwoot/webhook", true},
+			{"no webhook base", true, "", false},
+			{"webhook base without a host", true, "/chatwoot/webhook", false},
+			{"chatwoot disabled", false, "https://gowa.example/chatwoot/webhook", false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				config.ChatwootEnabled, config.ChatwootWebhookURL = tc.enabled, tc.webhook
+				app := fiber.New()
+				rest.InitRestAppInfo(app, nil, false)
+
+				resp, err := app.Test(httptest.NewRequest("GET", "/app/info", nil))
+				require.NoError(t, err)
+				var payload struct {
+					Results map[string]any `json:"results"`
+				}
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
+				assert.Equal(t, tc.want, payload.Results["chatwoot_device_auto_create"])
+				assert.NotContains(t, payload.Results, "chatwoot_auto_create")
+			})
+		}
+	})
+
 	t.Run("requires credentials when basic auth is enabled", func(t *testing.T) {
 		app := fiber.New()
 		app.Use(newBasicAuthMiddleware(map[string]string{"user": "secret"}))
-		rest.InitRestAppInfo(app, nil)
+		rest.InitRestAppInfo(app, nil, false)
 
 		resp, err := app.Test(httptest.NewRequest("GET", "/app/info", nil))
 		require.NoError(t, err)

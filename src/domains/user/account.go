@@ -55,6 +55,17 @@ type MyPrivacySettingResponse struct {
 	Status       string `json:"status"`
 	Profile      string `json:"profile"`
 	ReadReceipts string `json:"read_receipts"`
+	Online       string `json:"online"`
+	CallAdd      string `json:"call_add"`
+	Messages     string `json:"messages"`
+	Defense      string `json:"defense"`
+	Stickers     string `json:"stickers"`
+}
+
+// ChangePrivacySettingRequest names a MyPrivacySettingResponse field and its new value.
+type ChangePrivacySettingRequest struct {
+	Setting string `json:"setting" form:"setting"`
+	Value   string `json:"value" form:"value"`
 }
 
 type MyListGroupsRequest struct {
@@ -114,6 +125,16 @@ type CheckRequest struct {
 
 type CheckResponse struct {
 	IsOnWhatsApp bool `json:"is_on_whatsapp"`
+}
+
+// LIDRequest accepts a phone number, phone JID or LID.
+type LIDRequest struct {
+	Phone string `json:"phone" query:"phone"`
+}
+
+type LIDResponse struct {
+	LID string `json:"lid"`
+	PN  string `json:"pn"`
 }
 
 type SubscribePresenceRequest struct {

@@ -31,14 +31,23 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	switch evt := rawEvt.(type) {
 	case *events.DeleteForMe:
 		handleDeleteForMe(ctx, evt, chatStorageRepo, device.JID(), client)
+	case *events.AppStateSyncError:
+		scheduleAppStateRecovery(ctx, instance.ID(), client, evt, resyncAppState)
 	case *events.AppStateSyncComplete:
+		notifyAppStateRecovered(client, evt)
 		handleAppStateSyncComplete(ctx, client, evt)
+		if evt.Name == appstate.WAPatchRegular {
+			scheduleLabelSync(ctx, client, chatStorageRepo, true)
+		}
 	case *events.PairSuccess:
 		// whatsmeow has saved the session, but Connected may follow a restart.
 		// Bind the companion to its named slot before announcing login.
 		persistDeviceSession(instance, client)
+		MarkLabelsStale(evt.ID.ToNonAD().String())
 		instance.ClearPasskeyState()
-		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, pairedPayload(evt))
+		payload := pairedPayload(evt)
+		payload["sequence"] = loginSequence.Add(1)
+		forwardDeviceEvent(ctx, EventTypeDevicePaired, instance, payload)
 		broadcastDeviceEvent("LOGIN_SUCCESS", "Device paired successfully", instance.ID(), nil)
 	case *events.PairPasskeyRequest:
 		handlePairPasskeyRequest(instance, evt)
@@ -56,6 +65,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.Connected:
 		handleConnectionEvents(ctx, client, instance)
 		scheduleGroupBackfill(ctx, client, chatStorageRepo)
+		scheduleLabelSync(ctx, client, chatStorageRepo, false)
 		newsletterLiveUpdates.renewDevice(instance.ID())
 		forwardDeviceEvent(ctx, EventTypeDeviceConnected, instance, map[string]any{})
 	case *events.Disconnected:
@@ -93,6 +103,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.HistorySync:
 		handleHistorySync(ctx, evt, chatStorageRepo, client)
 	case *events.AppState:
+		storeLabelAppState(ctx, evt, chatStorageRepo, client)
 		handleAppState(ctx, evt, device.JID(), client)
 	case *events.GroupInfo:
 		handleGroupInfo(ctx, evt, device.JID(), client)
@@ -123,7 +134,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	case *events.CallAccept:
 		handleCallState(ctx, EventTypeCallAccept, evt.BasicCallMeta, callAcceptExtra(evt), device.JID(), client)
 	case *events.CallReject:
-		handleCallState(ctx, EventTypeCallReject, evt.BasicCallMeta, nil, device.JID(), client)
+		handleCallState(ctx, EventTypeCallReject, evt.BasicCallMeta, callRejectExtra(evt), device.JID(), client)
 	case *events.CallTerminate:
 		handleCallState(ctx, EventTypeCallTerminate, evt.BasicCallMeta, callTerminateExtra(evt), device.JID(), client)
 	}
@@ -295,13 +306,7 @@ func persistDeviceSession(instance *DeviceInstance, client *whatsmeow.Client) *D
 	if repo == nil {
 		return nil
 	}
-	updated, err := repo.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
-		DeviceID:    sender.ID(),
-		DisplayName: sender.DisplayName(),
-		JID:         sender.JID(),
-		ADJID:       sender.ADJID(),
-		CreatedAt:   instance.CreatedAt(),
-	})
+	updated, err := repo.UpdateDeviceSession(sender.deviceRecord())
 	if err != nil {
 		logrus.Warnf("Failed to persist device record for %s: %v", sender.ID(), err)
 		return nil

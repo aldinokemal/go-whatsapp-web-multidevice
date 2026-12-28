@@ -16,19 +16,29 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/voip/wire"
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// Appended to the fixture executable to make it report another version.
+const fakeVersion = "fake-worker-version:"
 
 // The fixture executable uses only the public wire contract.
 func TestMain(m *testing.M) {
 	if strings.HasPrefix(filepath.Base(os.Args[0]), "gowa-voip-") {
 		version := pinnedVersion
-		if strings.Contains(os.Args[0], "fallback-version") {
-			version = "0.0.9"
+		if exe, err := os.ReadFile(os.Args[0]); err == nil {
+			if v, ok := bytes.CutPrefix(exe[len(exe)-len(fakeVersion+"0.0.0"):], []byte(fakeVersion)); ok {
+				version = string(v)
+			}
 		}
-		wire.Write(os.Stdout, wire.Message{Op: "hello", Version: version, Protocol: wire.Protocol})
+		wire.Write(os.Stdout, wire.Message{Op: "hello", Version: version, Protocol: wire.Protocol, Video: version == pinnedVersion})
 		for {
 			msg, err := wire.Read(os.Stdin)
 			if err != nil {
@@ -51,11 +61,44 @@ func fixture(t *testing.T) (*loader, ed25519.PrivateKey, map[string][]byte) {
 	require.NoError(t, err)
 	bin, err := os.ReadFile(file)
 	require.NoError(t, err)
+	return &loader{root: t.TempDir(), key: key}, priv, release(t, priv, pinnedVersion, bin)
+}
+
+func release(t *testing.T, priv ed25519.PrivateKey, version string, bin []byte) map[string][]byte {
+	t.Helper()
 	hash := sha256.Sum256(bin)
-	data, err := json.Marshal(manifest{Version: pinnedVersion, Protocol: wire.Protocol, OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: hex.EncodeToString(hash[:])})
+	data, err := json.Marshal(manifest{Version: version, Protocol: wire.Protocol, OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: hex.EncodeToString(hash[:])})
 	require.NoError(t, err)
 	name := assetName()
-	return &loader{root: t.TempDir(), key: key}, priv, map[string][]byte{name: bin, name + ".json": data, name + ".sig": ed25519.Sign(priv, data)}
+	return map[string][]byte{name: bin, name + ".json": data, name + ".sig": ed25519.Sign(priv, data)}
+}
+
+// cachePrevious leaves the root as an earlier GOWA release did: one older
+// working version, recorded as last-good. It returns that worker's path.
+func cachePrevious(t *testing.T, l *loader, priv ed25519.PrivateKey, bin []byte) string {
+	t.Helper()
+	dir := filepath.Join(l.root, "0.0.9")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	for name, data := range release(t, priv, "0.0.9", append(bytes.Clone(bin), fakeVersion+"0.0.9"...)) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(l.root, "last-good"), []byte("0.0.9"), 0600))
+	return filepath.Join(dir, assetName())
+}
+
+func serve(t *testing.T, l *loader, files map[string][]byte) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, ok := files[strings.TrimPrefix(r.URL.Path, "/v"+pinnedVersion+"/")]
+		if !ok {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(srv.Close)
+	l.base = srv.URL
+	return srv
 }
 
 func TestCacheIntegrityAndCompatibility(t *testing.T) {
@@ -66,9 +109,9 @@ func TestCacheIntegrityAndCompatibility(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(l.root, name), data, 0600))
 	}
 	ctx := t.Context()
-	_, v, err := l.install(ctx)
+	_, info, err := l.install(ctx)
 	require.NoError(t, err)
-	require.Equal(t, pinnedVersion, v)
+	require.Equal(t, pinnedVersion, info.Version)
 	require.NoError(t, os.WriteFile(path, []byte("corrupt"), 0600))
 	_, _, err = l.install(ctx)
 	require.ErrorIs(t, err, errInvalid)
@@ -117,9 +160,9 @@ func TestConcurrentInstallAndOfflineRestart(t *testing.T) {
 	wg.Wait()
 	require.EqualValues(t, 3, requests.Load())
 	srv.Close()
-	path, v, err := l.install(t.Context())
+	path, info, err := l.install(t.Context())
 	require.NoError(t, err)
-	p, _, err := l.run(t.Context(), path, v)
+	p, _, err := l.run(t.Context(), path, info.Version)
 	require.NoError(t, err)
 	require.NoError(t, p.Send(wire.Message{Op: "crash"}))
 	<-p.done
@@ -171,34 +214,130 @@ func TestDockerBundle(t *testing.T) {
 	require.ErrorIs(t, l.bundle(t.Context(), source, filepath.Join(t.TempDir(), "bad")), errInvalid)
 }
 
-func TestVerifiedFallbackAndFailedDownload(t *testing.T) {
+func TestPinnedVersionReplacesPrevious(t *testing.T) {
 	l, priv, files := fixture(t)
-	l.root = filepath.Join(l.root, "fallback-version")
-	previous := "0.0.9"
-	name := assetName()
-	var m manifest
-	require.NoError(t, json.Unmarshal(files[name+".json"], &m))
-	m.Version = previous
-	data, _ := json.Marshal(m)
-	dir := filepath.Join(l.root, previous)
-	require.NoError(t, os.MkdirAll(dir, 0700))
-	path := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(path, files[name], 0600))
-	require.NoError(t, os.WriteFile(path+".json", data, 0600))
-	require.NoError(t, os.WriteFile(path+".sig", ed25519.Sign(priv, data), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(l.root, "last-good"), []byte(previous), 0600))
-	got, v, err := l.install(t.Context())
+	previous := cachePrevious(t, l, priv, files[assetName()])
+	srv := serve(t, l, files)
+	for range 2 {
+		path, info, err := l.install(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, pinnedVersion, info.Version)
+		require.Equal(t, filepath.Join(l.root, pinnedVersion, assetName()), path)
+		srv.Close() // the restart uses the cache
+	}
+	lastGood, err := readFile(filepath.Join(l.root, "last-good"), 64)
 	require.NoError(t, err)
-	require.Equal(t, previous, v)
-	require.Equal(t, path, got)
-	require.NoError(t, os.WriteFile(path, []byte("changed"), 0600))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
-	defer srv.Close()
+	require.Equal(t, pinnedVersion, string(lastGood))
+	require.FileExists(t, previous)
+}
+
+func TestPreviousVersionWhenPinnedFails(t *testing.T) {
+	bad := func(bin []byte) []byte { return append(bytes.Clone(bin), "changed"...) }
+	for name, publish := range map[string]func(*testing.T, *loader, ed25519.PrivateKey, map[string][]byte){
+		"offline":       func(t *testing.T, l *loader, _ ed25519.PrivateKey, _ map[string][]byte) { serve(t, l, nil).Close() },
+		"not published": func(t *testing.T, l *loader, _ ed25519.PrivateKey, _ map[string][]byte) { serve(t, l, nil) },
+		"corrupt download": func(t *testing.T, l *loader, _ ed25519.PrivateKey, files map[string][]byte) {
+			files[assetName()] = bad(files[assetName()])
+			serve(t, l, files)
+		},
+		"failed probe": func(t *testing.T, l *loader, priv ed25519.PrivateKey, files map[string][]byte) {
+			serve(t, l, release(t, priv, pinnedVersion, append(bytes.Clone(files[assetName()]), fakeVersion+"9.9.9"...)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, priv, files := fixture(t)
+			previous := cachePrevious(t, l, priv, files[assetName()])
+			publish(t, l, priv, files)
+			logs := logrustest.NewGlobal()
+			t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{}) })
+			for range 2 {
+				logs.Reset()
+				l.prepare(t.Context())
+				require.Equal(t, Info{Enabled: true, Available: true, State: "available", Version: "0.0.9"}, l.info)
+				require.Equal(t, previous, l.path)
+				require.Len(t, logs.AllEntries(), 1)
+				require.Contains(t, logs.LastEntry().Message, "0.0.9")
+				require.Contains(t, logs.LastEntry().Message, pinnedVersion)
+			}
+			items, err := os.ReadDir(l.root)
+			require.NoError(t, err)
+			var names []string
+			for _, item := range items {
+				if !strings.HasPrefix(item.Name(), ".run-") { // removed once the probe exits
+					names = append(names, item.Name())
+				}
+			}
+			require.Equal(t, []string{"0.0.9", "last-good"}, names)
+			lastGood, err := readFile(filepath.Join(l.root, "last-good"), 64)
+			require.NoError(t, err)
+			require.Equal(t, "0.0.9", string(lastGood))
+
+			require.NoError(t, os.WriteFile(previous, bad(files[assetName()]), 0600))
+			l.prepare(t.Context())
+			require.NotEqual(t, "available", l.info.State)
+			require.False(t, l.info.Available)
+			require.NoDirExists(t, filepath.Join(l.root, pinnedVersion))
+		})
+	}
+}
+
+// A slow or blocked download must not take voice away from an install that has it.
+func TestPreviousVersionServesDuringDownload(t *testing.T) {
+	l, priv, files := fixture(t)
+	previous := cachePrevious(t, l, priv, files[assetName()])
+	started, resume := make(chan struct{}, 3), make(chan struct{}) // one slot per file
+	published := serve(t, l, files).Config.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-resume
+		published.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
 	l.base = srv.URL
-	l.prepare(t.Context())
-	require.Equal(t, "unavailable", l.info.State)
-	require.False(t, l.info.Available)
-	require.NoDirExists(t, filepath.Join(l.root, pinnedVersion))
+	state := func() (Info, string) {
+		l.mu.RLock()
+		defer l.mu.RUnlock()
+		return l.info, l.path
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); l.prepare(t.Context()) }()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("the loader never requested the pinned version")
+	}
+	info, path := state()
+	assert.Equal(t, Info{Enabled: true, Available: true, State: "available", Version: "0.0.9"}, info)
+	assert.Equal(t, previous, path)
+	close(resume)
+	<-done
+	info, path = state()
+	require.Equal(t, Info{Video: true, Enabled: true, Available: true, State: "available", Version: pinnedVersion}, info)
+	require.Equal(t, filepath.Join(l.root, pinnedVersion, assetName()), path)
+}
+
+// The pinned version can replace an older one between its crash and its probe.
+func TestCrashOfReplacedVersion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		current = loader{root: t.TempDir(), ctx: t.Context()}
+		t.Cleanup(func() { current = loader{} })
+		pinned := Info{Video: true, Enabled: true, Available: true, State: "available", Version: pinnedVersion}
+		for _, replaced := range []bool{true, false} {
+			current.set(Info{Enabled: true, Available: true, State: "available", Version: "0.0.9"}, "missing")
+			crashed("missing")
+			if replaced {
+				current.set(pinned, "pinned")
+				crashed("missing") // a call that still runs on the older version
+				require.Equal(t, pinned, Status(true))
+			}
+			time.Sleep(6 * time.Second)
+			if replaced {
+				require.Equal(t, pinned, Status(true))
+			} else {
+				require.Equal(t, "failed", Status(true).State)
+			}
+		}
+	})
 }
 
 func TestVideoDoesNotDisruptVoice(t *testing.T) {

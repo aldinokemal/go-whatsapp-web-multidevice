@@ -40,7 +40,7 @@ func TestPostgresSchema(t *testing.T) {
 	require.NoError(t, r.InitializeSchema())
 	var tables int
 	require.NoError(t, db.QueryRow(`SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema()`).Scan(&tables))
-	require.Equal(t, 14, tables)
+	require.Equal(t, 16, tables)
 	_, err = db.Exec("INSERT INTO gowa_schema (version) VALUES (100000)")
 	require.NoError(t, err)
 	require.ErrorContains(t, r.InitializeSchema(), "unsupported")

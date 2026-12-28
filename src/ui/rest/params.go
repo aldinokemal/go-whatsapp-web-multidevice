@@ -29,6 +29,9 @@ func init() {
 // pathDeviceID returns the :device_id route parameter, path-unescaped so clients
 // may safely use encodeURIComponent. Fiber v3 leaves percent-escapes in Params.
 func pathDeviceID(c fiber.Ctx) string {
+	if id, ok := c.Locals("device_id").(string); ok && id != "" {
+		return id
+	}
 	raw := strings.Clone(strings.TrimSpace(c.Params("device_id")))
 	if raw == "" {
 		return ""

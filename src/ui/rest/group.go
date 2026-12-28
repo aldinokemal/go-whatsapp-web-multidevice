@@ -12,6 +12,8 @@ import (
 
 	domainGroup "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/group"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/gofiber/fiber/v3"
 	"go.mau.fi/whatsmeow"
 )
@@ -119,11 +121,7 @@ func (controller *Group) CreateGroup(c fiber.Ctx) error {
 func (controller *Group) ListParticipants(c fiber.Ctx) error {
 	groupID := strings.TrimSpace(c.Query("group_id"))
 	if groupID == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "INVALID_GROUP_ID",
-			Message: "Group ID cannot be empty",
-		})
+		return utils.ResponseError(c, "Group ID cannot be empty")
 	}
 	utils.SanitizePhone(&groupID)
 
@@ -146,11 +144,7 @@ func (controller *Group) ListParticipants(c fiber.Ctx) error {
 func (controller *Group) ExportParticipants(c fiber.Ctx) error {
 	groupID := strings.TrimSpace(c.Query("group_id"))
 	if groupID == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "INVALID_GROUP_ID",
-			Message: "Group ID cannot be empty",
-		})
+		return utils.ResponseError(c, "Group ID cannot be empty")
 	}
 	utils.SanitizePhone(&groupID)
 
@@ -234,11 +228,7 @@ func (controller *Group) DemoteParticipants(c fiber.Ctx) error {
 func (controller *Group) ListParticipantRequests(c fiber.Ctx) error {
 	groupID := strings.TrimSpace(c.Query("group_id"))
 	if groupID == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
-			Status:  400,
-			Code:    "INVALID_GROUP_ID",
-			Message: "Group ID cannot be empty",
-		})
+		return utils.ResponseError(c, "Group ID cannot be empty")
 	}
 	utils.SanitizePhone(&groupID)
 
@@ -271,6 +261,9 @@ func (controller *Group) manageParticipants(c fiber.Ctx, action whatsmeow.Partic
 	var request domainGroup.ParticipantRequest
 	err := c.Bind().Body(&request)
 	utils.PanicIfNeeded(err)
+	if action == whatsmeow.ParticipantChangeAdd && request.SendInvite && !deviceapi.Allows(c.Context(), oauth.ScopeSend) {
+		return deviceapi.Forbidden(c)
+	}
 	utils.SanitizePhone(&request.GroupID)
 	request.Action = action
 	result, err := controller.Service.ManageParticipant(c.Context(), request)

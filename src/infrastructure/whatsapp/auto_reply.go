@@ -34,17 +34,43 @@ func handleAutoReply(ctx context.Context, evt *events.Message, repo domainChatSt
 	}
 
 	recipient := evt.Info.Sender.ToNonAD()
-	sender := OwnSenderJID(client)
 	startMessageTask(ctx, autoReplySlots, 30*time.Second, func(ctx context.Context) {
-		response, err := client.SendMessage(ctx, recipient, &waE2E.Message{Conversation: proto.String(text)})
-		if err != nil {
-			log.Errorf("Failed to send auto-reply message: %v", err)
-			return
-		}
-		if repo != nil {
-			if err := StoreSentMessage(ctx, repo, response.ID, sender, recipient.String(), text, response.Timestamp, nil); err != nil {
-				log.Errorf("Failed to store auto-reply message in chat storage: %v", err)
-			}
-		}
+		sendAutoReply(ctx, repo, recipient, text, func(ctx context.Context, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+			return client.SendMessage(ctx, recipient, msg)
+		})
 	})
+}
+
+// sendAutoReply uses the account's send allowance like any other send. A reply
+// that send pacing refuses is dropped: the contact's next message asks again.
+func sendAutoReply(ctx context.Context, repo domainChatStorage.IChatStorageRepository, recipient types.JID, text string, send func(context.Context, *waE2E.Message) (whatsmeow.SendResponse, error)) {
+	slot, _ := DeviceFromContext(ctx)
+	device := slot.PairedSender()
+	// Events share a snapshot. Each reply is a new send, never a handoff
+	// from another reply that was admitted before a purge began.
+	release, ok := device.beginSend(false)
+	if !ok {
+		return
+	}
+	defer release()
+	hold, err := Pacing.Reserve(ctx, repo, device, recipient)
+	if err != nil {
+		log.Infof("Auto-reply skipped: %v", err)
+		return
+	}
+	response, err := send(ctx, &waE2E.Message{Conversation: proto.String(text)})
+	hold.Finish(response, err)
+	if err != nil {
+		log.Errorf("Failed to send auto-reply message: %v", err)
+		return
+	}
+	if repo == nil {
+		return
+	}
+	// An ACK can arrive at the task deadline. Keep the slot admitted through storage.
+	storeCtx, cancel := context.WithTimeout(ContextWithDevice(context.WithoutCancel(ctx), device), 15*time.Second)
+	defer cancel()
+	if err := StoreSentMessage(storeCtx, repo, response.ID, device.JID(), recipient.String(), text, response.Timestamp, nil); err != nil {
+		log.Errorf("Failed to store auto-reply message in chat storage: %v", err)
+	}
 }

@@ -36,7 +36,7 @@ func TestDeviceCreationTimeSurvivesDriverChange(t *testing.T) {
 		"modernc": "2026-11-18 17:00:00.123456789 +0700 WIB m=+0.123",
 		"mattn":   "2026-11-18 05:00:00.123456789-05:00",
 	} {
-		_, err := repo.db.Exec("INSERT INTO devices(device_id,created_at) VALUES (?,?)", id, raw)
+		_, err := repo.db.Exec("INSERT INTO devices(device_id,created_at,jid) VALUES (?,?,?)", id, raw, id+"@s.whatsapp.net")
 		require.NoError(t, err)
 	}
 	require.NoError(t, repo.InitializeSchema())
@@ -49,6 +49,10 @@ func TestDeviceCreationTimeSurvivesDriverChange(t *testing.T) {
 	require.Len(t, rows, 4)
 	for _, row := range rows {
 		require.True(t, created.Equal(row.CreatedAt), row.DeviceID)
+		if row.JID != "" {
+			require.Equal(t, row.JID, row.LastPairedJID)
+			require.True(t, created.Equal(row.PairedAt))
+		}
 		var raw string
 		require.NoError(t, repo.db.QueryRow("SELECT CAST(created_at AS TEXT) FROM devices WHERE device_id=?", row.DeviceID).Scan(&raw))
 		require.Equal(t, "2026-11-18 10:00:00.123456789+00:00", raw)
@@ -148,12 +152,30 @@ func TestLegacySQLiteChatAndPollTimes(t *testing.T) {
 	require.Equal(t, poll, byID)
 }
 
+func TestEditReadsLegacyNumericTimestamp(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	sent := time.Unix(1788249600, 0)
+	msg := &domainChatStorage.Message{DeviceID: "a", ChatJID: "chat", ID: "m", Sender: "peer", Timestamp: sent, Content: "before"}
+	require.NoError(t, repo.StoreMessage(msg))
+	// Leave a legacy integer in this fixture instead of normalizing the write.
+	_, err := repo.db.Exec("DROP TRIGGER messages_legacy_time_update")
+	require.NoError(t, err)
+	_, err = repo.db.Exec("UPDATE messages SET timestamp = ? WHERE id = 'm'", sent.Unix())
+	require.NoError(t, err)
+	msg.Content, msg.Timestamp = "after", sent.Add(time.Second)
+	applied, err := repo.ApplyMessageEdit(t.Context(), msg, "edit", "")
+	require.NoError(t, err)
+	require.True(t, applied)
+}
+
 func TestMixedOffsetMessageTimestamps(t *testing.T) {
 	repo := legacyMessageTimeRepository(t)
 	db := repo.db
 	const device, chat = "device", "chat"
 	base := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
-	require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: device, JID: chat, Name: chat, LastMessageTime: base}))
+	// Seed the v54 table before the current writer's name_only column exists.
+	_, err := db.Exec("INSERT INTO chats (device_id, jid, name, last_message_time) VALUES (?, ?, ?, ?)", device, chat, chat, base)
+	require.NoError(t, err)
 	message := func(id string, ts time.Time) *domainChatStorage.Message {
 		return &domainChatStorage.Message{ID: id, DeviceID: device, ChatJID: chat, Sender: chat, Content: "hello", Timestamp: ts}
 	}

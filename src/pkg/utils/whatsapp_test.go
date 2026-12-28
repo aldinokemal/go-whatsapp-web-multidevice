@@ -1323,6 +1323,8 @@ func TestIsForwardableStorageMessage(t *testing.T) {
 		{name: "call", message: &domainChatStorage.Message{MediaType: "call"}, want: false},
 		{name: "contact", message: &domainChatStorage.Message{Content: "Contact: Bob"}, want: false},
 		{name: "location", message: &domainChatStorage.Message{Content: "Pin — https://maps.google.com/?q=1,2"}, want: false},
+		{name: "incoming pin", message: &domainChatStorage.Message{Content: "📍 1, 2 — https://maps.google.com/?q=1,2"}, want: false},
+		{name: "ordinary outgoing Maps summary", message: &domainChatStorage.Message{IsFromMe: true, Content: "Pin — https://maps.google.com/?q=1,2"}, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

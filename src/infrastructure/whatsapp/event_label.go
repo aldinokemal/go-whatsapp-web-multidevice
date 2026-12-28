@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -21,6 +22,42 @@ func isLabelAppState(evt *events.AppState) bool {
 	return evt.Index[0] == appstate.IndexLabelEdit || evt.Index[0] == appstate.IndexLabelAssociationChat
 }
 
+// A removal patch can clear both the PN and LID. whatsmeow emits a SET
+// event for each with the same millisecond timestamp. Pair only opposite
+// spellings on the same client. Storage still processes each mutation.
+type labelRemovalKey struct {
+	client      *whatsmeow.Client
+	chat, label string
+	timestamp   int64
+}
+
+type labelRemoval struct {
+	fromLID, ignoredByHTTP bool
+}
+
+var labelRemovals sync.Map
+
+func pairedLabelRemoval(client *whatsmeow.Client, evt *events.AppState, payload map[string]any, ignoredByHTTP bool) (paired, firstIgnored bool) {
+	if client == nil || evt.GetTimestamp() <= 0 || evt.LabelAssociationAction.GetLabeled() {
+		return false, false
+	}
+	chat, _ := payload["chat_id"].(string)
+	if chat == "" {
+		return false, false
+	}
+	key := labelRemovalKey{client, chat, evt.Index[1], evt.GetTimestamp()}
+	_, fromLID := payload["chat_lid"]
+	// Webhook goroutines may run in either order. Keep the first spelling
+	// only for the webhook processing window.
+	value, loaded := labelRemovals.LoadOrStore(key, labelRemoval{fromLID, ignoredByHTTP})
+	if !loaded {
+		time.AfterFunc(30*time.Second, func() { labelRemovals.Delete(key) })
+		return false, false
+	}
+	first := value.(labelRemoval)
+	return first.fromLID != fromLID, first.ignoredByHTTP
+}
+
 func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, deviceID string, client *whatsmeow.Client) error {
 	eventName, payload := buildLabelAppStatePayload(ctx, evt, client)
 	if eventName == "" {
@@ -35,8 +72,18 @@ func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, de
 	if deviceID != "" {
 		body["device_jid"] = deviceID
 	}
+	var opts webhookOptions
+	if eventName == EventTypeLabelAssociation {
+		// The first spelling already reached the socket. HTTP may still
+		// need the PN spelling when the first one matched an @lid filter.
+		paired, firstIgnored := pairedLabelRemoval(client, evt, payload, shouldIgnoreWebhookJID(body))
+		if paired && !firstIgnored {
+			return nil
+		}
+		opts.skipWebSocket = paired
+	}
 
-	return forwardPayloadToConfiguredWebhooks(ctx, body, eventName)
+	return forwardPayload(ctx, body, eventName, opts)
 }
 
 func buildLabelAppStatePayload(ctx context.Context, evt *events.AppState, client *whatsmeow.Client) (string, map[string]any) {

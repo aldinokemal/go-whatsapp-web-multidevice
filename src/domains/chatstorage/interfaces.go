@@ -35,9 +35,11 @@ type ScheduledSendRepository interface {
 	// ClearScheduledSendPendingMessageID forgets the message id of a paused
 	// job's occurrence and its poll secret when moving to another occurrence.
 	ClearScheduledSendPendingMessageID(deviceID, id string) error
-	// RetryScheduledSend returns a claimed job to the queue. attempts 0 means
-	// nothing of the occurrence that follows has been sent (a new occurrence,
-	// or one that never got to send): its pending message id is cleared.
+	// DeferScheduledSend releases the lease without changing the occurrence's
+	// attempt count, pending message ID or poll secret.
+	DeferScheduledSend(id, leaseToken, lastError string, nextRunAt time.Time) error
+	// RetryScheduledSend updates the attempt budget. A reset to zero clears
+	// the previous occurrence's pending message ID and poll secret.
 	RetryScheduledSend(id, leaseToken, lastError string, attempts int, nextRunAt time.Time) error
 	CompleteScheduledSend(id, leaseToken, status, lastMessageID string, occurrenceCount int, nextRunAt *time.Time) error
 	FailScheduledSend(id, leaseToken, lastError string) error
@@ -66,6 +68,8 @@ type MessageEventStore interface {
 	DeleteMessageByDevice(deviceID, id, chatJID string) error
 	// ApplyMessageEdit changes the row and appends its history in one transaction.
 	ApplyMessageEdit(ctx context.Context, message *Message, eventID, senderAlias string) (applied bool, err error)
+	// StoreHistoryEdit also accepts a live channel revision carrying the original post ID.
+	StoreHistoryEdit(ctx context.Context, edit *HistoryEdit) error
 }
 
 type SentMessageStore interface {
@@ -80,12 +84,65 @@ type MediaUpdater interface {
 	UpdateMessageMedia(deviceID, chatJID, messageID string, media MessageMedia) error
 }
 
+// PacingChatStart is one direct conversation after merging known phone and LID keys.
+type PacingChatStart struct {
+	Chat, Alias string
+	At          time.Time
+}
+
+// SendPacingStore reads an account's own activity for the opt-in send pacing gate.
+type SendPacingStore interface {
+	// OutgoingRevision changes when a live event or history sync can add phone sends.
+	OutgoingRevision(deviceID string) uint64
+	SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error)
+	// HasChatHistory checks both keys before a send.
+	HasChatHistory(ctx context.Context, deviceID, chat, alias string) (bool, error)
+	// ChatStartsSince returns the first outbound message time for each new direct
+	// chat key. The caller resolves aliases before counting conversations.
+	ChatStartsSince(ctx context.Context, deviceID string, since time.Time) (map[string]time.Time, error)
+	// CountChatStarts excludes candidates with prior history under either key.
+	CountChatStarts(ctx context.Context, deviceID string, candidates []PacingChatStart) (int, error)
+}
+
+// LabelStore keeps an account's WhatsApp labels and the chats under them.
+type LabelStore interface {
+	// ReplaceLabels stores a full read from WhatsApp: it upserts the labels
+	// with the UpsertLabel guard, turns labels missing from the read into
+	// tombstones and replaces the associations.
+	ReplaceLabels(deviceID string, labels []Label, chats []ChatLabel) error
+	// UpsertLabel stores the label unless a newer value is stored. A deleted
+	// label stays as a tombstone and loses its chats.
+	UpsertLabel(deviceID string, label Label) error
+	// SetChatLabel keeps a removed association as labeled=false so an older
+	// event cannot add it back. Older writes than the stored one are ignored.
+	SetChatLabel(deviceID string, chat ChatLabel, labeled bool) error
+	// ListLabels returns every label of the account, tombstones included.
+	ListLabels(deviceID string) ([]Label, error)
+	// ListChatLabels returns the label IDs of the given chats that carry any.
+	ListChatLabels(deviceID string, chatJIDs []string) (map[string][]string, error)
+}
+
+type DeviceAPIKeyRepository interface {
+	// DeviceAPIKey returns nil only for a known slot without a key.
+	DeviceAPIKey(ctx context.Context, deviceID string) (*DeviceAPIKey, error)
+	DeviceAPIKeyByHash(ctx context.Context, hash string) (*DeviceAPIKey, error)
+	// ListDeviceAPIKeyScopes returns active keys for the listed slots without their hashes.
+	ListDeviceAPIKeyScopes(ctx context.Context, deviceIDs []string) (map[string]DeviceAPIKey, error)
+	HasDeviceAPIKeys(ctx context.Context) (bool, error)
+	// SetDeviceAPIKey changes a key only if the slot and its previous hash
+	// still match. An empty previous hash generates, an empty new hash revokes.
+	SetDeviceAPIKey(ctx context.Context, key DeviceAPIKey, previousHash string) (bool, error)
+}
+
 type IChatStorageRepository interface {
+	DeviceAPIKeyRepository
 	BlastRepository
 	ScheduledSendRepository
+	LabelStore
 	MessageEventStore
 	SentMessageStore
 	MediaUpdater
+	SendPacingStore
 
 	GetPrivateChatNames(deviceID string) (map[string]string, error)
 
@@ -104,6 +161,10 @@ type IChatStorageRepository interface {
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
 	StoreReaction(reaction *Reaction) error
+	// ApplyReaction reports whether the chat and timestamp guards accepted the write.
+	ApplyReaction(reaction *Reaction) (bool, error)
+	// RemoveReaction returns the emoji actually removed, or "" if none was removed.
+	RemoveReaction(ctx context.Context, reaction *Reaction) (string, error)
 	GetReaction(ctx context.Context, target *Reaction) (*Reaction, error)
 
 	// Poll definition operations
@@ -168,6 +229,8 @@ type IChatStorageRepository interface {
 	// Chat summaries
 	GetFilteredChatCount(filter *ChatFilter) (int64, error)
 
+	// MarkDevicePurge records a confirmed account before unlinking its session.
+	MarkDevicePurge(ctx context.Context, id string, createdAt time.Time, account string) error
 	// PurgeDeviceData removes a slot and its unshared storage partitions atomically.
 	PurgeDeviceData(deviceID string, partitions ...string) error
 

@@ -53,7 +53,7 @@ func TestHandleMessageReactionStoresReactionAndForwardsWebhook(t *testing.T) {
 	handleMessage(ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil)), evt, repo, nil)
 
 	if got := repo.createReactionCount(); got != 1 {
-		t.Fatalf("expected reaction path to call StoreReaction once, got %d", got)
+		t.Fatalf("expected reaction path to call ApplyReaction once, got %d", got)
 	}
 	if got := repo.createMessageCount(); got != 0 {
 		t.Fatalf("expected reaction path not to call StoreMessage, got %d", got)
@@ -79,6 +79,21 @@ func TestHandleMessageReactionStoresReactionAndForwardsWebhook(t *testing.T) {
 	}
 }
 
+// Simulate a replacement committed immediately before the removal write.
+type replaceBeforeRemoval struct {
+	domainChatStorage.IChatStorageRepository
+}
+
+func (r replaceBeforeRemoval) RemoveReaction(ctx context.Context, removal *domainChatStorage.Reaction) (string, error) {
+	replacement := *removal
+	replacement.Emoji = "❤️"
+	replacement.Timestamp = removal.Timestamp.Add(-time.Second)
+	if err := r.StoreReaction(&replacement); err != nil {
+		return "", err
+	}
+	return r.IChatStorageRepository.RemoveReaction(ctx, removal)
+}
+
 func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 	originalWebhookURLs, originalWebhookEvents := config.WhatsappWebhook, config.WhatsappWebhookEvents
 	originalSubmit, originalLog := submitWebhookFn, log
@@ -94,28 +109,57 @@ func TestHandleMessageReactionRemovalCarriesRemovedEmoji(t *testing.T) {
 		done <- payload
 		return nil
 	}
-	repo := &messageHandlerRepoSpy{IChatStorageRepository: eventTestStore(t), storedReaction: &domainChatStorage.Reaction{Emoji: "👍"}}
-	handleMessage(ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil)), reactionEventForTest("removal", "msg-1", ""), repo, nil)
+	repo := eventTestStore(t)
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil))
+	add := reactionEventForTest("add", "msg-1", "👍")
+	stored, err := reactionFromEvent(ctx, add)
+	require.NoError(t, err)
+	require.NoError(t, repo.StoreReaction(stored))
+
+	// A delayed removal must not claim the newer emoji was removed.
+	removal := reactionEventForTest("late", "msg-1", "")
+	removal.Info.Timestamp = add.Info.Timestamp.Add(-time.Second)
+	handleMessage(ctx, removal, repo, nil)
 	select {
 	case delivered := <-done:
 		payload := delivered["payload"].(map[string]any)
-		if payload["reaction"] != "" || payload["removed_reaction"] != "👍" {
+		require.NotContains(t, payload, "removed_reaction")
+		got, err := repo.GetReaction(ctx, stored)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.Equal(t, "👍", got.Emoji)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for delayed removal webhook")
+	}
+
+	removal = reactionEventForTest("removal", "msg-1", "")
+	removal.Info.Timestamp = add.Info.Timestamp.Add(2 * time.Second)
+	handleMessage(ctx, removal, replaceBeforeRemoval{repo}, nil)
+	select {
+	case delivered := <-done:
+		payload := delivered["payload"].(map[string]any)
+		if payload["reaction"] != "" || payload["removed_reaction"] != "❤️" {
 			t.Fatalf("unexpected removal payload: %+v", payload)
 		}
-		if got := buildReactionChatwootContent(payload, "Alice"); got != "Alice removed 👍" {
+		if got := buildReactionChatwootContent(payload, "Alice"); got != "Alice removed ❤️" {
 			t.Fatalf("unexpected Chatwoot note: %q", got)
 		}
-		if repo.createReactionCount() != 1 || repo.storedReaction != nil {
-			t.Fatal("reaction was not deleted after lookup")
-		}
+		got, err := repo.GetReaction(ctx, stored)
+		require.NoError(t, err)
+		require.Nil(t, got)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for reaction webhook")
 	}
 }
 
 func TestReactionRemovalWithoutStoredEmoji(t *testing.T) {
-	ctx := withRemovedReactionEmoji(t.Context(), &domainChatStorage.Reaction{MessageID: "msg-1"}, &messageHandlerRepoSpy{IChatStorageRepository: eventTestStore(t)})
-	_, payload := buildEventPayload(ctx, nil, reactionEventForTest("removal", "msg-1", ""))
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil))
+	evt := reactionEventForTest("removal", "msg-1", "")
+	reaction, err := reactionFromEvent(ctx, evt)
+	require.NoError(t, err)
+	ctx, err = storeReactionEvent(ctx, reaction, eventTestStore(t))
+	require.NoError(t, err)
+	_, payload := buildEventPayload(ctx, nil, evt)
 	if _, ok := payload["removed_reaction"]; ok {
 		t.Fatalf("unexpected removed reaction: %+v", payload)
 	}
@@ -269,7 +313,6 @@ type messageHandlerRepoSpy struct {
 	mu                  sync.Mutex
 	createMessageCalls  int
 	createReactionCalls int
-	storedReaction      *domainChatStorage.Reaction
 }
 
 func (r *messageHandlerRepoSpy) StoreMessage(*domainChatStorage.Message) error {
@@ -279,18 +322,11 @@ func (r *messageHandlerRepoSpy) StoreMessage(*domainChatStorage.Message) error {
 	return nil
 }
 
-func (r *messageHandlerRepoSpy) StoreReaction(*domainChatStorage.Reaction) error {
+func (r *messageHandlerRepoSpy) ApplyReaction(*domainChatStorage.Reaction) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createReactionCalls++
-	r.storedReaction = nil
-	return nil
-}
-
-func (r *messageHandlerRepoSpy) GetReaction(context.Context, *domainChatStorage.Reaction) (*domainChatStorage.Reaction, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.storedReaction, nil
+	return true, nil
 }
 
 func (r *messageHandlerRepoSpy) createMessageCount() int {
@@ -458,6 +494,33 @@ func TestOnlyBroadcastImagesNeedASeparateDownload(t *testing.T) {
 	}
 	if !shouldDownloadBroadcastImage(true, false, status) || !shouldDownloadBroadcastImage(true, true, list) {
 		t.Fatal("expected enabled status and broadcast downloads")
+	}
+}
+
+func TestAutoMarkReadSkipsStatusBroadcasts(t *testing.T) {
+	adStatus := types.StatusBroadcastJID
+	adStatus.Device = 1
+	list := types.NewJID("123456789", types.BroadcastServer)
+	dm := types.NewJID("628123456789", types.DefaultUserServer)
+	group := types.NewJID("120363000000000000", types.GroupServer)
+
+	for _, chat := range []types.JID{types.StatusBroadcastJID, adStatus} {
+		if shouldAutoMarkRead(true, textEventForTest("status-1", chat)) {
+			t.Fatalf("status from %s would be marked as viewed", chat)
+		}
+	}
+	for _, chat := range []types.JID{dm, group, list} {
+		if !shouldAutoMarkRead(true, textEventForTest("msg-1", chat)) {
+			t.Fatalf("expected incoming message in %s to be marked read", chat)
+		}
+	}
+	if shouldAutoMarkRead(false, textEventForTest("msg-2", dm)) {
+		t.Fatal("marked read while auto mark read is disabled")
+	}
+	own := textEventForTest("msg-3", dm)
+	own.Info.IsFromMe = true
+	if shouldAutoMarkRead(true, own) {
+		t.Fatal("marked our own message as read")
 	}
 }
 

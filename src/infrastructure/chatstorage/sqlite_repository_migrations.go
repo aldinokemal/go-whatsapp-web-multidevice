@@ -486,5 +486,92 @@ func (r *SQLRepository) getMigrations() []string {
 		// Migration 64: A slot's creation time is part of its Blast retry identity.
 		// Keep its exact instant even when the server switches SQLite drivers.
 		updateDeviceCreationTime,
+
+		// Migration 65: WhatsApp labels and the chats under them, per account.
+		labelTables,
+
+		// Migration 66: keep the original WhatsApp key for each association.
+		chatLabelAlias,
+
+		// Migration 67: keep pairing age separate from the slot generation.
+		devicePairingAge,
+
+		// Migration 68: stop maintaining indexes that no query needs.
+		dropUnusedIndexes,
+
+		// Migration 69: purging the slot also removes its API key.
+		deviceAPIKeys,
+
+		// Migration 70: retain confirmed ownership across an interrupted purge.
+		devicePurgeAccount,
+
+		// Migration 71: keep the latest time for coalesced edits without rewriting history.
+		coalescedEditTime,
+
+		// Migration 72: distinguish push-name placeholders from configured chats.
+		chatNameOnly,
+
+		// Migration 73: archive and timer settings can arrive independently.
+		chatPendingSettings,
 	}
 }
+
+// labelTables keys labels by account. postgresLabelTables must match it.
+const labelTables = `CREATE TABLE labels (
+	device_id TEXT NOT NULL,
+	id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	color INTEGER NOT NULL,
+	type TEXT NOT NULL,
+	deleted BOOLEAN NOT NULL,
+	action BLOB NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (device_id, id)
+);
+CREATE TABLE chat_labels (
+	device_id TEXT NOT NULL,
+	chat_jid TEXT NOT NULL,
+	label_id TEXT NOT NULL,
+	labeled BOOLEAN NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (device_id, chat_jid, label_id)
+)`
+
+// Shared with PostgreSQL. The next full label read replaces pre-upgrade rows.
+const chatLabelAlias = `ALTER TABLE chat_labels ADD COLUMN alias_jid TEXT NOT NULL DEFAULT '';
+CREATE INDEX chat_labels_alias ON chat_labels (device_id, alias_jid, label_id)`
+
+// Shared with PostgreSQL. Keep idx_messages_device so purging one account
+// doesn't scan every account's messages while holding the SQLite writer lock.
+const dropUnusedIndexes = `DROP INDEX IF EXISTS idx_messages_chat_jid;
+DROP INDEX IF EXISTS idx_messages_media_type;
+DROP INDEX IF EXISTS idx_messages_sender;
+DROP INDEX IF EXISTS idx_chats_last_message;
+DROP INDEX IF EXISTS idx_chats_name`
+
+// Shared with PostgreSQL. Existing paired slots keep their original age.
+const devicePairingAge = `ALTER TABLE devices ADD COLUMN last_paired_jid TEXT NOT NULL DEFAULT '';
+ALTER TABLE devices ADD COLUMN paired_at TEXT;
+UPDATE devices SET last_paired_jid = jid, paired_at = created_at WHERE jid <> ''`
+
+// Shared with PostgreSQL. A slot either has both fields or neither.
+const deviceAPIKeys = `ALTER TABLE devices ADD COLUMN api_key_hash TEXT;
+ALTER TABLE devices ADD COLUMN api_key_scopes TEXT CHECK (
+	(api_key_hash IS NULL AND api_key_scopes IS NULL) OR
+	(COALESCE(api_key_hash, '') <> '' AND COALESCE(api_key_scopes, '') <> '')
+);
+CREATE UNIQUE INDEX devices_api_key_hash ON devices(api_key_hash) WHERE api_key_hash IS NOT NULL`
+
+const devicePurgeAccount = `ALTER TABLE devices ADD COLUMN purge_account TEXT NOT NULL DEFAULT ''`
+
+const coalescedEditTime = `ALTER TABLE messages ADD COLUMN coalesced_edit_ms BIGINT`
+
+// Only untouched legacy placeholders are unambiguous. Preserve explicit
+// settings on any existing chat that may have been edited locally.
+const chatNameOnly = `ALTER TABLE chats ADD COLUMN name_only BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE chats SET name_only = TRUE WHERE substr(last_message_time, 1, 10) = '0001-01-01'
+	AND ephemeral_expiration = 0 AND NOT archived AND created_at = updated_at`
+
+const chatPendingSettings = `ALTER TABLE chats RENAME COLUMN name_only TO timer_pending;
+ALTER TABLE chats ADD COLUMN archive_pending BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE chats SET archive_pending = TRUE WHERE timer_pending`

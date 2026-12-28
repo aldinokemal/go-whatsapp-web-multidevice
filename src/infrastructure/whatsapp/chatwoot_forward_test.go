@@ -15,6 +15,8 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // TestSyncPayloadToChatwootFailFast verifies the forward path skips silently
@@ -1021,3 +1023,57 @@ func TestSyncPayloadToChatwootRoutesOnlyThroughExactContactOrDeliveredReply(t *t
 }
 
 var SyncPayloadToChatwootForTest = syncPayloadToChatwoot
+
+func TestChatwootSkipsOnlyAssociatedHDImageChild(t *testing.T) {
+	enabled, hooks, download := config.ChatwootEnabled, config.WhatsappWebhook, config.WhatsappAutoDownloadMedia
+	resolve, submit := getChatwootClientFn, submitWebhookFn
+	t.Cleanup(func() {
+		config.ChatwootEnabled, config.WhatsappWebhook, config.WhatsappAutoDownloadMedia = enabled, hooks, download
+		getChatwootClientFn, submitWebhookFn = resolve, submit
+	})
+	config.ChatwootEnabled, config.WhatsappWebhook, config.WhatsappAutoDownloadMedia = true, []string{"https://example.invalid"}, false
+	var lookups, deliveries int
+	getChatwootClientFn = func(string) (*chatwoot.ResolvedConfig, error) {
+		lookups++
+		return nil, nil
+	}
+	submitWebhookFn = func(context.Context, map[string]any, string, *domainChatStorage.DeviceWebhookConfig) error {
+		deliveries++
+		return nil
+	}
+	send := func(id string, msg *waE2E.Message) {
+		err := forwardMessageToWebhook(t.Context(), nil, albumEventForTest(id, msg))
+		incomingMessageTasks.Wait()
+		require.NoError(t, err)
+	}
+
+	photo := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: protoString("Photo")}}
+	association := &waE2E.MessageAssociation{
+		AssociationType:  waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD.Enum(),
+		ParentMessageKey: &waCommon.MessageKey{ID: protoString("PARENT")},
+	}
+	child := &waE2E.Message{
+		MessageContextInfo:     &waE2E.MessageContextInfo{MessageAssociation: association},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: photo},
+	}
+	send("PARENT", photo)
+	require.Equal(t, 1, lookups)
+	send("CHILD", child)
+	require.Equal(t, 1, lookups)
+	require.Equal(t, 2, deliveries)
+
+	child.ImageMessage = photo.ImageMessage
+	send("WITH_PHOTO", child)
+	require.Equal(t, 2, lookups)
+	child.ImageMessage = nil
+
+	child.AssociatedChildMessage = nil
+	send("NO_CHILD", child)
+	child.AssociatedChildMessage = &waE2E.FutureProofMessage{Message: photo}
+	association.ParentMessageKey = nil
+	send("ORPHAN", child)
+	association.ParentMessageKey = &waCommon.MessageKey{ID: protoString("PARENT")}
+	association.AssociationType = waE2E.MessageAssociation_MOTION_PHOTO.Enum()
+	send("OTHER", child)
+	require.Equal(t, 5, lookups)
+}

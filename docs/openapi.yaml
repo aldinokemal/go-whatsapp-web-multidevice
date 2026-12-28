@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.6.0"
+  version: "10.10.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -9,15 +9,39 @@ info:
     latest release asset and serves it at `/` (or returns a JSON banner when
     APP_UI_ENABLED=false).
 
-    Device scoping:
-    - Send `X-Device-Id` on all device-scoped REST calls.
+    **Device API authentication**
+
+    - A global administrator uses Basic Auth for server settings, device registration,
+      deletion, key management, webhook, proxy and Chatwoot configuration.
+    - A device with an active key requires `Authorization: Bearer gowa_dev_...` for
+      WhatsApp operations. The key selects its slot automatically. Any explicit
+      device selection must resolve to that same slot. Basic Auth and MCP OAuth
+      cannot operate this device until its key is revoked.
+    - For a device without a key, use the server's existing authentication settings
+      and select the slot with `X-Device-Id` when necessary.
+    - A key needs every permission in the operation's `x-device-scopes`. Quoting
+      a stored message with `reply_message_id` also requires `whatsapp:read`.
+      Adding participants with `send_invite=true` also requires `whatsapp:send`.
+    - An invalid Device API key returns 401 `INVALID_DEVICE_API_KEY`. A valid key
+      used outside its slot or scopes returns 403 `ACCESS_DENIED`, including for
+      nonexistent device IDs. Basic Auth callers still receive 404 for unknown
+      slots. Failed authorization never falls back to Basic Auth. If the device
+      registry cannot be read, device operations return 503 `DEVICE_API_UNAVAILABLE`.
+    - While any device has a key, REST signs each `qr_link` and `file_url` under
+      `/statics` for the exact file, current slot registration, paired account and
+      credentials. Keep both `device_id` and `sig`. Unsigned paths are blocked.
+      Use the complete URL with the same Authorization
+      header. Device API keys need `whatsapp:session` for QR codes and `whatsapp:read`
+      for media. Request a new link after a restart, key change, slot replacement
+      or change of WhatsApp account.
+      Never append credentials to the URL.
     - If the selected device needs pairing or a reconnect, handle HTTP 409
       `DEVICE_NOT_READY` by checking its status. HTTP 401 indicates API authentication failure.
-    - Connect to `/ws?device_id=<id>` for events from that device only. Without a selection, no device events are sent.
-    - WebSocket auth (when basic auth is enabled): browsers cannot set an
-      Authorization header on WebSocket connections, so also pass
-      `&authorization=<base64(user:pass)>` in the query string. Use TLS in
-      production since the credential is visible in the URL.
+    - For `/ws`, `/call/audio` and `/call/video`, send the Bearer header or use
+      `new WebSocket(url, ["gowa.device", deviceApiKey])` over WSS in browsers.
+      Only `gowa.device` is echoed. The legacy `authorization` query parameter is
+      for Basic Auth only. Never put a Device API key in a URL. Exclude Authorization,
+      Sec-WebSocket-Protocol and credential-bearing queries from all logs.
 servers:
   - url: http://localhost:3000
 tags:
@@ -43,6 +67,7 @@ tags:
     description: Chatwoot integration for customer support
 security:
   - basicAuth: []
+  - deviceBearer: []
 
 paths:
   /health:
@@ -70,6 +95,7 @@ paths:
                 example: Service Unavailable
   /app/metrics:
     get:
+      security: [{ basicAuth: [] }]
       operationId: appMetrics
       tags:
         - app
@@ -97,7 +123,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.6.0 }
+                      version: { type: string, example: v10.10.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -136,6 +162,7 @@ paths:
                               free_bytes: { type: integer, format: int64, nullable: true }
   /metrics:
     get:
+      security: [{ basicAuth: [] }]
       operationId: prometheusMetrics
       tags:
         - app
@@ -159,6 +186,7 @@ paths:
                   gowa_device_connected{device_id="my-device"} 1
   /app/info:
     get:
+      security: [{ basicAuth: [] }]
       operationId: appInfo
       tags:
         - app
@@ -186,7 +214,7 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.6.0'
+                        example: 'v10.10.0'
                       os:
                         type: string
                         example: 'GOWA'
@@ -196,7 +224,7 @@ paths:
                       statics_require_auth:
                         type: boolean
                         default: false
-                        description: When true, GET and HEAD requests for QR images and files under /statics require the same Basic Auth credentials as the API. Older servers omit this field.
+                        description: When true, /statics requires authentication. While any device has a key, use the signed URL from REST and send the same Authorization header. Older servers omit this field.
                       max_file_size:
                         type: integer
                         format: int64
@@ -230,9 +258,18 @@ paths:
                       poll_vote:
                         type: boolean
                         description: Supports voting on stored polls.
+                      chat_mute:
+                        type: boolean
+                        description: Supports muting and unmuting chats.
                       delete_chat:
                         type: boolean
                         description: Supports deleting a chat and its local history.
+                      privacy_update:
+                        type: boolean
+                        description: Supports changing privacy settings with POST /user/my/privacy.
+                      video_note:
+                        type: boolean
+                        description: Supports `as_note` on POST /send/video.
                       status_styling:
                         type: boolean
                         description: Supports colors and fonts for text statuses.
@@ -249,9 +286,21 @@ paths:
                       device_proxy:
                         type: boolean
                         description: Whether devices accept their own proxy (proxy_url on POST /devices and the /devices/{device_id}/proxy routes). Absent before v10.
+                      device_api_keys:
+                        type: boolean
+                        description: Whether administrators can issue Device API keys. True only with complete APP_BASIC_AUTH credentials and APP_STATICS_REQUIRE_AUTH=true. Older servers omit this field.
                       login_code_body:
                         type: boolean
                         description: Whether the pairing phone number can be sent in the request body.
+                      ws_events:
+                        type: boolean
+                        description: Whether /ws accepts an events query parameter and sends the selected webhook events. Older servers omit this field.
+                      chatwoot_device_auto_create:
+                        type: boolean
+                        description: Whether PUT /devices/{device_id}/chatwoot/config can use auto_create and inbox_name in place of inbox_id. True only when Chatwoot is enabled and CHATWOOT_WEBHOOK_URL gives an absolute HTTP(S) webhook URL. Unrelated to the CHATWOOT_AUTO_CREATE setting.
+                      labels:
+                        type: boolean
+                        description: Whether the /labels routes, POST /chat/{chat_jid}/label, the label_id chat filter and chat labels are available. Older servers omit this field.
                       voip:
                         type: object
                         description: Optional voice worker status. Native call logs and rejection remain independent.
@@ -291,6 +340,7 @@ paths:
   # Device Management API (v8)
   /devices:
     get:
+      security: [{ basicAuth: [] }]
       operationId: listDevices
       tags:
         - device
@@ -305,6 +355,11 @@ paths:
       parameters:
         - $ref: '#/components/parameters/WholeListLimit'
         - $ref: '#/components/parameters/PageOffset'
+        - name: include_api_key_scopes
+          in: query
+          description: Set to true to include `api_key_scopes` for slots with an active key. Other device responses omit this field.
+          schema:
+            type: boolean
       responses:
         '200':
           description: OK
@@ -324,7 +379,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/DeviceApiKeyUnavailable'
     post:
+      security: [{ basicAuth: [] }]
       operationId: addDevice
       tags:
         - device
@@ -350,7 +408,7 @@ paths:
                   example: 'super-secret-key'
                 webhook_events:
                   type: string
-                  description: Optional comma-separated list of event names to forward to the device-specific webhook. An empty value inherits the global event filter. An empty global filter allows all events.
+                  description: Optional comma-separated list of event names to forward to the device-specific webhook. An empty value inherits the global event filter. An empty global filter allows all events except device.qr, which is sent only when listed.
                   example: 'message,message.ack'
                 webhook_insecure_skip_verify:
                   type: boolean
@@ -398,6 +456,7 @@ paths:
 
   /devices/{device_id}:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getDevice
       tags:
         - device
@@ -430,14 +489,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     delete:
+      security: [{ basicAuth: [] }]
       operationId: removeDevice
       tags:
         - device
       summary: Remove a device
       description: >-
         Remove a device slot from the server. This also logs it out of WhatsApp and
-        clears its session and chat data. To log out while keeping the slot, use the
-        logout endpoint instead.
+        clears its session and the chat data of the account it is paired with. A
+        device that was logged out first can keep that account's chat data. To log
+        out while keeping the slot, use the logout endpoint instead.
       parameters:
         - name: device_id
           in: path
@@ -465,15 +526,121 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /devices/{device_id}/api-key:
+    parameters:
+      - $ref: '#/components/parameters/DeviceKeySlot'
+    post:
+      security: [{ basicAuth: [] }]
+      operationId: generateDeviceApiKey
+      tags: [device]
+      summary: Generate the first API key for a registered device
+      description: |
+        Requires a nonempty username and password for every APP_BASIC_AUTH account
+        and APP_STATICS_REQUIRE_AUTH=true. One key can be active per device. GOWA
+        stores the key hash and scopes in the application database. Generation
+        disconnects existing WebSockets for this slot and requires signed /statics
+        URLs across the server. Logout keeps the key. Deleting the slot removes it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceApiKeyRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/DeviceApiKeyIssued'
+        '400':
+          $ref: '#/components/responses/DeviceApiKeyInvalidScopes'
+        '401':
+          description: Missing or invalid administrator credentials.
+        '403':
+          $ref: '#/components/responses/DeviceApiKeyForbidden'
+        '404':
+          description: The device slot does not exist (DEVICE_NOT_FOUND).
+        '409':
+          $ref: '#/components/responses/DeviceApiKeyConflict'
+        '503':
+          $ref: '#/components/responses/DeviceApiKeyUnavailable'
+    delete:
+      security: [{ basicAuth: [] }]
+      operationId: revokeDeviceApiKey
+      tags: [device]
+      summary: Revoke the device's API key and restore Basic Auth
+      description: |
+        Disconnects existing WebSockets for this device. Basic Auth and applicable
+        MCP OAuth grants regain access immediately. To keep the device protected
+        when replacing a leaked key, rotate it instead.
+      responses:
+        '200':
+          description: Key revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, results]
+                properties:
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: Device API key updated }
+                  results:
+                    type: object
+                    required: [device_id]
+                    properties:
+                      device_id: { type: string, example: sales-1 }
+        '401':
+          description: Missing or invalid administrator credentials.
+        '403':
+          $ref: '#/components/responses/DeviceApiKeyForbidden'
+        '404':
+          description: The device slot does not exist (DEVICE_NOT_FOUND).
+        '409':
+          $ref: '#/components/responses/DeviceApiKeyConflict'
+        '503':
+          $ref: '#/components/responses/DeviceApiKeyUnavailable'
+
+  /devices/{device_id}/api-key/rotate:
+    post:
+      security: [{ basicAuth: [] }]
+      operationId: rotateDeviceApiKey
+      tags: [device]
+      summary: Replace an active Device API key
+      description: |
+        Omit the body to keep the current scopes. Supply a complete scopes array
+        to replace them. The old key becomes invalid immediately and existing
+        WebSockets for this device disconnect.
+      parameters:
+        - $ref: '#/components/parameters/DeviceKeySlot'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceApiKeyRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/DeviceApiKeyIssued'
+        '400':
+          $ref: '#/components/responses/DeviceApiKeyInvalidScopes'
+        '401':
+          description: Missing or invalid administrator credentials.
+        '403':
+          $ref: '#/components/responses/DeviceApiKeyForbidden'
+        '404':
+          description: The device slot does not exist (DEVICE_NOT_FOUND).
+        '409':
+          $ref: '#/components/responses/DeviceApiKeyConflict'
+        '503':
+          $ref: '#/components/responses/DeviceApiKeyUnavailable'
+
   /devices/{device_id}/login:
     get:
+      x-device-scopes: [whatsapp:session]
       operationId: loginDevice
       tags:
         - device
       summary: Login a device with QR code
       description: >-
         Start QR pairing for a specific device slot and return a link to the QR
-        image to scan.
+        image to scan. While any Device API key is active, fetch the signed
+        qr_link using the same Authorization header. Treat it as a pairing credential.
       parameters:
         - name: device_id
           in: path
@@ -494,6 +661,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: The server could not connect to WhatsApp to start pairing (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -503,6 +676,7 @@ paths:
 
   /devices/{device_id}/login/code:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: loginDeviceWithCode
       tags:
         - device
@@ -557,6 +731,7 @@ paths:
 
   /devices/{device_id}/logout:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: logoutDevice
       tags:
         - device
@@ -594,6 +769,7 @@ paths:
 
   /devices/{device_id}/reconnect:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: reconnectDevice
       tags:
         - device
@@ -619,6 +795,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: The device has no paired session to reconnect (DEVICE_NOT_READY). Pair it first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -628,6 +810,7 @@ paths:
 
   /devices/{device_id}/status:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getDeviceStatus
       tags:
         - device
@@ -662,6 +845,7 @@ paths:
 
   /devices/{device_id}/passkey:
     get:
+      x-device-scopes: [whatsapp:session]
       operationId: devicePasskeyStatus
       tags:
         - device
@@ -692,6 +876,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /devices/{device_id}/passkey/response:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: devicePasskeyResponse
       tags:
         - device
@@ -729,6 +914,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: No passkey request is pending, or the device is disconnected (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -737,6 +928,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /devices/{device_id}/passkey/confirm:
     post:
+      x-device-scopes: [whatsapp:session]
       operationId: devicePasskeyConfirm
       tags:
         - device
@@ -758,6 +950,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
+        '409':
+          description: No passkey confirmation is pending, or the device is disconnected (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -767,6 +965,7 @@ paths:
 
   /devices/{device_id}/proxy:
     get:
+      security: [{ basicAuth: [] }]
       operationId: getDeviceProxy
       tags:
         - device
@@ -798,6 +997,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
     put:
+      security: [{ basicAuth: [] }]
       operationId: setDeviceProxy
       tags:
         - device
@@ -852,6 +1052,7 @@ paths:
                 $ref: '#/components/schemas/ErrorNotFound'
   /devices/{device_id}/proxy/check:
     post:
+      security: [{ basicAuth: [] }]
       operationId: checkDeviceProxy
       tags:
         - device
@@ -910,6 +1111,7 @@ paths:
                 $ref: '#/components/schemas/ErrorNotFound'
   /devices/{device_id}/webhook:
     get:
+      security: [{ basicAuth: [] }]
       operationId: getDeviceWebhook
       tags:
         - device
@@ -942,6 +1144,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     patch:
+      security: [{ basicAuth: [] }]
       operationId: updateDeviceWebhook
       tags:
         - device
@@ -979,7 +1182,7 @@ paths:
                   example: 'super-secret-key'
                 webhook_events:
                   type: string
-                  description: Optional comma-separated event whitelist for this device webhook. An empty value inherits the global event filter. An empty global filter allows all events.
+                  description: Optional comma-separated event whitelist for this device webhook. An empty value inherits the global event filter. An empty global filter allows all events except device.qr, which is sent only when listed.
                   example: 'message,message.ack'
                 webhook_insecure_skip_verify:
                   type: boolean
@@ -1021,6 +1224,7 @@ paths:
 
   /user/presence/subscribe:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: userSubscribePresence
       tags:
         - user
@@ -1074,6 +1278,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1082,6 +1288,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/info:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userInfo
       tags:
         - user
@@ -1108,6 +1315,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1116,6 +1325,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/avatar:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userAvatar
       tags:
         - user
@@ -1182,6 +1392,8 @@ paths:
                     message: device not found; create a device first from /api/devices or provide a valid X-Device-Id
                     results:
                       device_id: my-device
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1189,6 +1401,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: userChangeAvatar
       tags:
         - user
@@ -1220,6 +1433,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1227,6 +1442,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     delete:
+      x-device-scopes: [whatsapp:manage]
       operationId: userRemoveAvatar
       tags:
         - user
@@ -1247,6 +1463,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1255,6 +1473,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/about:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: userChangeAbout
       tags:
         - user
@@ -1292,6 +1511,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1300,6 +1521,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/pushname:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: userChangePushName
       tags:
         - user
@@ -1335,6 +1557,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1343,6 +1567,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/privacy:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyPrivacy
       tags:
         - user
@@ -1356,6 +1581,65 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserPrivacyResponse'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    post:
+      x-device-scopes: [whatsapp:privacy]
+      operationId: userChangePrivacy
+      tags:
+        - user
+      summary: Change a privacy setting
+      description: |
+        Change one privacy setting of the selected account and return all of them, read back
+        from WhatsApp. This endpoint sends no contact list with `contact_blacklist` or
+        `contact_allowlist`; manage those lists on the phone.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - setting
+                - value
+              properties:
+                setting:
+                  type: string
+                  enum: [group_add, last_seen, status, profile, read_receipts, online, call_add, messages, defense, stickers]
+                  description: Field of the privacy settings response to change.
+                  example: last_seen
+                value:
+                  type: string
+                  enum: [all, contacts, contact_allowlist, contact_blacklist, match_last_seen, known, none, on_standard, 'off']
+                  description: |
+                    Allowed values per setting: group_add, last_seen, status and profile accept
+                    all, contacts, contact_blacklist or none; read_receipts all or none; online
+                    all or match_last_seen; call_add all or known; messages all or contacts;
+                    defense on_standard or off; stickers contacts, contact_allowlist or none.
+                  example: contacts
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPrivacyResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1364,6 +1648,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/groups:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyGroups
       tags:
         - user
@@ -1404,6 +1689,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1413,6 +1700,7 @@ paths:
 
   /user/my/newsletters:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyNewsletter
       tags:
         - user
@@ -1438,6 +1726,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1446,6 +1736,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/contacts:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyContacts
       tags:
         - user
@@ -1471,6 +1762,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1479,6 +1772,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/contacts/detailed:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyContactsDetailed
       tags:
         - user
@@ -1506,6 +1800,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1514,6 +1810,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/blocklist:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userMyBlocklist
       tags:
         - user
@@ -1540,6 +1837,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1548,6 +1847,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/block:
     post:
+      x-device-scopes: [whatsapp:privacy]
       operationId: userBlock
       tags:
         - user
@@ -1573,6 +1873,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1581,6 +1883,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/unblock:
     post:
+      x-device-scopes: [whatsapp:privacy]
       operationId: userUnblock
       tags:
         - user
@@ -1606,6 +1909,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1614,6 +1919,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /user/check:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userCheck
       tags:
         - user
@@ -1639,6 +1945,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          $ref: '#/components/responses/RecipientLookupFailed'
+  /user/lid:
+    get:
+      x-device-scopes: [whatsapp:read]
+      operationId: userLid
+      tags:
+        - user
+      summary: Look up a contact's LID and phone number
+      description: |
+        Return the LID and phone JID of a contact. A phone number missing from this server's
+        session store is looked up on WhatsApp like a send recipient. WhatsApp answers with the
+        spelling the account registered (Brazil's ninth digit, Mexico's 521 or 52), which is
+        returned as `pn`, and the lookup stores the pair. WhatsApp offers no lookup by LID, so a
+        LID resolves only when this server's session store already holds its phone number.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: phone
+          in: query
+          required: true
+          schema:
+            type: string
+          example: '628912344551'
+          description: International phone number, phone JID or LID (e.g. 123456789012345@lid). Send a leading plus as %2B.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserLIDResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: No LID and phone number pair is known for this contact
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1649,6 +2008,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /user/business-profile:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: userBusinessProfile
       tags:
         - user
@@ -1676,6 +2036,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1685,6 +2047,7 @@ paths:
 
   /send/message:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendMessage
       tags:
         - send
@@ -1760,6 +2123,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -1770,6 +2137,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/image:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendImage
       tags:
         - send
@@ -1851,6 +2219,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -1861,6 +2233,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/audio:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendAudio
       tags:
         - send
@@ -1917,6 +2290,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -1927,6 +2304,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/file:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendFile
       tags:
         - send
@@ -1992,6 +2370,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2002,6 +2384,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/sticker:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendSticker
       tags:
         - send
@@ -2059,6 +2442,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2069,6 +2456,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/video:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendVideo
       tags:
         - send
@@ -2141,6 +2529,10 @@ paths:
                   type: boolean
                   example: false
                   description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast`; GOWA rejects the field for any other recipient.
+                as_note:
+                  type: boolean
+                  example: false
+                  description: Send as a round video note. Cannot be combined with `caption`, `view_once` or `gif_playback`, or sent to a channel or `status@broadcast`. Check `video_note` in `/app/info` first; older servers ignore this field and send a regular video.
       responses:
         '200':
           description: OK
@@ -2154,6 +2546,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2164,6 +2560,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/contact:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendContact
       tags:
         - send
@@ -2212,6 +2609,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2222,6 +2623,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/link:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendLink
       tags:
         - send
@@ -2283,6 +2685,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2293,6 +2699,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/location:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendLocation
       tags:
         - send
@@ -2320,6 +2727,14 @@ paths:
                   type: string
                   example: '110.370529'
                   description: Longitude coordinate
+                name:
+                  type: string
+                  example: Tugu Yogyakarta
+                  description: Optional place name
+                address:
+                  type: string
+                  example: Jl. Jend. Sudirman, Yogyakarta
+                  description: Optional place address
                 is_forwarded:
                   type: boolean
                   example: false
@@ -2341,6 +2756,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2351,6 +2770,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/poll:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendPoll
       tags:
         - send
@@ -2410,6 +2830,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -2420,6 +2844,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /send/presence:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendPresence
       tags:
         - send
@@ -2457,6 +2882,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -2465,11 +2892,12 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/chat-presence:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendChatPresence
       tags:
         - send
       summary: Send chat presence (typing indicator)
-      description: Send typing indicator to start or stop showing that you are composing a message. Presence cannot be scheduled; schedule fields (scheduled_at, timezone, recurrence, ...) are rejected with 400.
+      description: Show that you are typing (`start`) or recording audio (`recording`), or clear either indicator (`stop`). Presence cannot be scheduled; a request with `scheduled_at` is rejected with 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -2481,13 +2909,17 @@ paths:
               properties:
                 phone:
                   type: string
-                  example: '6289685024051@s.whatsapp.net'
-                  description: Phone number with country code
+                  example: '123456789012345@lid'
+                  description: >-
+                    Use an international phone number, a phone JID (@s.whatsapp.net),
+                    a WhatsApp LID (@lid), or a group JID (@g.us). GOWA keeps explicit
+                    LIDs and group JIDs unchanged. For a number or phone JID, GOWA uses
+                    the known LID if available and otherwise sends to the phone JID.
                 action:
                   type: string
-                  enum: [start, stop]
+                  enum: [start, recording, stop]
                   example: 'start'
-                  description: Action to perform - "start" to begin typing indicator, "stop" to end typing indicator
+                  description: Action to perform - "start" shows typing, "recording" shows recording audio, "stop" clears either one
               required:
                 - phone
                 - action
@@ -2504,6 +2936,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -2512,6 +2946,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listScheduledSends
       tags:
         - send
@@ -2561,6 +2996,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules/{schedule_id}:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getScheduledSend
       tags:
         - send
@@ -2589,6 +3025,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules/{schedule_id}/pause:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: pauseScheduledSend
       tags:
         - send
@@ -2624,6 +3061,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules/{schedule_id}/resume:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: resumeScheduledSend
       tags:
         - send
@@ -2663,6 +3101,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/schedules/{schedule_id}/cancel:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: cancelScheduledSend
       tags:
         - send
@@ -2700,6 +3139,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /send/blasts/preview:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: previewBlast
       x-codeSamples:
         - lang: bash
@@ -2764,6 +3204,7 @@ paths:
           $ref: '#/components/responses/BlastTimeout'
   /send/blasts:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: createBlast
       x-codeSamples:
         - lang: bash
@@ -2841,6 +3282,7 @@ paths:
         '504':
           $ref: '#/components/responses/BlastTimeout'
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listBlasts
       tags:
         - send
@@ -2870,6 +3312,7 @@ paths:
           $ref: '#/components/responses/BlastDeviceNotFound'
   /send/blasts/{id}:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getBlast
       tags:
         - send
@@ -2892,6 +3335,7 @@ paths:
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/recipients:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listBlastRecipients
       tags:
         - send
@@ -2921,6 +3365,7 @@ paths:
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/pause:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: pauseBlast
       tags:
         - send
@@ -2945,6 +3390,7 @@ paths:
           $ref: '#/components/responses/BlastNotFound'
   /send/blasts/{id}/resume:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: resumeBlast
       tags:
         - send
@@ -2972,6 +3418,7 @@ paths:
                 $ref: '#/components/schemas/BlastConflictError'
   /send/blasts/{id}/cancel:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: cancelBlast
       tags:
         - send
@@ -2997,6 +3444,7 @@ paths:
           $ref: '#/components/responses/BlastNotFound'
   /message/{message_id}/revoke:
     post:
+      x-device-scopes: [whatsapp:delete]
       operationId: revokeMessage
       tags:
         - message
@@ -3042,6 +3490,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3050,6 +3500,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/delete:
     post:
+      x-device-scopes: [whatsapp:delete]
       operationId: deleteMessage
       tags:
         - message
@@ -3088,6 +3539,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3096,11 +3549,12 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/poll-vote:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: voteInPoll
       tags:
         - message
       summary: Vote in a poll
-      description: Use the original poll ID and the same chat. The selected account needs the stored poll, its options and its encryption secret. For a group poll created with a phone number, GOWA checks the current group addressing mode before voting. The response contains the new vote message ID.
+      description: Use the original poll ID and the same chat. The selected account needs the stored poll, its options and its encryption secret. For a group poll created with a phone number, GOWA checks the current group addressing mode before voting. The response contains the new vote message ID. Voting in a channel poll is not supported.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -3141,6 +3595,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3149,10 +3605,14 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/reaction:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: reactMessage
       tags:
         - message
       summary: Send reaction to message
+      description: >-
+        Send an empty emoji to remove your reaction. In a channel, the message
+        must be among its latest 100.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -3188,6 +3648,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3196,6 +3658,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/update:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: updateMessage
       tags:
         - message
@@ -3247,6 +3710,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3255,6 +3720,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/read:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: readMessage
       tags:
         - message
@@ -3292,6 +3758,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3300,6 +3768,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/played:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: markMessagePlayed
       tags:
         - message
@@ -3342,6 +3811,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3350,6 +3821,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/star:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: starMessage
       tags:
         - message
@@ -3389,6 +3861,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3397,6 +3871,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/unstar:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: unstarMessage
       tags:
         - message
@@ -3436,6 +3911,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3444,6 +3921,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/pin:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: pinMessage
       tags:
         - message
@@ -3471,9 +3949,8 @@ paths:
                 duration:
                   type: integer
                   enum: [86400, 604800, 2592000]
-                  default: 604800
                   example: 86400
-                  description: Requested pin duration in seconds (24 hours, 7 days or 30 days)
+                  description: Requested pin duration in seconds (24 hours, 7 days or 30 days). If omitted, the server uses 604800 (7 days).
               required:
                 - phone
       responses:
@@ -3489,6 +3966,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3497,6 +3976,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/unpin:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: unpinMessage
       tags:
         - message
@@ -3536,6 +4016,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3544,6 +4026,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /message/{message_id}/forward:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: forwardMessage
       tags:
         - message
@@ -3600,6 +4083,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
           description: Internal Server Error
           content:
@@ -3610,6 +4097,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /message/{message_id}/download:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: downloadMessageMedia
       tags:
         - message
@@ -3666,7 +4154,7 @@ paths:
                         example: statics/media/6289685028129/2026-06-09/audio.ogg
                       file_url:
                         type: string
-                        description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
+                        description: Saved file URL under /statics. While any key is active, use the full signed URL with the same Authorization header. A Device API key needs whatsapp:read. Otherwise send Basic Auth when statics_require_auth is true.
                         example: http://localhost:3000/statics/media/6289685028129/2026-06-09/audio.ogg
                       file_size:
                         type: integer
@@ -3683,6 +4171,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3690,8 +4180,42 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /ws:
+    get:
+      x-device-scopes: [whatsapp:read]
+      operationId: openDeviceWebSocket
+      tags: [device]
+      summary: Subscribe to one device's events over WebSocket
+      description: |
+        Use a WebSocket client for this upgrade. A Device API key selects its own
+        slot. With Basic Auth, include the exact device_id to receive events.
+        FETCH_DEVICES replies only to the requester with the selected slot.
+        For Device API keys, device.qr and passkey notifications also require
+        whatsapp:session. GOWA omits payload.raw even with events=*.
+      parameters:
+        - in: query
+          name: device_id
+          description: Exact slot ID for Basic Auth. A Device API key also accepts a JID resolving to its own slot.
+          schema: { type: string }
+        - in: query
+          name: events
+          description: Comma-separated webhook event names or * for all permitted WEBHOOK_EVENT frames.
+          schema: { type: string, example: 'message,message.ack' }
+      responses:
+        '101':
+          description: WebSocket upgraded.
+        '400':
+          description: Missing or mismatched device selection.
+        '401':
+          description: Missing or invalid credentials.
+        '403':
+          description: Browser origin, device or scopes are not allowed.
+        '426':
+          description: A WebSocket upgrade is required.
+
   /call/start:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: startVoiceCall
       tags: [call]
       summary: Start a 1:1 voice call (beta)
@@ -3736,6 +4260,7 @@ paths:
 
   /call/answer:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: answerVoiceCall
       tags: [call]
       summary: Answer a ringing 1:1 voice call (beta)
@@ -3779,6 +4304,7 @@ paths:
 
   /call/hangup:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: hangupVoiceCall
       tags: [call]
       summary: End an answered call or cancel an outgoing call (beta)
@@ -3809,6 +4335,7 @@ paths:
 
   /call/status:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getVoiceCallStatus
       tags: [call]
       summary: Inspect the current or last ended voice call (beta)
@@ -3816,18 +4343,24 @@ paths:
         Requires WHATSAPP_VOIP_ENABLED=true. Returns idle when no call
         is known. Check video before answering. Call state and media counters
         are cleared on device disconnect. Status never includes attach tokens.
+
+        Add the optional query `?details=true` to receive `results.details` with
+        the end reason and media counters.
+      # Keep details out of this list. A new optional parameter moves the options
+      # argument of the generated Node and PHP methods and breaks their callers.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       responses:
         '200':
           $ref: '#/components/responses/VoiceCallStatus'
         '400':
-          description: Missing device selection
+          description: Missing device selection or an invalid details value
         '409':
           description: Device unavailable for calls
 
   /call/media:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: controlCallMedia
       tags: [call]
       summary: Play audio or control recording on an opted-in call (beta)
@@ -3877,6 +4410,7 @@ paths:
 
   /call/recording:
     get:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: downloadCallRecording
       tags: [call]
       summary: Download the completed recording as stereo WAV (beta)
@@ -3908,6 +4442,7 @@ paths:
 
   /call/audio:
     get:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: openVoiceCallAudio
       tags: [call]
       summary: Upgrade to a bidirectional voice WebSocket (beta)
@@ -3921,8 +4456,8 @@ paths:
       parameters:
         - in: query
           name: device_id
-          required: true
-          description: Exact device slot that started or answered this call
+          required: false
+          description: Exact device slot that started or answered this call. With a Device API key, omit this parameter or supply the key's slot ID or a JID resolving to it.
           schema:
             type: string
         - in: query
@@ -3938,12 +4473,13 @@ paths:
         '401':
           description: Authentication required
         '403':
-          description: Browser origin is not trusted
+          description: Browser origin, device or scopes are not allowed.
         '426':
           description: A WebSocket upgrade is required
 
   /call/video:
     get:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: openCallVideo
       tags: [call]
       summary: Upgrade to a bidirectional video WebSocket (experimental)
@@ -3965,8 +4501,8 @@ paths:
       parameters:
         - in: query
           name: device_id
-          required: true
-          description: Exact device slot that started or answered this call
+          required: false
+          description: Exact device slot that started or answered this call. With a Device API key, omit this parameter or supply the key's slot ID or a JID resolving to it.
           schema:
             type: string
         - in: query
@@ -3982,12 +4518,13 @@ paths:
         '401':
           description: Authentication required
         '403':
-          description: Browser origin is not trusted
+          description: Browser origin, device or scopes are not allowed.
         '426':
           description: A WebSocket upgrade is required
 
   /call/reject:
     post:
+      x-device-scopes: [whatsapp:read, whatsapp:send]
       operationId: rejectCall
       tags:
         - call
@@ -3997,9 +4534,10 @@ paths:
         based on your application logic (e.g., time-of-day rules, caller whitelists, agent availability).
 
         The call must still be ringing — rejection will fail if the call has already ended or been answered.
+        Skip a `call.offer` with `payload.is_call_ended`, because that call is already over.
 
         This is complementary to the auto-reject feature (`WHATSAPP_AUTO_REJECT_CALL=true`) which rejects
-        all incoming calls globally. Use this API for fine-grained control.
+        all ringing calls globally. Use this API for fine-grained control.
 
         **Required fields from webhook:**
         - `caller_jid`: Use `payload.from` from the `call.offer` webhook event
@@ -4037,15 +4575,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The device is disconnected or not paired (DEVICE_NOT_READY), or the call can no longer be rejected (CALL_STATE_CONFLICT).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
-          description: Internal Server Error (call already ended, not connected, etc.)
+          description: Internal Server Error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '504':
+          description: Call rejection unconfirmed (GATEWAY_TIMEOUT). Check that the same call is still ringing before retrying.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message]
+                properties:
+                  code: { type: string, example: GATEWAY_TIMEOUT }
+                  message: { type: string, example: Request timed out waiting for WhatsApp server response }
 
   /call/logs:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listCallLogs
       tags:
         - call
@@ -4094,6 +4649,7 @@ paths:
 
   /chats:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listChats
       tags:
         - chat
@@ -4119,6 +4675,12 @@ paths:
           schema:
             type: boolean
           description: Filter by archived status. true = archived only, false = non-archived only. Omit to return all chats.
+        - name: label_id
+          in: query
+          schema:
+            type: string
+          description: Only chats carrying this label (see GET /labels). Only chats already in chat storage are listed.
+        - $ref: '#/components/parameters/IncludeLabels'
       responses:
         '200':
           description: OK
@@ -4146,6 +4708,7 @@ paths:
                 $ref: '#/components/schemas/ErrorUnauthorized'
   /chat/{chat_jid}/messages:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getChatMessages
       tags:
         - chat
@@ -4179,17 +4742,18 @@ paths:
           schema:
             type: boolean
             default: false
-          description: Only return messages with media content
+          description: Set to `true` to return only messages with media, excluding call logs. Omit this filter or set it to `false` to include all message types.
         - name: is_from_me
           in: query
           schema:
             type: boolean
-          description: Filter messages by sender (true for messages sent by you, false for received messages). When both media_only=true and isFromMe=false are provided, media_only takes precedence and will return all media messages regardless of sender.
+          description: Set to `true` for sent messages or `false` for received messages. Omit this filter to include both. The filters apply together, so `media_only=true&is_from_me=false` returns only received media messages.
         - name: search
           in: query
           schema:
             type: string
           description: Search messages by content text
+        - $ref: '#/components/parameters/IncludeLabels'
       responses:
         '200':
           description: OK
@@ -4223,6 +4787,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/history:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: requestChatHistory
       tags:
         - chat
@@ -4276,6 +4841,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorUnauthorized'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4284,6 +4851,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/pin:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: pinChat
       tags:
         - chat
@@ -4335,6 +4903,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4344,6 +4914,7 @@ paths:
 
   /chat/{chat_jid}/disappearing:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setDisappearingTimer
       tags:
         - chat
@@ -4383,6 +4954,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4392,6 +4965,7 @@ paths:
 
   /chat/{chat_jid}/archive:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: archiveChat
       tags:
         - chat
@@ -4443,6 +5017,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4452,11 +5028,12 @@ paths:
 
   /chat/{chat_jid}/delete:
     post:
+      x-device-scopes: [whatsapp:delete_chat]
       operationId: deleteChat
       tags:
         - chat
       summary: Delete a chat
-      description: Delete this chat for the selected account across linked devices. After WhatsApp accepts the request, GOWA removes local history through the last stored message. Downloaded files, call records and scheduled sends remain. Other participants keep their copies.
+      description: Delete this chat for the selected account across linked devices. After WhatsApp accepts the request, GOWA removes local history through the last stored message. Downloaded files, call records and scheduled sends remain, as do the copies of sent messages that the session database keeps for resend requests. Other participants keep their copies.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -4481,6 +5058,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4489,6 +5068,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /chat/{chat_jid}/read:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: markChatAsRead
       tags:
         - chat
@@ -4535,6 +5115,311 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorUnauthorized'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /chat/{chat_jid}/label:
+    post:
+      x-device-scopes: [whatsapp:manage]
+      operationId: labelChat
+      tags:
+        - chat
+      summary: Add or remove a label on a chat
+      description: |
+        Adds a label to a chat or removes it through an app state update, so the change reaches the
+        phone and the other linked devices. Removal clears both the phone number and LID form of the
+        chat, since the phone may have labeled either one. The label must be in GET /labels with
+        type NONE, CUSTOM or PREDEFINED; built-in lists such as UNREAD return 400.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: chat_jid
+          schema:
+            type: string
+          required: true
+          description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
+          example: '6289685028129@s.whatsapp.net'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label_id:
+                  type: string
+                  example: '5'
+                labeled:
+                  type: boolean
+                  example: true
+                  description: true adds the label, false removes it
+              required:
+                - label_id
+                - labeled
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelChatResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Label Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /labels:
+    get:
+      x-device-scopes: [whatsapp:read]
+      operationId: listLabels
+      tags:
+        - chat
+      summary: List labels
+      description: |
+        Lists the account's labels from local storage. GOWA reads them from WhatsApp once after
+        each start and after full app state syncs, and keeps them current from label events. WhatsApp keeps its
+        chat lists (Unread, Favorites, Groups, ...) in the same place, so they are listed too;
+        `type` tells them apart.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/WholeListLimit'
+        - $ref: '#/components/parameters/PageOffset'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelListResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    post:
+      x-device-scopes: [whatsapp:manage]
+      operationId: createLabel
+      tags:
+        - chat
+      summary: Create a label
+      description: |
+        Creates a label after fetching newer label changes from WhatsApp. Its ID follows the highest
+        label ID WhatsApp knows, deleted labels included. A label created on another device at the
+        same moment can receive the same ID. Labels are a WhatsApp Business feature; WhatsApp may
+        reject them on other accounts.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  example: VIP
+                color:
+                  $ref: '#/components/schemas/LabelColor'
+              required:
+                - name
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /labels/{label_id}:
+    patch:
+      x-device-scopes: [whatsapp:manage]
+      operationId: updateLabel
+      tags:
+        - chat
+      summary: Rename or recolor a label
+      description: Changes the fields that are sent and keeps the label's other WhatsApp settings. Built-in lists such as UNREAD, and lists that WhatsApp marks as immutable, return 400.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/LabelIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Send name, color or both.
+              anyOf:
+                - required: [name]
+                - required: [color]
+              properties:
+                name:
+                  type: string
+                  example: Paid
+                color:
+                  $ref: '#/components/schemas/LabelColor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: Label Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+    delete:
+      x-device-scopes: [whatsapp:delete]
+      operationId: deleteLabel
+      tags:
+        - chat
+      summary: Delete a label
+      description: Deletes the label in WhatsApp and removes it and its chat associations from the lists. Built-in lists such as UNREAD, and lists that WhatsApp marks as immutable, return 400.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/LabelIdPath'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericResponse'
+              example:
+                code: SUCCESS
+                message: Label deleted
+        '404':
+          description: Label Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+
+  /chat/{chat_jid}/mute:
+    post:
+      x-device-scopes: [whatsapp:manage]
+      operationId: muteChat
+      tags:
+        - chat
+      summary: Mute or unmute a chat
+      description: Mute a chat for 8 hours, 1 week or always, or unmute it. The change is sent as an app state update, so it reaches the phone and the other linked devices.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - in: path
+          name: chat_jid
+          schema:
+            type: string
+          required: true
+          description: Chat JID (e.g., phone@s.whatsapp.net for individual or groupid@g.us for group). Percent-encoded values (e.g., groupid%40g.us) are accepted.
+          example: '6289685028129@s.whatsapp.net'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                muted:
+                  type: boolean
+                  example: true
+                  description: Whether to mute (true) or unmute (false) the chat
+                duration_seconds:
+                  type: integer
+                  format: int64
+                  enum: [0, 28800, 604800]
+                  example: 28800
+                  description: How long the chat stays muted. Use 28800 for 8 hours, 604800 for 1 week or 0 for always. Omitting this field mutes the chat indefinitely. Ignored when muted is false.
+              required:
+                - muted
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MuteChatResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorUnauthorized'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4544,6 +5429,7 @@ paths:
 
   /group/info:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: groupInfo
       tags:
         - group
@@ -4569,6 +5455,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4577,6 +5465,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: createGroup
       tags:
         - group
@@ -4617,6 +5506,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4627,6 +5518,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getGroupParticipants
       tags:
         - group
@@ -4656,21 +5548,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
-        '503':
-          $ref: '#/components/responses/RecipientLookupFailed'
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: addParticipantToGroup
       tags:
         - group
       summary: Adding more participants to group
+      description: >
+        Set `send_invite` to send a private invitation if WhatsApp refuses an add
+        and supplies a valid invitation code for that participant. The add still
+        reports an error. Check `add_request` for the separate invitation outcome.
+        Invitations count toward send pacing. A refused invitation is reported in
+        `invite_error` instead of HTTP 429.
+        An `Idempotency-Key` deduplicates invitations per group and recipient.
+        A retry runs the add again.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         content:
           application/json:
@@ -4689,6 +5591,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4699,6 +5603,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/export:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: exportGroupParticipants
       tags:
         - group
@@ -4727,6 +5632,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4735,6 +5642,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participants/remove:
     post:
+      x-device-scopes: [whatsapp:delete]
       operationId: removeParticipantFromGroup
       tags:
         - group
@@ -4759,6 +5667,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4769,6 +5679,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/promote:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: promoteParticipantToAdmin
       tags:
         - group
@@ -4793,6 +5704,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4803,6 +5716,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /group/participants/demote:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: demoteParticipantToMember
       tags:
         - group
@@ -4827,6 +5741,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4837,6 +5753,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /group/join-with-link:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: joinGroupWithLink
       tags:
         - group
@@ -4865,6 +5782,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4873,6 +5792,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/info-from-link:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getGroupInfoFromLink
       tags:
         - group
@@ -4900,6 +5820,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4908,6 +5830,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participant-requests:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getGroupParticipantRequests
       tags:
         - group
@@ -4937,6 +5860,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4945,6 +5870,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/participant-requests/approve:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: approveGroupParticipantRequest
       tags:
         - group
@@ -4983,6 +5909,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4993,6 +5921,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /group/participant-requests/reject:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: rejectGroupParticipantRequest
       tags:
         - group
@@ -5031,6 +5960,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5041,6 +5972,7 @@ paths:
           $ref: '#/components/responses/RecipientLookupFailed'
   /group/leave:
     post:
+      x-device-scopes: [whatsapp:delete]
       operationId: leaveGroup
       tags:
         - group
@@ -5069,6 +6001,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5077,6 +6011,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/photo:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupPhoto
       tags:
         - group
@@ -5113,6 +6048,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5121,6 +6058,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/name:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupName
       tags:
         - group
@@ -5158,6 +6096,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5166,6 +6106,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/locked:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupLocked
       tags:
         - group
@@ -5203,6 +6144,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5211,6 +6154,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/member-add-mode:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupMemberAddMode
       tags:
         - group
@@ -5249,6 +6193,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5257,6 +6203,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/join-approval:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupJoinApproval
       tags:
         - group
@@ -5294,6 +6241,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5302,6 +6251,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/announce:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupAnnounce
       tags:
         - group
@@ -5339,6 +6289,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5347,6 +6299,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/topic:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: setGroupTopic
       tags:
         - group
@@ -5383,6 +6336,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5391,6 +6346,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /group/invite-link:
     get:
+      x-device-scopes: [whatsapp:manage]
       operationId: groupInviteLink
       tags:
         - group
@@ -5423,6 +6379,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5431,6 +6389,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/follow:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: followNewsletter
       tags:
         - newsletter
@@ -5460,6 +6419,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5468,6 +6429,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/unfollow:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: unfollowNewsletter
       tags:
         - newsletter
@@ -5496,6 +6458,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5504,6 +6468,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/create:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: createNewsletter
       tags:
         - newsletter
@@ -5541,6 +6506,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5549,6 +6516,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/mute:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: muteNewsletter
       tags:
         - newsletter
@@ -5580,6 +6548,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5588,6 +6558,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/unmute:
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: unmuteNewsletter
       tags:
         - newsletter
@@ -5619,6 +6590,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5627,6 +6600,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/info:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getNewsletterInfo
       tags:
         - newsletter
@@ -5664,6 +6638,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5672,6 +6648,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/directory:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: searchNewsletterDirectory
       tags:
         - newsletter
@@ -5743,6 +6720,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5751,6 +6730,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/messages:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getNewsletterMessages
       tags:
         - newsletter
@@ -5800,6 +6780,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5809,6 +6791,7 @@ paths:
 
   /newsletter/message-updates:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: getNewsletterMessageUpdates
       tags:
         - newsletter
@@ -5864,6 +6847,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5872,6 +6857,7 @@ paths:
                 $ref: '#/components/schemas/ErrorInternalServer'
   /newsletter/live-updates:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: listNewsletterLiveUpdates
       tags:
         - newsletter
@@ -5897,6 +6883,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5904,6 +6892,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     post:
+      x-device-scopes: [whatsapp:manage]
       operationId: subscribeNewsletterLiveUpdates
       tags:
         - newsletter
@@ -5939,6 +6928,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5946,6 +6937,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
     delete:
+      x-device-scopes: [whatsapp:manage]
       operationId: unsubscribeNewsletterLiveUpdates
       tags:
         - newsletter
@@ -5971,6 +6963,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5980,6 +6974,7 @@ paths:
 
   /newsletter/messages/{server_id}/download:
     get:
+      x-device-scopes: [whatsapp:read]
       operationId: downloadNewsletterMessageMedia
       tags:
         - newsletter
@@ -6020,6 +7015,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Message lookup or media download failed
           content:
@@ -6029,6 +7026,7 @@ paths:
 
   /chatwoot/sync:
     post:
+      security: [{ basicAuth: [] }]
       operationId: chatwootSyncHistory
       tags:
         - chatwoot
@@ -6037,6 +7035,7 @@ paths:
         Initiates a background sync of WhatsApp message history to Chatwoot.
         Messages from the configured number of days will be imported.
         This endpoint requires CHATWOOT_ENABLED=true in configuration.
+        A device with an active Device API key cannot be synced manually.
       requestBody:
         content:
           application/json:
@@ -6071,6 +7070,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '403':
+          description: The selected device is protected by a Device API key (ACCESS_DENIED).
         '409':
           description: Sync already in progress
           content:
@@ -6092,11 +7093,12 @@ paths:
 
   /chatwoot/sync/status:
     get:
+      security: [{ basicAuth: [] }]
       operationId: chatwootSyncStatus
       tags:
         - chatwoot
       summary: Get Chatwoot sync progress
-      description: Returns the current sync progress for a device
+      description: Returns the current sync progress for a device without a Device API key.
       parameters:
         - name: device_id
           in: query
@@ -6116,9 +7118,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '403':
+          description: The selected device is protected by a Device API key (ACCESS_DENIED).
 
   /chatwoot/webhook:
     post:
+      security: []
       operationId: chatwootWebhook
       tags:
         - chatwoot
@@ -6181,6 +7186,7 @@ paths:
 
   /chatwoot/webhook/{device_id}:
     post:
+      security: []
       operationId: chatwootDeviceWebhook
       tags:
         - chatwoot
@@ -6219,6 +7225,7 @@ paths:
 
   /chatwoot/configs:
     get:
+      security: [{ basicAuth: [] }]
       operationId: chatwootListConfigs
       tags:
         - chatwoot
@@ -6264,6 +7271,7 @@ paths:
 
   /devices/{device_id}/chatwoot/config:
     get:
+      security: [{ basicAuth: [] }]
       operationId: chatwootGetDeviceConfig
       tags:
         - chatwoot
@@ -6294,6 +7302,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
     put:
+      security: [{ basicAuth: [] }]
       operationId: chatwootUpsertDeviceConfig
       tags:
         - chatwoot
@@ -6382,7 +7391,7 @@ paths:
                   results:
                     $ref: '#/components/schemas/ChatwootDeviceConfig'
         '400':
-          description: Invalid request (INVALID_REQUEST), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
+          description: Invalid request (VALIDATION_ERROR), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
           content:
             application/json:
               schema:
@@ -6406,6 +7415,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
     delete:
+      security: [{ basicAuth: [] }]
       operationId: chatwootDeleteDeviceConfig
       tags:
         - chatwoot
@@ -6439,6 +7449,7 @@ paths:
 
   /send/interactive:
     post:
+      x-device-scopes: [whatsapp:send]
       operationId: sendInteractive
       tags: [send]
       summary: Send an experimental interactive message
@@ -6478,8 +7489,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
+        '429':
+          $ref: '#/components/responses/SendLimited'
         '500':
-          description: Device, media upload, or WhatsApp send failure
+          description: Media upload or WhatsApp send failure
           content:
             application/json:
               schema:
@@ -6489,6 +7504,46 @@ paths:
 
 components:
   responses:
+    DeviceApiKeyIssued:
+      description: Save results.api_key securely. This is the only response containing the secret.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, results]
+            properties:
+              code: { type: string, example: SUCCESS }
+              message: { type: string, example: Device API key updated }
+              results:
+                type: object
+                required: [device_id, api_key, scopes]
+                properties:
+                  device_id: { type: string, example: sales-1 }
+                  api_key: { type: string, example: 'gowa_dev_...' }
+                  scopes:
+                    $ref: '#/components/schemas/DeviceApiScopes'
+    DeviceApiKeyInvalidScopes:
+      description: INVALID_DEVICE_API_SCOPES for malformed input or empty, duplicate or unsupported scopes.
+    DeviceApiKeyForbidden:
+      description: DEVICE_API_NOT_CONFIGURED if required settings are missing, ACCESS_DENIED for a Device API credential, or CROSS_SITE_REQUEST_BLOCKED for an untrusted browser origin.
+    DeviceApiKeyConflict:
+      description: DEVICE_API_KEY_CONFLICT if a key already exists on generation, no key exists on rotation or revocation, or the device or key changed concurrently.
+    DeviceApiKeyUnavailable:
+      description: Device authorization storage is unavailable (DEVICE_API_UNAVAILABLE).
+    DeviceNotReady:
+      description: The selected device is not ready for this request, usually because it is disconnected or not paired (DEVICE_NOT_READY).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorConflict'
+    SendConflict:
+      description: |
+        DEVICE_NOT_READY if the selected device is disconnected or not paired.
+        IDEMPOTENCY_KEY_REUSED if the key was already used for a different recipient.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorConflict'
     BlastUpdated:
       description: Updated Blast summary
       content:
@@ -6504,12 +7559,15 @@ components:
           schema:
             $ref: '#/components/schemas/BlastValidationError'
     BlastUnauthorized:
-      description: Basic Auth credentials are missing or invalid.
+      description: Basic Auth credentials are missing or invalid, or the Device API key is invalid (INVALID_DEVICE_API_KEY).
       content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorUnauthorized'
         text/plain:
           schema: { type: string, example: Unauthorized }
     BlastForbidden:
-      description: The browser origin is not allowed (CROSS_SITE_REQUEST_BLOCKED).
+      description: The browser origin is not allowed (CROSS_SITE_REQUEST_BLOCKED), or the device or scopes are forbidden (ACCESS_DENIED).
       content:
         application/json:
           schema:
@@ -6554,6 +7612,34 @@ components:
             message: ffmpeg not installed
     BlastTimeout:
       description: The request deadline expired (GATEWAY_TIMEOUT). Retry an identical submission with the same key.
+    SendLimited:
+      description: |
+        The message was not sent. SEND_PACING_LIMITED: opt-in send pacing
+        (`WHATSAPP_SEND_PACING_ENABLED`) refused it before it reached WhatsApp. The
+        account's daily allowance or new conversation allowance is used up, or
+        WhatsApp refused several sends in a row. Retry after `results.retry_after`
+        seconds. WA_REACHOUT_TIMELOCK: WhatsApp itself refused the send with error
+        463, and no retry time is known.
+      headers:
+        Retry-After:
+          description: Seconds until the send is admitted. Sent with SEND_PACING_LIMITED only.
+          schema: { type: integer, example: 3600 }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorSendLimited'
+          examples:
+            pacing:
+              summary: Refused by send pacing
+              value:
+                code: SEND_PACING_LIMITED
+                message: 'Send pacing: the daily allowance of 20 sends is used up. Retry in 3600 seconds.'
+                results: { retry_after: 3600 }
+            reachout:
+              summary: Refused by WhatsApp (463)
+              value:
+                code: WA_REACHOUT_TIMELOCK
+                message: WhatsApp rejected this send with error 463 (reach-out timelock).
     VoiceCallStatus:
       description: Direct voice or video call status for the selected device
       content:
@@ -6562,12 +7648,10 @@ components:
             $ref: '#/components/schemas/VoiceCallResponse'
     RecipientLookupFailed:
       description: >
-        WhatsApp could not be asked whether the recipient exists, for a reason
-        that passes: a timeout, a lost connection, a rate limit or a WhatsApp
-        server error. Nothing was sent and the number was not rejected, so the
-        same request can be retried. Returned when a phone number lookup fails
-        before sending, checking `/user/check`, or resolving group participants.
-        A lookup WhatsApp refuses returns 500 instead.
+        A timeout, lost connection, rate limit or WhatsApp server error interrupted
+        the phone number lookup. Retry with backoff. The operation stopped before
+        dispatch. This can happen on sends, group participant changes, `/user/check`
+        and `/user/lid`. A refused lookup returns 500.
       content:
         application/json:
           schema:
@@ -6583,6 +7667,12 @@ components:
                 type: object
                 example: null
   parameters:
+    DeviceKeySlot:
+      name: device_id
+      in: path
+      required: true
+      description: Exact registered device ID.
+      schema: { type: string, example: sales-1 }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -6611,6 +7701,20 @@ components:
         minimum: 1
         maximum: 100
         default: 25
+    IncludeLabels:
+      name: include_labels
+      in: query
+      description: Include label IDs in each chat or in chat_info. Off by default. Filtering by label_id does not enable this option.
+      schema:
+        type: boolean
+    LabelIdPath:
+      name: label_id
+      in: path
+      required: true
+      description: Label ID from GET /labels.
+      schema:
+        type: string
+      example: '5'
     WholeListLimit:
       name: limit
       in: query
@@ -6641,9 +7745,10 @@ components:
       in: header
       required: false
       description: |
-        Device identifier for multi-device support. Required when multiple devices are registered.
-        If only one device is registered, it will be used as the default.
-        The header takes precedence over the `device_id` query parameter.
+        Device API keys select their slot automatically. Explicit selectors must
+        resolve to that slot. For Basic Auth, specify a device when multiple devices
+        are registered. The only registered device is the default. The header
+        takes precedence over the `device_id` query parameter.
         Use `%20` for a space and `%2B` for a plus in both the header and query.
         A raw `+` in the header means a space on existing REST routes and
         a literal plus on `/send/blasts` and its subroutes. Query strings
@@ -6704,7 +7809,34 @@ components:
     basicAuth:
       type: http
       scheme: basic
+      description: Global administrator credentials and fallback for devices without an active key.
+    deviceBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Device API key
+      description: Use the gowa_dev_ key for this device. OAuth access tokens only work on /mcp.
   schemas:
+    DeviceApiKeyRequest:
+      type: object
+      required: [scopes]
+      properties:
+        scopes:
+          $ref: '#/components/schemas/DeviceApiScopes'
+    DeviceApiScopes:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items:
+        type: string
+        enum:
+          - whatsapp:read
+          - whatsapp:send
+          - whatsapp:manage
+          - whatsapp:privacy
+          - whatsapp:delete
+          - whatsapp:delete_chat
+          - whatsapp:session
+      example: [whatsapp:read, whatsapp:send]
     DeviceProxySettings:
       type: object
       properties:
@@ -6865,6 +7997,29 @@ components:
             - '6819241294719274'
             - '6829241294719274'
             - '6839241294719274'
+        send_invite:
+          type: boolean
+          default: false
+          description: Add only (`POST /group/participants`). Send a private invite message to each participant whose privacy settings refuse the add. Other participant actions reject it.
+        invite_caption:
+          type: string
+          description: Add only, and requires `send_invite`. Invite message text. Defaults to "You have been invited to join this WhatsApp group."
+          example: Join our project group
+    ParticipantAddRequest:
+      type: object
+      additionalProperties: false
+      description: Present only for private invitations attempted with send_invite.
+      required: [invite_sent]
+      properties:
+        invite_sent:
+          type: boolean
+          description: True when GOWA sent the invite message because the request set `send_invite`.
+        invite_message_id:
+          type: string
+          example: 3EB0B430B6F8F1D0E053AC120E0A9E5C
+        invite_error:
+          type: string
+          description: Why the invite message could not be sent.
     ManageParticipantResponse:
       type: object
       additionalProperties: false
@@ -6890,6 +8045,8 @@ components:
               message:
                 type: string
                 example: Participant added
+              add_request:
+                $ref: '#/components/schemas/ParticipantAddRequest'
     GroupParticipantsResponse:
       type: object
       additionalProperties: false
@@ -7125,6 +8282,21 @@ components:
             read_receipts:
               type: string
               example: all
+            online:
+              type: string
+              example: all
+            call_add:
+              type: string
+              example: all
+            messages:
+              type: string
+              example: all
+            defense:
+              type: string
+              example: 'off'
+            stickers:
+              type: string
+              example: contacts
     PollVoteResponse:
       type: object
       properties:
@@ -7839,7 +9011,7 @@ components:
               example: 'my-device-id'
             qr_link:
               type: string
-              description: QR image URL. Send Basic Auth when /app/info reports statics_require_auth as true.
+              description: QR image URL under /statics. While any key is active, use the full signed URL with the same Authorization header. A Device API key needs whatsapp:session. Otherwise send Basic Auth when statics_require_auth is true.
               example: 'http://localhost:3000/statics/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
             qr_duration:
               type: integer
@@ -7887,6 +9059,8 @@ components:
             Opaque reference to the confirmed sending account in this slot.
             Matches the full Blast preview and survives restarts. Omitted when
             the sender is unconfirmed. Deleting the slot invalidates the reference.
+        api_key_scopes:
+          $ref: '#/components/schemas/DeviceApiScopes'
         created_at:
           type: string
           format: date-time
@@ -7998,7 +9172,7 @@ components:
           description: 'SYSTEM_CODE_ERROR'
         message:
           type: string
-          example: you are not loggin
+          example: device manager not initialized
           description: 'Detail error message'
         results:
           type: object
@@ -8009,16 +9183,27 @@ components:
       properties:
         code:
           type: string
-          example: 400
-          description: 'HTTP Status Code'
+          example: VALIDATION_ERROR
+          description: 'SYSTEM_CODE_ERROR'
         message:
           type: string
-          example: field cannot be blank
+          example: 'phone: cannot be blank.'
           description: 'Detail error message'
         results:
           type: object
           example: null
           description: 'additional data'
+    ErrorConflict:
+      type: object
+      properties:
+        code:
+          type: string
+          example: DEVICE_NOT_READY
+          description: 'SYSTEM_CODE_ERROR'
+        message:
+          type: string
+          example: WhatsApp is disconnected, please reconnect
+          description: 'Detail error message'
     ErrorUnauthorized:
       type: object
       properties:
@@ -8034,6 +9219,24 @@ components:
           type: object
           example: null
           description: 'additional data'
+    ErrorSendLimited:
+      type: object
+      properties:
+        code:
+          type: string
+          enum: [SEND_PACING_LIMITED, WA_REACHOUT_TIMELOCK]
+          example: SEND_PACING_LIMITED
+        message:
+          type: string
+          example: 'Send pacing: the daily allowance of 20 sends is used up. Retry in 3600 seconds.'
+        results:
+          type: object
+          description: Present with SEND_PACING_LIMITED only.
+          properties:
+            retry_after:
+              type: integer
+              description: Seconds until the send is admitted.
+              example: 3600
     ErrorForbidden:
       type: object
       properties:
@@ -8053,11 +9256,11 @@ components:
       properties:
         code:
           type: string
-          example: 404
-          description: 'HTTP Status Code'
+          example: NOT_FOUND
+          description: 'SYSTEM_CODE_ERROR'
         message:
           type: string
-          example: Chat not found
+          example: device not found
           description: 'Detail error message'
         results:
           type: object
@@ -8391,7 +9594,7 @@ components:
               example: statics/media/120363024512399999/2026-08-28/image.jpg
             file_url:
               type: string
-              description: URL for the saved file under /statics. Send Basic Auth when /app/info reports statics_require_auth as true.
+              description: Saved file URL under /statics. While any key is active, use the full signed URL with the same Authorization header. A Device API key needs whatsapp:read. Otherwise send Basic Auth when statics_require_auth is true.
               example: http://localhost:3000/statics/media/120363024512399999/2026-08-28/image.jpg
             file_size:
               type: integer
@@ -8599,6 +9802,24 @@ components:
             is_on_whatsapp:
               type: boolean
               example: true
+    UserLIDResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Success get LID
+        results:
+          type: object
+          properties:
+            lid:
+              type: string
+              example: '123456789012345@lid'
+            pn:
+              type: string
+              example: '628912344551@s.whatsapp.net'
     BusinessProfileResponse:
       type: object
       properties:
@@ -8761,6 +9982,68 @@ components:
             audio_detected:
               type: boolean
               description: A sample exceeded 1% of full scale. Background noise can also trigger this.
+            details:
+              $ref: '#/components/schemas/VoiceCallDetails'
+    VoiceCallDetails:
+      type: object
+      description: Only returned by GET /call/status with details=true. Absent while idle.
+      properties:
+        end_reason:
+          type: string
+          example: server_error
+          description: |
+            Why the call ended. Set once it has ended. Treat a new value like unknown.
+            Known values are local_hangup, local_reject, no_answer, no_media, browser_disconnected,
+            signaling_failed, worker_failed, peer_ended, declined, server_error, relay_refused,
+            relay_timeout, media_lost, unsupported_media and unknown.
+        end_code:
+          type: string
+          maxLength: 64
+          example: '463'
+          description: WhatsApp's own reason or error code, when there is one
+        media:
+          type: object
+          description: Cumulative counters from the voice worker. Absent with worker v0.2.0 and earlier.
+          required: [packets_sent, packets_received, auth_failures, unknown_payloads, late_audio, decode_failures]
+          properties:
+            relay_port:
+              type: integer
+              example: 3478
+              description: Relay port that completed the handshake
+            codec:
+              type: string
+              example: mlow
+              description: Outbound audio codec
+            packets_sent:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio and video RTP packets sent
+            packets_received:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Authenticated RTP packets received
+            auth_failures:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Media packets that failed authentication
+            unknown_payloads:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Authenticated RTP packets with an unsupported payload type
+            late_audio:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio dropped as late or duplicate
+            decode_failures:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Audio packets the codec could not decode
 
     CallLogListResponse:
       type: object
@@ -8884,6 +10167,12 @@ components:
           type: boolean
           example: false
           description: Whether the chat is archived
+        labels:
+          type: array
+          items:
+            type: string
+          example: ['5']
+          description: IDs from GET /labels. Omitted unless include_labels=true and the chat has labels.
 
     ChatMessagesResponse:
       type: object
@@ -9148,6 +10437,113 @@ components:
             read:
               type: boolean
               example: false
+    LabelColor:
+      type: integer
+      minimum: 0
+      maximum: 19
+      description: Index into WhatsApp's 20-color label palette. If omitted, creation uses 0 and an update keeps the existing color.
+    Label:
+      type: object
+      required: [id, name, color, type]
+      properties:
+        id:
+          type: string
+          example: '5'
+        name:
+          type: string
+          example: VIP
+        color:
+          type: integer
+          example: 1
+          description: Palette index as WhatsApp sends it, not limited to the 0-19 range accepted on requests.
+        type:
+          type: string
+          example: CUSTOM
+          description: WhatsApp list type, such as NONE or CUSTOM for labels, PREDEFINED for Business templates, or UNREAD, GROUPS and FAVORITES for built-in chat lists.
+    LabelResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Label created
+        results:
+          $ref: '#/components/schemas/Label'
+    LabelListResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Success get labels
+        results:
+          type: object
+          required: [data, pagination]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Label'
+            pagination:
+              $ref: '#/components/schemas/OffsetPagination'
+    LabelChatResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Label added to chat
+        results:
+          type: object
+          properties:
+            chat_jid:
+              type: string
+              example: '6289685028129@s.whatsapp.net'
+            label_id:
+              type: string
+              example: '5'
+            labeled:
+              type: boolean
+              example: true
+    MuteChatResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Chat muted successfully
+        results:
+          type: object
+          properties:
+            status:
+              type: string
+              example: success
+            message:
+              type: string
+              example: Chat muted successfully
+            chat_jid:
+              type: string
+              example: '6289685028129@s.whatsapp.net'
+            muted:
+              type: boolean
+              example: true
+            duration_seconds:
+              type: integer
+              format: int64
+              example: 28800
+            muted_until:
+              type: string
+              format: date-time
+              example: '2026-01-02T11:04:05Z'
+              description: End of a timed mute. Omitted when the chat is muted always or unmuted.
     GroupInfoResponse:
       type: object
       properties:

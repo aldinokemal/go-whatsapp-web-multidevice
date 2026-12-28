@@ -153,7 +153,7 @@ func checkConcurrentChatDelete(t *testing.T, update bool) {
 	poll := &domain.PollDefinition{DeviceID: device, ChatJID: chat, PollMessageID: "incoming", Question: "Lunch?", UpdatedAt: at}
 	require.NoError(t, r.upsertPollDefinition(ctx, tx, poll))
 	message := &domain.Message{DeviceID: device, ChatJID: chat, ID: "incoming", Content: "Lunch?", Timestamp: at}
-	require.NoError(t, r.storePostgresMessageBatch(ctx, tx, []*domain.Message{message}, false, poll.CreatedAt))
+	require.NoError(t, r.storePostgresMessageBatch(ctx, tx, []*domain.Message{message}, poll.CreatedAt))
 	if !update {
 		cutoff = time.Now()
 	}

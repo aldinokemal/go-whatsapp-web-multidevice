@@ -24,6 +24,16 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   content and edit history together. `StoreSentMessage` preserves earlier edits.
   Use the caller’s context for both chat lookups and writes after a send. Poll
   deletion needs the same PostgreSQL snapshot for all cleanup statements.
+- `labels` and `chat_labels` are keyed by the storage JID (`ToNonAD()` of the paired
+  account), unlike the slot-keyed tables below. Deleted labels stay as tombstones that
+  keep their ID taken. Both tables are purged with the account's chat data.
+  Rows carry WhatsApp's mutation time in `updated_at`, and upserts skip an older
+  write, because whatsmeow dispatches app state events asynchronously. A removed
+  chat label stays as `labeled = false` for the same reason; reads filter it out,
+  along with associations of deleted labels. A full read upserts labels with the
+  same guard but replaces every association. Store each PN or LID mutation
+  under its own chat_jid. Use alias_jid only for matching and deduplicate
+  label IDs on read. Removing one key must preserve the other.
 - `scheduled_sends` is keyed by the registry slot alias (`instance.ID()`), not the
   storage JID, because the worker resolves clients with `DeviceManager.GetDevice`.
 - `blasts` also uses the slot alias. Its `account` binds the original sender and
@@ -38,6 +48,8 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   reservation on unknown outcomes. Only a proven pre-dispatch release may
   clear the reservation and restore pending, or honour concurrent cancellation.
   If the first claim did not dispatch, return a running job to queued.
+  Apply a pacing delay in the release transaction without shortening an
+  existing deadline for that account.
   The internal `restricted` outcome fails the row and pauses the sending
   account in one transaction. For restrictions from other sends or events,
   block claims on that account until the pending pause write succeeds.
@@ -48,11 +60,18 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
 - `scheduled_sends.pending_message_id` is the WhatsApp id of the occurrence being
   attempted: set under the lease before the first attempt, kept across retries,
   cleared when the occurrence completes or is given up (`RetryScheduledSend` with
-  attempts 0, or a paused job resumed at a later slot). A job whose lease lapsed
-  goes back to the queue with the id kept, so the same occurrence is resent under it.
+  attempts 0, or a paused job resumed at a later slot). Use `DeferScheduledSend`
+  to wait for pacing or a device without losing a pinned identity, even at
+  zero attempts. Lease recovery retries the same occurrence under its pinned id.
 - Poll occurrences persist `pending_poll_secret` atomically with the id; clear both
   when moving to a new occurrence. `legacy_attempt_unknown` marks pre-protocol
   running/retried rows for conservative skip/fail recovery, including paused retries.
+- Send pacing counts the account's outgoing messages since UTC midnight.
+  Advance `OutgoingRevision` after a successful outgoing event or history
+  batch. GOWA dispatch already records the ID before `StoreSentMessage`.
+  Exclude synthetic calls from sends and conversation history. Incoming
+  messages win timestamp ties. Keep `INDEXED BY idx_messages_timestamp` on
+  SQLite to avoid scanning the account's whole history on every send.
 - Build `sqlTemplate` values from fixed SQL fragments only. Pass the template
   with `?` or `?N` placeholders to `r.bind` once, then pass the database or
   transaction and values separately, as in `r.bind(query).row(tx, id)`.
@@ -81,7 +100,8 @@ and check whether the WhatsApp wrapper needs a device-scoped override.
   original `created_at` so a delayed write cannot recreate a purged slot or
   change its replacement. Keep that timestamp in `formatMessageTime` UTC
   across SQLite drivers. Keep partial webhook updates atomic and clear
-  credentials when URLs change.
+  credentials when URLs change. Preserve `last_paired_jid` and `paired_at`
+  on logout for send pacing only. Never use them to restore a session.
 - `PurgeDeviceData` deletes the slot, its `scheduled_sends`, blasts and recipients, Chatwoot config
   and unshared history in one transaction. Recheck persisted sibling slots
   before deleting account data. Capture the deleted Blast IDs and asset metadata

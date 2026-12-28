@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -53,7 +54,7 @@ func initDatabase(ctx context.Context, dbLog waLog.Logger, DBURI string) (*sqlst
 			return nil, fmt.Errorf("prepare sqlite session file: %w", err)
 		}
 		DBURI = sqlite.FormatChatStorageURI(DBURI, true, true)
-		container, err := sqlstore.New(ctx, sqlite.DriverName, DBURI, dbLog)
+		container, err := openSessionStore(ctx, sqlite.DriverName, DBURI, dbLog)
 		if err != nil {
 			return nil, err
 		}
@@ -70,10 +71,27 @@ func initDatabase(ctx context.Context, dbLog waLog.Logger, DBURI string) (*sqlst
 		if err != nil {
 			return nil, err
 		}
-		return sqlstore.New(ctx, "postgres", secured, dbLog)
+		return openSessionStore(ctx, "postgres", secured, dbLog)
 	}
 
 	return nil, errors.New("unknown database type: expected file:, postgres:// or postgresql://")
+}
+
+// openSessionStore is sqlstore.New with a larger idle pool. The default keeps two
+// connections, so several busy devices keep closing and reopening the rest.
+func openSessionStore(ctx context.Context, dialect, address string, dbLog waLog.Logger) (*sqlstore.Container, error) {
+	db, err := sql.Open(dialect, address)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %w", err)
+	}
+	// No idle timeout: closing the last connection deletes an in-memory database.
+	db.SetMaxIdleConns(8)
+	container := sqlstore.NewWithDB(db, dialect, dbLog)
+	if err := container.Upgrade(ctx); err != nil {
+		_ = container.Close()
+		return nil, fmt.Errorf("failed to upgrade database: %w", err)
+	}
+	return container, nil
 }
 
 // PostgresDSN applies the same TLS defaults and URI validation to every GOWA store.
@@ -142,6 +160,35 @@ func ExistingSQLiteFileURI(uri string) (string, error) {
 	return uri + separator + "mode=rw", nil
 }
 
+// CheckSQLiteFile inspects the selected path without opening or creating it.
+// A required file may be absent only if SQLite can create it on startup.
+func CheckSQLiteFile(uri string, required bool) error {
+	target, err := parseSQLiteTarget(sqlite.FileURI(uri), true)
+	if err != nil || target.path == "" {
+		return err
+	}
+	info, err := os.Stat(target.path)
+	if errors.Is(err, fs.ErrNotExist) && (!required || target.create) {
+		// ENOENT can also mean a dangling symlink in a parent directory.
+		// Walk the missing suffix without creating any directories.
+		for name := target.path; ; name = filepath.Dir(name) {
+			if _, statErr := os.Lstat(name); statErr == nil {
+				_, statErr = os.Stat(name)
+				return statErr
+			} else if !errors.Is(statErr, fs.ErrNotExist) || filepath.Dir(name) == name {
+				return statErr
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("SQLite path is not a regular file")
+	}
+	return nil
+}
+
 type sqliteTarget struct {
 	path   string
 	mode   string
@@ -150,12 +197,45 @@ type sqliteTarget struct {
 }
 
 func sqliteSessionTarget(uri string) (sqliteTarget, error) {
+	return parseSQLiteTarget(uri, false)
+}
+
+// sqlite3ParseUri applies mode options in order. Disk access may only
+// narrow. Switching to memory is always allowed and resets that limit.
+func validSQLiteModes(modes []string) bool {
+	previous := "rwc"
+	for _, mode := range modes {
+		switch mode {
+		case "ro", "memory":
+		case "rw":
+			if previous == "ro" {
+				return false
+			}
+		case "rwc":
+			if previous == "ro" || previous == "rw" {
+				return false
+			}
+		default:
+			return false
+		}
+		previous = mode
+	}
+	return true
+}
+
+func parseSQLiteTarget(uri string, validateURI bool) (sqliteTarget, error) {
 	raw, ok := strings.CutPrefix(uri, "file:")
 	if !ok {
 		return sqliteTarget{skip: true}, nil
 	}
 	// SQLite stops reading the URI at '#', even when a query follows it.
 	raw, _, _ = strings.Cut(raw, "#")
+	if authority, ok := strings.CutPrefix(raw, "//"); validateURI && ok {
+		host, _, _ := strings.Cut(authority, "/")
+		if host != "" && host != "localhost" {
+			return sqliteTarget{}, errors.New("invalid SQLite URI authority")
+		}
+	}
 	base, query, _ := strings.Cut(raw, "?")
 	create := true
 	var mode string
@@ -163,6 +243,21 @@ func sqliteSessionTarget(uri string) (sqliteTarget, error) {
 		q, err := url.ParseQuery(query)
 		if err != nil {
 			return sqliteTarget{}, fmt.Errorf("parse sqlite uri: %w", err)
+		}
+		if validateURI {
+			if !validSQLiteModes(q["mode"]) {
+				return sqliteTarget{}, errors.New("invalid SQLite mode sequence")
+			}
+			for _, cache := range q["cache"] {
+				// sqlite3ParseUri discards the rest of this value after %00.
+				cache, _, _ = strings.Cut(cache, "\x00")
+				if cache != "private" && cache != "shared" {
+					return sqliteTarget{}, errors.New("invalid SQLite cache mode")
+				}
+			}
+			if !sqlite.ValidVFS(q["vfs"]) {
+				return sqliteTarget{}, errors.New("unavailable SQLite VFS")
+			}
 		}
 		if modes := q["mode"]; len(modes) != 0 {
 			mode = strings.ToLower(modes[len(modes)-1])
@@ -186,7 +281,7 @@ func sqliteSessionTarget(uri string) (sqliteTarget, error) {
 		return sqliteTarget{}, err
 	}
 	if path == "" || path == "." || path == string(filepath.Separator) {
-		return sqliteTarget{skip: true}, nil
+		return sqliteTarget{path: path, skip: true}, nil
 	}
 	return sqliteTarget{path: path, mode: mode, create: create}, nil
 }

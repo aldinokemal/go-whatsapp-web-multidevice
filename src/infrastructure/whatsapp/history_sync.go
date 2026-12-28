@@ -3,12 +3,15 @@ package whatsapp
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
@@ -35,14 +38,21 @@ func processHistorySync(ctx context.Context, data *waHistorySync.HistorySync, ch
 	}
 
 	syncType := data.GetSyncType()
+	if syncType == waHistorySync.HistorySync_FULL && !config.WhatsappFullHistorySync {
+		log.Debugf("Skipping FULL history sync because full history is disabled")
+		return nil
+	}
 	log.Infof("Processing history sync type: %s", syncType.String())
 
+	// whatsmeow saves these in the background, so a chat could be read before its
+	// phone number is known and stay under its @lid.
+	if mappings := data.GetPhoneNumberToLidMappings(); len(mappings) > 0 && client != nil {
+		client.DangerousInternals().StoreHistoricalPNLIDMappings(ctx, mappings)
+	}
+
 	switch syncType {
-	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_ON_DEMAND:
-		// Process conversation messages. ON_DEMAND is the phone's reply to a
-		// history sync request built with Client.BuildHistorySyncRequest (older
-		// messages fetched on demand, e.g. "load older messages"); it carries
-		// conversations in the same shape as INITIAL_BOOTSTRAP/RECENT.
+	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT,
+		waHistorySync.HistorySync_ON_DEMAND, waHistorySync.HistorySync_FULL:
 		return processConversationMessages(ctx, data, chatStorageRepo, client)
 	case waHistorySync.HistorySync_PUSH_NAME:
 		// Process push names to update chat names
@@ -60,6 +70,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 	log.Infof("Processing %d conversations from history sync", len(conversations))
 
 	deviceID := StorageDeviceID(ctx, client)
+	backfill := data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND || data.GetSyncType() == waHistorySync.HistorySync_FULL
 
 	// The contact store is authoritative for chat names; the conversation's own
 	// DisplayName is not. The resolver caches contacts, so build it once.
@@ -93,6 +104,9 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 		// Collect messages for batch processing
 		var messageBatch []*domainChatStorage.Message
+		var edits []*domainChatStorage.HistoryEdit
+		type reactionKey struct{ messageID, reactor string }
+		reactions := make(map[reactionKey]*domainChatStorage.Reaction)
 		var latestTimestamp time.Time
 
 		for _, histMsg := range messages {
@@ -102,7 +116,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				continue
 			}
 			isFromMe := msg.GetKey().GetFromMe()
-			senderJID, sender := historySender(ctx, client, jid, msg)
+			rawSender, sender := historySender(ctx, client, jid, msg)
 			if sender == "" {
 				log.Warnf("Skipping history message %s in chat %s: sender unavailable", sanitizeLogText(messageID), chatJID)
 				continue
@@ -113,19 +127,22 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			timestamp := time.Unix(int64(msg.GetMessageTimestamp()), 0)
 
 			if msg.GetMessage().GetReactionMessage() != nil {
-				if senderJID.IsEmpty() {
+				if rawSender.IsEmpty() {
 					log.Warnf("Skipping reaction %s with invalid sender %q", sanitizeLogText(messageID), sender)
 					continue
 				}
 
 				reaction := msg.GetMessage().GetReactionMessage()
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
-					err := chatStorageRepo.StoreReaction(&domainChatStorage.Reaction{
-						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: senderJID.ToNonAD().String(),
-						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: timestamp,
-					})
-					if err != nil {
-						log.Warnf("Failed to store history reaction %s for chat %s: %v", messageID, chatJID, err)
+					// Match StoreReaction: later arrivals win a tie unless already removed.
+					at := senderTimestamp(reaction.GetSenderTimestampMS(), timestamp, senderClockSkew)
+					key := reactionKey{targetID, sender}
+					if current := reactions[key]; current == nil || at.After(current.Timestamp) ||
+						(at.Equal(current.Timestamp) && current.Emoji != "") {
+						reactions[key] = &domainChatStorage.Reaction{
+							DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: sender,
+							IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: at,
+						}
 					}
 				}
 				if timestamp.After(latestTimestamp) {
@@ -134,51 +151,112 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				continue
 			}
 
+			// ParseWebMessage replaces the outer ID and discards the edit
+			// protocol. Keep both so we can distinguish snapshots from events.
+			body := msg.GetMessage()
+			unwrapped := events.UnwrapMessage(body)
+			if secret := unwrapped.GetSecretEncryptedMessage(); secret != nil && secret.GetSecretEncType() == waE2E.SecretEncryptedMessage_MESSAGE_EDIT {
+				log.Warnf("Skipping encrypted history edit %s: replacement content unavailable", sanitizeLogText(messageID))
+				continue
+			}
+			protocol := unwrapped.GetProtocolMessage()
+			isEdit := protocol.GetType() == waE2E.ProtocolMessage_MESSAGE_EDIT
+			if isEdit {
+				body = protocol.GetEditedMessage()
+				if rawSender.IsEmpty() || body == nil || protocol.GetKey().GetID() == "" {
+					continue
+				}
+			}
 			message := &domainChatStorage.Message{
 				ID: messageID, ChatJID: chatJID, DeviceID: deviceID, Sender: sender, Timestamp: timestamp,
-				IsFromMe: isFromMe, Content: utils.ExtractMessageTextFromProto(msg.GetMessage()),
+				IsFromMe: isFromMe, Content: utils.ExtractMessageTextFromProto(body),
 			}
-			messageMetadata(message, msg.GetMessage())
+			messageMetadata(message, body)
 			if message.Content == "" && message.MediaType == "" {
 				continue
+			}
+			if isEdit {
+				message.ID = protocol.GetKey().GetID()
+				maxAhead := senderClockSkew
+				if message.ID == messageID {
+					// The snapshot's envelope holds the original send time.
+					maxAhead = whatsmeow.EditWindow
+				}
+				edit := &domainChatStorage.HistoryEdit{
+					Message: *message, EventID: messageID, SenderAlias: rawSender.ToNonAD().String(),
+					EditedAt: senderTimestamp(protocol.GetTimestampMS(), timestamp, maxAhead),
+				}
+				edits = append(edits, edit)
+				if message.ID != messageID {
+					continue // A separate edit is not new chat activity.
+				}
+			} else {
+				messageBatch = append(messageBatch, message)
 			}
 			if timestamp.After(latestTimestamp) {
 				latestTimestamp = timestamp
 			}
-			messageBatch = append(messageBatch, message)
 		}
 
-		if len(messageBatch) == 0 {
-			continue
-		}
-		chat := &domainChatStorage.Chat{
-			DeviceID:            deviceID,
-			JID:                 chatJID,
-			Name:                chatName,
-			LastMessageTime:     latestTimestamp,
-			EphemeralExpiration: ephemeralExpiration,
-		}
-
-		if data.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND || mergeOnDemandChat(chatStorageRepo, chat) {
-			if err := StoreChatWithGroupSubject(ctx, chatStorageRepo, chat); err != nil {
-				log.Warnf("Failed to store chat %s: %v", chatJID, err)
-				continue
+		if len(messageBatch) > 0 || len(edits) > 0 {
+			chat := &domainChatStorage.Chat{
+				DeviceID:            deviceID,
+				JID:                 chatJID,
+				Name:                chatName,
+				LastMessageTime:     latestTimestamp,
+				Archived:            conv.GetArchived(),
+				EphemeralExpiration: ephemeralExpiration,
+				Backfill:            backfill,
+				TimerPending:        conv.EphemeralExpiration == nil,
+				ArchivePending:      conv.Archived == nil,
 			}
+			storeHistoryMessages(ctx, chatStorageRepo, chat, messageBatch, edits)
 		}
 
-		// Store messages in batch
-		if err := chatStorageRepo.StoreMessagesBatch(messageBatch); err != nil {
-			log.Warnf("Failed to store messages batch for chat %s: %v", chatJID, err)
-		} else {
-			log.Debugf("Stored %d messages for chat %s", len(messageBatch), chatJID)
+		// Store reactions last so alias updates see same-batch parents. Even
+		// if the batch failed, a reaction can target an existing message.
+		if len(reactions) > 0 {
+			alias := utils.ResolvePhoneToLID(ctx, jid, client).ToNonAD().String()
+			for _, reaction := range reactions {
+				reaction.ChatAlias = alias
+				if err := chatStorageRepo.StoreReaction(reaction); err != nil {
+					log.Warnf("Failed to store history reaction for %s: %v", sanitizeLogText(reaction.MessageID), err)
+				}
+			}
 		}
 	}
 
 	return nil
 }
 
-// historySender keeps an unparsable participant as text for history, but
-// reactions require a valid sender JID. A group itself is never its sender.
+func storeHistoryMessages(ctx context.Context, repo domainChatStorage.IChatStorageRepository, chat *domainChatStorage.Chat, messages []*domainChatStorage.Message, edits []*domainChatStorage.HistoryEdit) {
+	if !chat.LastMessageTime.IsZero() {
+		if err := StoreChatWithGroupSubject(ctx, repo, chat); err != nil {
+			log.Warnf("Failed to store chat %s: %v", chat.JID, err)
+			return
+		}
+	}
+	if len(messages) > 0 {
+		if err := repo.StoreMessagesBatch(messages); err != nil {
+			log.Warnf("Failed to store messages batch for chat %s: %v", chat.JID, err)
+			return
+		}
+		log.Debugf("Stored %d messages for chat %s", len(messages), chat.JID)
+	}
+
+	// History can arrive newest first. Store originals before their edits.
+	slices.SortStableFunc(edits, func(a, b *domainChatStorage.HistoryEdit) int {
+		return a.EditedAt.Compare(b.EditedAt)
+	})
+	for _, edit := range edits {
+		if err := repo.StoreHistoryEdit(ctx, edit); err != nil {
+			log.Warnf("Failed to store history edit %s: %v", sanitizeLogText(edit.EventID), err)
+		}
+	}
+}
+
+// historySender returns the original JID for author checks and the normalized
+// sender for storage. Only ordinary messages may keep an unparsable participant.
 func historySender(ctx context.Context, client *whatsmeow.Client, chat types.JID, msg *waWeb.WebMessageInfo) (types.JID, string) {
 	if msg.GetKey().GetFromMe() {
 		if client == nil || client.Store.GetJID().IsEmpty() {
@@ -193,33 +271,13 @@ func historySender(ctx context.Context, client *whatsmeow.Client, chat types.JID
 		if chat.Server == types.GroupServer {
 			return types.EmptyJID, ""
 		}
-		return chat, chat.String()
+		return chat, chat.ToNonAD().String()
 	}
 	sender, err := types.ParseJID(participant)
 	if err != nil {
 		return types.EmptyJID, participant
 	}
-	sender = NormalizeJIDFromLID(ctx, sender, client)
-	return sender, sender.ToNonAD().String()
-}
-
-// Older on-demand batches must preserve current chat metadata. A failed
-// lookup skips the chat update while still importing the messages.
-func mergeOnDemandChat(repo domainChatStorage.IChatStorageRepository, chat *domainChatStorage.Chat) bool {
-	existing, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
-	if err != nil {
-		log.Warnf("Failed to load existing chat %s for on-demand merge, keeping stored metadata: %v", chat.JID, err)
-		return false
-	}
-	if existing != nil {
-		if existing.LastMessageTime.After(chat.LastMessageTime) {
-			chat.LastMessageTime = existing.LastMessageTime
-		}
-		chat.Archived = existing.Archived
-		// A zero expiration in an older batch means the setting was omitted.
-		chat.EphemeralExpiration = cmp.Or(chat.EphemeralExpiration, existing.EphemeralExpiration)
-	}
-	return true
+	return sender, NormalizeJIDFromLID(ctx, sender, client).ToNonAD().String()
 }
 
 func historyChatName(ctx context.Context, repo domainChatStorage.IChatStorageRepository, resolver *ChatDisplayNameResolver, deviceID string, jid types.JID, conv *waHistorySync.Conversation) string {
@@ -283,12 +341,18 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 			continue
 		}
 
+		if existingChat == nil && jid.Server == types.HiddenUserServer {
+			// Later messages can use the phone chat. whatsmeow keeps the name in contacts.
+			continue
+		}
 		if existingChat == nil {
 			// Chat doesn't exist, create it to store the push name
 			newChat := &domainChatStorage.Chat{
 				DeviceID:        deviceID,
 				JID:             jidStr,
 				Name:            name,
+				TimerPending:    true,
+				ArchivePending:  true,
 				LastMessageTime: time.Time{}, // Use zero time so it doesn't bubble up in chat list
 			}
 			if err := chatStorageRepo.StoreChatContext(ctx, newChat); err != nil {
@@ -302,6 +366,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 		// Update chat name if it's different
 		if existingChat.Name != name {
 			existingChat.Name = name
+			existingChat.TimerPending, existingChat.ArchivePending = true, true
 			if err := chatStorageRepo.StoreChatContext(ctx, existingChat); err != nil {
 				log.Warnf("Failed to update chat name for %s: %v", jidStr, err)
 			} else {

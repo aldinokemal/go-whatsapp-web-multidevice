@@ -36,6 +36,7 @@ type Server struct {
 	store              *store
 	validateCredential CredentialValidator
 	deviceIDs          func() []string
+	deviceProtected    func(context.Context, string) (bool, error)
 	now                func() time.Time
 }
 
@@ -72,20 +73,34 @@ type tokenRequest struct {
 	Resource     string `form:"resource"`
 }
 
+// ValidatePublicURLs checks the public OAuth endpoints without opening a store.
+func ValidatePublicURLs(issuer, resource string) error {
+	_, _, err := publicURLs(issuer, resource)
+	return err
+}
+
+func publicURLs(issuerURL, resourceURL string) (*url.URL, *url.URL, error) {
+	issuer, err := normalizePublicURL(issuerURL, "issuer")
+	if err != nil {
+		return nil, nil, err
+	}
+	resource, err := normalizePublicURL(resourceURL, "resource")
+	if err != nil {
+		return nil, nil, err
+	}
+	if issuer.Scheme != resource.Scheme || !strings.EqualFold(issuer.Host, resource.Host) {
+		return nil, nil, errors.New("MCP OAuth issuer and resource must use the same public origin")
+	}
+	return issuer, resource, nil
+}
+
 func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 	if validateCredential == nil {
 		return nil, errors.New("MCP OAuth requires a credential validator")
 	}
-	issuer, err := normalizePublicURL(cfg.IssuerURL, "issuer")
+	issuer, resource, err := publicURLs(cfg.IssuerURL, cfg.ResourceURL)
 	if err != nil {
 		return nil, err
-	}
-	resource, err := normalizePublicURL(cfg.ResourceURL, "resource")
-	if err != nil {
-		return nil, err
-	}
-	if issuer.Scheme != resource.Scheme || !strings.EqualFold(issuer.Host, resource.Host) {
-		return nil, errors.New("MCP OAuth issuer and resource must use the same public origin")
 	}
 	store, err := openStore(storageURIOrDefault(cfg.StorageURI))
 	if err != nil {
@@ -107,6 +122,7 @@ func New(cfg Config, validateCredential CredentialValidator) (*Server, error) {
 		store:              store,
 		validateCredential: validateCredential,
 		deviceIDs:          cfg.DeviceIDs,
+		deviceProtected:    cfg.DeviceProtected,
 		now:                func() time.Time { return time.Now().UTC() },
 	}, nil
 }
@@ -408,7 +424,12 @@ func (s *Server) authorizeConsent(c fiber.Ctx, req authorizationRequest, client 
 	if err != nil || !ticket.matches(req) {
 		return expired()
 	}
-	grant, grantErr := s.grantFromForm(c)
+	// A key may have been issued since the consent page was displayed.
+	known, allowAll, err := s.consentDevices(c.Context())
+	if err != nil {
+		return oauthError(c, fiber.StatusServiceUnavailable, "server_error", "could not verify device access")
+	}
+	grant, grantErr := grantFromForm(c, known, allowAll)
 	if grantErr != "" {
 		return s.renderAuthorize(c, fiber.StatusBadRequest, req, client, grantErr)
 	}
@@ -534,7 +555,7 @@ func (s *Server) validateAuthorizationRequest(c fiber.Ctx, req *authorizationReq
 }
 
 // grantFromForm reads the permissions and devices ticked on the consent page.
-func (s *Server) grantFromForm(c fiber.Ctx) (Grant, string) {
+func grantFromForm(c fiber.Ctx, known []string, allowAll bool) (Grant, string) {
 	args := c.Request().PostArgs()
 	var grant Grant
 	for _, raw := range args.PeekMulti("grant_scope") {
@@ -546,32 +567,49 @@ func (s *Server) grantFromForm(c fiber.Ctx) (Grant, string) {
 		return Grant{}, "Select at least one permission."
 	}
 	if string(args.Peek("all_devices")) == "1" {
+		if !allowAll {
+			return Grant{}, "Select individual devices."
+		}
 		return grant, ""
 	}
-	known := s.knownDeviceIDs()
 	grant.Devices = []string{}
 	for _, raw := range args.PeekMulti("grant_device") {
 		id := string(raw)
 		if !slices.Contains(known, id) {
-			return Grant{}, "A selected device no longer exists. Select the devices again."
+			return Grant{}, "A selected device is unavailable. Select the devices again."
 		}
 		if !slices.Contains(grant.Devices, id) {
 			grant.Devices = append(grant.Devices, id)
 		}
 	}
 	if len(grant.Devices) == 0 {
-		return Grant{}, "Select at least one device, or allow all devices."
+		return Grant{}, "Select at least one device."
 	}
 	return grant, ""
 }
 
-func (s *Server) knownDeviceIDs() []string {
+// All devices includes future slots. Never offer that choice when the
+// signed-in account cannot use one of the registered devices.
+func (s *Server) consentDevices(ctx context.Context) ([]string, bool, error) {
 	if s.deviceIDs == nil {
-		return nil
+		return nil, true, nil
 	}
-	ids := s.deviceIDs()
-	slices.Sort(ids)
-	return ids
+	registered := s.deviceIDs()
+	allowed := make([]string, 0, len(registered))
+	for _, id := range registered {
+		if s.deviceProtected != nil {
+			protected, err := s.deviceProtected(ctx, id)
+			if err != nil {
+				return nil, false, err
+			}
+			if protected {
+				continue
+			}
+		}
+		allowed = append(allowed, id)
+	}
+	slices.Sort(allowed)
+	return allowed, len(allowed) == len(registered), nil
 }
 
 func authorizationPageCSP(redirectURI string) string {

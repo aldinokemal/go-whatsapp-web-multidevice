@@ -7,9 +7,11 @@ import (
 	"io"
 	"mime/multipart"
 	"testing"
+	"time"
 
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
@@ -286,6 +288,13 @@ func TestHandleSendDispatch(t *testing.T) {
 		assert.True(t, svc.lastVideo.GifPlayback)
 		assert.False(t, svc.lastVideo.Compress) // video compress defaults false
 		assert.True(t, svc.lastVideo.HD)
+		assert.False(t, svc.lastVideo.AsNote)
+
+		_, err = h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "video", "phone": "628", "video_url": "http://x/a.mp4", "as_note": true,
+		}))
+		require.NoError(t, err)
+		assert.True(t, svc.lastVideo.AsNote)
 	})
 
 	t.Run("allow_reshare", func(t *testing.T) {
@@ -342,10 +351,12 @@ func TestHandleSendDispatch(t *testing.T) {
 		svc := &stubSendService{}
 		h := InitMcpSend(svc, &stubResolver{})
 		_, err := h.handleSend(deviceCtx(), callReq(map[string]any{
-			"type": "location", "phone": "628", "latitude": "-6.2", "longitude": "106.8",
+			"type": "location", "phone": "628", "latitude": "-6.2", "longitude": "106.8", "name": "Monas", "address": "Jakarta",
 		}))
 		require.NoError(t, err)
 		require.NotNil(t, svc.lastLocation)
+		assert.Equal(t, "Monas", svc.lastLocation.Name)
+		assert.Equal(t, "Jakarta", svc.lastLocation.Address)
 	})
 
 	t.Run("contact", func(t *testing.T) {
@@ -523,6 +534,24 @@ func uploadBytes(t *testing.T, header *multipart.FileHeader) []byte {
 	data, err := io.ReadAll(f)
 	require.NoError(t, err)
 	return data
+}
+
+// MCP has no status code, so a pacing refusal has to say what it is and when
+// to retry, apart from the text of a 463.
+func TestHandleSendReportsPacingRefusal(t *testing.T) {
+	svc := &stubSendService{err: pkgError.SendPacingError{Reason: "the daily allowance of 20 sends is used up", RetryAfter: time.Hour}}
+	res, err := InitMcpSend(svc, &stubResolver{}).handleSend(deviceCtx(), callReq(map[string]any{"type": "text", "phone": "628", "message": "hi"}))
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	assert.Equal(t, "SEND_PACING_LIMITED: Send pacing: the daily allowance of 20 sends is used up. Retry in 3600 seconds.", resultText(t, res))
+	assert.Equal(t, map[string]any{"code": "SEND_PACING_LIMITED", "retry_after": 3600}, res.StructuredContent)
+
+	svc.err = pkgError.ErrWaReachoutTimelock
+	res, err = InitMcpSend(svc, &stubResolver{}).handleSend(deviceCtx(), callReq(map[string]any{"type": "text", "phone": "628", "message": "hi"}))
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	assert.Equal(t, pkgError.ErrWaReachoutTimelock.Error(), resultText(t, res))
+	assert.Nil(t, res.StructuredContent)
 }
 
 func TestHandleSendInlineContent(t *testing.T) {
