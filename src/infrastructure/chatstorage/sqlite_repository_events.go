@@ -8,6 +8,7 @@ import (
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/sirupsen/logrus"
 )
 
 // ApplyMessageEdit only lets our own live edits create a missing original.
@@ -86,6 +87,7 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	err = r.bind(lock+" RETURNING sender, is_from_me, content, "+r.timeProjection("timestamp")+", coalesced_edit_ms").
 		row(tx, args...).Scan(&storedSender, &storedFromMe, &previousContent, scanTime(&storedAt), &coalescedMS)
 	if err == sql.ErrNoRows {
+		logrus.Warnf("Skipping edit for message %q: original not found in chat storage", message.ID)
 		return false, nil
 	}
 	if err != nil {
@@ -230,8 +232,8 @@ func (r *SQLRepository) GetReaction(ctx context.Context, target *domainChatStora
 	}
 	var stored domainChatStorage.Reaction
 	err := r.bind(r.selectReactions()+`
-		WHERE message_id = ? AND chat_jid = ? AND reactor_jid = ? AND device_id = ? AND emoji <> ''
-	`).rowContext(ctx, r.db, target.MessageID, target.ChatJID, target.ReactorJID, target.DeviceID).Scan(
+		WHERE message_id = ? AND chat_jid IN (?, ?) AND reactor_jid = ? AND device_id = ? AND emoji <> ''
+	`).rowContext(ctx, r.db, target.MessageID, target.ChatJID, target.ChatAlias, target.ReactorJID, target.DeviceID).Scan(
 		&stored.MessageID, &stored.ChatJID, &stored.DeviceID, &stored.ReactorJID,
 		&stored.Emoji, &stored.IsFromMe, scanTime(&stored.Timestamp), scanTime(&stored.CreatedAt), scanTime(&stored.UpdatedAt),
 	)

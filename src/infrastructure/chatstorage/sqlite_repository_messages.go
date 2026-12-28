@@ -311,10 +311,10 @@ func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) erro
 		ON CONFLICT(message_id, reactor_jid, device_id) DO UPDATE SET
 			emoji = excluded.emoji, is_from_me = excluded.is_from_me,
 			reaction_timestamp = excluded.reaction_timestamp, updated_at = excluded.updated_at
-		WHERE message_reactions.chat_jid = excluded.chat_jid
+		WHERE message_reactions.chat_jid IN (excluded.chat_jid, ?)
 		  AND (? OR (`+stored+`, message_reactions.emoji = '') <= (excluded.reaction_timestamp, excluded.emoji = ''))
 	`).exec(r.db, reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
-		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.Timestamp.IsZero())
+		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.ChatAlias, reaction.Timestamp.IsZero())
 	return err
 }
 

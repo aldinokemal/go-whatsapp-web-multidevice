@@ -3,12 +3,10 @@ package whatsapp
 import (
 	"context"
 	"fmt"
-	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
-	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -84,17 +82,11 @@ func reactionFromEvent(ctx context.Context, evt *events.Message) (*domainChatSto
 	return &domainChatStorage.Reaction{
 		MessageID:  key.GetID(),
 		ChatJID:    normalizedChatJID.String(),
+		ChatAlias:  utils.ResolvePhoneToLID(ctx, normalizedChatJID, client).ToNonAD().String(),
 		DeviceID:   deviceID,
 		ReactorJID: normalizedReactorJID.ToNonAD().String(),
 		Emoji:      reactionMessage.GetText(),
 		IsFromMe:   evt.Info.IsFromMe,
-		Timestamp:  reactionTimestamp(reactionMessage, evt.Info.Timestamp),
+		Timestamp:  senderTimestamp(reactionMessage.GetSenderTimestampMS(), evt.Info.Timestamp, senderClockSkew),
 	}, nil
-}
-
-func reactionTimestamp(reaction *waE2E.ReactionMessage, fallback time.Time) time.Time {
-	if ms := reaction.GetSenderTimestampMS(); ms > 0 {
-		return time.UnixMilli(ms)
-	}
-	return fallback
 }

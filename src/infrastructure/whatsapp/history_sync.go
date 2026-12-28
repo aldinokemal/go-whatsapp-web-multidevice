@@ -124,7 +124,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				reaction := msg.GetMessage().GetReactionMessage()
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
 					// Match StoreReaction: later arrivals win a tie unless already removed.
-					at := reactionTimestamp(reaction, timestamp)
+					at := senderTimestamp(reaction.GetSenderTimestampMS(), timestamp, senderClockSkew)
 					key := reactionKey{targetID, sender}
 					if current := reactions[key]; current == nil || at.After(current.Timestamp) ||
 						(at.Equal(current.Timestamp) && current.Emoji != "") {
@@ -143,7 +143,12 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			// ParseWebMessage replaces the outer ID and discards the edit
 			// protocol. Keep both so we can distinguish snapshots from events.
 			body := msg.GetMessage()
-			protocol := events.UnwrapMessage(body).GetProtocolMessage()
+			unwrapped := events.UnwrapMessage(body)
+			if secret := unwrapped.GetSecretEncryptedMessage(); secret != nil && secret.GetSecretEncType() == waE2E.SecretEncryptedMessage_MESSAGE_EDIT {
+				log.Warnf("Skipping encrypted history edit %s: replacement content unavailable", sanitizeLogText(messageID))
+				continue
+			}
+			protocol := unwrapped.GetProtocolMessage()
 			isEdit := protocol.GetType() == waE2E.ProtocolMessage_MESSAGE_EDIT
 			if isEdit {
 				body = protocol.GetEditedMessage()
@@ -161,9 +166,14 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 			if isEdit {
 				message.ID = protocol.GetKey().GetID()
+				maxAhead := senderClockSkew
+				if message.ID == messageID {
+					// The snapshot's envelope holds the original send time.
+					maxAhead = whatsmeow.EditWindow
+				}
 				edit := &domainChatStorage.HistoryEdit{
 					Message: *message, EventID: messageID, SenderAlias: rawSender.ToNonAD().String(),
-					EditedAt: editTimestamp(protocol, timestamp),
+					EditedAt: senderTimestamp(protocol.GetTimestampMS(), timestamp, maxAhead),
 				}
 				edits = append(edits, edit)
 				if message.ID != messageID {
@@ -177,7 +187,12 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 		}
 
+		var reactionAlias string
+		if len(reactions) > 0 {
+			reactionAlias = utils.ResolvePhoneToLID(ctx, jid, client).ToNonAD().String()
+		}
 		for _, reaction := range reactions {
+			reaction.ChatAlias = reactionAlias
 			if err := chatStorageRepo.StoreReaction(reaction); err != nil {
 				log.Warnf("Failed to store history reaction for %s: %v", sanitizeLogText(reaction.MessageID), err)
 			}
