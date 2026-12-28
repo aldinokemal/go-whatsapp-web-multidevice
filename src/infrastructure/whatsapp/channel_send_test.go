@@ -105,6 +105,22 @@ func TestAwaitChannelAck(t *testing.T) {
 		})
 	}
 
+	// A resend that times out leaves its own waiter behind in whatsmeow.
+	t.Run("leaves no waiter after a failed resend", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client := whatsmeow.NewClient(&store.Device{}, nil)
+			internals := client.DangerousInternals()
+			_, err := awaitChannelAck(t.Context(), client, channelTestJID, id, func() ([]byte, error) {
+				internals.ClearResponseWaiters(&waBinary.Node{Tag: "xmlstreamend"})
+				internals.WaitResponse(id)
+				return []byte("frame"), nil
+			})
+			require.Error(t, err)
+			late := waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": id}}
+			require.False(t, internals.ReceiveResponse(t.Context(), &late))
+		})
+	})
+
 	t.Run("returns a failed send", func(t *testing.T) {
 		offline := errors.New("offline")
 		_, err := awaitChannelAck(t.Context(), client, channelTestJID, id, func() ([]byte, error) { return nil, offline })

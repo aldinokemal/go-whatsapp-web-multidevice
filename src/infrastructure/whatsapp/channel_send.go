@@ -95,6 +95,8 @@ func awaitChannelAck(ctx context.Context, client *whatsmeow.Client, channel type
 				return resp, &whatsmeow.DisconnectedError{Action: "channel send", Node: ack}
 			}
 			if ack, err = internals.RetryFrame(ctx, "channel send", id, data, ack, channelAckTimeout); err != nil {
+				// RetryFrame keeps its waiter when it times out. Replace it to remove it.
+				internals.CancelResponse(id, internals.WaitResponse(id))
 				return resp, err
 			}
 		}
