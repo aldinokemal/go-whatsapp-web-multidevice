@@ -25,6 +25,8 @@ type BusinessButton struct {
 	Phone string              `json:"phone_number,omitempty"`
 	Code  string              `json:"code,omitempty"`
 	Rows  []BusinessButtonRow `json:"rows,omitempty"` // single_select options
+	// ReplyKind distinguishes visually identical quick replies from different message types.
+	ReplyKind string `json:"reply_kind,omitempty"`
 	// Params is the raw buttonParamsJSON of native-flow buttons whose data does not reduce to the
 	// fields above (e.g. payment_info carries the Pix merchant name, key type and key).
 	Params json.RawMessage `json:"params,omitempty"`
@@ -164,7 +166,7 @@ func hydratedTemplateButton(button *waE2E.HydratedTemplateButton) (BusinessButto
 	switch {
 	case button.GetQuickReplyButton() != nil:
 		quick := button.GetQuickReplyButton()
-		return BusinessButton{Type: "quick_reply", Text: quick.GetDisplayText(), ID: quick.GetID()}, true
+		return BusinessButton{Type: "quick_reply", ReplyKind: "template", Text: quick.GetDisplayText(), ID: quick.GetID()}, true
 	case button.GetUrlButton() != nil:
 		link := button.GetUrlButton()
 		return BusinessButton{Type: "url", Text: link.GetDisplayText(), URL: link.GetURL()}, true
@@ -211,9 +213,10 @@ func BuildButtonsPayload(msg *waE2E.Message) *BusinessMessage {
 			continue
 		}
 		out.Buttons = append(out.Buttons, BusinessButton{
-			Type: "quick_reply",
-			Text: button.GetButtonText().GetDisplayText(),
-			ID:   button.GetButtonID(),
+			Type:      "quick_reply",
+			ReplyKind: "buttons",
+			Text:      button.GetButtonText().GetDisplayText(),
+			ID:        button.GetButtonID(),
 		})
 	}
 	return out
@@ -271,7 +274,9 @@ func nativeFlowAsButton(name, paramsJSON, fallbackID string) BusinessButton {
 		return BusinessButton{Type: "copy", Text: text, Code: params.Copy}
 	}
 	button := BusinessButton{Type: name, Text: text, ID: cmp.Or(params.ID, fallbackID)}
-	if name != "quick_reply" && name != "single_select" && len(paramsJSON) <= MaxNativeFlowParams {
+	if name == "quick_reply" {
+		button.ReplyKind = "native_flow"
+	} else if name != "single_select" && len(paramsJSON) <= MaxNativeFlowParams {
 		raw := json.RawMessage(paramsJSON)
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(raw, &fields) == nil && len(fields) > 0 {

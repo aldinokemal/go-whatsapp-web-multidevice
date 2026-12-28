@@ -255,6 +255,7 @@ func getVideoMetadata(ctx context.Context, videoPath string) videoMetadata {
 
 type sendStore interface {
 	messageLookup
+	GetMessageByIDChatAndDevice(deviceID, chatJID, id string) (*domainChatStorage.Message, error)
 	domainChatStorage.SentMessageStore
 	domainChatStorage.MediaUpdater
 	domainChatStorage.SendPacingStore
@@ -571,6 +572,42 @@ func (service *serviceSend) sendContext(ctx context.Context, recipient types.JID
 		info.ForwardingScore = proto.Uint32(100)
 	}
 	return service.mergeReplyContext(ctx, info, replyID, recipient)
+}
+
+// A selection must quote a menu in the recipient's chat. Message IDs alone
+// can match unrelated chats on the same device.
+func (service *serviceSend) interactiveReplyContext(ctx context.Context, req domainSend.InteractiveReplyRequest, to types.JID) (*waE2E.ContextInfo, error) {
+	deviceID := storageDeviceID(ctx)
+	client := whatsapp.ClientFromContext(ctx)
+	if deviceID == "" || service.chatStorageRepo == nil || client == nil || client.Store == nil {
+		return nil, fmt.Errorf("cannot quote a menu without device-scoped chat storage")
+	}
+	to = to.ToNonAD()
+	message, err := service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, to.String(), req.ReplyMessageID)
+	if err == nil && message == nil {
+		alias, lookupErr := counterpartJID(ctx, client.Store.LIDs, to)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if !alias.IsEmpty() {
+			message, err = service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, alias.ToNonAD().String(), req.ReplyMessageID)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("looking up reply_message_id: %w", err)
+	}
+	if message == nil {
+		return nil, pkgError.ValidationError("reply_message_id not found for this device and chat")
+	}
+	// A menu stored before the phone mapping was known can have its own LID timer.
+	if message.ChatJID != to.String() {
+		req.Phone = message.ChatJID
+	}
+	info := service.sendContext(ctx, to, domainSend.BaseRequest{Phone: req.Phone}, nil)
+	info.StanzaID = proto.String(req.ReplyMessageID)
+	info.Participant = proto.String(normalizeStoredSender(ctx, message.Sender))
+	info.QuotedMessage = &waE2E.Message{Conversation: proto.String(message.Content)}
+	return info, nil
 }
 
 // mergeReplyContext quotes a stored message. When that message lives in a group

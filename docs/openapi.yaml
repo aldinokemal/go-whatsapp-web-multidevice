@@ -7473,6 +7473,7 @@ paths:
         Retry with the same Idempotency-Key to retrieve a completed send even if the original
         menu has since been deleted.
 
+        For quick replies, use the webhook button’s reply_kind as kind.
         Use list for a row, buttons for a reply button, template for a template button or
         native_flow for a version 3 native-flow response. For quick_reply and single_select,
         a nonempty string in params_json.id takes precedence over selected_id.

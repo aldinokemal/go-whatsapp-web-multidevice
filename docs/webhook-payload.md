@@ -1904,7 +1904,7 @@ Sent by WhatsApp Business / Cloud API senders (order confirmations, OTPs, bookin
       "buttons": [
         { "type": "url", "text": "Track order", "url": "https://acme.example/track/1234" },
         { "type": "call", "text": "Call us", "phone_number": "+15550100" },
-        { "type": "quick_reply", "text": "Stop updates", "id": "stop" }
+        { "type": "quick_reply", "text": "Stop updates", "id": "stop", "reply_kind": "template" }
       ]
     }
   }
@@ -1914,7 +1914,7 @@ Sent by WhatsApp Business / Cloud API senders (order confirmations, OTPs, bookin
 - `body` is the whole message as plain text: title, body and footer, then one line per button. Chat storage keeps the same text, and Chatwoot receives it with its usual WhatsApp-to-Markdown conversion. A template with no text gets `Template message`.
 - `buttons[].type` is `url`, `call`, `quick_reply` or `copy` (`code` holds the value to copy). Other native-flow buttons keep their name as the type.
 - For other native-flow buttons, `params` contains the original JSON object. GOWA omits it for `quick_reply`, `single_select`, invalid or non-object JSON, `{}` and inputs over 8192 bytes. A `payment_info` object can contain a merchant name and Pix key. Treat these fields as sensitive.
-- Use `POST /send/interactive-reply` to answer a list or button. It accepts the webhook aliases `button` and `template_button`.
+- To answer a `quick_reply` button, pass its `reply_kind` as `kind` to `POST /send/interactive-reply`. This distinguishes classic `buttons`, hydrated `template` and `native_flow` replies even when the displayed text and ID match. For `native_flow`, also set `name` to `quick_reply`. Use the button's `id` as `selected_id`.
 - A `single_select` button lists its options in `rows` (`id`, `title`, `description`).
 - `header_type` is set when the header is media: `image`, `video`, `document`, `location` or `product`. The header media itself is not included.
 - Templates wrapping an interactive message use the same shape, plus `subtitle`, and `cards` for carousels. Their `body` is rendered like an interactive message (`[quick_reply] Stop updates`, `Card 1: …`, and `Interactive message` when empty).
@@ -1930,8 +1930,8 @@ Same shape as a template, under `buttons`. `body` renders it the same way (`Butt
   "body": "Please choose the service",
   "footer": "Reply with a button",
   "buttons": [
-    { "type": "quick_reply", "text": "Sales", "id": "sales" },
-    { "type": "quick_reply", "text": "Support", "id": "support" }
+    { "type": "quick_reply", "text": "Sales", "id": "sales", "reply_kind": "buttons" },
+    { "type": "quick_reply", "text": "Support", "id": "support", "reply_kind": "native_flow" }
   ]
 }
 ```

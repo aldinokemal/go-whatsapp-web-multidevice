@@ -91,35 +91,13 @@ func (service *serviceSend) SendInteractiveReply(ctx context.Context, req domain
 	} else if prior != nil {
 		return receipt(prior.resp), nil
 	}
-	info, err := service.interactiveReplyContext(ctx, req.ReplyMessageID, to)
+	info, err := service.interactiveReplyContext(ctx, req, to)
 	if err != nil {
 		return response, err
-	}
-	if expiration := service.getDefaultEphemeralExpiration(ctx, chatKeys(req.Phone, to)...); expiration != 0 {
-		info.Expiration = proto.Uint32(expiration)
 	}
 	ts, err := service.wrapSendMessage(ctx, client, to, buildInteractiveReply(req, info), req.Title)
 	if err != nil {
 		return response, err
 	}
 	return receipt(ts), nil
-}
-
-// A selection must quote its menu. Ordinary replies can omit a missing quote.
-func (service *serviceSend) interactiveReplyContext(ctx context.Context, replyID string, to types.JID) (*waE2E.ContextInfo, error) {
-	message, err := service.chatStorageRepo.GetMessageByIDAndDevice(storageDeviceID(ctx), replyID)
-	if err != nil {
-		return nil, fmt.Errorf("looking up reply_message_id %s: %w", replyID, err)
-	}
-	if message == nil {
-		return nil, pkgError.ValidationError("reply_message_id not found for this device")
-	}
-	if !whatsapp.ChatwootSameChat(ctx, to.String(), message.ChatJID) {
-		return nil, pkgError.ValidationError("reply_message_id belongs to another chat")
-	}
-	return &waE2E.ContextInfo{
-		StanzaID:      proto.String(replyID),
-		Participant:   proto.String(normalizeStoredSender(ctx, message.Sender)),
-		QuotedMessage: &waE2E.Message{Conversation: proto.String(message.Content)},
-	}, nil
 }

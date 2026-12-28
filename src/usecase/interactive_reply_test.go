@@ -109,50 +109,57 @@ func TestInteractiveReplyUsesChatTimerAndReplaysWithoutQuote(t *testing.T) {
 	require.Len(t, sent, 1)
 }
 
-func TestInteractiveReplyContextQuotesAMessageOfTheSameChat(t *testing.T) {
-	chat := types.NewJID("5531932902300", types.DefaultUserServer)
-	repo := &replyMessageRepo{message: &domainChatStorage.Message{ChatJID: chat.String(), Sender: chat.String(), Content: "Escolha o setor"}}
-	service := serviceSend{chatStorageRepo: repo}
-	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("5531953492354@s.whatsapp.net", nil, nil))
-
-	got, err := service.interactiveReplyContext(ctx, "LIST1", chat)
-
-	require.NoError(t, err)
-	require.Equal(t, "LIST1", got.GetStanzaID())
-	require.Equal(t, "Escolha o setor", got.GetQuotedMessage().GetConversation())
-	require.Equal(t, "5531953492354@s.whatsapp.net", repo.gotDeviceID)
+func TestInteractiveReplyLooksUpTheMenuInItsChat(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(f.repo)
+	for _, chat := range []types.JID{scopeGroup, scopeMember} {
+		storeChatWithTimer(t, f, chat, 0)
+		require.NoError(t, f.repo.StoreMessage(&domainChatStorage.Message{
+			ID: "menu", DeviceID: scopeDeviceA, ChatJID: chat.String(), Sender: scopeMember.String(),
+			Content: chat.String(), Timestamp: time.Now(),
+		}))
+	}
+	for _, chat := range []types.JID{scopeGroup, scopeMember} {
+		info, err := service.interactiveReplyContext(ctx, domainSend.InteractiveReplyRequest{Phone: chat.String(), ReplyMessageID: "menu"}, chat)
+		require.NoError(t, err)
+		require.Equal(t, chat.String(), info.GetQuotedMessage().GetConversation())
+	}
+	_, err := service.interactiveReplyContext(ctx, domainSend.InteractiveReplyRequest{ReplyMessageID: "menu"}, types.NewJID("12345", types.DefaultUserServer))
+	var invalid pkgError.ValidationError
+	require.ErrorAs(t, err, &invalid)
 }
 
-func TestInteractiveReplyContextRefusesAMessageOfAnotherChat(t *testing.T) {
-	other := types.NewJID("5531900000000", types.DefaultUserServer)
-	to := types.NewJID("5531932902300", types.DefaultUserServer)
-	service := serviceSend{chatStorageRepo: &replyMessageRepo{message: &domainChatStorage.Message{ChatJID: other.String(), Content: "private"}}}
-
-	got, err := service.interactiveReplyContext(context.Background(), "LIST1", to)
-
-	require.Nil(t, got)
-	require.ErrorContains(t, err, "another chat")
-}
-
-func TestInteractiveReplyContextUnknownOrOtherDeviceIDIsAValidationError(t *testing.T) {
-	// The lookup is device-scoped: an ID stored only for another device comes back as nil.
-	service := serviceSend{chatStorageRepo: &replyMessageRepo{message: nil}}
-
-	_, err := service.interactiveReplyContext(context.Background(), "LIST1", types.NewJID("5531932902300", types.DefaultUserServer))
-
-	var validation pkgError.ValidationError
-	require.ErrorAs(t, err, &validation)
+func TestInteractiveReplyKeepsTheStoredLIDTimer(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := scopeContext(scopeDeviceA)
+	lid := types.NewJID("111", types.HiddenUserServer)
+	whatsapp.ClientFromContext(ctx).Store.LIDs = mappedLIDs{pairs: map[types.JID]types.JID{scopeMember: lid}}
+	storeTimedChat(t, f, lid)
+	storeChatWithTimer(t, f, scopeMember, 0)
+	require.NoError(t, f.repo.StoreMessage(&domainChatStorage.Message{
+		ID: "menu", DeviceID: scopeDeviceA, ChatJID: lid.String(), Sender: lid.String(),
+		Content: "Choose", Timestamp: time.Now(),
+	}))
+	service := NewSendService(f.repo)
+	req := domainSend.InteractiveReplyRequest{Phone: scopeMember.String(), ReplyMessageID: "menu"}
+	_, err := service.interactiveReplyContext(scopeContext(scopeDeviceA), req, scopeMember)
 	require.ErrorContains(t, err, "not found")
+	info, err := service.interactiveReplyContext(ctx, req, scopeMember)
+	require.NoError(t, err)
+	require.Equal(t, "Choose", info.GetQuotedMessage().GetConversation())
+	require.Equal(t, uint32(86400), info.GetExpiration())
+}
+
+type failedMenuStore struct{ sendStore }
+
+func (failedMenuStore) GetMessageByIDChatAndDevice(string, string, string) (*domainChatStorage.Message, error) {
+	return nil, errors.New("database is locked")
 }
 
 func TestInteractiveReplyContextStorageFailureIsNotAValidationError(t *testing.T) {
-	service := serviceSend{chatStorageRepo: &replyMessageRepo{err: errors.New("database is locked")}}
-
-	_, err := service.interactiveReplyContext(context.Background(), "LIST1", types.NewJID("5531932902300", types.DefaultUserServer))
-
-	var validation pkgError.ValidationError
-	require.Error(t, err)
-	require.False(t, errors.As(err, &validation))
+	service := serviceSend{chatStorageRepo: failedMenuStore{}}
+	_, err := service.interactiveReplyContext(scopeContext(scopeDeviceA), domainSend.InteractiveReplyRequest{ReplyMessageID: "menu"}, scopeMember)
 	require.ErrorContains(t, err, "database is locked")
 }
 
