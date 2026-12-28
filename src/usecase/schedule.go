@@ -97,6 +97,9 @@ func (s *ScheduleService) Create(ctx context.Context, messageType, phone, summar
 			return domainSend.GenericResponse{}, err
 		}
 		if prior != nil {
+			if !s.currentSlot(ctx, deviceID) {
+				return domainSend.GenericResponse{}, pkgError.ErrDeviceNotFound
+			}
 			return replayScheduledSend(prior, phone)
 		}
 		// Keep uploads private to this attempt if another process wins the insert.
@@ -153,6 +156,17 @@ func (s *ScheduleService) Create(ctx context.Context, messageType, phone, summar
 		EndAt:           spec.EndAt,
 		OccurrenceLimit: spec.OccurrenceLimit,
 		Status:          scheduleStatusActive,
+	}
+	// An upload can outlive its device. Serialize just the insert with purge,
+	// after the attachment has been copied and before the slot can be reused.
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	unlock, err := slot.LockLogin(ctx)
+	if err != nil {
+		return domainSend.GenericResponse{}, err
+	}
+	defer unlock()
+	if !s.currentSlot(ctx, deviceID) {
+		return domainSend.GenericResponse{}, pkgError.ErrDeviceNotFound
 	}
 	if err := s.repo.CreateScheduledSend(job); err != nil {
 		if key != "" || upload != nil {
@@ -219,6 +233,9 @@ func (s *ScheduleService) List(ctx context.Context, filter domainSend.ScheduleFi
 	if err != nil {
 		return response, err
 	}
+	if !s.currentSlot(ctx, scope.DeviceID) {
+		return domainSend.ScheduleListResponse{}, pkgError.ErrDeviceNotFound
+	}
 	result := make([]domainSend.Schedule, 0, len(jobs))
 	for _, job := range jobs {
 		view, err := scheduleView(job)
@@ -244,18 +261,20 @@ func (s *ScheduleService) Get(ctx context.Context, id string) (*domainSend.Sched
 }
 
 func (s *ScheduleService) Pause(ctx context.Context, id string) error {
-	job, err := s.scheduledSend(ctx, id)
+	job, release, err := s.beginScheduleChange(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return s.changeStatus(job, "paused", []string{scheduleStatusActive}, scheduleStatusPaused, nil)
 }
 
 func (s *ScheduleService) Resume(ctx context.Context, id string) error {
-	job, err := s.scheduledSend(ctx, id)
+	job, release, err := s.beginScheduleChange(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer release()
 	next := job.NextRunAt
 	if !next.After(s.now()) {
 		next = s.now()
@@ -282,10 +301,11 @@ func (s *ScheduleService) Resume(ctx context.Context, id string) error {
 }
 
 func (s *ScheduleService) Cancel(ctx context.Context, id string) error {
-	job, err := s.scheduledSend(ctx, id)
+	job, release, err := s.beginScheduleChange(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer release()
 	if err := s.changeStatus(job, "cancelled", []string{scheduleStatusActive, scheduleStatusPaused, scheduleStatusFailed}, scheduleStatusCancelled, nil); err != nil {
 		return err
 	}
@@ -293,13 +313,68 @@ func (s *ScheduleService) Cancel(ctx context.Context, id string) error {
 	return nil
 }
 
+func (s *ScheduleService) currentSlot(ctx context.Context, id string) bool {
+	if s.manager == nil {
+		return true
+	}
+	_, ok := s.manager.GetDeviceForRequest(ctx, id)
+	return ok
+}
+
+// Serialize schedule controls before reading next_run_at, separately from
+// login and inbox provisioning. The reservation also protects against purge.
+func (s *ScheduleService) beginScheduleChange(ctx context.Context, id string) (*domainChatStorage.ScheduledSend, func(), error) {
+	slot, _ := whatsapp.DeviceFromContext(ctx)
+	if slot == nil {
+		return nil, nil, pkgError.ErrDeviceNotFound
+	}
+	unlock, err := sendIdempotency.acquire(ctx, "schedule-control:"+slot.ID())
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	unreserve, ok := slot.BeginScheduleChange()
+	if !ok {
+		// Logout and purge drain sends under the login gate. The worker cannot
+		// claim this job meanwhile, so wait. A purge fails the ownership check.
+		gate, err := slot.LockLogin(ctx)
+		if err != nil {
+			unlock()
+			return nil, nil, err
+		}
+		unreserve, ok = slot.BeginScheduleChange()
+		gate()
+	}
+	if !ok {
+		unlock()
+		return nil, nil, pkgError.ErrDeviceNotFound
+	}
+	release := func() {
+		unreserve()
+		unlock()
+	}
+	job, err := s.scheduledSend(ctx, id)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return job, release, nil
+}
+
 func (s *ScheduleService) scheduledSend(ctx context.Context, id string) (*domainChatStorage.ScheduledSend, error) {
-	if strings.TrimSpace(scheduleDeviceID(ctx)) == "" {
+	deviceID := scheduleDeviceID(ctx)
+	if strings.TrimSpace(deviceID) == "" {
 		return nil, fmt.Errorf("device identification required")
 	}
-	job, err := s.repo.GetScheduledSend(scheduleDeviceID(ctx), id)
+	job, err := s.repo.GetScheduledSend(deviceID, id)
 	if err != nil {
 		return nil, err
+	}
+	if !s.currentSlot(ctx, deviceID) {
+		return nil, pkgError.ErrDeviceNotFound
 	}
 	if job == nil {
 		return nil, pkgError.ErrScheduledSendNotFound
@@ -441,9 +516,7 @@ func (s *ScheduleService) processDue(ctx context.Context) {
 // The slot (next_run_at) and the occurrence count are left alone, so a
 // recurring schedule resumes the interrupted occurrence, not the one after it.
 // A pinned occurrence is charged an attempt: a send that keeps taking the
-// process down runs out of budget like one that keeps failing, and a pinned
-// job in the queue always has attempts on record, which is what keeps its id
-// through RetryScheduledSend.
+// process down runs out of budget like one that keeps failing.
 func (s *ScheduleService) recoverInterrupted() {
 	const reason = "execution interrupted before completion"
 	for {
@@ -488,7 +561,7 @@ func (s *ScheduleService) processJob(parent context.Context, job *domainChatStor
 	}
 	if instance == nil || instance.GetClient() == nil || !instance.IsConnected() || !instance.IsLoggedIn() {
 		// Waiting for the device is not the job's fault, so it costs no attempt.
-		return s.repo.RetryScheduledSend(job.ID, job.LeaseToken, "device is offline", job.Attempts, s.now().Add(30*time.Second))
+		return s.repo.DeferScheduledSend(job.ID, job.LeaseToken, "device is offline", s.now().Add(30*time.Second))
 	}
 	// Detached from the worker context so shutdown does not abort a send
 	// already in flight.
@@ -555,14 +628,16 @@ func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.Sc
 		return err
 	}
 	if err != nil {
-		// Nothing was sent: try again shortly, at no cost to the attempt budget.
-		if retryErr := s.repo.RetryScheduledSend(job.ID, job.LeaseToken, err.Error(), job.Attempts, s.now().Add(30*time.Second)); retryErr != nil {
-			return retryErr
-		}
-		return err
+		return s.waitForDispatch(job, err, 30*time.Second)
 	}
 	response, err := s.dispatch(ctx, job)
 	if err != nil {
+		if paced, limited := errors.AsType[pkgError.SendPacingError](err); limited {
+			return s.waitForDispatch(job, err, paced.RetryAfter)
+		}
+		if _, failed := errors.AsType[pacingReadError](err); failed {
+			return s.waitForDispatch(job, err, 30*time.Second)
+		}
 		var validationErr pkgError.ValidationError
 		if errors.As(err, &validationErr) || errors.Is(err, errScheduledPayload) {
 			if failErr := s.repo.FailScheduledSend(job.ID, job.LeaseToken, err.Error()); failErr != nil {
@@ -609,6 +684,14 @@ func (s *ScheduleService) stillPending(job *domainChatStorage.ScheduledSend) boo
 		return true
 	}
 	return stored != nil && (stored.Status == scheduleStatusActive || stored.Status == scheduleStatusRunning || stored.Status == scheduleStatusPaused)
+}
+
+// Nothing was dispatched. Keep this occurrence and its remaining attempts.
+func (s *ScheduleService) waitForDispatch(job *domainChatStorage.ScheduledSend, err error, delay time.Duration) error {
+	if retryErr := s.repo.DeferScheduledSend(job.ID, job.LeaseToken, err.Error(), s.now().Add(delay)); retryErr != nil {
+		return retryErr
+	}
+	return err
 }
 
 func (s *ScheduleService) retry(job *domainChatStorage.ScheduledSend, reason string) error {

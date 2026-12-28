@@ -68,7 +68,7 @@ func runConfigTest(t *testing.T, dir string, env []string) string {
 	defer output.Close()
 	name, _, _ := strings.Cut(t.Name(), "/")
 	proc, err := os.StartProcess(binary, []string{binary, "-test.run=^" + name + "$"}, &os.ProcAttr{
-		Dir: dir, Env: env, Files: []*os.File{nil, output, output},
+		Dir: dir, Env: append(env, "GORACE=atexit_sleep_ms=0"), Files: []*os.File{nil, output, output},
 	})
 	require.NoError(t, err)
 	state, err := proc.Wait()

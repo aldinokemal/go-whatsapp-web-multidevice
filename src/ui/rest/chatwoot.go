@@ -15,6 +15,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/gofiber/fiber/v3"
 	"github.com/sirupsen/logrus"
 )
@@ -151,8 +152,10 @@ func chatwootStorageDeviceID(instance *whatsapp.DeviceInstance, fallback string)
 }
 
 type chatwootWebhookRoute struct {
-	DeviceID    string
-	Destination string
+	DeviceID      string
+	Destination   string
+	SignMsg       bool
+	SignDelimiter string
 	// Older direct imports used Chatwoot's internal conversation ID. Verify
 	// these links against the webhook contact before using their destination.
 	LegacyMirror *domainChatStorage.ChatwootMessageLink
@@ -376,33 +379,6 @@ func (h *ChatwootHandler) resolveChatwootForDevice(deviceID string) *chatwoot.Re
 		return nil
 	}
 	return rc
-}
-
-// chatwootSignature reports whether a reply sent from deviceID is prefixed with
-// the agent's name, and the raw delimiter that follows it. What the device does
-// not set comes from CHATWOOT_SIGN_MSG and CHATWOOT_SIGN_DELIMITER.
-//
-// It reads the stored row, not the client registry: that resolves only devices
-// with a usable Chatwoot client, and a reply is delivered without one. When the
-// row cannot be read the reply goes out unsigned: the device may have switched
-// the signature off, and a name that was sent cannot be taken back.
-func (h *ChatwootHandler) chatwootSignature(deviceID string) (enabled bool, delimiter string) {
-	enabled, delimiter = config.ChatwootSignMsg, config.ChatwootSignDelimiter
-	if h.ChatStorageRepo == nil {
-		return enabled, delimiter
-	}
-	cfg, err := h.ChatStorageRepo.GetChatwootDeviceConfigByIdentifier(deviceID)
-	if err != nil {
-		logrus.Errorf("Chatwoot Webhook: failed to read signature settings for device %s; sending the reply unsigned: %v", deviceID, err)
-		return false, ""
-	}
-	if cfg != nil && cfg.SignMsg != nil {
-		enabled = *cfg.SignMsg
-	}
-	if cfg != nil && cfg.SignDelimiter != nil {
-		delimiter = *cfg.SignDelimiter
-	}
-	return enabled, delimiter
 }
 
 // HandleWebhook is the shared (legacy / single-webhook) Chatwoot endpoint. The
@@ -647,8 +623,7 @@ func (h *ChatwootHandler) deliverChatwootReply(c fiber.Ctx, payload chatwoot.Web
 	// Translate Chatwoot markdown to WhatsApp formatting and apply the optional
 	// agent signature once, so both the attachment caption and the text path use
 	// the same composed body.
-	signMsg, signDelimiter := h.chatwootSignature(resolvedID)
-	outgoingText := composeOutgoingText(payload, signMsg, signDelimiter)
+	outgoingText := composeOutgoingText(payload, route.SignMsg, route.SignDelimiter)
 
 	// The message the agent replied to, quoted by the text and by every
 	// attachment; nil sends them without a quote.
@@ -1040,6 +1015,23 @@ func (h *ChatwootHandler) handleAttachment(ctx context.Context, phone string, at
 	}
 }
 
+// Manual sync reads account history. Once keys are in use, neither an
+// unconfirmed registry identity nor a slot name can authorize a partition.
+func syncStorageID(c fiber.Ctx, instance *whatsapp.DeviceInstance) (string, error) {
+	ctx := c.Context()
+	if err := deviceapi.CheckDevice(ctx, instance); err != nil {
+		return "", err
+	}
+	if deviceapi.Active(ctx) {
+		jid, _, _ := instance.Identity()
+		if jid == "" {
+			return "", deviceapi.ErrAccessDenied
+		}
+		return jid, nil
+	}
+	return chatwootStorageDeviceID(instance, instance.ID()), nil
+}
+
 // SyncHistory triggers a message history sync to Chatwoot
 // POST /chatwoot/sync
 func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
@@ -1066,6 +1058,10 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 			Message: fmt.Sprintf("Failed to resolve device: %v", err),
 		})
 	}
+	storageDeviceID, err := syncStorageID(c, instance)
+	if err != nil {
+		return deviceapi.Refuse(c, err)
+	}
 
 	// Resolve the per-device Chatwoot client (legacy/env client when the config
 	// table is empty). Sync runs against this device's own Chatwoot destination.
@@ -1081,16 +1077,6 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 	// Get or create the per-device sync service.
 	syncService := chatwoot.GetSyncServiceForDevice(chatwoot.SyncServiceKeyFor(resolved), resolved.Client, h.ChatStorageRepo, resolved.ConfigID == 0, resolved.ConfigID)
 	waClient := instance.GetClient()
-
-	// Use JID as the storage device ID since chats are stored with the full JID
-	// (e.g. "628xxx@s.whatsapp.net"), not the user-assigned device alias (e.g. "busine").
-	storageDeviceID := instance.JID()
-	if storageDeviceID == "" {
-		// resolvedID may alias the request buffer (it derives from the request
-		// body/params), and this id outlives the request as the sync progress-map
-		// key — copy it so the key doesn't mutate when fasthttp recycles the buffer.
-		storageDeviceID = strings.Clone(resolvedID)
-	}
 
 	// Check if already running
 	if syncService.IsRunning(storageDeviceID) {
@@ -1160,10 +1146,9 @@ func (h *ChatwootHandler) SyncStatus(c fiber.Ctx) error {
 			Message: fmt.Sprintf("Failed to resolve device: %v", err),
 		})
 	}
-
-	storageDeviceID := instance.JID()
-	if storageDeviceID == "" {
-		storageDeviceID = resolvedID
+	storageDeviceID, err := syncStorageID(c, instance)
+	if err != nil {
+		return deviceapi.Refuse(c, err)
 	}
 
 	// Look up this device's sync service (legacy key when no per-device config).

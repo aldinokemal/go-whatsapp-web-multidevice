@@ -321,6 +321,14 @@ func TestStructuredWebhookFields(t *testing.T) {
 	}
 }
 
+func TestBuildEventPayloadUsesGroupInviteCaption(t *testing.T) {
+	invite := &waE2E.Message{GroupInviteMessage: &waE2E.GroupInviteMessage{
+		GroupJID: proto.String("120363@g.us"), InviteCode: proto.String("code"), Caption: proto.String("Join us"),
+	}}
+	_, payload := buildEventPayload(context.Background(), nil, interactiveTestEvent("MSG913", invite))
+	assert.Equal(t, "Join us", payload["body"])
+}
+
 func TestBuildEventPayloadKeepsOrderBody(t *testing.T) {
 	tests := []struct {
 		name     string

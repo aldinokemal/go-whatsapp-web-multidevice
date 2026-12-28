@@ -41,6 +41,7 @@ The following events can be received via webhook:
 | `device.paired`      | A QR code or pairing code was accepted                  |
 | `device.connected`   | The device connected and authenticated                  |
 | `device.disconnected` | The connection closed, with the reason              |
+| `device.qr`          | A new login QR code, or the end of the QR login. Sent only when listed |
 
 ## Event Filtering
 
@@ -71,7 +72,7 @@ WHATSAPP_WEBHOOK_EVENTS=newsletter.joined,newsletter.left,newsletter.message,new
 WHATSAPP_WEBHOOK_EVENTS=call.offer,call.accept,call.reject,call.terminate
 
 # Receive device events
-WHATSAPP_WEBHOOK_EVENTS=device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban,device.reachout_timelock
+WHATSAPP_WEBHOOK_EVENTS=device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban,device.reachout_timelock,device.qr
 
 # Receive all group and newsletter events
 WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.joined,newsletter.left,newsletter.message
@@ -89,7 +90,8 @@ WHATSAPP_WEBHOOK_EVENTS=group.participants,group.info,group.joined,newsletter.jo
 
 **Behavior:**
 
-- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** are forwarded (default behavior)
+- If `WHATSAPP_WEBHOOK_EVENTS` is empty or not set, **all events** except `device.qr` are forwarded (default behavior)
+- `device.qr` is forwarded only when `WHATSAPP_WEBHOOK_EVENTS` or the device's `webhook_events` lists it
 - If configured, only the specified events are forwarded to webhooks
 - Event names are case-insensitive
 
@@ -233,7 +235,7 @@ All webhook payloads follow a consistent top-level structure:
 
 | **Field**    | **Type** | **Description**                                                                                                     |
 |--------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` |
+| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock`, `device.qr` |
 | `device_id`  | string   | Device ID, the same value REST takes in `X-Device-Id` and `/devices/{device_id}` (the ID registered via `POST /devices`; auto-created slots may use a WhatsApp JID). Device events always set it; other events omit it when the account JID maps to no device. |
 | `device_jid` | string   | WhatsApp JID of the account that received the event (e.g., `628123456789@s.whatsapp.net`); omitted while a device is not paired |
 | `timestamp`  | string   | RFC 3339 time of the event. Every event sets it; `message` events also keep their copy in `payload.timestamp`.      |
@@ -273,21 +275,21 @@ resolution order.
 
 ## Message Events
 
-Messages sent from the phone or another linked device arrive as `message` events with `is_from_me: true`. Messages
-sent through GOWA's send endpoints are not echoed back by WhatsApp; set `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true`
-(`--webhook-include-outgoing=true`) to receive them too. They use the same `message` payload with `is_from_me: true` and
-`"source": "api"`, are filtered by `WHATSAPP_WEBHOOK_EVENTS` and the ignore-JID rules like any other message, and are
-not sent to Chatwoot, which mirrors API sends itself. Revokes, edits, and reactions made through the API are not
-included. The default is `false`. A bot that replies to every `message` event must skip `is_from_me: true` once this is
-enabled, or it will answer its own messages.
+Messages sent from the phone or another linked device arrive as `message` events with `is_from_me: true`.
+WhatsApp does not echo messages sent through GOWA's send endpoints. Set `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true`
+(`--webhook-include-outgoing=true`) to receive these events over HTTP and WebSocket. The default is `false`.
+The `message` payload includes `is_from_me: true` and `"source": "api"`. HTTP delivery follows
+`WHATSAPP_WEBHOOK_EVENTS` and the ignore-JID rules. Chatwoot mirrors API sends separately.
+This option excludes API revokes, edits, and reactions. Bots should skip events with `is_from_me: true`
+to avoid replying to their own messages.
 
 With outgoing webhooks enabled, the sender reserves one of 64 slots before sending to WhatsApp.
 If all slots are busy, new sends wait for a slot or their request deadline. Delivery runs in
 the background after WhatsApp acknowledges the send. Incoming events use a separate pool.
 GOWA checks the sending slot's webhook configuration before sending and again before
 webhook delivery. If the configuration changed or cannot be verified, GOWA skips
-that callback and logs a warning. This keeps earlier messages from reaching a
-replacement destination. The WhatsApp send result remains unchanged.
+the HTTP callback and logs a warning. This keeps earlier messages from reaching a
+replacement destination. The WhatsApp send result and WebSocket delivery are unaffected.
 
 ### Raw Message
 
@@ -301,10 +303,12 @@ which leaves payloads unchanged.
 without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
 and WhatsApp, so their fields can change with a GOWA update.
 
-This setting applies to all devices. Every global or per-device webhook that receives a matching event also receives
-`raw`. Existing routing rules and event filters still apply.
+This setting applies to all devices. HTTP webhooks receive `raw` only for events that pass their event and JID filters.
+[WebSocket subscribers](#websocket-events) using Basic Auth receive `raw` for their selected
+device and events, even when no webhook URL is set or `WHATSAPP_WEBHOOK_IGNORE_JIDS` excludes
+the chat from HTTP delivery. GOWA omits `payload.raw` for Device API keys.
 
-Enable this option only if you trust all receiving webhooks. Raw messages can include media keys, direct paths and
+Enable this option only if you trust all receiving webhooks and WebSocket subscribers. Raw messages can include media keys, direct paths and
 URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
 which WhatsApp uses to decrypt poll votes and encrypted edits. GOWA omits group sender-key distributions.
 Base64 thumbnails and other raw fields increase payload size.
@@ -1210,12 +1214,21 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | `payload.remote_platform` | string   | Platform of the caller (e.g., `"android"`, `"ios"`)        |
 | `payload.remote_version`  | string   | WhatsApp version of the caller                             |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)               |
+| `payload.is_call_ended`   | boolean  | Present and true when the call was already over when the offer arrived, for example a call missed while the device was offline |
+| `payload.terminate_reason` | string  | With `is_call_ended` only: WhatsApp's reason, passed through unchanged, when it sends one |
+
+An offer with `is_call_ended` is a record of a past call. It cannot be answered or rejected, and
+`WHATSAPP_AUTO_REJECT_CALL` skips it, so `auto_rejected` is `false`. A `terminate_reason` of `accepted_elsewhere` or
+`rejected_elsewhere` means another linked device of this account handled the call.
 
 ### Call Accept, Reject, and Terminate
 
 After the offer, WhatsApp reports what happened to the call. `call.accept` means it was answered, `call.reject` that it
 was declined, and `call.terminate` that it ended, including a call nobody answered. When the call was answered or
 declined on another linked device of this account, `by` is this account's JID.
+
+A `call.reject` with the `reason` `busy` or `enc` means that only the device that sent it could not take the call, and
+the other devices may still ring. Without a `reason`, the call was declined.
 
 ```json
 {
@@ -1238,10 +1251,11 @@ declined on another linked device of this account, `by` is this account's JID.
 | `payload.from`            | string   | JID of the caller, as in `call.offer`                                              |
 | `payload.from_lid`        | string   | LID of the caller when WhatsApp sent one                                           |
 | `payload.by`              | string   | JID of who answered, declined, or ended the call                                   |
+| `payload.by_device`       | integer  | Linked device number of `by`. Absent for the primary phone or when WhatsApp sends no device |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)                                       |
 | `payload.remote_platform` | string   | `call.accept` only: platform of the client that answered, when WhatsApp sends it   |
 | `payload.remote_version`  | string   | `call.accept` only: WhatsApp version of that client, when WhatsApp sends it        |
-| `payload.reason`          | string   | `call.terminate` only: WhatsApp's reason, passed through unchanged, when it sends one |
+| `payload.reason`          | string   | `call.reject` and `call.terminate`: WhatsApp's reason, passed through unchanged, when it sends one |
 
 These events are not stored in the chat history.
 
@@ -1263,15 +1277,10 @@ WHATSAPP_AUTO_REJECT_CALL=true
 
 ### Reject Call via API
 
-In addition to auto-rejecting all calls, you can programmatically reject specific calls using the REST API. This is useful when you want to apply custom logic (e.g., time-of-day rules, caller whitelists, or agent availability checks).
-
-**Endpoint:** `POST /call/reject`
-
-**Headers:**
-```http
-X-Device-Id: <device_id>
-Content-Type: application/json
-```
+Use `POST /call/reject` to decline a ringing call. A [Device API key](device-api.md)
+requires both `whatsapp:read` and `whatsapp:send`. It selects the device automatically.
+For a device without a key, use the server's usual authentication and select the
+device that received the offer with `X-Device-Id`.
 
 **Request Body:**
 ```json
@@ -1305,8 +1314,7 @@ When you receive a `call.offer` webhook event, extract the values from the paylo
 **Example (curl):**
 
 ```bash
-curl -X POST http://localhost:3000/call/reject \
-  -H "X-Device-Id: 628123456789@s.whatsapp.net" \
+printf 'Authorization: Bearer %s\n' "$DEVICE_API_KEY" | curl -fsS -H @- http://localhost:3000/call/reject \
   -H "Content-Type: application/json" \
   -d '{
     "caller_jid": "628987654321@s.whatsapp.net",
@@ -1316,45 +1324,65 @@ curl -X POST http://localhost:3000/call/reject \
 
 **Example (JavaScript/Node.js):**
 
+A shared receiver can get offers for several devices. Map each registered
+`device_id` to its own key and verify the webhook signature before dispatch.
+Use the original ID for the lookup and percent-encode it for `X-Device-Id`
+so a literal `+` arrives as `%2B`.
+
+For this synchronous example, set `WHATSAPP_WEBHOOK_TIMEOUT=15s` on GOWA.
+The receiver waits up to 12 seconds for the API, allowing for the native
+rejection timeout of 10 seconds and the round trip. The default webhook
+timeout of 10 seconds could trigger a retry while the request is in flight.
+
 ```javascript
 const axios = require('axios');
+const deviceKeys = new Map([
+  ['my-device', process.env.DEVICE_API_KEY],
+  ['sales+east', process.env.SALES_EAST_API_KEY],
+]);
 
-// When you receive a call.offer webhook event
 app.post('/webhook', async (req, res) => {
   const { event, payload, device_id } = req.body;
 
-  if (event === 'call.offer' && !payload.auto_rejected) {
-    // Apply your custom logic here
-    const shouldReject = checkBusinessHours() || isBlacklisted(payload.from);
-
-    if (shouldReject) {
-      try {
-        await axios.post('http://localhost:3000/call/reject', {
-          caller_jid: payload.from,
-          call_id: payload.call_id
-        }, {
-          headers: {
-            'X-Device-Id': device_id,
-            'Content-Type': 'application/json'
-          }
-        });
-        console.log(`Rejected call from ${payload.from}`);
-      } catch (error) {
-        console.error('Failed to reject call:', error.message);
-      }
-    }
+  if (event !== 'call.offer' || payload.auto_rejected || payload.is_call_ended) {
+    return res.sendStatus(200);
+  }
+  if (!checkBusinessHours() && !isBlacklisted(payload.from)) {
+    return res.sendStatus(200);
   }
 
-  res.sendStatus(200);
+  const key = deviceKeys.get(device_id);
+  if (!key) return res.sendStatus(503);
+
+  try {
+    await axios.post('http://localhost:3000/call/reject', {
+      caller_jid: payload.from,
+      call_id: payload.call_id
+    }, {
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'X-Device-Id': encodeURIComponent(device_id)
+      },
+      maxRedirects: 0,
+      timeout: 12000
+    });
+    res.sendStatus(200);
+  } catch (error) {
+    if (error.response?.status === 504 || error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+      console.warn('Call rejection unconfirmed. Outcome unknown.');
+      return res.sendStatus(202);
+    }
+    res.sendStatus(502);
+  }
 });
 ```
 
 **Important Notes:**
 
 - **Timing:** The call must still be ringing. Rejection will fail if the call has already ended or been answered.
-- **Device-scoped:** The `X-Device-Id` header is required and must match the device that received the call.
-- **Error handling:** If the call has already ended, the API will return an error. Handle this gracefully in your application.
-- **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
+- **Device selection:** If you supply `X-Device-Id` with a key, it must resolve to the same device.
+- **Error handling:** HTTP 504 (`GATEWAY_TIMEOUT`) or a client timeout leaves the outcome unknown. The worker or WhatsApp may have received the rejection. The receiver returns 202 to acknowledge the webhook without repeating the request. Check that the same call is still ringing before trying again. A missing key or other request error returns a non-2xx response so GOWA can retry delivery.
+- **Complementary to auto-reject:** If `WHATSAPP_AUTO_REJECT_CALL=true`, all ringing calls are rejected automatically before the webhook is sent. The API is for selective rejection when auto-reject is disabled.
 
 **Webhook Integration Pattern:**
 
@@ -1362,7 +1390,7 @@ app.post('/webhook', async (req, res) => {
 2. Set up a webhook receiver endpoint in your application
 3. When a `call.offer` event arrives, apply your business logic
 4. If the call should be rejected, call `POST /call/reject` with the values from the webhook payload
-5. The call is rejected on WhatsApp, and the caller sees a "declined" status
+5. A successful API response means GOWA sent the rejection. It does not confirm what the caller saw.
 
 ## Device Events
 
@@ -1478,11 +1506,50 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 }
 ```
 
+### Device QR
+
+Sent during a QR login (`GET /devices/{device_id}/login`) for every QR code, including the one the login request
+returns, and for the states that end or interrupt it:
+
+| **`status`**                      | **Meaning**                                                                              |
+|-----------------------------------|------------------------------------------------------------------------------------------|
+| `code`                            | A new QR code to show                                                                    |
+| `timeout`                         | The codes ran out without a scan, or the server closed the connection; the login ended   |
+| `error`                           | Pairing failed after a scan, or a passkey step failed                                    |
+| `err-unexpected-state`            | A connect, connect failure or ban arrived during the login; the login ended              |
+| `err-client-outdated`             | WhatsApp rejected this GOWA version; the login ended                                     |
+| `err-scanned-without-multidevice` | A phone without multi-device support scanned the code; new codes still follow            |
+
+A successful scan is sent only as `device.paired`, so list that event as well. No final status is sent when a new login
+or a logout replaces the login, or when its three-minute limit passes, so stop showing a code at `expires_at`. Webhooks
+can arrive late or out of order: ignore an expired code, and any `device.qr` or `device.paired` with a lower `sequence`
+than the highest one you handled for that device. Pairing codes (`POST /devices/{device_id}/login/code`) have no event.
+
+**Treat `qr_code` as a secret.** Until it expires, anyone who scans it links their own account to this device slot.
+Webhooks receive `device.qr` only when an event list names it. WebSockets can subscribe through
+`events=device.qr` or `events=*`. Device API subscribers need both `whatsapp:read` and
+`whatsapp:session` to receive it.
+
+```json
+{
+  "event": "device.qr",
+  "device_id": "org_2",
+  "timestamp": "2026-12-25T09:00:00Z",
+  "payload": {
+    "status": "code",
+    "sequence": 1798185600007,
+    "qr_code": "https://wa.me/settings/linked_devices#2@AbCdEf...",
+    "expires_in_seconds": 60,
+    "expires_at": "2026-12-25T09:01:00Z"
+  }
+}
+```
+
 ### Device Event Fields
 
 | **Field**                    | **Type** | **Description**                                                                                                     |
 |------------------------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban` or `device.reachout_timelock` |
+| `event`                      | string   | `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock` or `device.qr` |
 | `device_id`                  | string   | Device ID: the ID registered via `POST /devices`, or a WhatsApp JID for devices gowa created; always set            |
 | `device_jid`                 | string   | WhatsApp JID of the device the event is about; omitted when the device has no JID yet                                |
 | `timestamp`                  | string   | RFC3339 formatted timestamp when the event was received                                                             |
@@ -1497,13 +1564,25 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 | `payload.jid`                | string   | Paired: JID of the paired account                                                                                   |
 | `payload.reason`             | string   | Disconnected: `connection_lost`, `stream_replaced`, `connect_failure` or `client_outdated`                          |
 | `payload.auto_reconnect`     | boolean  | Disconnected: whether GOWA reconnects by itself                                                                     |
+| `payload.status`             | string   | QR: `code` for a new QR code, otherwise the state from the table above                                              |
+| `payload.sequence`           | number   | QR and paired: a higher number is a newer event, also after a restart unless the server clock was set back          |
+| `payload.qr_code`            | string   | QR: the text to render as a QR code; only with `code`                                                               |
+| `payload.expires_in_seconds` | number   | QR: seconds until the next code replaces this one; only with `code`                                                 |
+| `payload.expires_at`         | string   | QR: approximate RFC3339 end time, computed from `expires_in_seconds` when GOWA reads the code; only with `code`     |
 
 ## Media Messages
 
-Resolve `statics/media/…` paths against your GOWA base URL. The payload is
-the same for [local and S3 storage](media-storage.md). With
-`APP_STATICS_REQUIRE_AUTH=true`, use the API's Basic Auth credentials when
-fetching a file over HTTPS. By default, anyone with the file URL can download it.
+Webhook payloads use the same relative `statics/media/…` paths for [local and S3 storage](media-storage.md).
+If the server has no [Device API keys](../README.md#device-api), resolve those paths against
+the GOWA base URL. Files are public by default. With `APP_STATICS_REQUIRE_AUTH=true`, send
+Basic Auth when fetching a file over HTTPS.
+
+While any Device API key is active, GOWA rejects bare paths for every device. Request
+the message through `GET /message/{message_id}/download` with the chat's `phone` parameter,
+then fetch the complete signed `results.file_url` with the same `Authorization` header.
+Use a Device API key with `whatsapp:read` for a protected slot or Basic Auth for an
+unprotected one. Never append credentials to the URL. Obtain a fresh link after a server
+restart, key change, device replacement or change of WhatsApp account.
 
 ### Image Message
 
@@ -1917,6 +1996,11 @@ Live locations can also include `caption`, `sequence_number` and `time_offset`.
   }
 }
 ```
+
+### Group Invite Message
+
+A private group invite, such as the one `POST /group/participants` sends with `send_invite`, carries its
+caption in `body`. The invite code is absent from the standard payload. Enabling `WHATSAPP_WEBHOOK_INCLUDE_RAW` can expose it in `payload.raw`.
 
 ## Protocol Messages
 
@@ -2500,6 +2584,58 @@ Ensure your webhook endpoint:
 - Returns HTTP 2xx status for successful processing
 - Handles duplicate events gracefully
 - Validates signatures for security
+
+## WebSocket Events
+
+Authenticated `/ws` clients can subscribe without a webhook URL. With Basic Auth, select
+one device slot with `device_id` and list event names with `events`. Use `events=*` for
+all permitted events.
+
+```
+/ws?device_id=org_2&events=message,message.ack
+```
+
+A [Device API key](../README.md#device-api) with `whatsapp:read` selects its own slot.
+If supplied, `device_id` must be that slot's ID or a JID that resolves to it. Use the
+`Authorization: Bearer gowa_dev_...` header or, for browsers, offer the following
+WebSocket subprotocols over WSS.
+
+```js
+const url = "wss://gowa.example.com/ws?events=message,message.ack"
+const socket = new WebSocket(url, ["gowa.device", deviceApiKey])
+```
+
+GOWA echoes only `gowa.device`. The same authentication options apply to `/call/audio`
+and `/call/video`, which also need `whatsapp:send` and their own one-use call tokens.
+Never put a Device API key in a URL. The legacy `authorization` query parameter accepts
+only Base64-encoded Basic Auth credentials. Exclude `Authorization`, `Sec-WebSocket-Protocol`
+and credential-bearing queries from application and proxy logs.
+
+Each event arrives as a text frame:
+
+```json
+{
+  "code": "WEBHOOK_EVENT",
+  "message": "message.ack",
+  "result": {
+    "event": "message.ack",
+    "device_id": "org_2",
+    "device_jid": "628123456789@s.whatsapp.net",
+    "timestamp": "2026-12-18T09:00:00Z",
+    "payload": {}
+  }
+}
+```
+
+`result` contains the webhook body. GOWA omits `payload.raw` on Device API sockets and
+requires `whatsapp:session` for QR and passkey notifications, even with `events=*`.
+A socket receives only the events of its resolved device and only those it listed.
+Names are case-insensitive and unknown names are ignored. Send one
+comma-separated `events` parameter. Without `events` the socket keeps receiving only
+the existing device codes. Webhook URLs, `WHATSAPP_WEBHOOK_EVENTS`, device `webhook_events` and
+`WHATSAPP_WEBHOOK_IGNORE_JIDS` do not filter websocket delivery. Events that occur while the socket is disconnected are
+not replayed, and a socket that falls behind is disconnected. Issuing, rotating or revoking a key
+disconnects existing sockets for that device. `/app/info` reports `ws_events: true` when the server supports this.
 
 ## Configuration
 

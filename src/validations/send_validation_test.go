@@ -249,6 +249,35 @@ func TestValidateSendFile(t *testing.T) {
 	}
 }
 
+func TestValidateSendVideoNote(t *testing.T) {
+	const contact, combined, recipient = "1728937129312@s.whatsapp.net",
+		"as_note cannot be combined with caption, view_once or gif_playback", "as_note is not supported for channels or status"
+	file := &multipart.FileHeader{Filename: "note.mp4", Size: 100, Header: map[string][]string{"Content-Type": {"video/mp4"}}}
+	for name, tt := range map[string]struct {
+		phone   string
+		request domainSend.VideoRequest
+		reason  string
+	}{
+		"contact":       {contact, domainSend.VideoRequest{Compress: true, HD: true}, ""},
+		"group":         {"120363000000000000@g.us", domainSend.VideoRequest{}, ""},
+		"caption":       {contact, domainSend.VideoRequest{Caption: "hi"}, combined},
+		"view once":     {contact, domainSend.VideoRequest{ViewOnce: true}, combined},
+		"gif playback":  {contact, domainSend.VideoRequest{GifPlayback: true}, combined},
+		"channel":       {"120363000000000000@newsletter", domainSend.VideoRequest{}, recipient},
+		"padded status": {" status@broadcast ", domainSend.VideoRequest{}, recipient},
+		"status with +": {"+status@broadcast", domainSend.VideoRequest{}, recipient},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.request.Phone, tt.request.Video, tt.request.AsNote = tt.phone, file, true
+			var want error
+			if tt.reason != "" {
+				want = pkgError.ValidationError(tt.reason)
+			}
+			assert.Equal(t, want, ValidateSendVideo(t.Context(), tt.request))
+		})
+	}
+}
+
 func TestValidateSendVideo(t *testing.T) {
 	file := &multipart.FileHeader{
 		Filename: "sample-video.mp4",
@@ -1021,6 +1050,14 @@ func TestValidateSendChatPresence(t *testing.T) {
 			args: args{request: domainSend.ChatPresenceRequest{
 				Phone:  "1728937129312@s.whatsapp.net",
 				Action: "stop",
+			}},
+			err: nil,
+		},
+		{
+			name: "should success with recording action",
+			args: args{request: domainSend.ChatPresenceRequest{
+				Phone:  "1728937129312@s.whatsapp.net",
+				Action: "recording",
 			}},
 			err: nil,
 		},

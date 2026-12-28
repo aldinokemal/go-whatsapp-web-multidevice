@@ -47,7 +47,9 @@ func TestOutgoingWebhookRequiresRegisteredSlot(t *testing.T) {
 	// No device record is different from a registered slot inheriting
 	// the global URL. Never send to global when the slot is missing.
 	slot := NewDeviceInstance("gone", mentionClient(), deviceEventConfigRepo{})
-	require.Nil(t, PrepareOutgoingWebhook(t.Context(), slot))
+	hook := PrepareOutgoingWebhook(t.Context(), slot)
+	require.NotNil(t, hook)
+	require.Nil(t, hook.policy)
 }
 
 func TestForwardSentMessage(t *testing.T) {

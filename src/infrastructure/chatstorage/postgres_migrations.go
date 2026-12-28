@@ -32,10 +32,8 @@ func (r *SQLRepository) initializePostgres() error {
 	if err := tx.QueryRow("SELECT COALESCE(MAX(version),0) FROM gowa_schema").Scan(&version); err != nil {
 		return err
 	}
-	migrations := []string{
-		postgresSchema,
-		postgresLabelTables,
-		chatLabelAlias,
+	migrations := []string{postgresSchema, postgresLabelTables, chatLabelAlias, devicePairingAge, dropUnusedIndexes,
+		deviceAPIKeys, devicePurgeAccount, coalescedEditTime, chatNameOnly, chatPendingSettings,
 		`ALTER TABLE chatwoot_device_configs
 			ADD COLUMN sign_msg BOOLEAN,
 			ADD COLUMN sign_delimiter TEXT`,

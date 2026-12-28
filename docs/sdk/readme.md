@@ -1,14 +1,56 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. GOWA v10.7.0 uses OpenAPI 10.7.0. The packages ship separately.
-Until a package is available, generate it from the [server contract](../openapi.yaml).
+compatible SDK. GOWA v10.10.0 uses OpenAPI 10.10.0. The packages ship separately.
+For local builds, run the corresponding SDK repository's generator against
+the [server contract](../openapi.yaml). The release scripts preserve compatibility
+and handle request encoding that the stock generator misses.
 
-| SDK | Install once published for OpenAPI 10.7.0 |
+| SDK | Install once published for OpenAPI 10.10.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.7.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.7.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.7.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.10.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.10.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.10.0` |
+
+## Device access in v10.10.0
+
+Use separate clients for administrator Basic Auth and a device's Bearer token.
+Administrators can list permissions with `GET /devices?include_api_key_scopes=true`.
+When rotating a [Device API key](../device-api.md), omit the request body to keep
+its scopes. To replace them, send the full list. JSON `null` and `{}` are invalid.
+
+In Go, use `device.GetId()` for map keys. The new `ApiKeyScopes` slice makes
+`DeviceInfo` values non-comparable.
+
+The Node and PHP SDKs preserve the previous argument order for `openCallVideo`
+and `openVoiceCallAudio`. Pass the device ID first and the call ID second.
+A device key can supply the slot if you pass `undefined` in Node or `null` in PHP.
+For `listDevices` and `sendVideo`, the new optional arguments come before the
+trailing Axios options or PHP content type. Existing calls with those options
+still work. Stock OpenAPI clients may reorder arguments.
+
+## Group invitations and error codes in v10.9.0
+
+When adding participants, set `send_invite` to true to message an invitation to people WhatsApp refuses to add.
+Read each result's `add_request` for the outcome. In Go, set a retry key with `.IdempotencyKey("key")`.
+
+In Node.js and PHP, `addParticipantToGroup` takes the key before the request body.
+Published packages also accept the old order. Clients generated directly from OpenAPI need the new one.
+
+| SDK | Up to v10.8.0 | v10.9.0 |
+| --- | --- | --- |
+| Node.js | `(deviceId, body, options)` | `(deviceId, key, body, options)` |
+| PHP | `($deviceId, $body, $contentType)` | `($deviceId, $key, $body, $contentType)` |
+
+`SendLocationRequest` accepts an optional `name` and `address`.
+
+If you check `code` on HTTP 400, replace `BAD_REQUEST`, `INVALID_REQUEST` and `INVALID_GROUP_ID` with `VALIDATION_ERROR`.
+
+## Send limits in v10.8.0
+
+Send and forward requests keep their existing parameters. On HTTP 429, check the response code before retrying.
+For `SEND_PACING_LIMITED`, wait at least `results.retry_after` seconds. The `Retry-After` header gives the same delay.
+For `WA_REACHOUT_TIMELOCK`, WhatsApp rejected the send with error 463 and supplied no retry time.
 
 ## Chat labels and notifications
 

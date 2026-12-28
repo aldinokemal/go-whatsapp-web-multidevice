@@ -94,7 +94,7 @@ func (service serviceChat) editLabel(ctx context.Context, id string, name *strin
 	lock := func() (func(), error) {
 		return whatsapp.LockLabels(ctx, client, service.chatStorageRepo, true)
 	}
-	// Not client.SendAppState: on a conflict it resends the patch as built,
+	// Not whatsapp.SendAppState: on a conflict it resends the patch as built,
 	// over the label another device wrote meanwhile.
 	send := func(ctx context.Context, patch appstate.PatchInfo) error {
 		return client.DangerousInternals().SendAppState(ctx, patch, false)
@@ -216,7 +216,7 @@ func (service serviceChat) LabelChat(ctx context.Context, request domainChat.Lab
 	}
 	defer unlock()
 	labeled := *request.Labeled
-	if err := service.sendLabelChat(ctx, client.Store.LIDs, client.SendAppState, target, request.LabelID, labeled); err != nil {
+	if err := service.sendLabelChat(ctx, client.Store.LIDs, appStateSenderFor(client), target, request.LabelID, labeled); err != nil {
 		return domainChat.LabelChatResponse{}, err
 	}
 	return domainChat.LabelChatResponse{ChatJID: request.ChatJID, LabelID: request.LabelID, Labeled: labeled}, nil

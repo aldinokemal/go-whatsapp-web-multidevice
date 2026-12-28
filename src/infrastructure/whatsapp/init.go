@@ -7,6 +7,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
@@ -51,16 +52,22 @@ func InitWaCLI(ctx context.Context, storeContainer, keysStoreContainer *sqlstore
 		instanceID = device.ID.String()
 	}
 
-	// Create and configure the client with filtered logging to avoid noisy reconnection EOF errors
-	baseLogger := waLog.Stdout("Client", config.WhatsappLogLevel, true)
-	client := whatsmeow.NewClient(device, newFilteredLogger(baseLogger))
-	client.EnableAutoReconnect = true
-	client.AutoTrustIdentity = true
-
+	client := newClient(device, "Client")
 	deviceRepo := newDeviceChatStorage(instanceID, chatStorageRepo)
 	instance := NewDeviceInstance(instanceID, client, deviceRepo)
 	instance.calls = dm.registerHandlers(client)
 	dm.EnsureDefault(instance)
 
 	return dm
+}
+
+// newClient filters the log to avoid noisy reconnection EOF errors.
+func newClient(device *store.Device, name string) *whatsmeow.Client {
+	client := whatsmeow.NewClient(device, newFilteredLogger(waLog.Stdout(name, config.WhatsappLogLevel, true)))
+	client.EnableAutoReconnect = true
+	client.AutoTrustIdentity = true
+	// A phone that cannot decrypt a message asks for it again. In memory whatsmeow
+	// keeps only the last 256 sends, and loses them on a restart.
+	client.UseRetryMessageStore = true
+	return client
 }

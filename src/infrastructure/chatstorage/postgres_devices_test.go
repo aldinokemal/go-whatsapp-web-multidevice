@@ -25,6 +25,7 @@ func TestPostgresDeviceGenerationAndWebhook(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok, "do not round two slot generations to the same microsecond")
 	slot.CreatedAt = when
+	slot.LastPairedJID, slot.PairedAt = slot.JID, when.Add(72*time.Hour)
 	ok, err = r.UpdateDeviceSession(slot)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -32,6 +33,8 @@ func TestPostgresDeviceGenerationAndWebhook(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, stored)
 	require.True(t, stored.CreatedAt.Equal(when))
+	require.Equal(t, slot.JID, stored.LastPairedJID)
+	require.True(t, slot.PairedAt.Equal(stored.PairedAt))
 	require.Equal(t, webhook.WebhookHeaders, stored.WebhookHeaders)
 	proxy, err := r.GetDeviceProxyURL(slot.DeviceID)
 	require.NoError(t, err)

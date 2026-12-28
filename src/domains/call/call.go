@@ -11,7 +11,7 @@ type ICallUsecase interface {
 	StartCall(ctx context.Context, request StartCallRequest) (CallStatus, error)
 	AnswerCall(ctx context.Context, request AnswerCallRequest) (CallStatus, error)
 	HangupCall(ctx context.Context, callID string) (CallStatus, error)
-	CallStatus(ctx context.Context) (CallStatus, error)
+	CallStatus(ctx context.Context, details bool) (CallStatus, error)
 	OpenCallAudio(ctx context.Context, callID, token string) (*AudioStream, error)
 	OpenCallVideo(ctx context.Context, callID, token string) (*MediaStream, error)
 	ControlMedia(ctx context.Context, token string, request MediaRequest) (CallStatus, error)
@@ -59,6 +59,29 @@ type CallStatus struct {
 	State               string `json:"state"`
 	ReceivedFrames      int    `json:"received_frames"`
 	AudioDetected       bool   `json:"audio_detected"`
+	// Only set when a status request asks for it. Published Go SDKs reject
+	// unknown fields in this object.
+	Details *CallDetails `json:"details,omitempty"`
+}
+
+// CallDetails explains how a call ended and what its media connection did.
+type CallDetails struct {
+	EndReason string      `json:"end_reason,omitempty"`
+	EndCode   string      `json:"end_code,omitempty"`
+	Media     *MediaStats `json:"media,omitempty"`
+}
+
+// MediaStats holds the worker's cumulative counters for one call. Its fields
+// match wire.Stats.
+type MediaStats struct {
+	RelayPort       int    `json:"relay_port,omitempty"`
+	Codec           string `json:"codec,omitempty"`
+	PacketsSent     uint64 `json:"packets_sent"`
+	PacketsReceived uint64 `json:"packets_received"`
+	AuthFailures    uint64 `json:"auth_failures"`
+	UnknownPayloads uint64 `json:"unknown_payloads"`
+	LateAudio       uint64 `json:"late_audio"`
+	DecodeFailures  uint64 `json:"decode_failures"`
 }
 
 // One 60 ms mono frame at 16 kHz, signed 16-bit little-endian PCM.

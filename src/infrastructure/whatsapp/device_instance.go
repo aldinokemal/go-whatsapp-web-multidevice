@@ -23,7 +23,9 @@ import (
 // DeviceInstance bundles a WhatsApp client with device metadata and scoped storage.
 type DeviceInstance struct {
 	ensureMu        sync.Mutex // serialize lazy client creation without blocking other slots
+	purgeAccount    string     // Confirmed partition for purge retries, guarded by ensureMu.
 	loginLock       chan struct{}
+	socketsDone     chan struct{}
 	mu              sync.RWMutex
 	id              string
 	client          *whatsmeow.Client
@@ -38,8 +40,11 @@ type DeviceInstance struct {
 	jid             string // bare-number (NonAD) JID: chat storage / webhook partition key
 	adJID           string // full AD JID (number:NN@s.whatsapp.net): pins the exact companion session
 	logoutPending   bool   // Guarded by DeviceManager.mu to serialize cleanup with client attachment.
+	purges          int    // Deletes waiting or running, guarded by DeviceManager.mu.
 	registryOnly    bool   // Stored JID is a routing hint until a WhatsApp session confirms it.
 	createdAt       time.Time
+	lastPairedJID   string // Pacing only. Logout clears the active identity but keeps this number's age.
+	pairedAt        time.Time
 	onLoggedOut     func(deviceID string) // Callback for remote logout cleanup
 
 	// Snapshots share their original slot's lifetime, even if its alias is reused.
@@ -65,6 +70,26 @@ func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRep
 	}
 	instance.refreshIdentityLocked()
 	return instance
+}
+
+// WatchSockets belongs to this slot generation. Subscribe before checking
+// credentials so a concurrent key change also closes a pending upgrade.
+func (d *DeviceInstance) WatchSockets() <-chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.socketsDone == nil {
+		d.socketsDone = make(chan struct{})
+	}
+	return d.socketsDone
+}
+
+func (d *DeviceInstance) InvalidateSockets() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.socketsDone != nil {
+		close(d.socketsDone)
+		d.socketsDone = nil
+	}
 }
 
 func (d *DeviceInstance) loginGate() chan struct{} {
@@ -243,6 +268,15 @@ func (d *DeviceInstance) CreatedAt() time.Time {
 	return d.createdAt
 }
 
+func (d *DeviceInstance) deviceRecord() *domainChatStorage.DeviceRecord {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return &domainChatStorage.DeviceRecord{
+		DeviceID: d.id, DisplayName: d.displayName, JID: d.jid, ADJID: d.adJID,
+		CreatedAt: d.createdAt, LastPairedJID: d.lastPairedJID, PairedAt: d.pairedAt,
+	}
+}
+
 // SetClient attaches a WhatsApp client to this instance and updates metadata.
 func (d *DeviceInstance) SetClient(client *whatsmeow.Client) {
 	d.setClient(client, nil)
@@ -362,6 +396,18 @@ func businessAccount(platform, businessName string) bool {
 	return strings.TrimSpace(businessName) != ""
 }
 
+// Both startup reconciliation and confirmed pairings use the bare number.
+// A different companion of the same account keeps its pairing age.
+func (d *DeviceInstance) adoptJIDLocked(jid types.JID) {
+	d.registryOnly = false
+	d.jid = jid.ToNonAD().String()
+	d.adJID = jid.String()
+	if d.jid != d.lastPairedJID {
+		d.lastPairedJID = d.jid
+		d.pairedAt = time.Now().UTC()
+	}
+}
+
 // Adopt a restored client or a confirmed pairing. During pairing whatsmeow
 // sets ID before Save initializes Contacts and can still roll back afterwards.
 // Polls and unrelated events must never infer a session from that provisional ID.
@@ -371,9 +417,7 @@ func (d *DeviceInstance) refreshIdentityLocked() {
 		// clears ID and replaces Contacts concurrently with LoggedOut handlers.
 		if d.registryOnly || d.jid == "" {
 			if jid := d.client.Store.GetJID(); !jid.IsEmpty() {
-				d.registryOnly = false
-				d.jid = jid.ToNonAD().String()
-				d.adJID = jid.String()
+				d.adoptJIDLocked(jid)
 				d.lid = d.client.Store.GetLID()
 				d.isBusiness = businessAccount(d.client.Store.Platform, d.client.Store.BusinessName)
 				d.contacts = d.client.Store.Contacts
@@ -423,20 +467,41 @@ func (d *DeviceInstance) eventSnapshotLocked() *DeviceInstance {
 	return &DeviceInstance{
 		id: d.id, jid: d.jid, adJID: d.adJID, registryOnly: d.registryOnly, displayName: d.displayName, isBusiness: d.isBusiness,
 		client: d.client, contacts: d.contacts, msgSecrets: d.msgSecrets, lid: d.lid,
-		chatStorageRepo: d.chatStorageRepo, sendOwner: cmp.Or(d.sendOwner, d),
+		chatStorageRepo: d.chatStorageRepo, sendOwner: cmp.Or(d.sendOwner, d), createdAt: d.createdAt,
+		lastPairedJID: d.lastPairedJID, pairedAt: d.pairedAt,
 	}
 }
 
 // BeginSend reserves a paired sender through its last write and webhook.
 // A claim already admitted before a drain may still hand off to its writer.
 func (d *DeviceInstance) BeginSend() (func(), bool) {
+	return d.beginSend(true)
+}
+
+// BeginScheduleChange reserves this slot against purge without waiting for
+// login or inbox provisioning. Schedule controls also work before pairing.
+// It fails only while a logout or purge drains the slot's sends.
+func (d *DeviceInstance) BeginScheduleChange() (release func(), ok bool) {
+	slot := cmp.Or(d.sendOwner, d)
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	// Pairing must not replace the client between the snapshot and reservation.
+	return slot.eventSnapshotLocked().reserveSendLocked(false)
+}
+
+func (d *DeviceInstance) beginSend(allowHandoff bool) (func(), bool) {
 	if d == nil || d.sendOwner == nil {
 		return nil, false
 	}
+	d.sendOwner.mu.Lock()
+	defer d.sendOwner.mu.Unlock()
+	return d.reserveSendLocked(allowHandoff)
+}
+
+// Caller holds the slot's mu, which guards the reservations of its snapshots.
+func (d *DeviceInstance) reserveSendLocked(allowHandoff bool) (func(), bool) {
 	slot := d.sendOwner
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
-	if slot.client != d.client || slot.jid != d.jid || (slot.sendDrain != nil && slot.pendingSends[d] == 0) {
+	if slot.client != d.client || slot.jid != d.jid || (slot.sendDrain != nil && (!allowHandoff || slot.pendingSends[d] == 0)) {
 		return nil, false
 	}
 	if slot.pendingSends == nil {

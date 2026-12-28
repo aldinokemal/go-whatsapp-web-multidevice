@@ -13,7 +13,7 @@ type ResponseData struct {
 
 func ResponseError(c fiber.Ctx, message string) error {
 	return c.Status(fiber.StatusBadRequest).JSON(ResponseData{
-		Code:    "INVALID_REQUEST",
+		Code:    "VALIDATION_ERROR",
 		Message: message,
 	})
 }

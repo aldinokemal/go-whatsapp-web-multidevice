@@ -1,6 +1,11 @@
 package error
 
-import "net/http"
+import (
+	"fmt"
+	"math"
+	"net/http"
+	"time"
+)
 
 type InvalidJID string
 
@@ -68,6 +73,34 @@ func (e WaReachoutTimelockError) ErrCode() string {
 // StatusCode will return the HTTP status code based on the error data type
 func (e WaReachoutTimelockError) StatusCode() int {
 	return http.StatusTooManyRequests
+}
+
+// SendPacingError means the opt-in send pacing refused a send before it
+// reached WhatsApp. It shares the 429 status of a 463 reach-out timelock, but
+// its code tells clients that the limit is local and when to retry.
+type SendPacingError struct {
+	Reason     string
+	RetryAfter time.Duration
+}
+
+// Error for complying the error interface
+func (e SendPacingError) Error() string {
+	return fmt.Sprintf("Send pacing: %s. Retry in %d seconds.", e.Reason, e.RetryAfterSeconds())
+}
+
+// ErrCode will return the error code based on the error data type
+func (e SendPacingError) ErrCode() string {
+	return "SEND_PACING_LIMITED"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (e SendPacingError) StatusCode() int {
+	return http.StatusTooManyRequests
+}
+
+// RetryAfterSeconds rounds up so a client that waits this long is admitted.
+func (e SendPacingError) RetryAfterSeconds() int {
+	return max(1, int(math.Ceil(e.RetryAfter.Seconds())))
 }
 
 // AvatarNotSetError means the contact has no profile picture. It is a

@@ -70,37 +70,45 @@ func getContactMutex(phone string) *sync.Mutex {
 // forwardPayloadToConfiguredWebhooks attempts to deliver the provided payload to every configured webhook URL.
 // It returns a policy lookup error or a delivery error when every attempted webhook fails.
 func forwardPayloadToConfiguredWebhooks(ctx context.Context, payload map[string]any, eventName string) error {
-	return forwardPayload(ctx, payload, eventName, nil)
+	return forwardPayload(ctx, payload, eventName, webhookOptions{})
 }
 
 // OutgoingWebhook binds a send to the slot's policy without retaining its
-// credentials. Global webhook settings are immutable for the server lifetime.
-type OutgoingWebhook [sha256.Size]byte
+// credentials. A nil policy allows only the sending slot's WebSocket event.
+type OutgoingWebhook struct {
+	policy *[sha256.Size]byte
+}
 
-func webhookPolicy(cfg *domainChatStorage.DeviceWebhookConfig) (OutgoingWebhook, error) {
+func webhookPolicy(cfg *domainChatStorage.DeviceWebhookConfig) ([sha256.Size]byte, error) {
 	data, err := json.Marshal(cfg)
 	return sha256.Sum256(data), err
 }
 
 // PrepareOutgoingWebhook runs before SendMessage. An unverifiable policy
-// suppresses the webhook, without affecting the WhatsApp send itself.
+// suppresses HTTP delivery without affecting the send or socket subscribers.
 func PrepareOutgoingWebhook(ctx context.Context, sender *DeviceInstance) *OutgoingWebhook {
 	cfg, err := slotWebhookConfig(ctx, sender.GetChatStorage(), sender.ID(), true)
 	if err != nil {
 		logrus.Warn("Skipping outgoing webhook: could not read the sending slot's policy")
-		return nil
+		return &OutgoingWebhook{}
 	}
 	policy, err := webhookPolicy(cfg)
 	if err != nil {
 		logrus.Warn("Skipping outgoing webhook: could not fingerprint the sending slot's policy")
-		return nil
+		return &OutgoingWebhook{}
 	}
-	return &policy
+	return &OutgoingWebhook{policy: &policy}
+}
+
+type webhookOptions struct {
+	outgoing      *OutgoingWebhook
+	skipChatwoot  bool
+	skipWebSocket bool
 }
 
 // API sends already have their own Chatwoot mirror and must still match
 // the policy captured before dispatch, even if a lookup needed a retry.
-func forwardPayload(ctx context.Context, payload map[string]any, eventName string, outgoing *OutgoingWebhook) error {
+func forwardPayload(ctx context.Context, payload map[string]any, eventName string, opts webhookOptions) error {
 	deviceJID, _ := payload["device_jid"].(string)
 	// Capture the emitting identities once: logout or re-pairing may change them during backoff.
 	device := webhookDeviceIdentity{payloadID: deviceJID}
@@ -109,8 +117,21 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 		device.slotID, device.ad, device.bare, device.repo = inst.id, inst.adJID, inst.jid, inst.chatStorageRepo
 		inst.mu.RUnlock()
 	}
+	// Finish enriching the shared map before Chatwoot or either webhook leg can read it.
+	// The emitting slot is exact; the JID lookup cannot tell sibling slots on one number apart.
+	if _, set := payload["device_id"]; !set && device.slotID != "" {
+		payload["device_id"] = device.slotID
+	}
+	addWebhookDeviceID(payload)
+	if !opts.skipWebSocket {
+		publishWebSocketEvent(ctx, device.slotID, eventName, payload)
+	}
+	if opts.outgoing != nil && opts.outgoing.policy == nil {
+		return nil
+	}
+
 	lookup := func(ctx context.Context, retry bool) (*domainChatStorage.DeviceWebhookConfig, error) {
-		if outgoing != nil && device.repo != nil {
+		if opts.outgoing != nil && device.repo != nil {
 			return slotWebhookConfig(ctx, device.repo, device.slotID, true)
 		}
 		return device.webhookConfig(ctx, retry)
@@ -118,20 +139,20 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 	webhookConfig, err := lookup(ctx, false)
 	ambiguous := errors.Is(err, errAmbiguousWebhookDevice)
 
-	// Finish enriching the shared map before Chatwoot or either webhook leg can read it.
-	// The emitting slot is exact; the JID lookup cannot tell sibling slots on one number apart.
-	if _, set := payload["device_id"]; !set && device.slotID != "" {
-		payload["device_id"] = device.slotID
-	}
-	addWebhookDeviceID(payload)
 	// Chatwoot has its own policy. An exact emitting slot is enough to route it
 	// even if the webhook registry lost the companion record.
-	if outgoing == nil && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
+	if !opts.skipChatwoot && config.ChatwootEnabled && (!ambiguous || device.slotID != "") && shouldForwardEventToChatwoot(eventName) && isEventWhitelistedForChatwoot(eventName) {
 		// The parent already holds a webhook slot. Use a separate pool so
 		// Chatwoot can finish after webhook delivery releases its context.
-		startMessageTask(ctx, chatwootForwardSlots, 30*time.Second, func(forwardCtx context.Context) {
+		startChatwootForward(ctx, func(forwardCtx context.Context) {
 			forwardToChatwoot(forwardCtx, payload, eventName)
+		}, func() {
+			deviceID, linkRepo := chatwootLinkStorageFromContext(ctx)
+			enqueueChatwootForwardRetry(linkRepo, deviceID, eventName, payload, errNoChatwootForwardSlot)
 		})
+	} else if turn, _ := ctx.Value(chatwootTurnContextKey{}).(*chatwootTurn); turn != nil {
+		// A skipped event must not hold up the chat during webhook retries.
+		turn.finish()
 	}
 
 	if ambiguous {
@@ -146,9 +167,9 @@ func forwardPayload(ctx context.Context, payload map[string]any, eventName strin
 			return err
 		}
 	}
-	if outgoing != nil {
+	if opts.outgoing != nil {
 		current, err := webhookPolicy(webhookConfig)
-		if err != nil || current != *outgoing {
+		if err != nil || current != *opts.outgoing.policy {
 			return errors.New("outgoing webhook skipped because the sending slot's policy changed")
 		}
 	}
@@ -390,7 +411,10 @@ func isEventWhitelistedForDevice(eventName string, deviceConfig *domainChatStora
 		}
 		return false
 	}
-	return len(config.WhatsappWebhookEvents) == 0 || isEventWhitelisted(eventName)
+	if len(config.WhatsappWebhookEvents) == 0 {
+		return eventName != EventTypeDeviceQR // opt-in: whoever scans its live code links their account to the slot
+	}
+	return isEventWhitelisted(eventName)
 }
 
 // shouldIgnoreWebhookJID reports whether an event should be skipped for WHATSAPP_WEBHOOK
@@ -1686,6 +1710,8 @@ func isRetryableChatwootForwardEvent(eventName string) bool {
 
 // queuedAuthorizationKey carries an edit or revoke decision in a queued payload.
 const queuedAuthorizationKey = "chatwoot_authorized"
+
+var errNoChatwootForwardSlot = errors.New("no Chatwoot forward slot became free in time")
 
 func enqueueChatwootForwardRetry(linkRepo domainChatStorage.IChatStorageRepository, deviceID, eventName string, payload map[string]any, syncErr error) bool {
 	if !isRetryableChatwootForwardEvent(eventName) || linkRepo == nil || strings.TrimSpace(deviceID) == "" || !chatwoot.Retryable(syncErr) {

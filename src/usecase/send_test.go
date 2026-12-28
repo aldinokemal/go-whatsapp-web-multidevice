@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,19 @@ func TestPrepareImageUploadAppliesEXIFOrientationForHD(t *testing.T) {
 	assert.Equal(t, 2, got.Bounds().Dy())
 }
 
+func TestPrepareImageUploadReturnsResizedThumbnailSource(t *testing.T) {
+	var data bytes.Buffer
+	require.NoError(t, jpeg.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1200, 800)), nil))
+	sent, source, err := prepareImageUpload(data.Bytes(), true, false)
+	require.NoError(t, err)
+	require.Equal(t, image.Pt(compressedImageMaxEdge, compressedImageMaxEdge*2/3), source.Bounds().Size())
+	msg, err := imageMessageForUpload(sent, source)
+	require.NoError(t, err)
+	thumb, err := jpeg.DecodeConfig(bytes.NewReader(msg.JPEGThumbnail))
+	require.NoError(t, err)
+	require.Equal(t, utils.ThumbnailMaxWidth, thumb.Width)
+}
+
 func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
@@ -109,7 +124,7 @@ func TestResolveVideoMIME(t *testing.T) {
 	require.Equal(t, "video/avi", resolveVideoMIME([]byte("RIFF\x00\x00\x00\x00AVI ")))
 }
 
-func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
+func TestPrepareVideoKeepsMediaUntilCleanup(t *testing.T) {
 	original := testAVI(t)
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
@@ -120,7 +135,10 @@ func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
 
 	video, err := prepareVideoForSend(context.Background(), domainSend.VideoRequest{Video: upload})
 	require.NoError(t, err)
-	require.Equal(t, original, video.data)
+	sent, err := os.ReadFile(video.path)
+	require.NoError(t, err)
+	require.Equal(t, original, sent)
+	require.Equal(t, "video/avi", video.mimeType)
 	_, err = jpeg.Decode(bytes.NewReader(video.thumbnail))
 	require.NoError(t, err)
 	if _, err := exec.LookPath("ffprobe"); err == nil {
@@ -136,7 +154,14 @@ func TestPrepareVideoReadsMediaBeforeCleanup(t *testing.T) {
 	defer server.Close()
 	streamed, err := prepareVideoForSend(t.Context(), domainSend.VideoRequest{VideoURL: &server.URL})
 	require.NoError(t, err)
-	require.Equal(t, video, streamed)
+	sent, err = os.ReadFile(streamed.path)
+	require.NoError(t, err)
+	require.Equal(t, original, sent)
+	require.Equal(t, video.mimeType, streamed.mimeType)
+	require.Equal(t, video.thumbnail, streamed.thumbnail)
+	require.Equal(t, video.metadata, streamed.metadata)
+	video.cleanup()
+	streamed.cleanup()
 	files, err := os.ReadDir(directory)
 	require.NoError(t, err)
 	require.Empty(t, files)
@@ -313,6 +338,7 @@ func TestVideoThumbnailFFmpegArgsFitInsideBox(t *testing.T) {
 	assert.NotContains(t, args, "scale=100:-1")
 	joined := strings.Join(args, " ")
 	assert.NotContains(t, joined, "100:0")
+	assert.Contains(t, joined, "-threads 1 -i clip.mp4", "the limit must reach the decoder")
 }
 
 func TestBuildHDVideoFFmpegArgsUses1280BoundingBoxWithoutUpscaling(t *testing.T) {
@@ -1029,4 +1055,95 @@ func TestPreviewThumbnailErrorsKeepSignedURLPrivate(t *testing.T) {
 		require.ErrorContains(t, err, reason)
 		require.NotContains(t, err.Error(), "private-value")
 	}
+}
+
+func TestSendLocationOptionalMetadata(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(f.repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	var sent *waE2E.Message
+	sends := 0
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sent, sends = msg, sends+1
+		return whatsmeow.SendResponse{ID: fmt.Sprintf("SENT-%d", sends), Timestamp: time.Now().Truncate(time.Second)}, nil
+	}
+	base := domainSend.BaseRequest{Phone: scopeMember.String(), Duration: new(86400)}
+	location := domainSend.LocationRequest{BaseRequest: base, Latitude: "-7.797068", Longitude: "110.370529"}
+	const coords = "📍 -7.797068, 110.370529"
+	const mapsURL = "https://maps.google.com/?q=-7.797068,110.370529"
+	for _, tt := range []struct{ name, address, content string }{
+		{"", "", coords},
+		{"Tugu", "", coords + " — Tugu"},
+		{"", "Jl. Jend. Sudirman", coords + " — Jl. Jend. Sudirman"},
+		{"Tugu", "Jl. Jend. Sudirman", coords + " — Tugu — Jl. Jend. Sudirman"},
+		{"  ", " Jl. Jend. Sudirman ", coords + " — Jl. Jend. Sudirman"},
+		{"Tugu", mapsURL, coords + " — Tugu — " + mapsURL},
+	} {
+		location.Name, location.Address = tt.name, tt.address
+		resp, err := service.SendLocation(ctx, location)
+		require.NoError(t, err)
+		service.Wait()
+		pin := sent.GetLocationMessage()
+		require.NotNil(t, pin)
+		require.Equal(t, tt.name != "", pin.Name != nil)
+		require.Equal(t, tt.address != "", pin.Address != nil)
+		require.Equal(t, tt.name, pin.GetName())
+		require.Equal(t, tt.address, pin.GetAddress())
+		require.EqualValues(t, -7.797068, pin.GetDegreesLatitude())
+		require.EqualValues(t, 86400, pin.GetContextInfo().GetExpiration())
+
+		stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, base.Phone, resp.MessageID)
+		require.NoError(t, err)
+		require.NotNil(t, stored)
+		require.Equal(t, tt.content, stored.Content)
+
+		forward := domainSend.ForwardRequest{Phone: base.Phone, MessageID: resp.MessageID}
+		scheduler := ScheduleService{repo: f.repo}
+		require.NoError(t, scheduler.validateScheduledForward(ctx, forward))
+		_, err = service.SendForward(ctx, forward)
+		require.NoError(t, err)
+		require.Equal(t, stored.Content, sent.GetExtendedTextMessage().GetText())
+	}
+}
+
+func TestSendVideoNote(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(f.repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
+		return whatsmeow.UploadResponse{URL: "https://mmg.example/v", DirectPath: "/v", FileLength: 4}, nil
+	}
+	var sent *waE2E.Message
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sent = msg
+		return whatsmeow.SendResponse{ID: "NOTE", Timestamp: time.Now().Truncate(time.Second)}, nil
+	}
+	upload, cleanup, err := utils.NewMultipartFile("video", "note.avi", "video/avi", bytes.NewReader(testAVI(t)))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	base := domainSend.BaseRequest{Phone: scopeMember.String(), Duration: new(86400)}
+	_, err = service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: upload, AsNote: true})
+	require.NoError(t, err)
+	require.Nil(t, sent.VideoMessage)
+	note := sent.GetPtvMessage()
+	require.NotNil(t, note)
+	require.Equal(t, "/v", note.GetDirectPath())
+	require.NotEmpty(t, note.GetJPEGThumbnail())
+	require.EqualValues(t, 86400, note.GetContextInfo().GetExpiration())
+
+	service.Wait()
+	stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, base.Phone, "NOTE")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, "video_note", stored.MediaType)
+}
+
+// client.SendMessage cannot send channel polls, and both answer alike while offline.
+func TestSendServiceUsesTheChannelAwareSender(t *testing.T) {
+	require.Equal(t, reflect.ValueOf(whatsapp.SendMessage).Pointer(), reflect.ValueOf(NewSendService(nil).sendMessage).Pointer())
 }

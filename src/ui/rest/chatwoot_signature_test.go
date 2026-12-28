@@ -2,7 +2,6 @@ package rest
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
@@ -74,38 +72,33 @@ func TestAgentReplyFollowsDeviceSignature(t *testing.T) {
 	}
 }
 
-// The shared webhook delivers a reply on the stored row alone, also when the
-// registry cannot build a client for it.
-func TestDeviceSignatureAppliesWithoutUsableClient(t *testing.T) {
-	withSignConfig(t, true, "\n\n")
-	previousHosts := config.ChatwootAllowedHosts
-	config.ChatwootAllowedHosts = []string{"other.example.com"}
-	t.Cleanup(func() { config.ChatwootAllowedHosts = previousHosts })
+// The verified device opted out. Deleting its config before delivery must
+// not expose the agent's name through the global default.
+func TestAgentReplyKeepsVerifiedSignature(t *testing.T) {
+	withChatwootWebhookSecret(t, "secret")
+	withSignConfig(t, true, " - ")
 	off := false
 	repo := &deviceWebhookTestRepo{count: 1, cfg: &domainChatStorage.ChatwootDeviceConfig{
-		ID: 1, DeviceID: "dev", ChatwootURL: "https://chat.example.com", AccountID: 1, InboxID: 2, APIToken: "t", Enabled: true, SignMsg: &off,
+		ID: 1, DeviceID: "dev", AccountID: 1, InboxID: 2, Enabled: true, SignMsg: &off,
 	}}
-	chatwoot.InitClientRegistry(repo)
-	t.Cleanup(func() { chatwoot.InitClientRegistry(nil) })
-	handler := &ChatwootHandler{ChatStorageRepo: repo}
-	require.Nil(t, handler.resolveChatwootForDevice("dev"))
-	sign, _ := handler.chatwootSignature("dev")
-	require.False(t, sign)
-}
-
-type unreadableSignatureRepo struct{ deviceWebhookTestRepo }
-
-func (*unreadableSignatureRepo) GetChatwootDeviceConfigByIdentifier(string) (*domainChatStorage.ChatwootDeviceConfig, error) {
-	return nil, errors.New("database is locked")
-}
-
-// The device may have switched its signature off, so an unreadable config must
-// not fall back to the global setting.
-func TestUnreadableDeviceSignatureSendsUnsigned(t *testing.T) {
-	withSignConfig(t, true, "\n\n")
-	handler := &ChatwootHandler{ChatStorageRepo: &unreadableSignatureRepo{}}
-	sign, _ := handler.chatwootSignature("dev")
-	require.False(t, sign)
+	dm := whatsapp.NewDeviceManager(nil, nil, nil)
+	dm.AddDevice(whatsapp.NewDeviceInstance("dev", nil, nil))
+	sender := &signatureTestSender{}
+	handler := &ChatwootHandler{DeviceManager: dm, ChatStorageRepo: repo, SendUsecase: sender}
+	app := fiber.New()
+	app.Post("/", func(c fiber.Ctx) error {
+		route := chatwootWebhookRoute{DeviceID: "dev", ConfigID: 1, AccountID: 1, InboxID: 2, Destination: "628111111111"}
+		if status := handler.chatwootWebhookRouteGate(c, &route); status != 0 {
+			return c.SendStatus(status)
+		}
+		repo.cfg = nil
+		payload := chatwoot.WebhookPayload{Content: "Hello"}
+		payload.Sender.Name = "Jane"
+		return handler.deliverChatwootReply(c, payload, route, chatwoot.Contact{})
+	})
+	resp, _ := doJSON(t, app, http.MethodPost, "/?secret=secret", "{}")
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+	require.Equal(t, []string{"Hello"}, sender.sent)
 }
 
 func TestChatwootConfigSignatureFields(t *testing.T) {

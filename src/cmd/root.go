@@ -19,6 +19,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/cli"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/mediastore"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -178,6 +179,50 @@ func loadWebhookDeliveryConfig(cmd *cobra.Command) error {
 // webhookHeaderEntries holds the raw "Name: value" entries before parsing.
 var webhookHeaderEntries []string
 
+// sendPacingDaily and sendPacingNewChats hold the raw limit lists before parsing.
+var sendPacingDaily, sendPacingNewChats string
+
+// loadSendPacingConfig applies the send pacing settings from the environment
+// unless the matching flag was passed. A malformed list stops startup instead
+// of silently running without the limits the operator asked for.
+func loadSendPacingConfig(cmd *cobra.Command) error {
+	flags := cmd.PersistentFlags()
+	if raw := viper.GetString("whatsapp_send_pacing_enabled"); raw != "" && !flags.Changed("send-pacing-enabled") {
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_SEND_PACING_ENABLED must be true or false")
+		}
+		config.SendPacingEnabled = enabled
+	}
+	for _, list := range []struct {
+		env, flag string
+		raw       string
+		target    *[]int
+		optional  bool // a single 0 turns the cap off
+	}{
+		{"whatsapp_send_pacing_daily_limits", "send-pacing-daily-limits", sendPacingDaily, &config.SendPacingDailyLimits, false},
+		{"whatsapp_send_pacing_new_chat_limits", "send-pacing-new-chat-limits", sendPacingNewChats, &config.SendPacingNewChatLimits, true},
+	} {
+		raw := list.raw
+		if env := viper.GetString(list.env); env != "" && !flags.Changed(list.flag) {
+			raw = env
+		}
+		*list.target = nil
+		if raw = strings.TrimSpace(raw); raw == "" || (list.optional && raw == "0") {
+			continue
+		}
+		limits, err := config.ParseSendPacingLimits(raw)
+		if err != nil {
+			return fmt.Errorf("%s or --%s: %w", strings.ToUpper(list.env), list.flag, err)
+		}
+		*list.target = limits
+	}
+	if config.SendPacingEnabled && len(config.SendPacingDailyLimits) == 0 {
+		return fmt.Errorf("send pacing needs WHATSAPP_SEND_PACING_DAILY_LIMITS or --send-pacing-daily-limits")
+	}
+	return nil
+}
+
 // positiveUint32Setting parses a whole-number setting of at least 1.
 func positiveUint32Setting(name, raw string) (uint32, error) {
 	n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 32)
@@ -201,20 +246,27 @@ func loadDeviceName(cmd *cobra.Command, name string) {
 }
 
 func loadMediaStorage() error {
+	remote, err := configuredMediaStore()
+	if err == nil {
+		mediastore.Remote = remote
+	}
+	return err
+}
+
+func configuredMediaStore() (*mediastore.S3, error) {
 	switch strings.ToLower(strings.TrimSpace(config.MediaStorage)) {
 	case "local":
-		mediastore.Remote = nil
-		return nil
+		return nil, nil
 	case "s3":
 		var pathStyle bool
 		var err error
 		if raw := viper.GetString("s3_force_path_style"); raw != "" {
 			pathStyle, err = strconv.ParseBool(strings.TrimSpace(raw))
 			if err != nil {
-				return fmt.Errorf("S3_FORCE_PATH_STYLE must be true or false")
+				return nil, fmt.Errorf("S3_FORCE_PATH_STYLE must be true or false")
 			}
 		}
-		mediastore.Remote, err = mediastore.NewS3(mediastore.S3Config{
+		return mediastore.NewS3(mediastore.S3Config{
 			Bucket:          viper.GetString("s3_bucket"),
 			Region:          viper.GetString("s3_region"),
 			Endpoint:        viper.GetString("s3_endpoint"),
@@ -224,9 +276,8 @@ func loadMediaStorage() error {
 			SessionToken:    viper.GetString("s3_session_token"),
 			ForcePathStyle:  pathStyle,
 		})
-		return err
 	default:
-		return fmt.Errorf("MEDIA_STORAGE or --media-storage must be local or s3")
+		return nil, fmt.Errorf("MEDIA_STORAGE or --media-storage must be local or s3")
 	}
 }
 
@@ -234,6 +285,15 @@ func loadMediaStorage() error {
 func initEnvConfig() {
 	utils.LoadConfig(".")
 	fmt.Println(utils.RedactSettings(viper.AllSettings()))
+	if err := applyEnvSettings(); err != nil {
+		logrus.Fatal(err)
+	}
+	if err := loadMediaStorage(); err != nil {
+		logrus.Fatal(err)
+	}
+}
+
+func applyEnvSettings() error {
 	flags := rootCmd.PersistentFlags()
 	envString := func(flag, key string, target *string) {
 		if raw := viper.GetString(key); raw != "" && !flags.Changed(flag) {
@@ -259,16 +319,19 @@ func initEnvConfig() {
 
 	loadDeviceName(rootCmd, viper.GetString("app_os"))
 	if err := loadFullHistoryConfig(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
 	}
 	if err := loadTimezoneConfig(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
 	}
 	if err := loadPositiveDurations(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
 	}
 	if err := loadWebhookDeliveryConfig(rootCmd); err != nil {
-		logrus.Fatal(err)
+		return err
+	}
+	if err := loadSendPacingConfig(rootCmd); err != nil {
+		return err
 	}
 
 	envString("port", "app_port", &config.AppPort)
@@ -279,7 +342,7 @@ func initEnvConfig() {
 		// A typo must not silently leave files public.
 		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
 		if err != nil {
-			logrus.Fatal("APP_STATICS_REQUIRE_AUTH must be true or false")
+			return fmt.Errorf("APP_STATICS_REQUIRE_AUTH must be true or false")
 		}
 		config.AppStaticsRequireAuth = enabled
 	}
@@ -298,14 +361,19 @@ func initEnvConfig() {
 	envString("db-keys-uri", "db_keys_uri", &config.DBKeysURI)
 	envString("chat-storage-uri", "chat_storage_uri", &config.ChatStorageURI)
 	envString("media-storage", "media_storage", &config.MediaStorage)
-	if err := loadMediaStorage(); err != nil {
-		logrus.Fatal(err)
-	}
 
 	envString("autoreply", "whatsapp_auto_reply", &config.WhatsappAutoReplyMessage)
 	envBool("auto-mark-read", "whatsapp_auto_mark_read", &config.WhatsappAutoMarkRead)
 	envBool("auto-download-media", "whatsapp_auto_download_media", &config.WhatsappAutoDownloadMedia)
 	envBool("ignore-status-media", "whatsapp_ignore_status_media", &config.WhatsappIgnoreStatusMedia)
+	if raw := viper.GetString("whatsapp_send_exact_number"); raw != "" && !flags.Changed("send-exact-number") {
+		// A typo must not silently allow sends to another spelling.
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_SEND_EXACT_NUMBER must be true or false")
+		}
+		config.WhatsappSendExactNumber = enabled
+	}
 	envList("webhook", "whatsapp_webhook", &config.WhatsappWebhook)
 	envString("webhook-secret", "whatsapp_webhook_secret", &config.WhatsappWebhookSecret)
 	envBool("webhook-insecure-skip-verify", "whatsapp_webhook_insecure_skip_verify", &config.WhatsappWebhookInsecureSkipVerify)
@@ -368,6 +436,7 @@ func initEnvConfig() {
 		config.ChatwootInboxID = viper.GetInt("chatwoot_inbox_id")
 	}
 	config.ChatwootForwardRESTSends = viper.GetBool("chatwoot_forward_rest_sends")
+	return nil
 }
 
 func initFlags() {
@@ -396,7 +465,7 @@ func initFlags() {
 		&config.WhatsappFullHistorySync,
 		"full-history-sync", "",
 		config.WhatsappFullHistorySync,
-		`pair as Desktop and ask the phone for the FULL message history (new pairings only) --full-history-sync=<true|false> | example: --full-history-sync=true`,
+		`import FULL history batches and request them when pairing as Desktop --full-history-sync=<true|false> | example: --full-history-sync=true`,
 	)
 	rootCmd.PersistentFlags().Uint32VarP(
 		&config.WhatsappFullHistoryDays,
@@ -535,6 +604,12 @@ func initFlags() {
 		config.WhatsappIgnoreStatusMedia,
 		`ignore downloading status media --ignore-status-media <true/false> | example: --ignore-status-media=true`,
 	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.WhatsappSendExactNumber,
+		"send-exact-number", "",
+		config.WhatsappSendExactNumber,
+		`send only to the exact number given, and reject one that WhatsApp registered under another spelling --send-exact-number <true/false> | example: --send-exact-number=true`,
+	)
 	rootCmd.PersistentFlags().StringSliceVarP(
 		&config.WhatsappWebhook,
 		"webhook", "w",
@@ -557,7 +632,7 @@ func initFlags() {
 		&config.WhatsappWebhookEvents,
 		"webhook-events", "",
 		config.WhatsappWebhookEvents,
-		`whitelist of events to forward to webhook (empty = all events) --webhook-events <string> | example: --webhook-events="message,message.ack,group.participants"`,
+		`whitelist of events to forward to webhook (empty = all events except device.qr) --webhook-events <string> | example: --webhook-events="message,message.ack,group.participants"`,
 	)
 	rootCmd.PersistentFlags().StringSliceVarP(
 		&config.WhatsappWebhookIgnoreJids,
@@ -626,6 +701,24 @@ func initFlags() {
 		"whatsapp-proxy", "",
 		config.WhatsappProxy,
 		`outbound proxy for the WhatsApp WebSocket dialer --whatsapp-proxy <string> | example: --whatsapp-proxy="socks5://user:pass@host:1080"`,
+	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.SendPacingEnabled,
+		"send-pacing-enabled", "",
+		config.SendPacingEnabled,
+		`limit daily sends and new conversations per account --send-pacing-enabled <true/false> | example: --send-pacing-enabled=true`,
+	)
+	rootCmd.PersistentFlags().StringVarP(
+		&sendPacingDaily,
+		"send-pacing-daily-limits", "",
+		"",
+		`sends allowed per UTC day since pairing, the last entry repeating --send-pacing-daily-limits <list> | example: --send-pacing-daily-limits="20,40,80,160"`,
+	)
+	rootCmd.PersistentFlags().StringVarP(
+		&sendPacingNewChats,
+		"send-pacing-new-chat-limits", "",
+		"",
+		`new conversations allowed per UTC day, in the same format (0 = no cap) --send-pacing-new-chat-limits <list> | example: --send-pacing-new-chat-limits="5,10,20"`,
 	)
 	rootCmd.PersistentFlags().BoolVarP(
 		&config.WhatsappPresencePulseEnabled,
@@ -795,12 +888,19 @@ func initFlags() {
 
 const defaultChatStorageURI = "file:storages/chatstorage.db"
 
-func chatStorageURI() (string, error) {
+func chatStorageOverride() (string, error) {
 	if override := strings.Trim(config.ChatStorageURI, `"'`); override != "" {
 		if !whatsapp.IsPostgresURI(override) && !strings.HasPrefix(override, "file:") {
 			return "", fmt.Errorf("CHAT_STORAGE_URI must start with file:, postgres:// or postgresql://")
 		}
 		return override, nil
+	}
+	return "", nil
+}
+
+func chatStorageURI() (string, error) {
+	if uri, err := chatStorageOverride(); err != nil || uri != "" {
+		return uri, err
 	}
 	return defaultStoreURI(defaultChatStorageURI)
 }
@@ -809,18 +909,25 @@ func chatStorageURI() (string, error) {
 // store. Keep each existing SQLite file independently on an in-place upgrade.
 // A failed lookup must never be treated as permission to start with empty data.
 func defaultStoreURI(sqliteURI string) (string, error) {
+	uri, retained, err := resolveDefaultStore(sqliteURI)
+	if retained {
+		logrus.Infof("Keeping existing %s alongside PostgreSQL sessions", sqliteURI)
+	}
+	return uri, err
+}
+
+func resolveDefaultStore(sqliteURI string) (uri string, retained bool, err error) {
 	if !whatsapp.IsPostgresURI(config.DBURI) {
-		return sqliteURI, nil
+		return sqliteURI, false, nil
 	}
 	existing, err := whatsapp.ExistingSQLiteFileURI(sqliteURI)
 	if err != nil {
-		return "", fmt.Errorf("check previous storage %s: %w", sqliteURI, err)
+		return "", false, fmt.Errorf("check previous storage %s: %w", sqliteURI, err)
 	}
 	if existing != "" {
-		logrus.Infof("Keeping existing %s alongside PostgreSQL sessions", sqliteURI)
-		return sqliteURI, nil
+		return sqliteURI, true, nil
 	}
-	return config.DBURI, nil
+	return config.DBURI, false, nil
 }
 
 // A fresh database must not let startup cleanup remove another store's
@@ -954,7 +1061,7 @@ func initApp(ctx context.Context) services {
 			Schedule:   scheduler,
 			User:       usecase.NewUserService(repo),
 			Message:    usecase.NewMessageService(repo),
-			Group:      usecase.NewGroupService(),
+			Group:      usecase.NewGroupService(send),
 			Newsletter: usecase.NewNewsletterService(),
 		},
 		Call:            usecase.NewCallService(repo),
@@ -968,9 +1075,82 @@ func initApp(ctx context.Context) services {
 	}
 }
 
-// Execute adds all child commands to the root command and sets flags appropriately.
-func Execute() {
-	if err := rootCmd.Execute(); err != nil {
-		os.Exit(1)
+// Report commands own both output streams. Cobra may include flag values
+// and positional arguments in its errors, so never print those errors.
+func configureReportCommand(cmd *cobra.Command, name, mode string) {
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	cmd.Args = cobra.NoArgs
+	cmd.Annotations = map[string]string{"reportCommand": name, "reportMode": mode}
+	cmd.Flags().Bool("json", false, "Print one JSON report")
+}
+
+type reportExit int
+
+func (code reportExit) Error() string { return "command report completed with nonzero status" }
+
+func writeReport(cmd *cobra.Command, report cli.Report) error {
+	jsonMode, _ := cmd.Flags().GetBool("json")
+	if code := renderReport(cmd, report, jsonMode); code != 0 {
+		return reportExit(code)
 	}
+	return nil
+}
+
+func renderReport(cmd *cobra.Command, report cli.Report, jsonMode bool) int {
+	if err := cli.Write(cmd.OutOrStdout(), report, jsonMode); err != nil {
+		return 3
+	}
+	return cli.ExitCode(report)
+}
+
+// Prefer the parsed setting. After a parse failure, recover a later --json
+// on a best-effort basis, skipping values consumed by known flags.
+func usageJSON(cmd *cobra.Command, args []string) bool {
+	flags := cmd.Flags()
+	if flags.Changed("json") {
+		enabled, _ := flags.GetBool("json")
+		return enabled
+	}
+	enabled := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "--json" {
+			enabled = true
+		} else if value, ok := strings.CutPrefix(arg, "--json="); ok {
+			b, err := strconv.ParseBool(value)
+			enabled = err != nil || b
+		} else if name, ok := strings.CutPrefix(arg, "--"); ok {
+			if flag := flags.Lookup(name); flag != nil && flag.NoOptDefVal == "" {
+				i++
+			}
+		} else if len(arg) == 2 && arg[0] == '-' {
+			if flag := flags.ShorthandLookup(arg[1:]); flag != nil && flag.NoOptDefVal == "" {
+				i++
+			}
+		}
+	}
+	return enabled
+}
+
+// Execute preserves Cobra's legacy output and status for ordinary commands.
+func Execute() {
+	cmd, err := rootCmd.ExecuteC()
+	if err == nil {
+		return
+	}
+	if code, ok := err.(reportExit); ok {
+		os.Exit(int(code))
+	}
+	if name := cmd.Annotations["reportCommand"]; name != "" {
+		report := cli.NewReport(name, cmd.Annotations["reportMode"], "correct_arguments", cli.Check{
+			ID: "arguments", Status: "fail", Code: "INVALID_ARGUMENTS", Action: "correct_arguments",
+		})
+		report.Status = "usage_error"
+		os.Exit(renderReport(cmd, report, usageJSON(cmd, os.Args[1:])))
+	}
+	os.Exit(1)
 }

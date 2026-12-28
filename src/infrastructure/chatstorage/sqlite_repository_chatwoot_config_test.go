@@ -556,6 +556,10 @@ func TestSQLiteRepositoryWebhookSecretMigrationKeepsExistingConfigs(t *testing.T
 	if err != nil || len(all) != 2 {
 		t.Fatalf("list after upgrade: %v (%d rows, want 2)", err, len(all))
 	}
+	for _, cfg := range all {
+		require.Nil(t, cfg.SignMsg)
+		require.Nil(t, cfg.SignDelimiter)
+	}
 	busine, err := repo.GetChatwootDeviceConfigByIdentifier("628111111111@s.whatsapp.net")
 	if err != nil || busine == nil {
 		t.Fatalf("get upgraded row: %v (%+v)", err, busine)

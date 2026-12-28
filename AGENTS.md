@@ -35,6 +35,9 @@ enabled; both transports share the same device manager and usecases.
 
 ## Task entry points
 
+- [CLI installation and diagnostics](docs/cli.md) use `src/cmd/` and
+  `src/internal/{cli,setup,doctor}/`. Keep offline checks independent of server
+  startup. Use private temporary projects and mock receivers for acceptance tests.
 - DTOs and interfaces: [domains](src/domains/AGENTS.md). Business orchestration:
   [usecases](src/usecase/AGENTS.md). Input rules: [validation](src/validations/AGENTS.md).
 - REST, MCP, and websocket transport: [UI adapters](src/ui/AGENTS.md). For MCP

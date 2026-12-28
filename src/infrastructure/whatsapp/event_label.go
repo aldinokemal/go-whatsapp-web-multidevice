@@ -31,26 +31,31 @@ type labelRemovalKey struct {
 	timestamp   int64
 }
 
+type labelRemoval struct {
+	fromLID, ignoredByHTTP bool
+}
+
 var labelRemovals sync.Map
 
-func pairedLabelRemoval(client *whatsmeow.Client, evt *events.AppState, payload map[string]any) bool {
+func pairedLabelRemoval(client *whatsmeow.Client, evt *events.AppState, payload map[string]any, ignoredByHTTP bool) (paired, firstIgnored bool) {
 	if client == nil || evt.GetTimestamp() <= 0 || evt.LabelAssociationAction.GetLabeled() {
-		return false
+		return false, false
 	}
 	chat, _ := payload["chat_id"].(string)
 	if chat == "" {
-		return false
+		return false, false
 	}
 	key := labelRemovalKey{client, chat, evt.Index[1], evt.GetTimestamp()}
 	_, fromLID := payload["chat_lid"]
 	// Webhook goroutines may run in either order. Keep the first spelling
 	// only for the webhook processing window.
-	first, loaded := labelRemovals.LoadOrStore(key, fromLID)
+	value, loaded := labelRemovals.LoadOrStore(key, labelRemoval{fromLID, ignoredByHTTP})
 	if !loaded {
 		time.AfterFunc(30*time.Second, func() { labelRemovals.Delete(key) })
-		return false
+		return false, false
 	}
-	return first != fromLID
+	first := value.(labelRemoval)
+	return first.fromLID != fromLID, first.ignoredByHTTP
 }
 
 func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, deviceID string, client *whatsmeow.Client) error {
@@ -67,13 +72,18 @@ func forwardLabelAppStateToWebhook(ctx context.Context, evt *events.AppState, de
 	if deviceID != "" {
 		body["device_jid"] = deviceID
 	}
-	// Only the LID spelling carries chat_lid. An ignored spelling must not
-	// reserve the pair, or an "@lid" exclusion would drop the PN one too.
-	if eventName == EventTypeLabelAssociation && !shouldIgnoreWebhookJID(body) && pairedLabelRemoval(client, evt, payload) {
-		return nil
+	var opts webhookOptions
+	if eventName == EventTypeLabelAssociation {
+		// The first spelling already reached the socket. HTTP may still
+		// need the PN spelling when the first one matched an @lid filter.
+		paired, firstIgnored := pairedLabelRemoval(client, evt, payload, shouldIgnoreWebhookJID(body))
+		if paired && !firstIgnored {
+			return nil
+		}
+		opts.skipWebSocket = paired
 	}
 
-	return forwardPayloadToConfiguredWebhooks(ctx, body, eventName)
+	return forwardPayload(ctx, body, eventName, opts)
 }
 
 func buildLabelAppStatePayload(ctx context.Context, evt *events.AppState, client *whatsmeow.Client) (string, map[string]any) {

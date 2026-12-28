@@ -20,7 +20,9 @@ to drain pending writes before shutdown.
 - `SendForward` reuses stored media by default. `force_reupload` recovers media
   before sending. Newsletter media always needs a fresh upload and its handle.
   Never resend after an ambiguous WhatsApp acknowledgement.
-- `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
+- `wrapSendMessage` calls `whatsapp.SendMessage` and normalizes errors. It sends channel
+  polls itself because whatsmeow omits their `polltype`. Channel reactions go through
+  `SendChannelReaction` with the post's server ID. Both wait for WhatsApp's answer. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
   Persist the acknowledged poll with its options before releasing the idempotency key.
   On a failed transaction, keep the message ID and warn that local voting data is
@@ -30,6 +32,8 @@ to drain pending writes before shutdown.
   policy later changes or cannot be confirmed. Do not log endpoint URLs.
   Use the paired sender snapshot for idempotency, poll secrets and scheduled
   IDs. Resolve unique mentions within the parent send deadline.
+  Resolve recipients through `lookupForSend`: `WHATSAPP_SEND_EXACT_NUMBER` skips
+  the phone-number lookup there, so sends never switch spelling.
   After HTTP requests and the scheduler finish, drain the base sender with
   `Wait` before closing storage.
   `sendAndStore` also applies an `Idempotency-Key` from the context
@@ -39,6 +43,14 @@ to drain pending writes before shutdown.
   A storage lookup error must stop the send. Keyed polls reuse the secret from
   whatsmeow's message secret store. When outgoing webhooks are enabled, reserve
   capacity before sending and release it after delivery or on send failure.
+- Send pacing (`whatsapp.Pacing`, see the WhatsApp infrastructure notes) is
+  reserved in `sendAndStore` after the idempotency replay and right before
+  dispatch, so a replay or a local failure costs no allowance. Pass the raw
+  WhatsApp response to `PacingHold.Finish` once before storage or error mapping.
+  Scheduled sends wait for the pacing retry time or 30 seconds after a
+  pacing read failure without using an attempt. Blast defers the account
+  in the transaction that releases the claim and keeps the row pending
+  when a pacing read fails.
 - `schedule.go` owns the worker and the `scheduledSendService` decorator. Keep
   `scheduleStore` limited to `ScheduledSendRepository` and scoped forward lookups.
   Branch on `IsScheduled()` in the decorator and register each schedulable type
@@ -58,6 +70,7 @@ to drain pending writes before shutdown.
   dispatches to must go through `wrapSendMessage` (or `sendAndStore`, its body), which applies
   the pinned id.
   Polls also persist `pending_poll_secret` with the id and reuse it in the builder.
+  Keep both through pre-dispatch waits, including pacing at zero attempts.
   Legacy unknown attempts are skipped/failed; no exactly-once delivery is promised.
 - `blast.go` and `blast_worker.go` use the undecorated sender. Store one rendered
   row per recipient and one shared upload. The registry and full preview
@@ -89,10 +102,11 @@ to drain pending writes before shutdown.
   Preserve the poll creator in the original message key. For a group poll
   created under a phone JID, refresh group info before voting. Use the
   current group addressing mode for the voter, including withdrawals.
-  Direct votes use the paired LID. Only whatsmeow writes the actual poll ID in the
-  message secret store. Reserve keyed retries under `gowa-poll-retry:` so
-  a phone alias cannot mask the original LID. An explicit empty option
-  list withdraws a vote. Never infer a missing list.
+  Direct votes use the paired LID. Only whatsmeow, and `whatsapp.SendMessage` for
+  channel polls, write the actual poll ID in the message secret store. Reserve
+  keyed retries under `gowa-poll-retry:` so a phone alias cannot mask the
+  original LID. An explicit empty option list withdraws a vote. Never infer a
+  missing list.
   Chat deletion uses the latest message across phone and LID aliases. Clean up
   only the acknowledged range, after `SendAppState` succeeds.
 - `group.go` handles participant JIDs and group settings, `user.go` account/contact

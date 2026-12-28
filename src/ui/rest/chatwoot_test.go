@@ -222,8 +222,6 @@ func TestComposeOutgoingText(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			withSignConfig(t, tt.signMsg, tt.delimiter)
-
 			payload := chatwoot.WebhookPayload{
 				Content: tt.content,
 				Sender:  chatwoot.Contact{Name: tt.sender},
