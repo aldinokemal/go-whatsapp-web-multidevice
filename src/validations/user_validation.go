@@ -2,12 +2,15 @@ package validations
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
 	domainUser "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/user"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
+	"go.mau.fi/whatsmeow/types"
 )
 
 func ValidateUserInfo(ctx context.Context, request domainUser.InfoRequest) error {
@@ -72,6 +75,63 @@ func ValidateChangePushName(ctx context.Context, request domainUser.ChangePushNa
 var blockContact = regexp.MustCompile(`^(\+?[1-9][0-9]{0,14}(@s\.whatsapp\.net)?|[0-9]+@lid)$`)
 
 func ValidateBlock(ctx context.Context, request domainUser.BlockRequest) error {
+	err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Phone, validation.Required, validation.Match(blockContact).Error("must be an international phone number, phone JID or contact LID")),
+	)
+
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+
+	return nil
+}
+
+var privacyAudience = privacyValues(types.PrivacySettingAll, types.PrivacySettingContacts, types.PrivacySettingContactBlacklist, types.PrivacySettingNone)
+
+// PrivacySettings maps each MyPrivacySettingResponse field to its whatsmeow
+// category and the values whatsmeow documents for it in types/user.go.
+var PrivacySettings = map[string]struct {
+	Type   types.PrivacySettingType
+	Values []any
+}{
+	"group_add":     {types.PrivacySettingTypeGroupAdd, privacyAudience},
+	"last_seen":     {types.PrivacySettingTypeLastSeen, privacyAudience},
+	"status":        {types.PrivacySettingTypeStatus, privacyAudience},
+	"profile":       {types.PrivacySettingTypeProfile, privacyAudience},
+	"read_receipts": {types.PrivacySettingTypeReadReceipts, privacyValues(types.PrivacySettingAll, types.PrivacySettingNone)},
+	"online":        {types.PrivacySettingTypeOnline, privacyValues(types.PrivacySettingAll, types.PrivacySettingMatchLastSeen)},
+	"call_add":      {types.PrivacySettingTypeCallAdd, privacyValues(types.PrivacySettingAll, types.PrivacySettingKnown)},
+	"messages":      {types.PrivacySettingTypeMessages, privacyValues(types.PrivacySettingAll, types.PrivacySettingContacts)},
+	"defense":       {types.PrivacySettingTypeDefense, privacyValues(types.PrivacySettingOnStandard, types.PrivacySettingOff)},
+	"stickers":      {types.PrivacySettingTypeStickers, privacyValues(types.PrivacySettingContacts, types.PrivacySettingContactAllowlist, types.PrivacySettingNone)},
+}
+
+func privacyValues(values ...types.PrivacySetting) []any {
+	strs := make([]any, len(values))
+	for i, value := range values {
+		strs[i] = string(value)
+	}
+	return strs
+}
+
+func ValidateChangePrivacySetting(ctx context.Context, request domainUser.ChangePrivacySettingRequest) error {
+	setting, known := PrivacySettings[request.Setting]
+	err := validation.ValidateStructWithContext(ctx, &request,
+		validation.Field(&request.Setting, validation.Required, validation.By(func(any) error {
+			if !known {
+				return errors.New("must be one of group_add, last_seen, status, profile, read_receipts, online, call_add, messages, defense, stickers")
+			}
+			return nil
+		})),
+		validation.Field(&request.Value, validation.Required, validation.When(known, validation.In(setting.Values...).Error(fmt.Sprintf("must be one of %v", setting.Values)))),
+	)
+	if err != nil {
+		return pkgError.ValidationError(err.Error())
+	}
+	return nil
+}
+
+func ValidateLIDLookup(ctx context.Context, request domainUser.LIDRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required, validation.Match(blockContact).Error("must be an international phone number, phone JID or contact LID")),
 	)

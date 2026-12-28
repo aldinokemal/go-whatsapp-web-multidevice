@@ -51,11 +51,11 @@ func (s *serviceDevice) ListDevices(_ context.Context, request pagination.Reques
 	return result, nil
 }
 
-func (s *serviceDevice) GetDevice(_ context.Context, deviceID string) (*domainDevice.Device, error) {
+func (s *serviceDevice) GetDevice(ctx context.Context, deviceID string) (*domainDevice.Device, error) {
 	if s.manager == nil {
 		return nil, fmt.Errorf("device manager not initialized")
 	}
-	if inst, ok := s.manager.GetDevice(deviceID); ok {
+	if inst, ok := s.manager.GetDeviceForRequest(ctx, deviceID); ok {
 		device := convertInstance(inst)
 		return &device, nil
 	}

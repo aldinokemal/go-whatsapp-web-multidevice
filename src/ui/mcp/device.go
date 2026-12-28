@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -16,33 +18,40 @@ type deviceResolver interface {
 	ResolveDevice(deviceID string) (*whatsapp.DeviceInstance, string, error)
 }
 
-// resolveDeviceContext returns a context carrying the device a tool call acts
-// on. Priority: explicit device_id argument > device injected by the HTTP
-// layer from the X-Device-Id header (see route.go) > error. Mirrors REST's
-// DeviceMiddleware semantics for MCP handlers.
+// Resolve the effective selector only for tools. A Basic or OAuth client's
+// default header must not obstruct discovery or an explicit device_id.
 func resolveDeviceContext(ctx context.Context, request mcpg.CallToolRequest, resolver deviceResolver) (context.Context, *whatsapp.DeviceInstance, error) {
-	ctx, inst, err := resolveRequestedDevice(ctx, request, resolver)
-	if err == nil {
-		if grant, ok := oauth.MCPGrant(ctx); ok && !grant.AllowsDevice(inst.ID()) {
-			return ctx, nil, fmt.Errorf("device %s is not allowed for this OAuth client; re-authorize it with that device", inst.ID())
-		}
+	inst, _ := whatsapp.DeviceFromContext(ctx)
+	id := strings.TrimSpace(request.GetString("device_id", ""))
+	if id == "" && inst == nil {
+		id = strings.TrimSpace(request.Header.Get(middleware.DeviceIDHeader))
 	}
-	return ctx, inst, err
-}
-
-func resolveRequestedDevice(ctx context.Context, request mcpg.CallToolRequest, resolver deviceResolver) (context.Context, *whatsapp.DeviceInstance, error) {
-	if deviceID := strings.TrimSpace(request.GetString("device_id", "")); deviceID != "" {
-		if resolver == nil {
-			return ctx, nil, errors.New("device manager not initialized")
-		}
-		inst, _, err := resolver.ResolveDevice(deviceID)
-		if err != nil {
+	if id != "" && resolver == nil {
+		return ctx, nil, errors.New("device manager not initialized")
+	}
+	grant, scoped := oauth.MCPGrant(ctx)
+	if resolver != nil && (id != "" || inst == nil) {
+		var err error
+		inst, _, err = resolver.ResolveDevice(id)
+		if err != nil && id != "" {
+			if scoped && deviceapi.Active(ctx) {
+				return ctx, nil, deviceapi.ErrAccessDenied
+			}
 			return ctx, nil, err
 		}
-		return whatsapp.ContextWithDevice(ctx, inst), inst, nil
 	}
-	if inst, ok := whatsapp.DeviceFromContext(ctx); ok && inst != nil {
-		return ctx, inst, nil
+	if inst == nil {
+		return ctx, nil, errors.New("device identification required: set the X-Device-Id header or pass device_id")
 	}
-	return ctx, nil, errors.New("device identification required: set the X-Device-Id header or pass device_id")
+	// Recheck even the key-pinned slot in case credentials changed in flight.
+	if err := deviceapi.CheckDevice(ctx, inst); err != nil {
+		return ctx, nil, err
+	}
+	if scoped && !grant.AllowsDevice(inst.ID()) {
+		if deviceapi.Active(ctx) {
+			return ctx, nil, deviceapi.ErrAccessDenied
+		}
+		return ctx, nil, fmt.Errorf("device %s is not allowed for this OAuth client; re-authorize it with that device", inst.ID())
+	}
+	return deviceapi.Bind(ctx, inst), inst, nil
 }

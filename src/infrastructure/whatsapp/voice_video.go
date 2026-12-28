@@ -85,7 +85,7 @@ func (c *pluginCall) SendVideo(frame []byte, orientation int) {
 				request()
 			}
 		} else if err != nil {
-			c.Abort()
+			c.fail()
 		}
 	}
 }

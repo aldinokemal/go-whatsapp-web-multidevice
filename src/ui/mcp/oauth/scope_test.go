@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -84,8 +85,8 @@ func TestConsentGrantsTickedScopesAndDevices(t *testing.T) {
 	for _, scope := range []string{ScopeRead, ScopeSend, ScopeManage} {
 		assert.Contains(t, page, `value="`+scope+`" checked`)
 	}
-	for _, scope := range []string{ScopeDelete, ScopeDeleteChat, ScopeSession} {
-		assert.Contains(t, page, `value="`+scope+`">`, "destructive permissions are opt-in")
+	for _, scope := range []string{ScopePrivacy, ScopeDelete, ScopeDeleteChat, ScopeSession} {
+		assert.Contains(t, page, `value="`+scope+`">`, "privacy and destructive permissions are opt-in")
 	}
 	assert.Contains(t, page, `name="grant_device" value="dev b">`)
 	assert.Contains(t, page, `name="grant_device" value="dev-a">`)
@@ -167,6 +168,63 @@ func TestConsentTicketExpires(t *testing.T) {
 	assert.Contains(t, string(page), `name="password"`, "an expired ticket returns to sign-in")
 }
 
+func TestConsentExcludesDeviceAPIKeys(t *testing.T) {
+	srv, app := newOAuthTestServer(t, testIssuer, testResource)
+	srv.deviceIDs = func() []string { return []string{"private", "changing", "shared"} }
+	protected := map[string]bool{"private": true}
+	var lookupErr error
+	srv.deviceProtected = func(_ context.Context, id string) (bool, error) {
+		return protected[id], lookupErr
+	}
+	verifier := strings.Repeat("a", 43)
+	sum := sha256.Sum256([]byte(verifier))
+	form := url.Values{
+		"response_type": {"code"}, "client_id": {registerTestClient(t, app)}, "redirect_uri": {testRedirect},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
+		"resource": {testResource}, "username": {"user"}, "password": {"secret"},
+	}
+	page := func(status int) string {
+		t.Helper()
+		resp := postForm(t, app, "/oauth/authorize", form)
+		defer resp.Body.Close()
+		require.Equal(t, status, resp.StatusCode)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.NotContains(t, string(body), `name="grant_device" value="private"`)
+		assert.NotContains(t, string(body), `name="all_devices"`)
+		return string(body)
+	}
+	login := page(fiber.StatusOK)
+	require.Contains(t, login, `name="grant_device" value="changing"`)
+	form.Del("username")
+	form.Del("password")
+	form.Set("consent_token", consentTokenPattern.FindStringSubmatch(login)[1])
+	form.Set("grant_scope", ScopeRead)
+
+	protected["changing"] = true
+	form.Set("grant_device", "changing")
+	assert.NotContains(t, page(fiber.StatusBadRequest), `name="grant_device" value="changing"`)
+	form["grant_device"] = []string{"shared", "private"}
+	assert.Contains(t, page(fiber.StatusBadRequest), `name="grant_device" value="shared" checked`)
+	form.Set("all_devices", "1")
+	page(fiber.StatusBadRequest)
+	form.Del("all_devices")
+	form.Set("grant_device", "shared")
+	lookupErr = context.DeadlineExceeded
+	page(fiber.StatusServiceUnavailable)
+	lookupErr = nil
+	protected["shared"] = true
+	assert.NotContains(t, page(fiber.StatusBadRequest), `name="grant_device"`)
+	delete(protected, "shared")
+	resp := postForm(t, app, "/oauth/authorize", form)
+	defer resp.Body.Close()
+	require.Equal(t, fiber.StatusFound, resp.StatusCode)
+	callback, err := url.Parse(resp.Header.Get("Location"))
+	require.NoError(t, err)
+	tokens := exchangeTestCode(t, app, form.Get("client_id"), callback.Query().Get("code"), verifier, testResource)
+	assert.Equal(t, "whatsapp:read device:shared", tokens.Scope)
+}
+
 func TestScopeMetadataAndChallenge(t *testing.T) {
 	srv, app := newOAuthTestServer(t, testIssuer, testResource)
 	resp, err := app.Test(httptest.NewRequest("GET", "/.well-known/oauth-protected-resource/mcp", nil))
@@ -180,7 +238,7 @@ func TestScopeMetadataAndChallenge(t *testing.T) {
 	app.Post("/mcp", srv.MCPAuthMiddleware(nil))
 	resp, err = app.Test(httptest.NewRequest("POST", "/mcp", nil))
 	require.NoError(t, err)
-	assert.Contains(t, resp.Header.Get("WWW-Authenticate"), `scope="whatsapp:read whatsapp:send whatsapp:manage whatsapp:delete whatsapp:delete_chat whatsapp:session"`)
+	assert.Contains(t, resp.Header.Get("WWW-Authenticate"), `scope="whatsapp:read whatsapp:send whatsapp:manage whatsapp:privacy whatsapp:delete whatsapp:delete_chat whatsapp:session"`)
 }
 
 func TestReopenRevokesLegacyAllAccessGrants(t *testing.T) {
@@ -221,7 +279,7 @@ func TestReopenRevokesLegacyAllAccessGrants(t *testing.T) {
 func TestScopeOptionsNeverPreselectDestructiveScopes(t *testing.T) {
 	for _, requested := range []string{"", "mcp", strings.Join(SupportedScopes, " ")} {
 		for _, option := range scopeOptions(requested) {
-			risky := option.Value == ScopeDelete || option.Value == ScopeDeleteChat || option.Value == ScopeSession
+			risky := option.Value == ScopePrivacy || option.Value == ScopeDelete || option.Value == ScopeDeleteChat || option.Value == ScopeSession
 			assert.Equal(t, !risky, option.Checked, "request %q, scope %s", requested, option.Value)
 		}
 	}

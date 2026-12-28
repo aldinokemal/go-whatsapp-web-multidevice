@@ -32,7 +32,7 @@ func InitMcpSend(sendService domainSend.ISendUsecase, resolver deviceResolver) *
 
 func (s *SendHandler) AddSendTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_send",
-		mcpg.WithDescription("Send a WhatsApp message. The `type` field selects what to send: text, image, video, audio, document, sticker, location, contact, poll, link, interactive (experimental native-flow buttons or image carousel, immediate only), forward an existing message, chat_presence (start or stop typing for a phone number, LID, or group JID), or presence (set this account online/offline; no phone)."),
+		mcpg.WithDescription("Send a WhatsApp message. The `type` field selects what to send: text, image, video, audio, document, sticker, location, contact, poll, link, interactive (experimental native-flow buttons or image carousel, immediate only), forward an existing message, chat_presence (show or clear typing or recording audio for a phone number, LID, or group JID), or presence (set this account online/offline; no phone)."),
 		mcpg.WithTitleAnnotation("Send WhatsApp Message"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(false),
@@ -132,6 +132,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			Mentions:       request.GetStringSlice("mentions", nil),
 			ViewOnce:       request.GetBool("view_once", false),
 			GifPlayback:    request.GetBool("gif_playback", false),
+			AsNote:         request.GetBool("as_note", false),
 			Compress:       request.GetBool("compress", false),
 			HD:             request.GetBool("hd", false),
 			AllowReshare:   request.GetBool("allow_reshare", false),

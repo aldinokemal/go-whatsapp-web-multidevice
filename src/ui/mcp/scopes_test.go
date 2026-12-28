@@ -1,11 +1,13 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
+	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -47,10 +49,37 @@ func TestEveryToolActionHasAScope(t *testing.T) {
 	assert.Equal(t, oauth.ScopeSend, requiredScope("whatsapp_message", "poll_vote"))
 	assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_user", "set_about"))
 	assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_user", "remove_avatar"))
+	assert.Equal(t, oauth.ScopePrivacy, requiredScope("whatsapp_user", "set_privacy"), "older manage grants must not gain privacy changes")
 	for _, action := range []string{"create", "mute", "unmute"} {
 		assert.Equal(t, oauth.ScopeManage, requiredScope("whatsapp_newsletter", action))
 	}
 	assert.Equal(t, "unmapped:whatsapp_chat/nope", requiredScope("whatsapp_chat", "nope"), "unmapped actions fail closed")
+}
+
+// Clients ask before calling tools that may change something, so a tool the
+// token can only read with says so.
+func TestToolAnnotationsFollowTheGrant(t *testing.T) {
+	srv := NewServer(Deps{}, nil)
+	readOnly := func(ctx context.Context) (names []string) {
+		response, ok := srv.HandleMessage(ctx, json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)).(mcpg.JSONRPCResponse)
+		require.True(t, ok)
+		for _, tool := range response.Result.(mcpg.ListToolsResult).Tools {
+			if *tool.Annotations.ReadOnlyHint {
+				assert.False(t, *tool.Annotations.DestructiveHint, tool.Name)
+				names = append(names, tool.Name)
+			}
+		}
+		return names
+	}
+	granted := func(scopes ...string) context.Context {
+		return oauth.WithMCPGrant(t.Context(), oauth.Grant{Scopes: scopes})
+	}
+	assert.ElementsMatch(t, []string{"whatsapp_app", "whatsapp_chat", "whatsapp_group", "whatsapp_message",
+		"whatsapp_newsletter", "whatsapp_schedule", "whatsapp_user"}, readOnly(granted(oauth.ScopeRead)))
+	assert.ElementsMatch(t, []string{"whatsapp_app", "whatsapp_chat", "whatsapp_group",
+		"whatsapp_newsletter", "whatsapp_schedule", "whatsapp_user"}, readOnly(granted(oauth.ScopeRead, oauth.ScopeSend)))
+	assert.Empty(t, readOnly(granted(oauth.SupportedScopes...)))
+	assert.Empty(t, readOnly(t.Context()), "a grant must not change the shared tools")
 }
 
 // A private invite is a message: it needs the send scope on top of manage.

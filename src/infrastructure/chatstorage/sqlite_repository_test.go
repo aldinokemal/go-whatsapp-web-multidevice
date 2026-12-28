@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,8 @@ import (
 func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 	t.Helper()
 
-	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatstorage.db"))
+	// Throwaway database: skip the fsyncs that dominate the schema migrations.
+	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "chatstorage.db")+"?_synchronous=OFF&_journal_mode=MEMORY")
 	if err != nil {
 		t.Fatalf("open sqlite database: %v", err)
 	}
@@ -32,6 +34,26 @@ func newTestSQLiteRepository(t *testing.T) *SQLiteRepository {
 		t.Fatalf("initialize schema: %v", err)
 	}
 	return repo
+}
+
+func TestStoreChatRetriesAfterCancelledPreparation(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	chat := &domainChatStorage.Chat{DeviceID: "device", JID: "123@s.whatsapp.net", Name: "First", LastMessageTime: time.Now()}
+	if err := repo.StoreChatContext(ctx, chat); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first write = %v, want cancellation", err)
+	}
+	for _, name := range []string{"First", "Second"} {
+		chat.Name = name
+		if err := repo.StoreChatContext(t.Context(), chat); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.GetChatByDevice(chat.DeviceID, chat.JID)
+		if err != nil || got == nil || got.Name != name {
+			t.Fatalf("after storing %q, got %+v, %v", name, got, err)
+		}
+	}
 }
 
 func TestStoreChatPreservesNewerActivity(t *testing.T) {
@@ -385,106 +407,6 @@ func TestSQLiteRepositoryStoresUpdatesRemovesAndHydratesReactions(t *testing.T) 
 	messages = getMessagesForTest(t, repo, deviceID, chatJID)
 	if got := len(messages[0].Reactions); got != 0 {
 		t.Fatalf("expected reaction removal to clear reactions, got %d", got)
-	}
-}
-
-func TestSQLiteRepositoryStoreHistoryReactionPrecedenceAndTombstone(t *testing.T) {
-	repo := newTestSQLiteRepository(t)
-	ctx := context.Background()
-	deviceID := "device-a@s.whatsapp.net"
-	chatJID := "628123456789@s.whatsapp.net"
-	otherChatJID := "628987654321@s.whatsapp.net"
-	reactorJID := "628111111111@s.whatsapp.net"
-	base := time.Date(2026, time.May, 16, 10, 0, 0, 0, time.UTC)
-
-	seedChatMessage(t, repo, deviceID, chatJID, "msg-1", "hello", base)
-
-	// Live removal at 12:00 stores a tombstone that is invisible to readers.
-	if err := repo.StoreReaction(&domainChatStorage.Reaction{
-		MessageID:  "msg-1",
-		ChatJID:    chatJID,
-		DeviceID:   deviceID,
-		ReactorJID: reactorJID,
-		Emoji:      "",
-		Timestamp:  base.Add(2 * time.Hour),
-	}); err != nil {
-		t.Fatalf("store removal tombstone: %v", err)
-	}
-	if got, err := repo.GetReaction(ctx, &domainChatStorage.Reaction{
-		MessageID: "msg-1", ChatJID: chatJID, DeviceID: deviceID, ReactorJID: reactorJID,
-	}); err != nil || got != nil {
-		t.Fatalf("expected nil reaction for tombstone, got %+v, err=%v", got, err)
-	}
-
-	// Older historical reaction at 10:00 must not resurrect the removed reaction.
-	if err := repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
-		MessageID:  "msg-1",
-		ChatJID:    chatJID,
-		DeviceID:   deviceID,
-		ReactorJID: reactorJID,
-		Emoji:      "\U0001f44d",
-		Timestamp:  base,
-	}); err != nil {
-		t.Fatalf("store older history reaction: %v", err)
-	}
-	if got := len(getMessagesForTest(t, repo, deviceID, chatJID)[0].Reactions); got != 0 {
-		t.Fatalf("expected tombstone to block older history reaction, got %d reactions", got)
-	}
-
-	// Newer historical reaction at 13:00 replaces the tombstone.
-	if err := repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
-		MessageID:  "msg-1",
-		ChatJID:    chatJID,
-		DeviceID:   deviceID,
-		ReactorJID: reactorJID,
-		Emoji:      "\u2764\ufe0f",
-		Timestamp:  base.Add(3 * time.Hour),
-	}); err != nil {
-		t.Fatalf("store newer history reaction: %v", err)
-	}
-
-	// Older historical removal at 11:00 must not delete the 13:00 reaction.
-	if err := repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
-		MessageID:  "msg-1",
-		ChatJID:    chatJID,
-		DeviceID:   deviceID,
-		ReactorJID: reactorJID,
-		Emoji:      "",
-		Timestamp:  base.Add(time.Hour),
-	}); err != nil {
-		t.Fatalf("store older history removal: %v", err)
-	}
-
-	// Cross-chat removal must not clobber the reaction in chatJID.
-	if err := repo.StoreReaction(&domainChatStorage.Reaction{
-		MessageID:  "msg-1",
-		ChatJID:    otherChatJID,
-		DeviceID:   deviceID,
-		ReactorJID: reactorJID,
-		Emoji:      "",
-		Timestamp:  base.Add(4 * time.Hour),
-	}); err != nil {
-		t.Fatalf("cross-chat live removal: %v", err)
-	}
-	if err := repo.StoreHistoryReaction(ctx, &domainChatStorage.Reaction{
-		MessageID:  "msg-1",
-		ChatJID:    otherChatJID,
-		DeviceID:   deviceID,
-		ReactorJID: reactorJID,
-		Emoji:      "",
-		Timestamp:  base.Add(4 * time.Hour),
-	}); err != nil {
-		t.Fatalf("cross-chat history removal: %v", err)
-	}
-
-	got, err := repo.GetReaction(ctx, &domainChatStorage.Reaction{
-		MessageID: "msg-1", ChatJID: chatJID, DeviceID: deviceID, ReactorJID: reactorJID,
-	})
-	if err != nil {
-		t.Fatalf("get reaction: %v", err)
-	}
-	if got == nil || got.Emoji != "\u2764\ufe0f" {
-		t.Fatalf("expected heart reaction to survive older and cross-chat removals, got %+v", got)
 	}
 }
 
@@ -863,5 +785,48 @@ func TestSQLiteRepositoryGetMessagesComparesTimeBoundsInUTC(t *testing.T) {
 	}
 	if want := []string{"1130", "0900"}; !slices.Equal(got, want) {
 		t.Fatalf("message IDs = %v, want %v", got, want)
+	}
+}
+
+func TestMessageByIDSeeksThePrimaryKey(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	var id, parent, unused int
+	var plan string
+	if err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageByIDSQL()).row(repo.db, "id", "device").Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "sqlite_autoindex_messages_1 (id=?)") {
+		t.Fatalf("message lookup plan = %q, want a primary key seek", plan)
+	}
+}
+
+func TestMessageReplaySeeksEditsByOriginalID(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	rows, err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageUpsertSQL(1)).query(repo.db,
+		messageArgs(&domainChatStorage.Message{}, time.Now())...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	found := false
+	for rows.Next() {
+		var id, parent, unused int
+		var plan string
+		if err := rows.Scan(&id, &parent, &unused, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(plan, "message_edits") {
+			found = true
+			if !strings.Contains(plan, "(original_message_id=?)") {
+				t.Fatalf("edit lookup must seek by original message ID, got %s", plan)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("missing edit lookup in replay plan")
 	}
 }

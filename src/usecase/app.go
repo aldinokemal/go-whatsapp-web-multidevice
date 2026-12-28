@@ -102,7 +102,9 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	first := make(chan whatsmeow.QRChannelItem, 1)
 	go func() {
 		defer qrCancel()
-		forwardFirstQR(qrCtx, ch, first)
+		drainLoginQR(qrCtx, ch, first, func(item whatsmeow.QRChannelItem) {
+			whatsapp.ForwardLoginQR(qrCtx, instance, client, item)
+		})
 	}()
 
 	if err = client.Connect(); err != nil {
@@ -140,9 +142,10 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	}
 }
 
-// Each request consumes one QR. Drain later rotations and passkey events until
-// whatsmeow finishes pairing or the detached login window expires.
-func forwardFirstQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem) {
+// drainLoginQR hands the first code to the login request and reports every code
+// and QR state until whatsmeow finishes pairing or the detached login window
+// expires. Success is device.paired, and passkey prompts have their own websocket codes.
+func drainLoginQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, first chan<- whatsmeow.QRChannelItem, report func(whatsmeow.QRChannelItem)) {
 	defer close(first)
 	sent := false
 	for {
@@ -153,10 +156,16 @@ func forwardFirstQR(ctx context.Context, events <-chan whatsmeow.QRChannelItem, 
 			if !ok {
 				return
 			}
-			if !sent && item.Event == whatsmeow.QRChannelEventCode {
-				first <- item
-				sent = true
+			switch item.Event {
+			case whatsmeow.QRChannelSuccess.Event, whatsmeow.QRChannelEventPasskeyRequest, whatsmeow.QRChannelEventPasskeyResponse:
+				continue
+			case whatsmeow.QRChannelEventCode:
+				if !sent {
+					first <- item
+					sent = true
+				}
 			}
+			report(item)
 		}
 	}
 }
@@ -205,12 +214,12 @@ func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, p
 	return loginCode, nil
 }
 
-func (service *serviceApp) PasskeyChallenge(_ context.Context, deviceID string) (response domainApp.PasskeyChallengeResponse, err error) {
+func (service *serviceApp) PasskeyChallenge(ctx context.Context, deviceID string) (response domainApp.PasskeyChallengeResponse, err error) {
 	if service.deviceManager == nil {
 		return response, fmt.Errorf("device manager not initialized")
 	}
 
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok || instance == nil {
 		return response, pkgError.ErrDeviceNotFound
 	}
@@ -237,7 +246,7 @@ func (service *serviceApp) PasskeyResponse(ctx context.Context, deviceID string,
 		return fmt.Errorf("device manager not initialized")
 	}
 
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok || instance == nil {
 		return pkgError.ErrDeviceNotFound
 	}
@@ -271,7 +280,7 @@ func (service *serviceApp) PasskeyConfirm(ctx context.Context, deviceID string) 
 		return fmt.Errorf("device manager not initialized")
 	}
 
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok || instance == nil {
 		return pkgError.ErrDeviceNotFound
 	}
@@ -342,12 +351,12 @@ func (service *serviceApp) Reconnect(ctx context.Context, deviceID string) (err 
 	return err
 }
 
-func (service *serviceApp) Status(_ context.Context, deviceID string) (domainApp.StatusResponse, error) {
+func (service *serviceApp) Status(ctx context.Context, deviceID string) (domainApp.StatusResponse, error) {
 	if service.deviceManager == nil {
 		return domainApp.StatusResponse{}, fmt.Errorf("device manager not initialized")
 	}
 
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok || instance == nil {
 		return domainApp.StatusResponse{}, pkgError.ErrDeviceNotFound
 	}
@@ -402,7 +411,7 @@ func (service *serviceApp) lockLogin(ctx context.Context, deviceID string) (func
 	if service.deviceManager == nil {
 		return nil, fmt.Errorf("device manager not initialized")
 	}
-	instance, ok := service.deviceManager.GetDevice(deviceID)
+	instance, ok := service.deviceManager.GetDeviceForRequest(ctx, deviceID)
 	if !ok {
 		return nil, pkgError.ErrDeviceNotFound
 	}

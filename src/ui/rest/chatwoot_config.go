@@ -144,7 +144,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 	}
 	req.ChatwootURL, _ = chatwoot.CanonicalizeChatwootURL(req.ChatwootURL)
 	if req.AccountID <= 0 || req.InboxID < 0 || (req.InboxID == 0 && !req.AutoCreate) {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)"})
+		return utils.ResponseError(c, "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)")
 	}
 
 	// Serialize manual and automatic saves from the first read through cache
@@ -176,7 +176,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		}
 	}
 	if cfg.APIToken == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "api_token is required"})
+		return utils.ResponseError(c, "api_token is required")
 	}
 
 	provision := cfg.InboxID == 0
@@ -262,10 +262,10 @@ func chatwootConfigConflict(c fiber.Ctx) error {
 
 func provisionDeviceInbox(cfg *domainChatStorage.ChatwootDeviceConfig, req chatwootConfigRequest, jid string) (bool, *utils.ResponseData) {
 	if cfg.DeviceID == "." || cfg.DeviceID == ".." {
-		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "a dot segment cannot identify a device in a webhook URL"}
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "VALIDATION_ERROR", Message: "a dot segment cannot identify a device in a webhook URL"}
 	}
 	if req.WebhookSecret != nil && cfg.WebhookSecret == "" && strings.TrimSpace(config.ChatwootWebhookSecret) == "" {
-		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "omit webhook_secret to use the inbox signing secret"}
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "VALIDATION_ERROR", Message: "omit webhook_secret to use the inbox signing secret"}
 	}
 	webhookURL, public := publicDeviceWebhookURL(cfg.DeviceID)
 	if !public {

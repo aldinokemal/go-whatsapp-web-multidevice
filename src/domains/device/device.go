@@ -21,6 +21,8 @@ type Device struct {
 	State       DeviceState `json:"state"`
 	JID         string      `json:"jid,omitempty"`
 	SenderRef   string      `json:"sender_ref,omitempty"`
+	// APIKeyScopes is filled only in an admin list that requests it.
+	APIKeyScopes []string `json:"api_key_scopes,omitempty"`
 	// ProxyURL is only present in a creation response and masks credentials.
 	ProxyURL  string    `json:"proxy_url,omitempty"`
 	CreatedAt time.Time `json:"created_at"`

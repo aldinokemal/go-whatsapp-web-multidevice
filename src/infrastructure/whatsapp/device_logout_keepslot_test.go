@@ -33,6 +33,10 @@ type keepSlotStubStorage struct {
 	deletedRecords []string
 }
 
+func (s *keepSlotStubStorage) HasDeviceAPIKeys(context.Context) (bool, error) {
+	return false, nil
+}
+
 // GetDeviceWebhookConfig reports no per-device webhook, so device events use the global one.
 func (s *keepSlotStubStorage) GetDeviceWebhookConfig(context.Context, string) (*domainChatStorage.DeviceWebhookConfig, error) {
 	return nil, nil
@@ -256,7 +260,7 @@ func TestResetDeviceKeepSlot_PropagatesSaveError(t *testing.T) {
 	const slotID = "slot-persist-err"
 	manager.devices[slotID] = &DeviceInstance{id: slotID, jid: "6281999999993@s.whatsapp.net", createdAt: time.Now()}
 
-	if err := manager.resetDeviceKeepSlot(manager.devices[slotID], nil); err == nil || !strings.Contains(err.Error(), "disk full") {
+	if err := manager.resetDeviceKeepSlot(manager.devices[slotID], nil, false); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("expected resetDeviceKeepSlot to propagate save error, got %v", err)
 	}
 
@@ -281,6 +285,53 @@ func TestPurgeDevice_SurfacesLocalCleanupFailure(t *testing.T) {
 	}
 	if _, ok := manager.GetDevice(slotID); !ok {
 		t.Fatal("expected slot to remain registered after failed purge so DELETE can be retried")
+	}
+}
+
+type failPurgeOnce struct {
+	domainChatStorage.IChatStorageRepository
+	fail bool
+}
+
+func (s *failPurgeOnce) PurgeDeviceData(id string, partitions ...string) error {
+	if s.fail {
+		s.fail = false
+		return errors.New("interrupted purge")
+	}
+	return s.IChatStorageRepository.PurgeDeviceData(id, partitions...)
+}
+
+func TestDeviceAPIKeyPurgeRetryKeepsConfirmedPartition(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		ctx := t.Context()
+		storage := &failPurgeOnce{eventTestStore(t), true}
+		primary := newTestSQLStore(t)
+		manager := NewDeviceManager(primary, nil, storage)
+		zero := types.NewJID("12025550108", types.DefaultUserServer)
+		device := newTestStoreDevice(primary, zero, "fixture")
+		require.NoError(t, device.Save(ctx))
+		slot := NewDeviceInstance("sales", whatsmeow.NewClient(device, nil), nil)
+		require.NoError(t, manager.AddDevice(slot))
+		changed, err := storage.SetDeviceAPIKey(ctx, domainChatStorage.DeviceAPIKey{
+			DeviceID: slot.ID(), CreatedAt: slot.CreatedAt(), Hash: "fixture", Scopes: "whatsapp:read",
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		const peer = "12025550105@s.whatsapp.net"
+		require.NoError(t, storage.StoreChat(&domainChatStorage.Chat{DeviceID: zero.String(), JID: peer, Name: "fixture"}))
+		require.ErrorContains(t, manager.PurgeDevice(ctx, slot.ID()), "interrupted purge")
+		require.Nil(t, slot.GetClient())
+		chat, err := storage.GetChatByDevice(zero.String(), peer)
+		require.NoError(t, err)
+		require.NotNil(t, chat)
+		if restart {
+			manager = NewDeviceManager(primary, nil, storage)
+			require.NoError(t, manager.LoadExistingDevices(ctx))
+		}
+		require.NoError(t, manager.PurgeDevice(ctx, slot.ID()))
+		chat, err = storage.GetChatByDevice(zero.String(), peer)
+		require.NoError(t, err)
+		require.Nil(t, chat, "retry after restart=%v", restart)
 	}
 }
 
@@ -426,7 +477,7 @@ func TestDeleteStoreRowsForJID_EmptyJIDIsNoOp(t *testing.T) {
 	}
 
 	manager := NewDeviceManager(primaryStore, nil, nil)
-	if err := manager.deleteStoreRowsForJID(ctx, ""); err != nil {
+	if err := manager.deleteStoreRowsForJID(ctx, "", false); err != nil {
 		t.Fatalf("expected empty-jid no-op, got error: %v", err)
 	}
 

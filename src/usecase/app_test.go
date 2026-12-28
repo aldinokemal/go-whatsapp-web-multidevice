@@ -65,6 +65,54 @@ func TestAppRequiresConfirmedSession(t *testing.T) {
 	require.Same(t, saved, slot.GetClient())
 }
 
+func TestLifecycleRejectsReusedSlot(t *testing.T) {
+	manager := whatsapp.NewDeviceManager(nil, nil, nil)
+	old := whatsapp.NewDeviceInstance("sales", nil, nil)
+	require.NoError(t, manager.AddDevice(old))
+	ctx := whatsapp.ContextWithDevice(t.Context(), old)
+	service := NewAppService(manager, nil)
+	devices := NewDeviceService(manager, service, nil)
+	_, err := service.Status(ctx, old.ID())
+	require.NoError(t, err)
+
+	// Purge and recreate after authorization but before the handler runs.
+	socket := old.WatchSockets()
+	require.NoError(t, manager.PurgeDevice(t.Context(), old.ID()))
+	select {
+	case <-socket:
+	default:
+		t.Fatal("purge returned before invalidating existing sockets")
+	}
+	next := whatsapp.NewDeviceInstance(old.ID(), nil, nil)
+	next.SetPasskeyConfirmation("replacement", false)
+	require.NoError(t, manager.AddDevice(next))
+
+	_, err = devices.GetDevice(ctx, old.ID())
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	_, err = service.Status(ctx, old.ID())
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	_, err = service.PasskeyChallenge(ctx, old.ID())
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	assertion := &types.WebAuthnResponse{
+		ID: "fixture", RawID: []byte{1}, Type: "public-key",
+		Response: types.WebAuthnResponseData{ClientDataJSON: []byte("{}"), AuthenticatorData: []byte{1}, Signature: []byte{1}},
+	}
+	require.ErrorIs(t, service.PasskeyResponse(ctx, old.ID(), assertion), pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, service.PasskeyConfirm(ctx, old.ID()), pkgError.ErrDeviceNotFound)
+	_, err = service.Login(ctx, old.ID())
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	_, err = service.LoginWithCode(ctx, old.ID(), "12025550101")
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, service.Reconnect(ctx, old.ID()), pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, service.Logout(ctx, old.ID()), pkgError.ErrDeviceNotFound)
+	// EnsureClient must also recheck after login waited for the purge lock.
+	_, err = manager.EnsureClient(ctx, old.ID())
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	current, err := service.PasskeyChallenge(t.Context(), next.ID())
+	require.NoError(t, err)
+	require.Equal(t, "replacement", current.Code)
+}
+
 func TestLockLogin_SerializesPerDevice(t *testing.T) {
 	manager := whatsapp.NewDeviceManager(nil, nil, nil)
 	manager.AddDevice(whatsapp.NewDeviceInstance("dev1", nil, nil))
@@ -159,17 +207,29 @@ func TestDeviceSessionEventsExcludeSiblingDevices(t *testing.T) {
 	require.ErrorIs(t, devices.ReconnectDevice(t.Context(), "unknown"), pkgError.ErrDeviceNotFound)
 }
 
-func TestLoginQRIsASnapshotOfTheFirstCode(t *testing.T) {
+func TestLoginQRReturnsTheFirstCodeAndReportsEveryState(t *testing.T) {
 	events := make(chan whatsmeow.QRChannelItem, 8)
 	first := make(chan whatsmeow.QRChannelItem, 1)
-	go forwardFirstQR(t.Context(), events, first)
+	var reported []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		drainLoginQR(t.Context(), events, first, func(item whatsmeow.QRChannelItem) {
+			reported = append(reported, item.Event+" "+item.Code)
+		})
+	}()
 	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyRequest}
 	qr := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "first", Timeout: time.Minute}
 	events <- qr
 	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "second", Timeout: 20 * time.Second}
+	events <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyResponse}
+	events <- whatsmeow.QRChannelScannedWithoutMultidevice
+	events <- whatsmeow.QRChannelTimeout
 	events <- whatsmeow.QRChannelSuccess
 	close(events)
 	require.Equal(t, qr, <-first)
 	_, ok := <-first
 	require.False(t, ok)
+	<-done
+	require.Equal(t, []string{"code first", "code second", "err-scanned-without-multidevice ", "timeout "}, reported)
 }

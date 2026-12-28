@@ -121,3 +121,13 @@ func isLoopbackHost(host string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
+
+func (accounts basicAuthAccounts) hasSamplePassword() bool {
+	for _, password := range accounts {
+		switch password {
+		case "pass1", "pass2", "admin", "password", "secret", "replace-with-a-strong-password":
+			return true
+		}
+	}
+	return false
+}

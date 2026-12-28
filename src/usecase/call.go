@@ -111,10 +111,13 @@ func (service serviceCall) HangupCall(ctx context.Context, callID string) (domai
 	return calls.Hangup(strings.TrimSpace(callID))
 }
 
-func (service serviceCall) CallStatus(ctx context.Context) (domainCall.CallStatus, error) {
+func (service serviceCall) CallStatus(ctx context.Context, details bool) (domainCall.CallStatus, error) {
 	calls, err := voiceCalls(ctx)
 	if err != nil {
 		return domainCall.CallStatus{}, err
+	}
+	if details {
+		return calls.StatusDetails()
 	}
 	return calls.Status()
 }
@@ -163,7 +166,7 @@ func (service serviceCall) ListCallLogs(ctx context.Context, request domainCall.
 
 	deviceID := storageDeviceID(ctx)
 	if deviceID == "" {
-		return response, fmt.Errorf("device identification required")
+		return response, pkgError.DeviceStateError("device identification required")
 	}
 
 	if service.chatStorageRepo == nil {
