@@ -422,6 +422,7 @@ func (service serviceChat) SetDisappearingTimer(ctx context.Context, request dom
 	// Update local storage immediately for consistency
 	if existingChat := storedChat(service.chatStorageRepo, storageDeviceID(ctx), chatKeys(request.ChatJID, targetJID)...); existingChat != nil {
 		existingChat.EphemeralExpiration = request.TimerSeconds
+		existingChat.TimerPending = false
 		existingChat.ArchivePending = true
 		_ = service.chatStorageRepo.StoreChat(existingChat)
 	}

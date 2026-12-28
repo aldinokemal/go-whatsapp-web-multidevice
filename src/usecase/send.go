@@ -583,30 +583,51 @@ func (service *serviceSend) interactiveReplyContext(ctx context.Context, req dom
 		return nil, fmt.Errorf("cannot quote a menu without device-scoped chat storage")
 	}
 	to = to.ToNonAD()
-	message, err := service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, to.String(), req.ReplyMessageID)
-	if err == nil && message == nil {
-		alias, lookupErr := counterpartJID(ctx, client.Store.LIDs, to)
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		if !alias.IsEmpty() {
-			message, err = service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, alias.ToNonAD().String(), req.ReplyMessageID)
-		}
-	}
+	alias, err := counterpartJID(ctx, client.Store.LIDs, to)
 	if err != nil {
-		return nil, fmt.Errorf("looking up reply_message_id: %w", err)
+		return nil, err
+	}
+	alias = alias.ToNonAD()
+	// Prefer an explicitly requested LID only while it still maps to the recipient.
+	if requested := utils.FormatJID(req.Phone); requested.Server == types.HiddenUserServer && requested != to {
+		if requested != alias {
+			return nil, pkgError.ValidationError("reply chat no longer matches the recipient")
+		}
+		to, alias = alias, to
+	}
+
+	// A menu and its timer can live on different aliases. A known zero
+	// disables disappearing messages, so only fall back for an unknown timer.
+	var message *domainChatStorage.Message
+	var settings *domainChatStorage.Chat
+	for _, chat := range []types.JID{to, alias} {
+		if chat.IsEmpty() {
+			continue
+		}
+		if message == nil {
+			message, err = service.chatStorageRepo.GetMessageByIDChatAndDevice(deviceID, chat.String(), req.ReplyMessageID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if settings == nil || settings.TimerPending {
+			settings, err = service.chatStorageRepo.GetChatByDevice(deviceID, chat.String())
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	if message == nil {
 		return nil, pkgError.ValidationError("reply_message_id not found for this device and chat")
 	}
-	// A menu stored before the phone mapping was known can have its own LID timer.
-	if message.ChatJID != to.String() {
-		req.Phone = message.ChatJID
+	info := &waE2E.ContextInfo{
+		StanzaID:      proto.String(req.ReplyMessageID),
+		Participant:   proto.String(normalizeStoredSender(ctx, message.Sender)),
+		QuotedMessage: &waE2E.Message{Conversation: proto.String(message.Content)},
 	}
-	info := service.sendContext(ctx, to, domainSend.BaseRequest{Phone: req.Phone}, nil)
-	info.StanzaID = proto.String(req.ReplyMessageID)
-	info.Participant = proto.String(normalizeStoredSender(ctx, message.Sender))
-	info.QuotedMessage = &waE2E.Message{Conversation: proto.String(message.Content)}
+	if settings != nil && !settings.TimerPending && settings.EphemeralExpiration != 0 {
+		info.Expiration = proto.Uint32(settings.EphemeralExpiration)
+	}
 	return info, nil
 }
 

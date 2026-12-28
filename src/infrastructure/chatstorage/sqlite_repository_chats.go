@@ -100,7 +100,7 @@ func (r *SQLRepository) setGroupSubject(deviceID, groupJID, subject string, only
 func (r *SQLRepository) chatProjection() sqlTemplate {
 	return "SELECT c.device_id, c.jid, c.name, " + r.timeProjection("c.last_message_time") +
 		", c.ephemeral_expiration, " + r.timeProjection("c.created_at") + ", " + r.timeProjection("c.updated_at") +
-		", c.archived FROM chats c"
+		", c.archived, c.timer_pending FROM chats c"
 }
 
 // GetChatByDevice retrieves a chat by JID for a specific device
@@ -244,7 +244,7 @@ func (r *SQLRepository) scanChat(scanner interface{ Scan(...any) error }) (*doma
 	chat := &domainChatStorage.Chat{}
 	err := scanner.Scan(
 		&chat.DeviceID, &chat.JID, &chat.Name, scanTime(&chat.LastMessageTime), &chat.EphemeralExpiration,
-		scanTime(&chat.CreatedAt), scanTime(&chat.UpdatedAt), &chat.Archived,
+		scanTime(&chat.CreatedAt), scanTime(&chat.UpdatedAt), &chat.Archived, &chat.TimerPending,
 	)
 	return chat, err
 }

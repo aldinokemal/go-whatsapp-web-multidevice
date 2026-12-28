@@ -130,13 +130,14 @@ func TestInteractiveReplyLooksUpTheMenuInItsChat(t *testing.T) {
 	require.ErrorAs(t, err, &invalid)
 }
 
-func TestInteractiveReplyKeepsTheStoredLIDTimer(t *testing.T) {
+func TestInteractiveReplyUsesKnownChatTimerAcrossAliases(t *testing.T) {
 	f := newScopeFixture(t)
 	ctx := scopeContext(scopeDeviceA)
 	lid := types.NewJID("111", types.HiddenUserServer)
 	whatsapp.ClientFromContext(ctx).Store.LIDs = mappedLIDs{pairs: map[types.JID]types.JID{scopeMember: lid}}
 	storeTimedChat(t, f, lid)
-	storeChatWithTimer(t, f, scopeMember, 0)
+	// A send creates the phone row before its timer is known.
+	require.NoError(t, f.repo.StoreChat(&domainChatStorage.Chat{DeviceID: scopeDeviceA, JID: scopeMember.String(), Name: "Ana", TimerPending: true}))
 	require.NoError(t, f.repo.StoreMessage(&domainChatStorage.Message{
 		ID: "menu", DeviceID: scopeDeviceA, ChatJID: lid.String(), Sender: lid.String(),
 		Content: "Choose", Timestamp: time.Now(),
@@ -145,10 +146,28 @@ func TestInteractiveReplyKeepsTheStoredLIDTimer(t *testing.T) {
 	req := domainSend.InteractiveReplyRequest{Phone: scopeMember.String(), ReplyMessageID: "menu"}
 	_, err := service.interactiveReplyContext(scopeContext(scopeDeviceA), req, scopeMember)
 	require.ErrorContains(t, err, "not found")
-	info, err := service.interactiveReplyContext(ctx, req, scopeMember)
-	require.NoError(t, err)
-	require.Equal(t, "Choose", info.GetQuotedMessage().GetConversation())
-	require.Equal(t, uint32(86400), info.GetExpiration())
+	check := func(want uint32) {
+		t.Helper()
+		info, err := service.interactiveReplyContext(ctx, req, scopeMember)
+		require.NoError(t, err)
+		require.Equal(t, "Choose", info.GetQuotedMessage().GetConversation())
+		require.Equal(t, want, info.GetExpiration())
+	}
+	check(86400)
+	storeChatWithTimer(t, f, lid, 0)
+	storeChatWithTimer(t, f, scopeMember, 3600)
+	check(3600)
+	storeTimedChat(t, f, lid)
+	storeChatWithTimer(t, f, scopeMember, 0)
+	check(0) // An explicit off on the requested chat wins.
+	req.Phone = lid.String()
+	check(86400)
+
+	// A reassigned LID must never supply a quote for the original recipient.
+	other := types.NewJID("628555555555", types.DefaultUserServer)
+	whatsapp.ClientFromContext(ctx).Store.LIDs = mappedLIDs{pairs: map[types.JID]types.JID{other: lid}}
+	_, err = service.interactiveReplyContext(ctx, req, scopeMember)
+	require.ErrorContains(t, err, "no longer matches")
 }
 
 type failedMenuStore struct{ sendStore }
