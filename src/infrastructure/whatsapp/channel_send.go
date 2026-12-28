@@ -81,9 +81,12 @@ func awaitChannelAck(ctx context.Context, client *whatsmeow.Client, channel type
 	resp := whatsmeow.SendResponse{ID: id, Chat: channel}
 	internals := client.DangerousInternals()
 	acks := internals.WaitResponse(id)
+	// Every return removes the waiter, including one RetryFrame left behind.
+	// CancelResponse would close its channel, and whatsmeow panics when it is
+	// handing over a late answer at that moment.
+	defer internals.ReceiveResponse(ctx, &waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": id}})
 	data, err := send()
 	if err != nil {
-		internals.CancelResponse(id, acks)
 		return resp, err
 	}
 	timeout := time.NewTimer(channelAckTimeout)
@@ -95,8 +98,6 @@ func awaitChannelAck(ctx context.Context, client *whatsmeow.Client, channel type
 				return resp, &whatsmeow.DisconnectedError{Action: "channel send", Node: ack}
 			}
 			if ack, err = internals.RetryFrame(ctx, "channel send", id, data, ack, channelAckTimeout); err != nil {
-				// RetryFrame keeps its waiter when it times out. Replace it to remove it.
-				internals.CancelResponse(id, internals.WaitResponse(id))
 				return resp, err
 			}
 		}
@@ -108,10 +109,8 @@ func awaitChannelAck(ctx context.Context, client *whatsmeow.Client, channel type
 		}
 		return resp, nil
 	case <-timeout.C:
-		internals.CancelResponse(id, acks)
 		return resp, whatsmeow.ErrMessageTimedOut
 	case <-ctx.Done():
-		internals.CancelResponse(id, acks)
 		return resp, ctx.Err()
 	}
 }

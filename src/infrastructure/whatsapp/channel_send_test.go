@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -119,6 +120,22 @@ func TestAwaitChannelAck(t *testing.T) {
 			late := waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": id}}
 			require.False(t, internals.ReceiveResponse(t.Context(), &late))
 		})
+	})
+
+	// whatsmeow hands an answer to its waiter without a lock, so closing the
+	// waiter's channel meanwhile panics.
+	t.Run("survives an answer that arrives while it gives up", func(t *testing.T) {
+		answer := waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": id, "t": "1798367165"}}
+		for range 20000 {
+			ctx, cancel := context.WithCancel(t.Context())
+			var late sync.WaitGroup
+			_, _ = awaitChannelAck(ctx, client, channelTestJID, id, func() ([]byte, error) {
+				late.Go(func() { client.DangerousInternals().ReceiveResponse(t.Context(), &answer) })
+				late.Go(cancel)
+				return nil, nil
+			})
+			late.Wait()
+		}
 	})
 
 	t.Run("returns a failed send", func(t *testing.T) {
