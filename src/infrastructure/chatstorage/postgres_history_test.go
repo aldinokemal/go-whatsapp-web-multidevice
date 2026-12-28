@@ -15,9 +15,14 @@ func TestPostgresChatActivityAndSearch(t *testing.T) {
 	now := time.Unix(1800000000, 1).In(time.FixedZone("WIB", 7*3600))
 	chat := &domain.Chat{DeviceID: "a", JID: peer, Name: "Peer", LastMessageTime: now, Archived: true}
 	require.NoError(t, r.StoreChat(chat))
-	chat.LastMessageTime = now.UTC().Add(-time.Nanosecond)
 	chat.Backfill = true
 	chat.Archived = false
+	chat.EphemeralExpiration = 86400
+	require.NoError(t, r.StoreChat(chat))
+	current, err := r.GetChatByDevice("a", peer)
+	require.NoError(t, err)
+	require.Zero(t, current.EphemeralExpiration)
+	chat.LastMessageTime = now.UTC().Add(-time.Nanosecond)
 	require.NoError(t, r.StoreChat(chat))
 	require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: "a", JID: group, Name: "Group 42", LastMessageTime: now}))
 	require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: "b", JID: peer, Name: "Peer", LastMessageTime: now}))

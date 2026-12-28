@@ -190,17 +190,34 @@ func TestHistorySyncOrdersEditsWithinOneSecond(t *testing.T) {
 	require.Equal(t, "history", row.Content)
 }
 
-func TestHistorySyncFullImportsArchivedChat(t *testing.T) {
+func TestHistorySyncBackfillImportsSettingsOnlyForNewChats(t *testing.T) {
 	old := log
 	log = waLog.Noop
 	t.Cleanup(func() { log = old })
-	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("device", nil, nil))
-	repo := &historyMessageBatchRepoSpy{}
-	data := historySyncWithContextMessage(waHistorySync.HistorySync_FULL, "42@s.whatsapp.net", &waE2E.Message{Conversation: proto.String("message")})
-	data.Conversations[0].Archived = proto.Bool(true)
-	require.NoError(t, processHistorySync(ctx, data, repo, nil))
-	require.NotNil(t, repo.lastStoredChat)
-	require.True(t, repo.lastStoredChat.Archived)
+	const device, jid = "device", "42@s.whatsapp.net"
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance(device, nil, nil))
+	for _, kind := range []waHistorySync.HistorySync_HistorySyncType{waHistorySync.HistorySync_FULL, waHistorySync.HistorySync_ON_DEMAND} {
+		t.Run(kind.String(), func(t *testing.T) {
+			repo := eventTestStore(t)
+			data := historySyncWithContextMessage(kind, jid, &waE2E.Message{Conversation: proto.String("message")})
+			data.Conversations[0].Archived = proto.Bool(true)
+			data.Conversations[0].EphemeralExpiration = proto.Uint32(86400)
+			require.NoError(t, processHistorySync(ctx, data, repo, nil))
+			chat, err := repo.GetChatByDevice(device, jid)
+			require.NoError(t, err)
+			require.NotNil(t, chat)
+			require.True(t, chat.Archived)
+			require.EqualValues(t, 86400, chat.EphemeralExpiration)
+
+			// Disabling the timer doesn't advance LastMessageTime.
+			chat.EphemeralExpiration = 0
+			require.NoError(t, repo.StoreChat(chat))
+			require.NoError(t, processHistorySync(ctx, data, repo, nil))
+			chat, err = repo.GetChatByDevice(device, jid)
+			require.NoError(t, err)
+			require.Zero(t, chat.EphemeralExpiration)
+		})
+	}
 }
 
 func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
