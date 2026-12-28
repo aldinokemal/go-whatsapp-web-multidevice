@@ -44,7 +44,11 @@ case "$*" in
 	while [ "$1" != -o ]; do shift; done
 	cat /tmp/get-docker >"$2"
 	;;
-*/health) cat /tmp/healthy 2>/dev/null ;;
+*/health)
+	# /tmp/down names an address that does not answer.
+	[ ! -e /tmp/down ] || ! echo "$*" | grep -q "$(cat /tmp/down)/health" || exit 7
+	cat /tmp/healthy 2>/dev/null
+	;;
 *) exit 9 ;;
 esac
 EOF
@@ -71,7 +75,7 @@ reset() {
 	echo 'ID=ubuntu' >/etc/os-release
 	echo OK >/tmp/healthy
 	echo 'cp /tmp/docker /tmp/bin/docker' >/tmp/get-docker
-	rm -f /tmp/broken
+	rm -f /tmp/broken /tmp/down
 	cp /tmp/docker "$bin/docker"
 	cp /tmp/ss "$bin/ss"
 }
@@ -265,15 +269,25 @@ check 'unreachable with a login: another password is refused' exits 1
 # A new domain that does not work yet must not take the current address offline.
 reset
 install
-rm /tmp/healthy
+echo new.example.com >/tmp/down
 install --domain new.example.com
 check 'new domain fails: stops' exits 1
 check 'new domain fails: keeps the current address' has $root/Caddyfile 'https://203.0.113.5 {'
 check 'new domain fails: serves it again' [ "$(grep -c 'force-recreate caddy' /tmp/calls)" -eq 3 ]
 check 'new domain fails: says so' has /tmp/out 'keeps using https://203.0.113.5'
-echo OK >/tmp/healthy
+rm /tmp/down
 install --domain new.example.com
 check 'new domain works later' has $root/Caddyfile 'https://new.example.com {'
+echo other.example.com >/tmp/down
+: >/tmp/calls
+install --domain other.example.com
+check 'another new domain fails: names the current one' has /tmp/out 'keeps using https://new.example.com'
+check 'another new domain fails: checks this server' has /tmp/calls '--resolve new.example.com:443:127.0.0.1'
+rm /tmp/healthy
+install --domain other.example.com
+check 'both addresses fail: stops' exits 1
+check 'both addresses fail: does not call the current one active' lacks /tmp/out 'keeps using'
+check 'both addresses fail: points to the logs' has /tmp/out 'logs caddy'
 
 for step in 'up -d gowa' caddy; do
 	reset
@@ -298,6 +312,9 @@ before=$(cksum <$root/app/.env)
 install
 check 'missing project file with data: stops' [ "$code" -ne 0 ]
 check 'missing project file with data: keeps the login' [ "$before" = "$(cksum <$root/app/.env)" ]
+install --admin-password abcdefgh
+check 'missing project file with data: refuses another login' [ "$code" -ne 0 ]
+check 'missing project file with data: does not store it' [ ! -s $root/admin.env ]
 
 reset
 echo pull >/tmp/broken

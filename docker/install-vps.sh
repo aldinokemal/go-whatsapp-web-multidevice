@@ -110,7 +110,10 @@ serve() {
 
 wait_ready() {
 	# A domain can still point to another server, so connect to this one.
-	set -- ${2:+--resolve "$2:443:127.0.0.1"} "https://$1/health"
+	case $1 in
+	*[a-z]*) set -- --resolve "$1:443:127.0.0.1" "https://$1/health" ;;
+	*) set -- "https://$1/health" ;;
+	esac
 	tries=0
 	until [ "$(curl -fsS --noproxy '*' --max-time 5 "$@" 2>/dev/null)" = OK ]; do
 		tries=$((tries + 1))
@@ -153,8 +156,9 @@ main() {
 	[ ! -e "$root/app/.env" ] || [ ! -e "$root/app/compose.gowa.yaml" ] || installed=1
 	login=
 	[ -z "$password" ] || login="APP_BASIC_AUTH='${user:-admin}:$password'"
-	if [ -n "$installed" ] && [ -n "$login" ] && [ "$login" != "$(cat "$root/admin.env")" ]; then
-		fail 'GOWA is already installed. Its admin login was not changed.'
+	if [ -n "$installed" ] || [ -e "$root/app/storages" ]; then
+		[ -z "$login" ] || [ "$login" = "$(cat "$root/admin.env")" ] ||
+			fail 'GOWA is already installed. Its admin login was not changed.'
 	fi
 	# Without options, a later run keeps the domain. An IP address may have changed.
 	current=
@@ -194,12 +198,15 @@ main() {
 	compose up -d gowa
 
 	echo "Waiting for https://$address ..."
-	{ serve "$address" && wait_ready "$address" "$domain"; } || {
+	{ serve "$address" && wait_ready "$address"; } || {
 		trap - EXIT
 		if [ -n "$domain" ] && [ -n "$current" ] && [ "$current" != "$domain" ]; then
-			serve "$current" || true
-			fail "https://$domain is not reachable yet, so this server keeps using https://$current.
+			if serve "$current" && wait_ready "$current"; then
+				fail "https://$domain is not reachable yet, so this server keeps using https://$current.
 Check that the domain points to this server. Then run this script with --domain again."
+			fi
+			fail "https://$domain is not reachable yet, and https://$current does not answer either.
+To see why, run: docker compose -p gowa-vps logs caddy gowa"
 		fi
 		fail "GOWA is installed, but https://$address is not reachable yet.
 Check that the address points to this server and that ports 80 and 443 are open. Then run this script again.
