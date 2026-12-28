@@ -47,18 +47,26 @@ func (r *SQLRepository) StoreChatContext(ctx context.Context, chat *domainChatSt
 		activity = stamp
 		stored = "chats.last_message_time"
 	}
+	// Only a known value can initialize a setting. A backfill never
+	// replaces an established choice, including an explicit zero or false.
 	upsertChat := `
-		INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at, archived)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO chats (jid, device_id, name, last_message_time, ephemeral_expiration, created_at, updated_at,
+			archived, timer_pending, archive_pending)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(jid, device_id) DO UPDATE SET
 			name = CASE WHEN ? OR (? AND chats.name IN ('', 'Group ' || ?, chats.jid, ?)) THEN excluded.name ELSE chats.name END,
 			last_message_time = CASE WHEN ` + stored + ` >= ? THEN chats.last_message_time ELSE excluded.last_message_time END,
-			ephemeral_expiration = excluded.ephemeral_expiration,
+			ephemeral_expiration = CASE WHEN excluded.timer_pending OR (? AND NOT chats.timer_pending)
+				THEN chats.ephemeral_expiration ELSE excluded.ephemeral_expiration END,
 			updated_at = excluded.updated_at,
-			archived = excluded.archived
+			archived = CASE WHEN excluded.archive_pending OR (? AND NOT chats.archive_pending)
+				THEN chats.archived ELSE excluded.archived END,
+			timer_pending = chats.timer_pending AND excluded.timer_pending,
+			archive_pending = chats.archive_pending AND excluded.archive_pending
 	`
 	return r.bind(upsertChat).execCached(ctx, r, chat.JID, chat.DeviceID, chat.Name, activity, chat.EphemeralExpiration,
-		now, now, chat.Archived, !group, meaningful, groupID, groupID, stamp)
+		now, now, chat.Archived, chat.TimerPending, chat.ArchivePending, !group, meaningful, groupID, groupID,
+		stamp, chat.Backfill, chat.Backfill)
 }
 
 // UpdateGroupSubject updates only the name and timestamp of an existing group row.
