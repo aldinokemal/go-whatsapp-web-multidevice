@@ -29,6 +29,7 @@ type fakeRecipientLookup struct {
 	numbers  []types.IsOnWhatsAppResponse
 	userInfo map[types.JID]types.UserInfo
 	err      error
+	infoErr  error
 	calls    int
 }
 
@@ -39,7 +40,7 @@ func (f *fakeRecipientLookup) IsOnWhatsApp(context.Context, []string) ([]types.I
 
 func (f *fakeRecipientLookup) GetUserInfo(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
 	f.calls++
-	return f.userInfo, f.err
+	return f.userInfo, f.infoErr
 }
 
 func TestRegisteredRecipient(t *testing.T) {
@@ -49,13 +50,14 @@ func TestRegisteredRecipient(t *testing.T) {
 	group := types.NewJID("120363000000000000", types.GroupServer)
 
 	for _, tc := range []struct {
-		name      string
-		jid       types.JID
-		lids      fakeLIDs
-		lookup    *fakeRecipientLookup
-		want      types.JID
-		wantErr   error
-		wantCalls int
+		name          string
+		jid           types.JID
+		lids          fakeLIDs
+		lookup        *fakeRecipientLookup
+		want          types.JID
+		wantErr       error
+		wantTransient bool
+		wantCalls     int
 	}{
 		{name: "groups are sent as given", jid: group, lookup: &fakeRecipientLookup{}, want: group},
 		{name: "a known number costs no lookup", jid: typed, lids: fakeLIDs{lid: lid}, lookup: &fakeRecipientLookup{}, want: typed},
@@ -83,10 +85,18 @@ func TestRegisteredRecipient(t *testing.T) {
 			wantCalls: 2,
 		},
 		{
-			name:      "a failed lookup is an error",
+			name:          "a transient lookup failure is retryable",
+			jid:           typed,
+			lookup:        &fakeRecipientLookup{err: context.DeadlineExceeded},
+			wantErr:       context.DeadlineExceeded,
+			wantTransient: true,
+			wantCalls:     1,
+		},
+		{
+			name:      "a permanent lookup refusal stays permanent",
 			jid:       typed,
-			lookup:    &fakeRecipientLookup{err: context.DeadlineExceeded},
-			wantErr:   context.DeadlineExceeded,
+			lookup:    &fakeRecipientLookup{err: whatsmeow.ErrIQBadRequest},
+			wantErr:   whatsmeow.ErrIQBadRequest,
 			wantCalls: 1,
 		},
 	} {
@@ -95,12 +105,27 @@ func TestRegisteredRecipient(t *testing.T) {
 			require.Equal(t, tc.wantCalls, tc.lookup.calls)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
+				var transient pkgError.RecipientLookupError
+				require.Equal(t, tc.wantTransient, errors.As(err, &transient))
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestLookupLIDFallbackTimeout(t *testing.T) {
+	jid := types.NewJID("557312345678", types.DefaultUserServer)
+	lookup := &fakeRecipientLookup{
+		numbers: []types.IsOnWhatsAppResponse{{IsIn: true, JID: jid}},
+		infoErr: context.DeadlineExceeded,
+	}
+	_, err := lookupLID(t.Context(), fakeLIDs{}, lookup, jid)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	var transient pkgError.RecipientLookupError
+	require.ErrorAs(t, err, &transient)
+	require.Equal(t, 503, transient.StatusCode())
 }
 
 // The phone-number lookup would answer with another spelling here, so a send must not ask it.
@@ -134,7 +159,7 @@ func TestRegisteredRecipientExactNumber(t *testing.T) {
 		{name: "a known number costs no lookup", lids: fakeLIDs{lid: lid}, lookup: &fakeRecipientLookup{}},
 		{
 			name:      "a failed lookup is an error",
-			lookup:    &fakeRecipientLookup{err: context.DeadlineExceeded},
+			lookup:    &fakeRecipientLookup{infoErr: context.DeadlineExceeded},
 			wantErr:   context.DeadlineExceeded,
 			wantCalls: 1,
 		},

@@ -24,6 +24,33 @@ func (e InvalidJID) StatusCode() int {
 	return http.StatusBadRequest
 }
 
+// RecipientLookupError marks a transient failure before dispatch. The caller
+// can retry without risking a duplicate send.
+type RecipientLookupError struct {
+	Phone string
+	Err   error
+}
+
+// Error for complying the error interface
+func (e RecipientLookupError) Error() string {
+	return fmt.Sprintf("failed to check %s on WhatsApp: %v", e.Phone, e.Err)
+}
+
+// Unwrap returns the failed lookup's error
+func (e RecipientLookupError) Unwrap() error {
+	return e.Err
+}
+
+// ErrCode will return the error code based on the error data type
+func (e RecipientLookupError) ErrCode() string {
+	return "RECIPIENT_LOOKUP_FAILED"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (e RecipientLookupError) StatusCode() int {
+	return http.StatusServiceUnavailable
+}
+
 type WebhookError string
 
 // Error for complying the error interface
