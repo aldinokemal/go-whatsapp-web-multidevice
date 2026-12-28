@@ -8,7 +8,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Restore paired sessions once. whatsmeow owns reconnects after startup.
+// Restore paired sessions once. Later retries belong to whatsmeow and the
+// device manager's reconnect watchdog.
 func SetAutoConnectAfterBooting(ctx context.Context, service domainApp.IAppUsecase) {
 	select {
 	case <-ctx.Done():
