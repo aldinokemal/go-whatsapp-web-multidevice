@@ -271,9 +271,12 @@ func nativeFlowAsButton(name, paramsJSON, fallbackID string) BusinessButton {
 		return BusinessButton{Type: "copy", Text: text, Code: params.Copy}
 	}
 	button := BusinessButton{Type: name, Text: text, ID: cmp.Or(params.ID, fallbackID)}
-	if name != "quick_reply" && name != "single_select" && len(paramsJSON) <= MaxNativeFlowParams &&
-		strings.HasPrefix(strings.TrimSpace(paramsJSON), "{") && paramsJSON != "{}" && json.Valid([]byte(paramsJSON)) {
-		button.Params = json.RawMessage(paramsJSON)
+	if name != "quick_reply" && name != "single_select" && len(paramsJSON) <= MaxNativeFlowParams {
+		raw := json.RawMessage(paramsJSON)
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil && len(fields) > 0 {
+			button.Params = raw
+		}
 	}
 	for _, section := range params.Sections {
 		for _, row := range section.Rows {

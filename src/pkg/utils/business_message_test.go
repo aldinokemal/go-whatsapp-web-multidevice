@@ -625,6 +625,7 @@ func TestNativeFlowAsButtonForwardsPaymentParams(t *testing.T) {
 		{"single_select", `{"sections":[]}`},
 		{"payment_info", "{"},
 		{"payment_info", "{}"},
+		{"payment_info", " { \n }\t"},
 		{"payment_info", "null"},
 		{"payment_info", "[]"},
 		{"payment_info", `{"x":"` + strings.Repeat("a", 8192) + `"}`},
