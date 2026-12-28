@@ -354,6 +354,21 @@ func TestSendPacingRechecksPhoneSendsAfterReservation(t *testing.T) {
 	require.Empty(t, recent, "a rejected reservation must not survive a restart")
 }
 
+func TestSendPacingRechecksTheDayAfterReservation(t *testing.T) {
+	f := newPacingFixture(t, []int{1}, nil)
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 5
+	midnight := f.now.Truncate(utcDay).Add(utcDay)
+	f.now = midnight.Add(-time.Second)
+	sender := sentMessageDevice(f.ctx, f.client)
+	repo := delayedSlotWrite{f.repo, func() { f.now = midnight }}
+	_, err := f.service.pacing.Reserve(f.ctx, repo, sender, pacingContact(1))
+	require.NoError(t, err)
+	_, err = f.service.pacing.Reserve(f.ctx, f.repo, sender, pacingContact(2))
+	requirePaced(t, err, time.Second, "daily allowance")
+}
+
 func TestSendPacingKeepsDeletedPhoneSendsUntilExpiry(t *testing.T) {
 	f := newMinutePacingFixture(t, 3)
 	to := pacingContact(1)
