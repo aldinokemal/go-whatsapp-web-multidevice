@@ -17,8 +17,9 @@ type Chat struct {
 	Archived            bool      `db:"archived"`
 	// Backfill imports older history without resetting current chat settings.
 	Backfill bool `db:"-" json:"-"`
-	// NameOnly marks a push-name write that carries no chat settings.
-	NameOnly bool `db:"-" json:"-"`
+	// A write may omit either setting. Zero and false can also be explicit choices.
+	TimerPending   bool `db:"-" json:"-"`
+	ArchivePending bool `db:"-" json:"-"`
 }
 
 // Message represents a WhatsApp message

@@ -14,6 +14,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -60,7 +61,36 @@ func TestHistorySenderUsesParticipantForGroupsAndBareJIDForSelf(t *testing.T) {
 	assert.Equal(t, jid.String(), sender)
 }
 
+func setFullHistorySync(t *testing.T, enabled bool) {
+	previous := config.WhatsappFullHistorySync
+	t.Cleanup(func() { config.WhatsappFullHistorySync = previous })
+	config.WhatsappFullHistorySync = enabled
+}
+
+func TestHistorySyncFullRequiresOptIn(t *testing.T) {
+	old := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = old })
+	setFullHistorySync(t, false)
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("device", nil, nil))
+	for _, kind := range []waHistorySync.HistorySync_HistorySyncType{
+		waHistorySync.HistorySync_FULL, waHistorySync.HistorySync_RECENT,
+		waHistorySync.HistorySync_ON_DEMAND, waHistorySync.HistorySync_INITIAL_BOOTSTRAP,
+	} {
+		repo := &historyMessageBatchRepoSpy{}
+		data := historySyncWithContextMessage(kind, "42@s.whatsapp.net", &waE2E.Message{Conversation: proto.String("hello")})
+		require.NoError(t, processHistorySync(ctx, data, repo, nil))
+		if kind == waHistorySync.HistorySync_FULL {
+			require.Nil(t, repo.lastStoredChat)
+			require.Empty(t, repo.lastBatch)
+		} else {
+			require.Len(t, repo.lastBatch, 1, kind.String())
+		}
+	}
+}
+
 func TestHistorySyncEditedMessages(t *testing.T) {
+	setFullHistorySync(t, true)
 	originalLog := log
 	log = waLog.Noop
 	t.Cleanup(func() { log = originalLog })
@@ -191,6 +221,7 @@ func TestHistorySyncOrdersEditsWithinOneSecond(t *testing.T) {
 }
 
 func TestHistorySyncBackfillInitializesPushNameSettingsOnce(t *testing.T) {
+	setFullHistorySync(t, true)
 	old := log
 	log = waLog.Noop
 	t.Cleanup(func() { log = old })
@@ -232,6 +263,95 @@ func TestHistorySyncBackfillInitializesPushNameSettingsOnce(t *testing.T) {
 			require.Zero(t, chat.EphemeralExpiration)
 			require.False(t, chat.Archived)
 		})
+	}
+}
+
+func TestHistorySyncFillsOnlyUnknownSettings(t *testing.T) {
+	setFullHistorySync(t, true)
+	old := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = old })
+	peer := types.NewJID("15550101140", types.DefaultUserServer)
+	client, ctx := historyNameTestDevice(t, peer, types.ContactInfo{})
+	device := StorageDeviceID(ctx, client)
+	chat := peer.String()
+	for _, tc := range []struct {
+		name string
+		kind waHistorySync.HistorySync_HistorySyncType
+	}{
+		{"API send", waHistorySync.HistorySync_ON_DEMAND},
+		{"live message", waHistorySync.HistorySync_FULL},
+		{"archive action", waHistorySync.HistorySync_FULL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := eventTestStore(t)
+			if tc.kind == waHistorySync.HistorySync_FULL {
+				names := &waHistorySync.HistorySync{Pushnames: []*waHistorySync.Pushname{{ID: &chat, Pushname: proto.String("Alice")}}}
+				require.NoError(t, processPushNames(ctx, names, repo, client))
+			}
+			switch tc.name {
+			case "API send":
+				require.NoError(t, StoreSentMessage(ctx, repo, "sent", device, chat, "outgoing", time.Unix(1788249700, 0), nil))
+			case "live message":
+				require.NoError(t, StoreMessageEvent(ctx, repo, textEventForTest("live", peer)))
+			case "archive action":
+				handleArchive(ctx, &events.Archive{JID: peer, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}}, repo, client)
+			}
+			data := historySyncWithContextMessage(tc.kind, chat, &waE2E.Message{Conversation: proto.String("older")})
+			data.Conversations[0].EphemeralExpiration = proto.Uint32(86400)
+			data.Conversations[0].Archived = proto.Bool(tc.name != "archive action")
+			require.NoError(t, processHistorySync(ctx, data, repo, client))
+			got, err := repo.GetChatByDevice(device, chat)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.EqualValues(t, 86400, got.EphemeralExpiration)
+			assert.True(t, got.Archived)
+		})
+	}
+}
+
+func TestHistoryEditMatchesOriginalLIDAfterPhoneMapping(t *testing.T) {
+	old := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = old })
+	repo := eventTestStore(t)
+	group := types.NewJID("120363000000001140", types.GroupServer)
+	lid := types.NewJID("99881140", types.HiddenUserServer)
+	phone := types.NewJID("15550101140", types.DefaultUserServer)
+	client, ctx := historyNameTestDevice(t, phone, types.ContactInfo{})
+	device := StorageDeviceID(ctx, client)
+	require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
+		ID: "original", ChatJID: group.String(), DeviceID: device, Sender: lid.String(), Timestamp: time.Unix(1788249590, 0), Content: "before",
+	}))
+	client.Store.LIDs = &chatDisplayNameLIDStore{lid: lid, pn: phone}
+	raw := client.BuildEdit(group, "original", &waE2E.Message{Conversation: proto.String("after")})
+	data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, group.String(), raw)
+	data.Conversations[0].Name = proto.String("Group subject")
+	data.Conversations[0].Messages[0].Message.Participant = proto.String(lid.String())
+	require.NoError(t, processHistorySync(ctx, data, repo, client))
+	stored, err := repo.GetMessageByIDChatAndDevice(device, group.String(), "original")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, "after", stored.Content)
+}
+
+func TestHistorySyncWarnsOnEncryptedEdit(t *testing.T) {
+	old := log
+	capture := &captureLogger{}
+	log = capture
+	t.Cleanup(func() { log = old })
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("device", nil, nil))
+	repo := &historyMessageBatchRepoSpy{}
+	data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, "42@s.whatsapp.net", &waE2E.Message{
+		SecretEncryptedMessage: &waE2E.SecretEncryptedMessage{
+			SecretEncType: waE2E.SecretEncryptedMessage_MESSAGE_EDIT.Enum(), EncPayload: []byte("sensitive content"),
+		},
+	})
+	require.NoError(t, processHistorySync(ctx, data, repo, nil))
+	require.Empty(t, repo.lastBatch)
+	require.Contains(t, capture.lines, "Skipping encrypted history edit historical-message: replacement content unavailable")
+	for _, line := range capture.lines {
+		require.NotContains(t, line, "sensitive content")
 	}
 }
 
@@ -447,6 +567,7 @@ func (r archiveBeforeBackfill) StoreChatContext(ctx context.Context, chat *domai
 }
 
 func TestHistorySyncBackfillKeepsNewerChatMetadata(t *testing.T) {
+	setFullHistorySync(t, true)
 	old := log
 	log = waLog.Noop
 	t.Cleanup(func() { log = old })

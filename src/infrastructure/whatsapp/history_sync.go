@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
@@ -37,6 +38,10 @@ func processHistorySync(ctx context.Context, data *waHistorySync.HistorySync, ch
 	}
 
 	syncType := data.GetSyncType()
+	if syncType == waHistorySync.HistorySync_FULL && !config.WhatsappFullHistorySync {
+		log.Debugf("Skipping FULL history sync because full history is disabled")
+		return nil
+	}
 	log.Infof("Processing history sync type: %s", syncType.String())
 
 	switch syncType {
@@ -208,6 +213,8 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			Archived:            conv.GetArchived(),
 			EphemeralExpiration: ephemeralExpiration,
 			Backfill:            backfill,
+			TimerPending:        conv.EphemeralExpiration == nil,
+			ArchivePending:      conv.Archived == nil,
 		}
 
 		if !latestTimestamp.IsZero() {
@@ -330,7 +337,8 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 				DeviceID:        deviceID,
 				JID:             jidStr,
 				Name:            name,
-				NameOnly:        true,
+				TimerPending:    true,
+				ArchivePending:  true,
 				LastMessageTime: time.Time{}, // Use zero time so it doesn't bubble up in chat list
 			}
 			if err := chatStorageRepo.StoreChatContext(ctx, newChat); err != nil {
@@ -344,7 +352,7 @@ func processPushNames(ctx context.Context, data *waHistorySync.HistorySync, chat
 		// Update chat name if it's different
 		if existingChat.Name != name {
 			existingChat.Name = name
-			existingChat.NameOnly = true
+			existingChat.TimerPending, existingChat.ArchivePending = true, true
 			if err := chatStorageRepo.StoreChatContext(ctx, existingChat); err != nil {
 				log.Warnf("Failed to update chat name for %s: %v", jidStr, err)
 			} else {
