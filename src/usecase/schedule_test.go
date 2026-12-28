@@ -577,8 +577,10 @@ func TestScheduledSendWaitsBeforePreparingMedia(t *testing.T) {
 	f := newPacingFixture(t, []int{300}, nil)
 	old, shared := config.SendPacingPerMinute, whatsapp.Pacing
 	t.Cleanup(func() { config.SendPacingPerMinute, whatsapp.Pacing = old, shared })
-	config.SendPacingPerMinute, whatsapp.Pacing = 1, f.service.pacing
+	config.SendPacingPerMinute = 1
 	require.NoError(t, f.send(pacingContact(1)))
+	f.restart()
+	whatsapp.Pacing = f.service.pacing
 
 	service, repo := newScheduleTestService(t, &scheduleSendStub{sendText: func() (domainSend.GenericResponse, error) {
 		t.Error("prepared a message while the account was limited")

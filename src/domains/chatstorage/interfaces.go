@@ -90,13 +90,19 @@ type PacingChatStart struct {
 	At          time.Time
 }
 
-// SendPacingStore reads an account's own activity for the opt-in send pacing gate.
+// SendPacingStore tracks an account's activity for the opt-in send pacing gate.
 type SendPacingStore interface {
 	// OutgoingRevision changes when a live event or history sync can add phone sends.
 	OutgoingRevision(deviceID string) uint64
 	SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error)
-	// RecentSendTimes returns the latest distinct sends since the cutoff, oldest first.
-	RecentSendTimes(ctx context.Context, deviceID string, since time.Time, limit int) ([]time.Time, error)
+	// Each dispatch gets its own slot, even for retries with the same message ID.
+	ReserveSendSlot(ctx context.Context, deviceID string, now time.Time) (string, error)
+	// A zero outcome time releases a slot that provably never dispatched.
+	FinishSendSlot(ctx context.Context, id, messageID string, at time.Time) error
+	// Recover interrupted slots once at startup, before clients or workers can send.
+	RecoverSendSlots(ctx context.Context, now time.Time) error
+	RecentSendTimes(ctx context.Context, deviceID string, now time.Time, limit int) ([]time.Time, error)
+	RecentPhoneSends(ctx context.Context, deviceID string, since time.Time, limit int) (map[string]time.Time, error)
 	// HasChatHistory checks both keys before a send.
 	HasChatHistory(ctx context.Context, deviceID, chat, alias string) (bool, error)
 	// ChatStartsSince returns the first outbound message time for each new direct

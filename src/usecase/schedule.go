@@ -633,8 +633,10 @@ func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.Sc
 	// The gate decides after the upload. Do not prepare a send it would refuse now.
 	sender, _ := whatsapp.DeviceFromContext(ctx)
 	var response domainSend.GenericResponse
-	if err = whatsapp.Pacing.Limited(sender.JID()); err == nil {
+	if err = whatsapp.Pacing.Limited(ctx, sender); err == nil {
 		response, err = s.dispatch(ctx, job)
+	} else if _, limited := errors.AsType[pkgError.SendPacingError](err); !limited {
+		return s.waitForDispatch(job, err, 30*time.Second)
 	}
 	if err != nil {
 		if paced, limited := errors.AsType[pkgError.SendPacingError](err); limited {

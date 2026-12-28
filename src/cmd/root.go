@@ -1042,6 +1042,11 @@ func initApp(ctx context.Context) services {
 	if err := repo.InitializeSchema(); err != nil {
 		logrus.WithError(err).Fatal("Failed to initialize chat storage schema")
 	}
+	if config.SendPacingEnabled && config.SendPacingPerMinute > 0 {
+		if err := repo.RecoverSendSlots(ctx, time.Now()); err != nil {
+			logrus.WithError(err).Fatal("Failed to recover send pacing slots")
+		}
+	}
 
 	whatsappDB := whatsapp.InitWaDB(ctx, config.DBURI)
 	var keysDB *sqlstore.Container

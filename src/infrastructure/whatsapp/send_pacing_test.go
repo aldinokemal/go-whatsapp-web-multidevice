@@ -163,7 +163,7 @@ func TestSendPacingMinuteHoldsAcrossMidnight(t *testing.T) {
 	_, err = reserve()
 	var limited pkgError.SendPacingError
 	require.ErrorAs(t, err, &limited)
-	require.Equal(t, 59*time.Second, limited.RetryAfter)
+	require.Equal(t, time.Second, limited.RetryAfter)
 	hold.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
 	hold, err = reserve()
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestSendPacingMinuteStartsAtTheOutcome(t *testing.T) {
 	config.SendPacingPerMinute = 1
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	gate := NewSendPacing(func() time.Time { return now })
-	client, account := pacingTestClient()
+	client, _ := pacingTestClient()
 	repo := eventTestStore(t)
 	slot := NewDeviceInstance("sales", client, repo)
 	requireWait := func(want time.Duration) {
@@ -191,9 +191,9 @@ func TestSendPacingMinuteStartsAtTheOutcome(t *testing.T) {
 		var limited pkgError.SendPacingError
 		require.ErrorAs(t, err, &limited)
 		require.Equal(t, want, limited.RetryAfter)
-		require.Equal(t, err, gate.Limited(account.String()))
+		require.Equal(t, err, gate.Limited(t.Context(), slot))
 	}
-	require.NoError(t, gate.Limited(account.String()))
+	require.NoError(t, gate.Limited(t.Context(), slot))
 	queued, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
 	require.NoError(t, err)
 	now = now.Add(40 * time.Second)
@@ -201,17 +201,57 @@ func TestSendPacingMinuteStartsAtTheOutcome(t *testing.T) {
 	now = now.Add(20 * time.Second)
 	requireWait(40 * time.Second)
 
-	// A send that outlives its reservation still counts once it settles.
+	// Even another slot must wait for the first send's outcome. The
+	// whatsmeow send lock can be held past the end of a minute.
 	now = now.Add(40 * time.Second)
 	slow, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
 	require.NoError(t, err)
-	now = now.Add(time.Minute)
-	next, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
-	require.NoError(t, err)
-	next.Finish(whatsmeow.SendResponse{ID: "next", Timestamp: now}, nil)
-	now = now.Add(10 * time.Second)
+	slot = NewDeviceInstance("support", client, repo)
+	now = now.Add(75 * time.Second)
+	requireWait(time.Second)
 	slow.Finish(whatsmeow.SendResponse{ID: "slow", Timestamp: now}, nil)
 	requireWait(time.Minute)
+}
+
+func TestSendPacingMinuteRestoresEachAttempt(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 2
+	now := time.Date(2026, 12, 28, 12, 0, 0, 900000000, time.UTC)
+	clock := func() time.Time { return now }
+	gate := NewSendPacing(clock)
+	client, _ := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	to := types.NewJID("123", types.DefaultUserServer)
+	ctx := ContextWithSendMessageID(t.Context(), "same-id")
+	first, err := gate.Reserve(ctx, repo, slot, to)
+	require.NoError(t, err)
+	first.Finish(whatsmeow.SendResponse{ID: "same-id", Chat: to}, whatsmeow.ErrMessageTimedOut)
+	retry, err := gate.Reserve(ctx, repo, slot, to)
+	require.NoError(t, err)
+	retry.Finish(whatsmeow.SendResponse{ID: "same-id", Timestamp: now.Truncate(time.Second)}, nil)
+	now = now.Add(59200 * time.Millisecond)
+	for _, g := range []*SendPacing{gate, NewSendPacing(clock)} {
+		_, err = g.Reserve(t.Context(), repo, slot, to)
+		var limited pkgError.SendPacingError
+		require.ErrorAs(t, err, &limited)
+		require.Equal(t, 800*time.Millisecond, limited.RetryAfter)
+	}
+}
+
+func TestSendPacingMinuteClockMovesBack(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 2
+	now := time.Now().UTC()
+	account := pacedAccount{recent: []time.Time{now, now.Add(-30 * time.Second)}}
+	var limited pkgError.SendPacingError
+	require.ErrorAs(t, account.limitError(now, 300, ""), &limited)
+	require.Equal(t, 30*time.Second, limited.RetryAfter)
+	require.NoError(t, account.limitError(now.Add(30*time.Second), 300, ""))
 }
 
 func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {

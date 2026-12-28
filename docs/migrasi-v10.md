@@ -26,6 +26,18 @@ Review the [SDK changes](sdk/readme.md#device-access-in-v10100) before regenerat
 
 ## Send pacing
 
+The optional `WHATSAPP_SEND_PACING_PER_MINUTE` limit defaults to 0 (off).
+Startup creates `send_pacing_slots` in chat storage even when the limit is off.
+Back up the database before upgrading. GOWA v10.10.0 rejects the newer PostgreSQL
+schema. To roll back, preserve newer writes and restore a compatible backup.
+
+With the limit enabled, each attempt holds a slot until it finishes. The slot
+then counts for 60 seconds unless GOWA can confirm the message never left.
+Interrupted attempts count for 60 seconds from server startup. GOWA also counts
+synced phone sends and ignores echoes of its own sends.
+
+### Daily schedules
+
 Back up chat storage before upgrading. Startup adds two columns to `devices` even when
 pacing is disabled. GOWA v10.7.0 rejects the upgraded PostgreSQL schema. To roll back,
 preserve newer writes before restoring the backup.

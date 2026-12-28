@@ -91,15 +91,39 @@ func testSendPacingStore(t *testing.T, r *SQLRepository) {
 	require.NoError(t, err)
 	require.Zero(t, count)
 
-	// A second copy under another chat key must not consume a minute slot.
-	at := day.Add(12*time.Hour + time.Millisecond)
-	require.NoError(t, r.StoreMessage(&domain.Message{
-		DeviceID: "a", ChatJID: direct, Sender: direct, ID: "new-lid", IsFromMe: true, Timestamp: at, Content: "hi",
-	}))
-	recent, err := r.RecentSendTimes(t.Context(), "a", day, 3)
+	// The minute window counts attempts, including simultaneous outcomes and
+	// interrupted sends. The message history above cannot reconstruct them.
+	ctx := t.Context()
+	now := day.Add(time.Hour)
+	at := now.Add(-time.Minute + time.Nanosecond)
+	reserve := func(account string) string {
+		t.Helper()
+		id, err := r.ReserveSendSlot(ctx, account, day)
+		require.NoError(t, err)
+		return id
+	}
+	for _, stamp := range []time.Time{now.Add(-time.Minute), at, at, time.Time{}} {
+		require.NoError(t, r.FinishSendSlot(ctx, reserve("a"), "new-lid", stamp))
+	}
+	phone, err := r.RecentPhoneSends(ctx, "a", day.Add(11*time.Hour), 15)
 	require.NoError(t, err)
-	require.Equal(t, []time.Time{day.Add(11 * time.Hour), at, day.Add(14 * time.Hour)}, recent)
-	recent, err = r.RecentSendTimes(t.Context(), "a", at, 15)
+	require.Equal(t, map[string]time.Time{"group": day.Add(11 * time.Hour), "tie-answer": day.Add(14 * time.Hour)}, phone)
+	reserve("a")
+	reserve("b")
+	require.NoError(t, r.RecoverSendSlots(ctx, now))
+	recent, err := r.RecentSendTimes(ctx, "a", now, 15)
 	require.NoError(t, err)
-	require.Equal(t, []time.Time{at, day.Add(14 * time.Hour)}, recent)
+	require.Equal(t, []time.Time{at, at, now}, recent)
+	recent, err = r.RecentSendTimes(ctx, "a", now, 2)
+	require.NoError(t, err)
+	require.Equal(t, []time.Time{at, now}, recent)
+	later := now.Add(time.Minute)
+	_, err = r.ReserveSendSlot(ctx, "c", later)
+	require.NoError(t, err)
+	remaining, err := r.getCount("SELECT COUNT(*) FROM send_pacing_slots WHERE account = ?", "a")
+	require.NoError(t, err)
+	require.Zero(t, remaining)
+	recent, err = r.RecentSendTimes(ctx, "b", later, 15)
+	require.NoError(t, err)
+	require.Empty(t, recent, "idle accounts do not start a new wait on their first request")
 }

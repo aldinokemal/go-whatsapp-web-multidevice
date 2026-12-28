@@ -47,7 +47,7 @@ func newPacingFixture(t *testing.T, daily, newChats []int) *pacingFixture {
 
 	jid, _ := types.ParseJID(scopeDeviceA)
 	f := &pacingFixture{t: t, repo: newScopeFixture(t).repo, client: &whatsmeow.Client{Store: &store.Device{ID: &jid, LIDs: callLogsLIDs{}}}}
-	slot := whatsapp.NewDeviceInstance("device-a", f.client, nil)
+	slot := whatsapp.NewDeviceInstance("device-a", f.client, f.repo)
 	f.ctx = whatsapp.ContextWithDevice(context.Background(), slot)
 	// Noon of the UTC day the slot was created on.
 	f.now = slot.CreatedAt().UTC().Truncate(utcDay).Add(12 * time.Hour)
@@ -272,6 +272,25 @@ func TestSendPacingCountsMessagesFromTheLinkedPhone(t *testing.T) {
 	f.stored("yesterday", contact, true, f.now.Add(-utcDay))
 	require.NoError(t, f.send(contact))
 	requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
+}
+
+func TestSendPacingMinuteReconcilesPhoneMessages(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, nil)
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 3
+	to := pacingContact(1)
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	f.stored("paced-1", to, true, f.now) // Echo of the first dispatch.
+	f.stored("phone", to, true, f.now)
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	requirePaced(t, f.send(to), time.Minute, "minute")
+	f.restart()
+	requirePaced(t, f.send(to), time.Minute, "minute")
+	f.now = f.now.Add(time.Minute)
+	require.NoError(t, f.send(to))
 }
 
 func TestSendPacingNewConversationCap(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -47,7 +47,9 @@ type pacedAccount struct {
 	settled     uint64 // Changes when an in-flight conversation settles.
 	refusals    int    // consecutive sends WhatsApp refused
 	pausedUntil time.Time
-	recent      []time.Time // Reservations and outcomes in the last minute, even across UTC midnight.
+	inFlight    int                  // Includes retries and holds from before UTC midnight.
+	recent      []time.Time          // Completed attempts in the last minute.
+	phone       map[string]time.Time // Linked sends without a local dispatch.
 }
 
 // pacedDay starts empty at every UTC midnight.
@@ -67,12 +69,13 @@ func (d *pacedDay) start(day time.Time) {
 }
 
 type PacingHold struct {
-	pacing     *SendPacing
-	account    *pacedAccount
-	day        time.Time
-	chat       string
-	replay     bool
-	reservedAt time.Time
+	pacing  *SendPacing
+	account *pacedAccount
+	day     time.Time
+	chat    string
+	replay  bool
+	repo    domainChatStorage.SendPacingStore
+	slotID  string
 }
 
 func (p *SendPacing) account(jid string) *pacedAccount {
@@ -86,9 +89,32 @@ func (p *SendPacing) account(jid string) *pacedAccount {
 	return account
 }
 
+func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPacingStore, sender *DeviceInstance, recipient types.JID) (*PacingHold, error) {
+	return p.check(ctx, repo, sender, &recipient)
+}
+
+// Limited checks account limits before a scheduled upload without taking a slot.
+func (p *SendPacing) Limited(ctx context.Context, sender *DeviceInstance) error {
+	if !config.SendPacingEnabled {
+		return nil
+	}
+	if sender == nil {
+		return domainChatStorage.ErrMissingDeviceContext
+	}
+	if config.SendPacingPerMinute == 0 {
+		// Daily-only configurations keep their existing in-memory breaker check.
+		a := p.account(sender.JID())
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.breakerError(p.now().UTC())
+	}
+	_, err := p.check(ctx, sender.GetChatStorage(), sender, nil)
+	return err
+}
+
 // Serialize admissions per account, but never hold the settlement lock during
 // storage reads. A sender that already got an ACK can always finish its write.
-func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPacingStore, sender *DeviceInstance, recipient types.JID) (*PacingHold, error) {
+func (p *SendPacing) check(ctx context.Context, repo domainChatStorage.SendPacingStore, sender *DeviceInstance, recipient *types.JID) (*PacingHold, error) {
 	if !config.SendPacingEnabled {
 		return nil, nil
 	}
@@ -116,7 +142,7 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 		// Restore only once so an outgoing echo never costs a second place.
 		if perMinute := config.SendPacingPerMinute; perMinute > 0 && a.day.IsZero() {
 			a.mu.Unlock()
-			recent, err := repo.RecentSendTimes(ctx, deviceID, now.Add(-time.Minute), perMinute)
+			recent, err := repo.RecentSendTimes(ctx, deviceID, now, perMinute)
 			if err != nil {
 				return nil, err
 			}
@@ -145,17 +171,20 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 			return nil, limited
 		}
 		if refresh {
-			if err := a.restore(ctx, repo, deviceID, day, revision); err != nil {
+			if err := a.restore(ctx, repo, deviceID, now, revision); err != nil {
 				return nil, err
 			}
 			continue
 		}
+		if recipient == nil {
+			return nil, nil
+		}
 		var chat string
 		var used, held, chatLimit int
-		if len(config.SendPacingNewChatLimits) > 0 && isPrivateChat(recipient) {
+		if len(config.SendPacingNewChatLimits) > 0 && isPrivateChat(*recipient) {
 			chatLimit = config.SendPacingLimit(config.SendPacingNewChatLimits, age)
 			var err error
-			chat, used, held, err = a.checkChat(ctx, repo, client, deviceID, recipient, chatLimit)
+			chat, used, held, err = a.checkChat(ctx, repo, client, deviceID, *recipient, chatLimit)
 			if err != nil {
 				return nil, err
 			}
@@ -184,30 +213,28 @@ func (p *SendPacing) Reserve(ctx context.Context, repo domainChatStorage.SendPac
 		if !replay {
 			a.pending++
 		}
-		// An actual retry uses dispatch capacity even when its ID already
-		// counts for the day. Cached receipts return before Reserve.
+		hold := &PacingHold{pacing: p, account: a, day: day, chat: chat, replay: replay}
+		// The gate serializes admissions. Do not block ACKs on disk I/O.
 		if config.SendPacingPerMinute > 0 {
-			a.recent = append(a.recent, now)
+			a.inFlight++
+			a.mu.Unlock()
+			id, err := repo.ReserveSendSlot(ctx, deviceID, now)
+			a.mu.Lock()
+			if err != nil {
+				a.inFlight--
+				hold.releaseDaily()
+				return nil, err
+			}
+			hold.repo, hold.slotID = repo, id
 		}
-		return &PacingHold{pacing: p, account: a, day: day, chat: chat, replay: replay, reservedAt: now}, nil
+		return hold, nil
 	}
 	return nil, ctx.Err()
 }
 
-// Limited returns the current minute or breaker wait without reserving a place.
-// Workers use it to skip preparing media that Reserve would refuse.
-func (p *SendPacing) Limited(account string) error {
-	if !config.SendPacingEnabled {
-		return nil
-	}
-	a := p.account(account)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.limitError(p.now().UTC(), math.MaxInt, "")
-}
-
 // Read the day's rows once, then only after a linked send or history import.
-func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendPacingStore, deviceID string, day time.Time, revision uint64) error {
+func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendPacingStore, deviceID string, now time.Time, revision uint64) error {
+	day := now.Truncate(utcDay)
 	ids, err := repo.SentIDsSince(ctx, deviceID, day)
 	if err != nil {
 		return err
@@ -219,11 +246,28 @@ func (a *pacedAccount) restore(ctx context.Context, repo domainChatStorage.SendP
 			return err
 		}
 	}
+	var phone map[string]time.Time
+	if limit := config.SendPacingPerMinute; limit > 0 {
+		phone, err = repo.RecentPhoneSends(ctx, deviceID, now.Add(-time.Minute), limit)
+		if err != nil {
+			return err
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.day.Equal(day) {
 		return nil
 	}
+	// An ACK can race the query before its slot is written to disk.
+	for id, at := range phone {
+		_, seen := a.seen[id]
+		if _, linked := a.phone[id]; seen && !linked {
+			delete(phone, id)
+		} else if at.After(now) {
+			phone[id] = now
+		}
+	}
+	a.phone = phone
 	for _, id := range ids {
 		a.seen[id] = struct{}{}
 	}
@@ -240,9 +284,16 @@ func (d *pacedDay) noteStart(key string, at time.Time) {
 	}
 }
 
-func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error {
+func (a *pacedAccount) breakerError(now time.Time) error {
 	if now.Before(a.pausedUntil) {
 		return pkgError.SendPacingError{Reason: fmt.Sprintf("WhatsApp refused %d sends in a row, so this account is paused", PacingBreakerThreshold), RetryAfter: a.pausedUntil.Sub(now)}
+	}
+	return nil
+}
+
+func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error {
+	if err := a.breakerError(now); err != nil {
+		return err
 	}
 	_, counted := a.seen[pinned]
 	charged := len(a.seen) + a.unknown
@@ -251,13 +302,24 @@ func (a *pacedAccount) limitError(now time.Time, limit int, pinned string) error
 	}
 	if perMinute := config.SendPacingPerMinute; perMinute > 0 {
 		cutoff := now.Add(-time.Minute)
-		for len(a.recent) > 0 && !a.recent[0].After(cutoff) {
-			a.recent = a.recent[1:]
-		}
-		if over := len(a.recent) - perMinute; over >= 0 {
+		// A wall-clock correction can put a newer outcome before an older one.
+		a.recent = slices.DeleteFunc(a.recent, func(at time.Time) bool { return !at.After(cutoff) })
+		maps.DeleteFunc(a.phone, func(_ string, at time.Time) bool { return !at.After(cutoff) })
+		used := len(a.recent) + len(a.phone)
+		if used+a.inFlight >= perMinute {
+			// An outstanding hold may still be released without dispatch.
+			retry := time.Second
+			if used == perMinute && len(a.phone) == 0 {
+				retry = slices.MinFunc(a.recent, time.Time.Compare).Add(time.Minute).Sub(now)
+			} else if used >= perMinute {
+				// An import can add more than one window's worth of messages.
+				times := slices.AppendSeq(slices.Clone(a.recent), maps.Values(a.phone))
+				slices.SortFunc(times, time.Time.Compare)
+				retry = times[used-perMinute].Add(time.Minute).Sub(now)
+			}
 			return pkgError.SendPacingError{
 				Reason:     fmt.Sprintf("the limit of %d sends per minute is reached", perMinute),
-				RetryAfter: a.recent[over].Add(time.Minute).Sub(now),
+				RetryAfter: retry,
 			}
 		}
 	}
@@ -346,12 +408,41 @@ func (a *pacedAccount) checkChat(ctx context.Context, repo domainChatStorage.Sen
 	return key, used, len(unique) - len(confirmed), err
 }
 
-// Finish accounts for the message ID before storage. A repair, linked-device
-// echo or retry with the same ID must not cost a second send.
+// Called with the account lock held. A late result cannot release a newer day's hold.
+func (h *PacingHold) releaseDaily() {
+	a := h.account
+	if !a.day.Equal(h.day) {
+		return
+	}
+	if !h.replay {
+		a.pending--
+	}
+	if h.chat != "" {
+		if a.open[h.chat]--; a.open[h.chat] == 0 {
+			delete(a.open, h.chat)
+		}
+	}
+}
+
+// Finish charges each dispatch for a minute but counts a repeated message ID
+// only once toward the daily allowance.
 func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 	if h == nil {
 		return
 	}
+	at := h.settle(resp, err)
+	if h.slotID != "" {
+		// A timed-out send still needs a durable outcome. An interrupted
+		// write leaves a pending slot for recovery, never a reason to resend.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := h.repo.FinishSendSlot(ctx, h.slotID, resp.ID, at); err != nil {
+			logrus.WithError(err).Warn("failed to settle send pacing slot")
+		}
+	}
+}
+
+func (h *PacingHold) settle(resp whatsmeow.SendResponse, err error) (at time.Time) {
 	account := h.account
 	account.mu.Lock()
 	defer account.mu.Unlock()
@@ -370,13 +461,13 @@ func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 		resp.ID != "" && resp.Chat.IsEmpty() && resp.Sender.IsEmpty():
 		unsent = true
 	}
-	if i := slices.Index(account.recent, h.reservedAt); i >= 0 {
-		account.recent = slices.Delete(account.recent, i, i+1)
-	}
-	// whatsmeow sends one message at a time, so a reservation can wait long
-	// before it leaves. Count the minute from the outcome.
-	if !unsent && config.SendPacingPerMinute > 0 {
-		account.recent = append(account.recent, h.pacing.now().UTC())
+	if h.slotID != "" {
+		account.inFlight--
+		if !unsent {
+			delete(account.phone, resp.ID)
+			at = h.pacing.now().UTC()
+			account.recent = append(account.recent, at)
+		}
 	}
 	// The first ACK after midnight may precede the first reservation.
 	// Charge the day of the stored row without releasing a newer hold.
@@ -384,23 +475,15 @@ func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 	if err == nil && ackDay.After(account.day) && ackDay.Equal(h.pacing.now().UTC().Truncate(utcDay)) {
 		account.start(ackDay)
 	}
-	if account.day.Equal(h.day) {
-		if !h.replay {
-			account.pending--
-		}
-		if h.chat != "" {
-			if account.open[h.chat]--; account.open[h.chat] == 0 {
-				delete(account.open, h.chat)
-			}
-		}
-	} else if err != nil || !ackDay.Equal(account.day) {
-		return
+	h.releaseDaily()
+	if !account.day.Equal(h.day) && (err != nil || !ackDay.Equal(account.day)) {
+		return at
 	}
 	if h.chat != "" {
 		account.settled++
 	}
 	if unsent {
-		return
+		return at
 	}
 	if resp.ID != "" {
 		account.seen[resp.ID] = struct{}{}
@@ -414,4 +497,5 @@ func (h *PacingHold) Finish(resp whatsmeow.SendResponse, err error) {
 		}
 		account.noteStart(h.chat, at)
 	}
+	return at
 }
