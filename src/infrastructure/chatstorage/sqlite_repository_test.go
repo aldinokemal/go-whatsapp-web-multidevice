@@ -802,7 +802,7 @@ func TestMessageByIDSeeksThePrimaryKey(t *testing.T) {
 
 func TestMessageReplaySeeksEditsByOriginalID(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
-	rows, err := repo.db.Query("EXPLAIN QUERY PLAN "+repo.messageUpsertSQL(1).text,
+	rows, err := repo.bind("EXPLAIN QUERY PLAN "+repo.messageUpsertSQL(1)).query(repo.db,
 		messageArgs(&domainChatStorage.Message{}, time.Now())...)
 	if err != nil {
 		t.Fatal(err)

@@ -108,7 +108,7 @@ const messageValues = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 // An original can arrive after its edit via live delivery, history or a send
 // acknowledgement. Keep the edited content while filling missing metadata.
 // On PostgreSQL check the locked row, as the edit may postdate the snapshot.
-func (r *SQLRepository) messageUpsertSQL(rows int) statement {
+func (r *SQLRepository) messageUpsertSQL(rows int) sqlTemplate {
 	var edited sqlTemplate = `EXISTS (
 		SELECT 1 FROM ` + r.messageEditsByOriginal() + `
 		WHERE original_message_id = messages.id
@@ -128,7 +128,7 @@ func (r *SQLRepository) messageUpsertSQL(rows int) statement {
 	}
 	// Check ownership atomically on redelivery. Linked devices can use
 	// different sender JIDs for the same account.
-	return r.bind(messageInsert + sqlTemplate(strings.Repeat(messageValues+",", rows-1)) + messageValues + `
+	return messageInsert + sqlTemplate(strings.Repeat(messageValues+",", rows-1)) + messageValues + `
 	ON CONFLICT(id, chat_jid, device_id) DO UPDATE SET
 		sender = excluded.sender,
 		content = CASE WHEN ` + edited + ` THEN messages.content ELSE excluded.content END,
@@ -141,7 +141,7 @@ func (r *SQLRepository) messageUpsertSQL(rows int) statement {
 		updated_at = excluded.updated_at
 	WHERE messages.is_from_me = excluded.is_from_me
 	  AND (messages.is_from_me OR (messages.sender <> '' AND messages.sender = excluded.sender))
-	`)
+	`
 }
 
 func messageArgs(m *domainChatStorage.Message, now time.Time) []any {
@@ -160,7 +160,7 @@ func (r *SQLRepository) upsertMessage(ctx context.Context, message *domainChatSt
 	if message.Poll != nil {
 		return r.storeMessages(ctx, []*domainChatStorage.Message{message})
 	}
-	return r.messageUpsertSQL(1).execCached(ctx, r, messageArgs(message, time.Now())...)
+	return r.bind(r.messageUpsertSQL(1)).execCached(ctx, r, messageArgs(message, time.Now())...)
 }
 
 // UpdateMessageMedia replaces only the media location and integrity fields of
@@ -235,7 +235,7 @@ func (r *SQLRepository) storeMessages(ctx context.Context, messages []*domainCha
 		return tx.Commit()
 	}
 
-	stmt, err := r.messageUpsertSQL(1).prepare(ctx, tx)
+	stmt, err := r.bind(r.messageUpsertSQL(1)).prepare(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("failed to prepare message upsert: %w", err)
 	}
@@ -270,7 +270,7 @@ func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.T
 		for _, message := range messages[:n] {
 			args = append(args, messageArgs(message, now)...)
 		}
-		if _, err := r.messageUpsertSQL(n).execContext(ctx, tx, args...); err != nil {
+		if _, err := r.bind(r.messageUpsertSQL(n)).execContext(ctx, tx, args...); err != nil {
 			return fmt.Errorf("failed to store message batch: %w", err)
 		}
 		messages = messages[n:]
