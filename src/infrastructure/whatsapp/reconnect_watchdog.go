@@ -53,8 +53,17 @@ func (d *DeviceInstance) reconnectIfDropped(ctx context.Context) {
 		return
 	}
 	logrus.Warnf("[RECONNECT][%s] connection is down, reconnecting", d.ID())
+	// whatsmeow keeps this context for the life of the connection. Shutdown may
+	// interrupt the dial, but an open connection must outlive ctx so sends can drain.
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, cancel)
+	err := client.ConnectContext(connCtx)
+	stop()
+	if err != nil {
+		cancel()
+	}
 	// whatsmeow's own retry may win the race.
-	if err := client.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+	if err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
 		logrus.Warnf("[RECONNECT][%s] reconnect failed: %v", d.ID(), err)
 	}
 	d.UpdateStateFromClient()

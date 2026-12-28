@@ -1,9 +1,11 @@
 package whatsapp
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
@@ -62,5 +64,35 @@ func TestReconnectWatchdog(t *testing.T) {
 
 			require.Equal(t, tt.dials, dialer.dials)
 		})
+	}
+}
+
+type hangingDialer struct{ started chan struct{} }
+
+func (h hangingDialer) RoundTrip(r *http.Request) (*http.Response, error) {
+	close(h.started)
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestReconnectWatchdogStopsDialingOnShutdown(t *testing.T) {
+	device := newTestStoreDevice(newTestSQLStore(t), types.NewADJID("12025550101", 0, 7), "sales")
+	dialer := hangingDialer{started: make(chan struct{})}
+	client := whatsmeow.NewClient(device, nil)
+	client.SetWebsocketHTTPClient(&http.Client{Transport: dialer})
+	manager := NewDeviceManager(nil, nil, nil)
+	require.NoError(t, manager.AddDevice(NewDeviceInstance("sales", client, nil)))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.reconnectDropped(ctx)
+	}()
+	<-dialer.started
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not interrupt the dial")
 	}
 }
