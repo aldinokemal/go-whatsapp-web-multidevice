@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -1546,11 +1547,18 @@ func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID
 
 	// The phone-number lookup misses some valid numbers (short Indonesian ones).
 	// Sending looks the JID up directly, so ask the same way before rejecting it.
+	lid, err := LookupRecipientLID(ctx, lookup, jid)
+	return jid, !lid.IsEmpty(), err
+}
+
+// LookupRecipientLID applies the same retry rules to the user info fallback
+// for sends and /user/lid.
+func LookupRecipientLID(ctx context.Context, lookup whatsappLookup, jid types.JID) (types.JID, error) {
 	info, err := lookup.GetUserInfo(ctx, []types.JID{jid})
 	if err != nil {
-		return jid, false, recipientLookupFailure(jid.User, err)
+		return types.EmptyJID, recipientLookupFailure(jid.User, err)
 	}
-	return jid, !info[jid].LID.IsEmpty(), nil
+	return info[jid].LID, nil
 }
 
 // recipientLookupFailure marks a failed lookup as retryable only when asking
@@ -1572,7 +1580,8 @@ func transientLookupFailure(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, whatsmeow.ErrIQTimedOut) ||
 		errors.Is(err, whatsmeow.ErrNotConnected) ||
-		errors.Is(err, socket.ErrSocketClosed)
+		errors.Is(err, socket.ErrSocketClosed) ||
+		errors.Is(err, net.ErrClosed)
 }
 
 // sessionEnded reports a disconnect that whatsmeow does not reconnect after:

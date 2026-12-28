@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -93,6 +94,7 @@ func TestRecipientLookupFailureResponses(t *testing.T) {
 		{"device removed", streamError("401", "device_removed"), 500, permanent},
 		{"session replaced", streamError("", "replaced"), 500, permanent},
 		{"socket closed", socket.ErrSocketClosed, 503, retryable},
+		{"closed websocket write", fmt.Errorf("write: %w", net.ErrClosed), 503, retryable},
 		{"rate limit", whatsmeow.ErrIQRateOverLimit, 503, retryable},
 		{"WhatsApp unavailable", whatsmeow.ErrIQServiceUnavailable, 503, retryable},
 		{"bad request", whatsmeow.ErrIQBadRequest, 500, permanent},
