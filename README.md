@@ -215,8 +215,8 @@ Thanks to **Snyk**, **Navicat**, **Unipile**, **Swiftproxy**, **CapyShield**, an
         </a>
       </td>
       <td>
-        <strong>VPSDime</strong> provides Linux, Windows and storage VPS hosting in the US and Europe. Open source projects can apply for a free VPS.
-        <a href="https://vpsdime.com"><strong>Try&nbsp;now&nbsp;→</strong></a>
+        <strong>VPSDime</strong> offers cheap Linux and Windows VPS in multiple locations across the US and Europe. VPSDime also sponsors established open source projects.
+        <a href="https://vpsdime.com"><strong>Buy&nbsp;your&nbsp;Cheap&nbsp;VPS&nbsp;→</strong></a>
       </td>
     </tr>
   </tbody>
