@@ -190,7 +190,7 @@ func TestHistorySyncOrdersEditsWithinOneSecond(t *testing.T) {
 	require.Equal(t, "history", row.Content)
 }
 
-func TestHistorySyncBackfillImportsSettingsOnlyForNewChats(t *testing.T) {
+func TestHistorySyncBackfillInitializesPushNameSettingsOnce(t *testing.T) {
 	old := log
 	log = waLog.Noop
 	t.Cleanup(func() { log = old })
@@ -199,6 +199,14 @@ func TestHistorySyncBackfillImportsSettingsOnlyForNewChats(t *testing.T) {
 	for _, kind := range []waHistorySync.HistorySync_HistorySyncType{waHistorySync.HistorySync_FULL, waHistorySync.HistorySync_ON_DEMAND} {
 		t.Run(kind.String(), func(t *testing.T) {
 			repo := eventTestStore(t)
+			// Push names can arrive before the first conversation batch.
+			names := &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_PUSH_NAME.Enum(),
+				Pushnames: []*waHistorySync.Pushname{{ID: proto.String(jid), Pushname: proto.String("Alice")}}}
+			require.NoError(t, processHistorySync(ctx, names, repo, nil))
+			placeholder, err := repo.GetChatByDevice(device, jid)
+			require.NoError(t, err)
+			require.NotNil(t, placeholder)
+			require.True(t, placeholder.LastMessageTime.IsZero())
 			data := historySyncWithContextMessage(kind, jid, &waE2E.Message{Conversation: proto.String("message")})
 			data.Conversations[0].Archived = proto.Bool(true)
 			data.Conversations[0].EphemeralExpiration = proto.Uint32(86400)
@@ -206,16 +214,18 @@ func TestHistorySyncBackfillImportsSettingsOnlyForNewChats(t *testing.T) {
 			chat, err := repo.GetChatByDevice(device, jid)
 			require.NoError(t, err)
 			require.NotNil(t, chat)
-			require.True(t, chat.Archived)
-			require.EqualValues(t, 86400, chat.EphemeralExpiration)
+			assert.True(t, chat.Archived)
+			assert.EqualValues(t, 86400, chat.EphemeralExpiration)
 
 			// Disabling the timer doesn't advance LastMessageTime.
 			chat.EphemeralExpiration = 0
+			chat.Archived = false
 			require.NoError(t, repo.StoreChat(chat))
 			require.NoError(t, processHistorySync(ctx, data, repo, nil))
 			chat, err = repo.GetChatByDevice(device, jid)
 			require.NoError(t, err)
 			require.Zero(t, chat.EphemeralExpiration)
+			require.False(t, chat.Archived)
 		})
 	}
 }
