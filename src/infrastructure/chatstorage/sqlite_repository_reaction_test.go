@@ -33,6 +33,43 @@ func testReactionAliasMessageRead(t *testing.T, repo *SQLRepository) {
 	require.Equal(t, "second", rows[0].Reactions[0].Emoji)
 	require.Equal(t, phone, rows[0].Reactions[0].ChatJID)
 
+	// The peer's reactor key can also change when the mapping becomes known.
+	// Their replacement or removal must leave the account's reaction alone.
+	seedChatMessage(t, repo, "a", lid, "m", "hello", now)
+	peer := &domain.Reaction{DeviceID: "a", ChatJID: lid, MessageID: "m", ReactorJID: lid, Emoji: "old", Timestamp: now}
+	require.NoError(t, repo.StoreReaction(peer))
+	peer.ChatJID, peer.ChatAlias, peer.ReactorJID = phone, lid, phone
+	peer.Emoji, peer.Timestamp = "new", now.Add(2*time.Second)
+	require.NoError(t, repo.StoreReaction(peer))
+	checkBoth := func(want ...string) {
+		t.Helper()
+		for _, pair := range [][2]string{{lid, phone}, {phone, lid}} {
+			rows, err := repo.GetMessages(&domain.MessageFilter{
+				DeviceID: "a", ChatJID: pair[0], ReactionChatAlias: pair[1], Limit: 10,
+			})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			var got []string
+			for _, reaction := range rows[0].Reactions {
+				got = append(got, reaction.Emoji)
+			}
+			require.ElementsMatch(t, want, got)
+		}
+	}
+	checkBoth("second", "new")
+	peer.Emoji = ""
+	_, err = repo.RemoveReaction(t.Context(), peer)
+	require.NoError(t, err)
+	checkBoth("second")
+	// A replay on the old JID cannot undo a removal at the same time.
+	peer.ChatJID, peer.ChatAlias, peer.ReactorJID = lid, phone, lid
+	peer.Emoji = "replay"
+	require.NoError(t, repo.StoreReaction(peer))
+	checkBoth("second")
+	peer.Timestamp = peer.Timestamp.Add(time.Second)
+	require.NoError(t, repo.StoreReaction(peer))
+	checkBoth("second", "replay")
+
 	// A stale removal can reconcile the key but cannot claim the emoji.
 	r.MessageID, r.ChatJID, r.ChatAlias = "other", lid, ""
 	require.NoError(t, repo.StoreReaction(r))
