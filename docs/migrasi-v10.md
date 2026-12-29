@@ -2,6 +2,27 @@
 
 GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
+## Upgrading from v10.11.0 to v10.11.1
+
+- For [direct calls](voice-calls.md), allow outbound UDP on ports 3478 and 3480.
+  Wait for active calls to finish before upgrading. The official v10.11.1
+  Docker image includes worker v0.2.1. With calls enabled and no path
+  override, native installations download it on startup if needed.
+- For a [manual installation](voice-calls.md#install-the-voice-plugin), put
+  the signed worker for your platform and its matching `.json` and `.sig`
+  files in a new directory. Update `WHATSAPP_VOIP_PLUGIN_PATH` or
+  `--voip-plugin-path` to point to the new executable. The flag takes
+  precedence. Restart native installations. With Docker Compose, bind-mount
+  the host directory read-only, use the path inside the container and
+  recreate the GOWA service with your existing data volumes. A restart alone
+  keeps the old environment.
+- With calls enabled, check `GET /app/info` for both `results.voip.state` set to
+  `available` and `results.voip.version` set to `0.2.1`. A cached worker can
+  remain available while GOWA downloads the new one or if the download fails.
+- On Windows or if you installed [media tools](cli.md#media-tools-for-sending-messages)
+  in custom locations, set their absolute paths in the server process environment.
+  Sending media no longer searches `PATH`.
+
 ## Upgrading from v10.10.0 to v10.11.0
 
 Stop GOWA and back up the databases and the `storages` and `statics` volumes together.

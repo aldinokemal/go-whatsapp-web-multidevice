@@ -8,8 +8,8 @@ private code. No private Go module or token is needed for builds or tests.
 
 ## Trust and installation
 
-GOWA v10.6.0 uses protocol 1 and pins worker v0.2.0. The release path
-is `aldinokemal/gowa-voip-releases/releases/download/v0.2.0/`.
+GOWA v10.11.1 uses protocol 1 and pins worker v0.2.1. The release path
+is `aldinokemal/gowa-voip-releases/releases/download/v0.2.1/`.
 Use `gowa-voip-{os}-{arch}`, with `.exe` on Windows. The targets are Linux on
 amd64, arm64 and arm (32-bit ARM, including ARMv7), macOS on amd64 and arm64,
 and Windows on amd64. Use GOOS names such as darwin.
@@ -20,7 +20,7 @@ complete executable name. A manifest has these fields.
 
 ```json
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "protocol": 1,
   "os": "linux",
   "arch": "amd64",
@@ -64,7 +64,7 @@ target. Never use a source checkout or signing directory as this context.
 
 ```sh
 docker buildx build --load --build-context voip-assets=/path/to/release-files \
-  -f docker/golang.Dockerfile -t gowa-local:v10.2.0 .
+  -f docker/golang.Dockerfile -t gowa-local:v10.11.1 .
 ```
 
 ## Framing and ownership
