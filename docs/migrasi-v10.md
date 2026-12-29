@@ -8,7 +8,11 @@ GOWA v10 changes 17 list operations. Check client and SDK compatibility before u
   Docker includes worker v0.2.1. Native installations download it when calls are
   enabled. If you set `WHATSAPP_VOIP_PLUGIN_PATH`, put the new worker and its
   matching `.json` and `.sig` files in a new directory. Point the setting at
-  the new executable and restart GOWA after active calls finish.
+  the new executable and wait for active calls to finish. Restart native
+  installations. With Docker Compose, use a path inside the container and
+  recreate the service with `docker compose up -d --force-recreate whatsapp_go`
+  to reload the environment. Confirm `results.voip.version` is `0.2.1` in
+  `GET /app/info`.
 - On Windows or if you installed [media tools](cli.md#media-tools-for-sending-messages)
   in custom locations, set their absolute paths in the server process environment.
   Sending media no longer searches `PATH`.
