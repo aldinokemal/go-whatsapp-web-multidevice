@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +20,22 @@ const (
 	cwebpPathEnv      = "GOWA_STICKER_CWEBP_PATH"
 	dwebpPathEnv      = "GOWA_STICKER_DWEBP_PATH"
 )
+
+// Build commands with a fixed package path so os/exec never searches PATH.
+// Resolve platform defaults and operator overrides before handing the command
+// to an execution hook. Keep the original context and arguments intact.
+func mediaCommand(cmd *exec.Cmd, overrideEnv string) (*exec.Cmd, error) {
+	path, err := mediaToolPath(cmd.Path, overrideEnv)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Path, cmd.Args[0] = path, path
+	return cmd, nil
+}
+
+func sendFFmpegCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	return mediaCommand(exec.CommandContext(ctx, "/usr/bin/ffmpeg", args...), sendFFmpegPathEnv)
+}
 
 // Use the packaged binary by default, or an absolute path set by the operator.
 // Neither request data nor the process search path selects a media tool.

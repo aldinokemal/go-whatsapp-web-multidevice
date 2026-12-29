@@ -105,12 +105,12 @@ func testAVI(t *testing.T) []byte {
 
 func testVideoClip(t *testing.T, codec, container string) []byte {
 	t.Helper()
-	ffmpeg, err := mediaToolPath(defaultFFmpeg, sendFFmpegPathEnv)
+	cmd, err := sendFFmpegCommand(t.Context(), "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", codec, "-f", container, "pipe:1")
 	if err != nil {
 		t.Skip("ffmpeg is required to generate and prepare the video")
 	}
 	// A one-second clip has no frame at the one-second mark.
-	original, err := exec.CommandContext(t.Context(), ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", codec, "-f", container, "pipe:1").Output()
+	original, err := cmd.Output()
 	require.NoError(t, err)
 	return original
 }

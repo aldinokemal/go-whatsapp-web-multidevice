@@ -111,11 +111,11 @@ func pdfRasterPixels(widthPts, heightPts float64) (int, int, bool) {
 func pdfInfoPagePoints(path string) (float64, float64, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	pdfinfo, err := mediaToolPath("/usr/bin/pdfinfo", pdfinfoPathEnv)
+	pdfinfo, err := mediaCommand(exec.CommandContext(ctx, "/usr/bin/pdfinfo", "-f", "1", "-l", "1", path), pdfinfoPathEnv)
 	if err != nil {
 		return 0, 0, false
 	}
-	out, err := runExternalOutput(exec.CommandContext(ctx, pdfinfo, "-f", "1", "-l", "1", path))
+	out, err := runExternalOutput(pdfinfo)
 	if err != nil {
 		return 0, 0, false
 	}
