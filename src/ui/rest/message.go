@@ -250,10 +250,18 @@ func (controller *Message) DownloadMedia(c fiber.Ctx) error {
 
 	request.MessageID = messageIDParam(c)
 	request.Phone = c.Query("phone")
+	request.Inline = c.Query("inline") == "true"
 	utils.SanitizePhone(&request.Phone)
 
 	response, err := controller.Service.DownloadMedia(c.Context(), request)
 	utils.PanicIfNeeded(err)
+
+	if request.Inline {
+		c.Set("Content-Type", response.MIMEType)
+		c.Set("Content-Disposition", "inline")
+		return c.Send(response.Data)
+	}
+
 	if response.FileURL == "" {
 		response.FileURL = publicStaticFileURL(c, response.FilePath)
 	}
@@ -265,6 +273,7 @@ func (controller *Message) DownloadMedia(c fiber.Ctx) error {
 		Results: response,
 	})
 }
+
 
 func publicStaticFileURL(c fiber.Ctx, filePath string) string {
 	staticPath := deviceapi.StoredFilePath(c.Context(), filePath)

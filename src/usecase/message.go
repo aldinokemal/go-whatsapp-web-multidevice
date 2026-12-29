@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+	"net/http"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -1006,6 +1007,7 @@ func mediaDownloadDir(jid string, timestamp time.Time) (string, error) {
 }
 
 // DownloadMedia implements message.IMessageService.
+// DownloadMedia implements message.IMessageService.
 func (service serviceMessage) DownloadMedia(ctx context.Context, request domainMessage.DownloadMediaRequest) (response domainMessage.DownloadMediaResponse, err error) {
 	if err = validations.ValidateDownloadMedia(ctx, request); err != nil {
 		return response, err
@@ -1043,19 +1045,44 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 		return response, fmt.Errorf("message %s does not contain downloadable media", request.MessageID)
 	}
 
-	if request.Inline {
-		if message.FileLength > utils.InlineMediaMaxBytes {
-			return response, utils.InlineMediaSizeError(message.MediaType, message.FileLength, false)
-		}
-		ctx = utils.WithInlineMediaLimit(ctx, message.MediaType)
-	}
-
-	dateDir, err := mediaDownloadDir(message.ChatJID, message.Timestamp)
+	downloadableMsg, err := utils.BuildStoredDownloadableMessage(message, directPath)
 	if err != nil {
 		return response, err
 	}
 
-	downloadableMsg, err := utils.BuildStoredDownloadableMessage(message, directPath)
+	// Mode Inline: Dekripsi langsung ke RAM tanpa menulis file ke disk (0 Byte di storage)
+	if request.Inline {
+		if message.FileLength > utils.InlineMediaMaxBytes {
+			return response, utils.InlineMediaSizeError(message.MediaType, message.FileLength, false)
+		}
+
+		data, err := client.Download(ctx, downloadableMsg)
+		if err != nil {
+			return response, fmt.Errorf("failed to download media to memory: %w", err)
+		}
+
+		mimeType := http.DetectContentType(data)
+
+		response.MessageID = request.MessageID
+		response.Status = "Media streamed from memory"
+		response.MediaType = message.MediaType
+		response.MIMEType = mimeType
+		response.FileSize = int64(len(data))
+		response.Data = data
+
+		logrus.Info(map[string]any{
+			"message_id": request.MessageID,
+			"phone":      request.Phone,
+			"chat":       dataWaRecipient.String(),
+			"media_type": response.MediaType,
+			"inline":     true,
+			"file_size":  response.FileSize,
+		})
+
+		return response, nil
+	}
+
+	dateDir, err := mediaDownloadDir(message.ChatJID, message.Timestamp)
 	if err != nil {
 		return response, err
 	}
@@ -1089,3 +1116,4 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 
 	return response, nil
 }
+
