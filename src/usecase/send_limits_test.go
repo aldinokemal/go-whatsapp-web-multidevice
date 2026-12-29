@@ -2,7 +2,6 @@ package usecase
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -11,6 +10,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -106,15 +106,15 @@ func TestGeneratePDFThumbnailDoesNotRenderOversizedPage(t *testing.T) {
 	var rendered []string
 	origRun := runExternal
 	origOut := runExternalOutput
-	runExternal = func(ctx context.Context, name string, args ...string) error {
-		rendered = append(rendered, name)
+	runExternal = func(cmd *exec.Cmd) error {
+		rendered = append(rendered, cmd.Args[0])
 		return fmt.Errorf("render should not be called")
 	}
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "pdfinfo" {
+	runExternalOutput = func(cmd *exec.Cmd) ([]byte, error) {
+		if cmd.Args[0] == "pdfinfo" {
 			return []byte("Page 1 size: 200000 x 200000 pts\n"), nil
 		}
-		return nil, fmt.Errorf("unexpected %s", name)
+		return nil, fmt.Errorf("unexpected %s", cmd.Args[0])
 	}
 	t.Cleanup(func() {
 		runExternal = origRun
@@ -132,11 +132,11 @@ func TestGeneratePDFThumbnailRejectsWhenPDFInfoDisagrees(t *testing.T) {
 	var rendered []string
 	origRun := runExternal
 	origOut := runExternalOutput
-	runExternal = func(ctx context.Context, name string, args ...string) error {
-		rendered = append(rendered, name)
+	runExternal = func(cmd *exec.Cmd) error {
+		rendered = append(rendered, cmd.Args[0])
 		return nil
 	}
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	runExternalOutput = func(*exec.Cmd) ([]byte, error) {
 		return []byte("Page    1 size:  200000 x 200000 pts\n"), nil
 	}
 	t.Cleanup(func() {
@@ -155,12 +155,11 @@ func TestGeneratePDFThumbnailAttemptsRenderForLetterPage(t *testing.T) {
 	var rendered []string
 	origRun := runExternal
 	origOut := runExternalOutput
-	runExternal = func(ctx context.Context, name string, args ...string) error {
-		rendered = append(rendered, name)
-		rendered = append(rendered, args...)
+	runExternal = func(cmd *exec.Cmd) error {
+		rendered = append(rendered, cmd.Args...)
 		return fmt.Errorf("stub")
 	}
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	runExternalOutput = func(*exec.Cmd) ([]byte, error) {
 		return []byte("Page    1 size:  612 x 792 pts\n"), nil
 	}
 	t.Cleanup(func() {
@@ -187,12 +186,13 @@ func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 	var rendered []string
 	origRun := runExternal
 	origOut := runExternalOutput
-	runExternal = func(ctx context.Context, name string, args ...string) error {
-		rendered = append(rendered, name)
+	runExternal = func(cmd *exec.Cmd) error {
+		rendered = append(rendered, cmd.Args[0])
 		return nil
 	}
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		path := args[len(args)-1]
+	runExternalOutput = func(cmd *exec.Cmd) ([]byte, error) {
+		path := cmd.Args[len(cmd.Args)-1]
+		require.Equal(t, []string{"pdfinfo", "-f", "1", "-l", "1", path}, cmd.Args)
 		dir = filepath.Dir(path)
 		require.NotEqual(t, config.PathSendItems, dir)
 		require.Equal(t, filepath.Clean(os.TempDir()), filepath.Dir(dir))

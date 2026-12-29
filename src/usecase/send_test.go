@@ -405,19 +405,34 @@ func TestStaticStickerFallsBackWhenFFmpegCannotEncode(t *testing.T) {
 	original := runExternalOutput
 	t.Cleanup(func() { runExternalOutput = original })
 	var commands []string
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		commands = append(commands, name)
-		if name == "ffmpeg" {
+	runExternalOutput = func(cmd *exec.Cmd) ([]byte, error) {
+		commands = append(commands, cmd.Args[0])
+		if cmd.Args[0] == "ffmpeg" {
 			return nil, errors.New("unknown encoder libwebp")
 		}
-		return original(ctx, name, args...)
+		require.Equal(t, cwebp, cmd.Path)
+		return original(cmd)
 	}
 	input := filepath.Join(t.TempDir(), "input.png")
 	require.NoError(t, imaging.Save(image.NewNRGBA(image.Rect(0, 0, 4, 4)), input))
 	data, _, err := staticStickerBytes(t.Context(), input)
 	require.NoError(t, err)
-	require.Equal(t, []string{"ffmpeg", cwebp}, commands)
+	require.Equal(t, []string{"ffmpeg", "cwebp"}, commands)
 	require.Equal(t, "image/webp", http.DetectContentType(data))
+}
+
+func TestStaticStickerKeepsFFmpegErrorWithoutCwebp(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	original := runExternalOutput
+	t.Cleanup(func() { runExternalOutput = original })
+	runExternalOutput = func(cmd *exec.Cmd) ([]byte, error) {
+		require.Equal(t, "ffmpeg", cmd.Args[0])
+		return nil, errors.New("unknown encoder libwebp")
+	}
+	input := filepath.Join(t.TempDir(), "input.png")
+	require.NoError(t, imaging.Save(image.NewNRGBA(image.Rect(0, 0, 4, 4)), input))
+	_, _, err := staticStickerBytes(t.Context(), input)
+	require.ErrorContains(t, err, "unknown encoder libwebp")
 }
 
 func TestBuildVideoTranscodeArgsSelectsRequestedQuality(t *testing.T) {

@@ -124,7 +124,7 @@ func videoThumbnailFFmpegArgs(inputPath, outputPath string) []string {
 
 func extractVideoThumbnail(ctx context.Context, source string) (image.Image, error) {
 	frame := filepath.Join(filepath.Dir(source), "frame.png")
-	if err := runExternal(ctx, "ffmpeg", videoThumbnailFFmpegArgs(source, frame)...); err != nil {
+	if err := exec.CommandContext(ctx, "ffmpeg", videoThumbnailFFmpegArgs(source, frame)...).Run(); err != nil {
 		return nil, err
 	}
 	return openVideoThumbnail(frame)
@@ -995,12 +995,13 @@ func generatePDFThumbnail(pdfBytes []byte) []byte {
 	tempPNG := pdftoppmOut + ".png"
 	cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	renderErr := runExternal(cmdCtx, "pdftoppm", pdfPopplerArgs(tempPDF, pdftoppmOut, pxW, pxH)...)
+	renderErr := runExternal(exec.CommandContext(cmdCtx, "pdftoppm", pdfPopplerArgs(tempPDF, pdftoppmOut, pxW, pxH)...))
 
 	// Fallback to ImageMagick convert. Density and a shrink-only geometry keep
 	// the fallback from expanding a narrow page into a tall raster.
 	if _, err := os.Stat(tempPNG); renderErr != nil || err != nil {
-		if err := runExternal(cmdCtx, "convert", "-density", "72", "-limit", "width", "8192", "-limit", "height", "8192", tempPDF+"[0]", "-resize", "100x512>", "-quality", "85", tempPNG); err != nil {
+		convert := exec.CommandContext(cmdCtx, "convert", "-density", "72", "-limit", "width", "8192", "-limit", "height", "8192", tempPDF+"[0]", "-resize", "100x512>", "-quality", "85", tempPNG)
+		if err := runExternal(convert); err != nil {
 			return nil
 		}
 	}
@@ -1068,7 +1069,7 @@ func resolveAudioMIME(filename string, audioBytes []byte) string {
 func runFFProbe(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return runExternalOutput(ctx, "ffprobe", args...)
+	return exec.CommandContext(ctx, "ffprobe", args...).Output()
 }
 
 // getAudioDuration returns the duration of an audio file in seconds using ffprobe.
@@ -1269,7 +1270,7 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 	videoPath := oriVideoPath
 	transcodeArgs, shouldTranscode := buildVideoTranscodeArgs(oriVideoPath, transcodedVideoPath, request.Compress, request.HD)
 	if shouldTranscode {
-		if err := runExternal(ctx, "ffmpeg", transcodeArgs...); err != nil {
+		if err := exec.CommandContext(ctx, "ffmpeg", transcodeArgs...).Run(); err != nil {
 			if request.HD {
 				return nil, pkgError.InternalServerError(fmt.Sprintf("failed to convert video to HD: %v", err))
 			}
@@ -1644,7 +1645,7 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 			defer os.Remove(outputPath)
 			convCtx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
-			if err := runExternal(convCtx, "ffmpeg",
+			if err := exec.CommandContext(convCtx, "ffmpeg",
 				"-i", inputPath,
 				"-c:a", "libopus",
 				"-b:a", "64k",
@@ -1653,7 +1654,7 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 				"-ar", "48000",
 				"-ac", "1",
 				"-y", outputPath,
-			); err != nil {
+			).Run(); err != nil {
 				return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert audio to OGG Opus for PTT: %v", err))
 			}
 			audioBytes, err = os.ReadFile(outputPath)
@@ -2144,10 +2145,11 @@ func staticStickerBytes(ctx context.Context, stickerPath string) ([]byte, image.
 	defer cancel()
 
 	// Some FFmpeg builds omit libwebp. Both attempts share the same deadline.
-	_, err = runExternalOutput(convCtx, "ffmpeg", buildStickerWebPFFmpegArgs(pngPath, webpPath)...)
+	_, err = runExternalOutput(exec.CommandContext(convCtx, "ffmpeg", buildStickerWebPFFmpegArgs(pngPath, webpPath)...))
 	if err != nil && convCtx.Err() == nil {
-		if path, lookupErr := exec.LookPath("cwebp"); lookupErr == nil {
-			_, err = runExternalOutput(convCtx, path, "-q", "60", "-o", webpPath, pngPath)
+		fallback := exec.CommandContext(convCtx, "cwebp", "-q", "60", "-o", webpPath, pngPath)
+		if fallback.Err == nil {
+			_, err = runExternalOutput(fallback)
 		}
 	}
 	if err != nil {
