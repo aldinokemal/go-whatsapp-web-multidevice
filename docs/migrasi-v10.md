@@ -10,9 +10,9 @@ GOWA v10 changes 17 list operations. Check client and SDK compatibility before u
   matching `.json` and `.sig` files in a new directory. Point the setting at
   the new executable and wait for active calls to finish. Restart native
   installations. With Docker Compose, use a path inside the container and
-  recreate the service with `docker compose up -d --force-recreate whatsapp_go`
-  to reload the environment. Confirm `results.voip.version` is `0.2.1` in
-  `GET /app/info`.
+  recreate the GOWA service using your project's Compose file and existing
+  volumes. A restart alone keeps the old environment. Check that
+  `GET /app/info` reports `0.2.1` in `results.voip.version`.
 - On Windows or if you installed [media tools](cli.md#media-tools-for-sending-messages)
   in custom locations, set their absolute paths in the server process environment.
   Sending media no longer searches `PATH`.
