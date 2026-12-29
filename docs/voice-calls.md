@@ -9,7 +9,7 @@ The existing [call webhooks](webhook-payload.md#call-events),
 Use consenting test accounts and protect the REST API with authentication.
 GOWA reuses each paired device and supports one live call per device.
 It needs direct UDP access to the WhatsApp media relay. Allow outbound UDP to
-port 3478, and to port 3480 for workers newer than v0.2.0. No inbound port or
+ports 3478 and 3480 for worker v0.2.1. No inbound port or
 port mapping is needed. Devices using a proxy keep regular messaging and native
 call signaling, with direct calls disabled.
 Group offers and unsupported video offers stay on the native path.
@@ -17,7 +17,7 @@ Auto-reject takes precedence over manual answering.
 
 **Video is experimental.** Check `results.video_calls` in `GET /app/info`.
 The server returns `true` only when both it and the verified worker support
-video. GOWA v10.6.0 pins worker v0.2.0. A missing or false flag means video
+video. GOWA v10.11.1 pins worker v0.2.1. A missing or false flag means video
 is unavailable. Use gowa-ui v1.19.0 or later, or build a REST client with
 WebSockets. MCP has no call tools. Test both directions on the devices
 and browsers you plan to support.
@@ -26,7 +26,7 @@ If you poll `GET /call/status` with the Go SDK, upgrade to the Go SDK for OpenAP
 
 ## Install the voice plugin
 
-GOWA v10.2.0 runs the free, binary-only plugin as a child process.
+GOWA runs the free, binary-only plugin as a child process.
 The official Docker images for Linux amd64, arm64 and ARMv7 contain the
 signed worker, manifest, signature and notices in `/opt/gowa-voip`.
 No plugin download is needed when the container starts. Persist
@@ -36,9 +36,9 @@ or fork can use the same binary as long as it implements the
 activation service, license key or required telemetry.
 
 On native installations the loader checks its verified cache for the pinned
-v0.2.0 first. If that version is missing, it requests the files from
+v0.2.1 first. If that version is missing, it requests the files from
 [gowa-voip-releases](https://github.com/aldinokemal/gowa-voip-releases/releases).
-A previous working version, such as v0.1.0, serves calls until the new worker
+A previous working version, such as v0.2.0, serves calls until the new worker
 is installed, without a restart. If the download fails or the new worker does
 not start, the loader keeps the previous version and logs a warning with both
 versions. It tries the download again on the next restart. Without a previous
