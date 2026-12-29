@@ -41,10 +41,10 @@ func TestVerifyChatwootSignatureKnownVectors(t *testing.T) {
 		},
 		{
 			name:      "non-ascii payload",
-			secret:    "whsec_3f9c1a7e",
+			secret:    "test-key",
 			timestamp: "1767225600",
 			body:      `{"id":42,"event":"message_created","message_type":"outgoing","content":"hello é"}`,
-			digest:    "0bc42c6cb3cae772cdf9274cf326a611f42ecf82daec6fe35e80ae1f3da140c9",
+			digest:    "076e07d774f33fb87cd83ce8ceea28d424243de19c62324808e10eedc97bb8aa",
 		},
 		{
 			name:      "empty body",
