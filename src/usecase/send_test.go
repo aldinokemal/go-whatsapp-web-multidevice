@@ -86,7 +86,7 @@ func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
 	t.Setenv("TMP", directory)
-	t.Setenv("PATH", t.TempDir()) // Fail after the private source has been saved.
+	t.Setenv(sendFFmpegPathEnv, filepath.Join(t.TempDir(), "missing.exe")) // Fail after staging.
 
 	upload, cleanup, err := utils.NewMultipartFile("video", "private.mp4", "video/mp4", strings.NewReader("private bytes"))
 	require.NoError(t, err)
@@ -105,11 +105,12 @@ func testAVI(t *testing.T) []byte {
 
 func testVideoClip(t *testing.T, codec, container string) []byte {
 	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	ffmpeg, err := mediaToolPath(defaultFFmpeg, sendFFmpegPathEnv)
+	if err != nil {
 		t.Skip("ffmpeg is required to generate and prepare the video")
 	}
 	// A one-second clip has no frame at the one-second mark.
-	original, err := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", codec, "-f", container, "pipe:1").Output()
+	original, err := exec.CommandContext(t.Context(), ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "color=size=48x32:rate=2", "-t", "1", "-c:v", codec, "-f", container, "pipe:1").Output()
 	require.NoError(t, err)
 	return original
 }
@@ -141,7 +142,7 @@ func TestPrepareVideoKeepsMediaUntilCleanup(t *testing.T) {
 	require.Equal(t, "video/avi", video.mimeType)
 	_, err = jpeg.Decode(bytes.NewReader(video.thumbnail))
 	require.NoError(t, err)
-	if _, err := exec.LookPath("ffprobe"); err == nil {
+	if _, err := mediaToolPath("/usr/bin/ffprobe", ffprobePathEnv); err == nil {
 		require.EqualValues(t, 48, video.metadata.Width)
 		require.EqualValues(t, 32, video.metadata.Height)
 	}
@@ -168,11 +169,8 @@ func TestPrepareVideoKeepsMediaUntilCleanup(t *testing.T) {
 }
 
 func TestVideoCommandsHonorCancellation(t *testing.T) {
-	for _, name := range []string{"ffmpeg", "ffprobe"} {
-		if _, err := exec.LookPath(name); err != nil {
-			t.Skipf("%s is required", name)
-		}
-	}
+	stubMediaTool(t, sendFFmpegPathEnv)
+	stubMediaTool(t, ffprobePathEnv)
 	upload, cleanup, err := utils.NewMultipartFile("video", "clip.mp4", "video/mp4", strings.NewReader("test"))
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
@@ -378,9 +376,21 @@ func TestBuildStickerWebPFFmpegArgs(t *testing.T) {
 	assert.NotContains(t, got, "-vsync", "ffmpeg 9 removed -vsync; passing it fails the whole conversion")
 }
 
+// Give each mocked command a distinct absolute executable path. The hooks
+// intercept execution so these tests do not need the actual media packages.
+func stubMediaTool(t *testing.T, env string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mock tool.exe")
+	require.NoError(t, os.WriteFile(path, nil, 0700))
+	t.Setenv(env, path)
+	resolved, err := filepath.EvalSymlinks(path)
+	require.NoError(t, err)
+	return resolved
+}
+
 func TestStaticStickerConversion(t *testing.T) {
-	_, ffmpegErr := exec.LookPath("ffmpeg")
-	_, cwebpErr := exec.LookPath("cwebp")
+	_, ffmpegErr := mediaToolPath(defaultFFmpeg, ffmpegPathEnv)
+	_, cwebpErr := mediaToolPath("/usr/bin/cwebp", cwebpPathEnv)
 	if ffmpegErr != nil && cwebpErr != nil {
 		t.Skip("ffmpeg or cwebp required")
 	}
@@ -398,7 +408,8 @@ func TestStaticStickerConversion(t *testing.T) {
 }
 
 func TestStaticStickerFallsBackWhenFFmpegCannotEncode(t *testing.T) {
-	cwebp, err := exec.LookPath("cwebp")
+	ffmpeg := stubMediaTool(t, ffmpegPathEnv)
+	cwebp, err := mediaToolPath("/usr/bin/cwebp", cwebpPathEnv)
 	if err != nil {
 		t.Skip("cwebp required")
 	}
@@ -406,8 +417,8 @@ func TestStaticStickerFallsBackWhenFFmpegCannotEncode(t *testing.T) {
 	t.Cleanup(func() { runExternalOutput = original })
 	var commands []string
 	runExternalOutput = func(cmd *exec.Cmd) ([]byte, error) {
-		commands = append(commands, cmd.Args[0])
-		if cmd.Args[0] == "ffmpeg" {
+		commands = append(commands, cmd.Path)
+		if cmd.Path == ffmpeg {
 			return nil, errors.New("unknown encoder libwebp")
 		}
 		require.Equal(t, cwebp, cmd.Path)
@@ -417,16 +428,17 @@ func TestStaticStickerFallsBackWhenFFmpegCannotEncode(t *testing.T) {
 	require.NoError(t, imaging.Save(image.NewNRGBA(image.Rect(0, 0, 4, 4)), input))
 	data, _, err := staticStickerBytes(t.Context(), input)
 	require.NoError(t, err)
-	require.Equal(t, []string{"ffmpeg", "cwebp"}, commands)
+	require.Equal(t, []string{ffmpeg, cwebp}, commands)
 	require.Equal(t, "image/webp", http.DetectContentType(data))
 }
 
 func TestStaticStickerKeepsFFmpegErrorWithoutCwebp(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
+	ffmpeg := stubMediaTool(t, ffmpegPathEnv)
+	t.Setenv(cwebpPathEnv, filepath.Join(t.TempDir(), "missing.exe"))
 	original := runExternalOutput
 	t.Cleanup(func() { runExternalOutput = original })
 	runExternalOutput = func(cmd *exec.Cmd) ([]byte, error) {
-		require.Equal(t, "ffmpeg", cmd.Args[0])
+		require.Equal(t, ffmpeg, cmd.Path)
 		return nil, errors.New("unknown encoder libwebp")
 	}
 	input := filepath.Join(t.TempDir(), "input.png")

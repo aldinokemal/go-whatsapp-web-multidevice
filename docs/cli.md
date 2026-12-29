@@ -41,6 +41,22 @@ whatsapp doctor --help
 
 Match the bare version to the tag without `v`. Inspect subcommand help only for commands listed by the parent. Check `whatsapp test --help` and `whatsapp test webhook --help` separately before [testing a receiver](#test-an-isolated-webhook-receiver).
 
+### Media tools for sending messages
+
+GOWA uses executables in `/usr/bin` on Linux and the standard Homebrew prefix on macOS.
+On Windows and for custom installations, set absolute paths to the tools you use in
+the server process environment. A `TOOL_ON_PATH` result from `whatsapp doctor` only
+checks the shell search path. Sending messages uses the paths below.
+
+| Feature | Executable paths |
+| --- | --- |
+| Audio and video | `GOWA_FFMPEG_PATH`, `GOWA_FFPROBE_PATH` |
+| PDF thumbnails | `GOWA_PDFINFO_PATH`, `GOWA_PDFTOPPM_PATH`, optional `GOWA_CONVERT_PATH` for ImageMagick fallback |
+| Stickers | `GOWA_STICKER_FFMPEG_PATH`, `GOWA_STICKER_WEBPMUX_PATH`, `GOWA_STICKER_DWEBP_PATH`, optional `GOWA_STICKER_CWEBP_PATH` for static stickers |
+
+On Windows, include the `.exe` extension, for example `GOWA_FFMPEG_PATH=C:\Tools\ffmpeg\bin\ffmpeg.exe`.
+On Unix, the resolved executable and its directory must both deny writes by group and others.
+
 ## Prepare a new project
 
 For **either** installation below, create an empty private directory outside Git. Use a local filesystem supporting hard links. Check ownership and permissions before applying. Unix requires no group or other permissions. On Windows allow only your account, SYSTEM and local Administrators. Setup checks the directory, the staging files before writing secrets and the generated files on replay. It refuses access if it cannot verify the ACL.

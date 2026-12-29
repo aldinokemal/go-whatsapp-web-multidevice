@@ -10,7 +10,6 @@ import (
 	"image/png"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +35,7 @@ func TestBlastRejectsUnusableSharedMedia(t *testing.T) {
 			t.Cleanup(cleanup)
 			req.MessageType, req.Media = tc.kind, f
 			_, err = s.Preview(ctx, req)
-			if _, ffmpegErr := exec.LookPath("ffmpeg"); tc.kind == "video" && ffmpegErr != nil {
+			if _, ffmpegErr := mediaToolPath(defaultFFmpeg, sendFFmpegPathEnv); tc.kind == "video" && ffmpegErr != nil {
 				require.ErrorContains(t, err, "ffmpeg not installed")
 			} else {
 				require.ErrorAs(t, err, new(pkgError.ValidationError))

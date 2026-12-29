@@ -123,8 +123,12 @@ func videoThumbnailFFmpegArgs(inputPath, outputPath string) []string {
 }
 
 func extractVideoThumbnail(ctx context.Context, source string) (image.Image, error) {
+	ffmpeg, err := mediaToolPath(defaultFFmpeg, sendFFmpegPathEnv)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", exec.ErrNotFound, err)
+	}
 	frame := filepath.Join(filepath.Dir(source), "frame.png")
-	if err := exec.CommandContext(ctx, "ffmpeg", videoThumbnailFFmpegArgs(source, frame)...).Run(); err != nil {
+	if err := exec.CommandContext(ctx, ffmpeg, videoThumbnailFFmpegArgs(source, frame)...).Run(); err != nil {
 		return nil, err
 	}
 	return openVideoThumbnail(frame)
@@ -995,12 +999,19 @@ func generatePDFThumbnail(pdfBytes []byte) []byte {
 	tempPNG := pdftoppmOut + ".png"
 	cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	renderErr := runExternal(exec.CommandContext(cmdCtx, "pdftoppm", pdfPopplerArgs(tempPDF, pdftoppmOut, pxW, pxH)...))
+	pdftoppm, renderErr := mediaToolPath("/usr/bin/pdftoppm", pdftoppmPathEnv)
+	if renderErr == nil {
+		renderErr = runExternal(exec.CommandContext(cmdCtx, pdftoppm, pdfPopplerArgs(tempPDF, pdftoppmOut, pxW, pxH)...))
+	}
 
 	// Fallback to ImageMagick convert. Density and a shrink-only geometry keep
 	// the fallback from expanding a narrow page into a tall raster.
 	if _, err := os.Stat(tempPNG); renderErr != nil || err != nil {
-		convert := exec.CommandContext(cmdCtx, "convert", "-density", "72", "-limit", "width", "8192", "-limit", "height", "8192", tempPDF+"[0]", "-resize", "100x512>", "-quality", "85", tempPNG)
+		convertPath, err := mediaToolPath("/usr/bin/convert", convertPathEnv)
+		if err != nil {
+			return nil
+		}
+		convert := exec.CommandContext(cmdCtx, convertPath, "-density", "72", "-limit", "width", "8192", "-limit", "height", "8192", tempPDF+"[0]", "-resize", "100x512>", "-quality", "85", tempPNG)
 		if err := runExternal(convert); err != nil {
 			return nil
 		}
@@ -1069,7 +1080,11 @@ func resolveAudioMIME(filename string, audioBytes []byte) string {
 func runFFProbe(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, "ffprobe", args...).Output()
+	ffprobe, err := mediaToolPath("/usr/bin/ffprobe", ffprobePathEnv)
+	if err != nil {
+		return nil, err
+	}
+	return exec.CommandContext(ctx, ffprobe, args...).Output()
 }
 
 // getAudioDuration returns the duration of an audio file in seconds using ffprobe.
@@ -1103,13 +1118,14 @@ func generateWaveform(ctx context.Context, audioPath string, durationSeconds uin
 	// Extract signed 8-bit PCM sized to span the whole note. The reader keeps
 	// at most waveformMaxPCMBytes so a highly compressed recording cannot
 	// expand into an unbounded buffer.
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	ffmpeg, err := mediaToolPath(defaultFFmpeg, sendFFmpegPathEnv)
+	if err != nil {
 		logrus.Warnf("Failed to generate waveform: %v", err)
 		return generateDefaultWaveform()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffmpeg", waveformFFmpegArgs(audioPath, durationSeconds)...)
+	cmd := exec.CommandContext(ctx, ffmpeg, waveformFFmpegArgs(audioPath, durationSeconds)...)
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1245,12 +1261,6 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 		return nil, pkgError.ValidationError("either Video or VideoURL must be provided")
 	}
 
-	// Check if ffmpeg is installed
-	_, err = exec.LookPath("ffmpeg")
-	if err != nil {
-		return nil, pkgError.InternalServerError("ffmpeg not installed")
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
@@ -1258,6 +1268,9 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, pkgError.InternalServerError("ffmpeg not installed")
 		}
 		return nil, pkgError.InternalServerError("failed to create video thumbnail")
 	}
@@ -1270,7 +1283,11 @@ func prepareVideoForSend(ctx context.Context, request domainSend.VideoRequest) (
 	videoPath := oriVideoPath
 	transcodeArgs, shouldTranscode := buildVideoTranscodeArgs(oriVideoPath, transcodedVideoPath, request.Compress, request.HD)
 	if shouldTranscode {
-		if err := exec.CommandContext(ctx, "ffmpeg", transcodeArgs...).Run(); err != nil {
+		ffmpeg, err := mediaToolPath(defaultFFmpeg, sendFFmpegPathEnv)
+		if err != nil {
+			return nil, pkgError.InternalServerError("ffmpeg not installed")
+		}
+		if err := exec.CommandContext(ctx, ffmpeg, transcodeArgs...).Run(); err != nil {
 			if request.HD {
 				return nil, pkgError.InternalServerError(fmt.Sprintf("failed to convert video to HD: %v", err))
 			}
@@ -1645,7 +1662,11 @@ func (service *serviceSend) SendAudio(ctx context.Context, request domainSend.Au
 			defer os.Remove(outputPath)
 			convCtx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
-			if err := exec.CommandContext(convCtx, "ffmpeg",
+			ffmpeg, err := mediaToolPath(defaultFFmpeg, sendFFmpegPathEnv)
+			if err != nil {
+				return response, pkgError.InternalServerError("ffmpeg not installed")
+			}
+			if err := exec.CommandContext(convCtx, ffmpeg,
 				"-i", inputPath,
 				"-c:a", "libopus",
 				"-b:a", "64k",
@@ -2090,17 +2111,17 @@ func staticStickerBytes(ctx context.Context, stickerPath string) ([]byte, image.
 		conversionSuccess := false
 
 		// Try webpmux + dwebp for animated WebP (extract first frame)
-		if _, lookErr := exec.LookPath("webpmux"); lookErr == nil {
-			if _, lookErr := exec.LookPath("dwebp"); lookErr == nil {
+		if webpmux, lookErr := mediaToolPath(stickerWebPMux, webpmuxPathEnv); lookErr == nil {
+			if dwebp, lookErr := mediaToolPath("/usr/bin/dwebp", dwebpPathEnv); lookErr == nil {
 				logrus.Info("Trying webpmux to extract first frame from animated WebP...")
 				extractedFramePath := filepath.Join(dir, "frame.webp")
 
-				cmdWebpmux := exec.CommandContext(convertCtx, "webpmux", "-get", "frame", "1", stickerPath, "-o", extractedFramePath)
+				cmdWebpmux := exec.CommandContext(convertCtx, webpmux, "-get", "frame", "1", stickerPath, "-o", extractedFramePath)
 				var stderrWebpmux bytes.Buffer
 				cmdWebpmux.Stderr = &stderrWebpmux
 				if errWebpmux := cmdWebpmux.Run(); errWebpmux == nil {
 					// Now decode the extracted frame with dwebp
-					cmdDwebp := exec.CommandContext(convertCtx, "dwebp", extractedFramePath, "-o", fallbackPngPath)
+					cmdDwebp := exec.CommandContext(convertCtx, dwebp, extractedFramePath, "-o", fallbackPngPath)
 					var stderrDwebp bytes.Buffer
 					cmdDwebp.Stderr = &stderrDwebp
 					if errDwebp := cmdDwebp.Run(); errDwebp == nil {
@@ -2145,11 +2166,13 @@ func staticStickerBytes(ctx context.Context, stickerPath string) ([]byte, image.
 	defer cancel()
 
 	// Some FFmpeg builds omit libwebp. Both attempts share the same deadline.
-	_, err = runExternalOutput(exec.CommandContext(convCtx, "ffmpeg", buildStickerWebPFFmpegArgs(pngPath, webpPath)...))
+	ffmpeg, err := mediaToolPath(defaultFFmpeg, ffmpegPathEnv)
+	if err == nil {
+		_, err = runExternalOutput(exec.CommandContext(convCtx, ffmpeg, buildStickerWebPFFmpegArgs(pngPath, webpPath)...))
+	}
 	if err != nil && convCtx.Err() == nil {
-		fallback := exec.CommandContext(convCtx, "cwebp", "-q", "60", "-o", webpPath, pngPath)
-		if fallback.Err == nil {
-			_, err = runExternalOutput(fallback)
+		if cwebp, lookupErr := mediaToolPath("/usr/bin/cwebp", cwebpPathEnv); lookupErr == nil {
+			_, err = runExternalOutput(exec.CommandContext(convCtx, cwebp, "-q", "60", "-o", webpPath, pngPath))
 		}
 	}
 	if err != nil {
@@ -2277,7 +2300,11 @@ func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width i
 	// Clean path to prevent path traversal
 	cleanPath := filepath.Clean(filePath)
 
-	cmd := exec.CommandContext(ctx, "webpmux", "-info", cleanPath)
+	webpmux, err := mediaToolPath(stickerWebPMux, webpmuxPathEnv)
+	if err != nil {
+		return false, 0, 0, nil
+	}
+	cmd := exec.CommandContext(ctx, webpmux, "-info", cleanPath)
 	output, err := cmd.Output()
 	if err != nil {
 		return false, 0, 0, nil

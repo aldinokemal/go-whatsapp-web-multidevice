@@ -6,9 +6,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
-const defaultFFmpeg = "/usr/bin/ffmpeg"
+const (
+	defaultFFmpeg     = "/usr/bin/ffmpeg"
+	sendFFmpegPathEnv = "GOWA_FFMPEG_PATH"
+	ffprobePathEnv    = "GOWA_FFPROBE_PATH"
+	pdfinfoPathEnv    = "GOWA_PDFINFO_PATH"
+	pdftoppmPathEnv   = "GOWA_PDFTOPPM_PATH"
+	convertPathEnv    = "GOWA_CONVERT_PATH"
+	cwebpPathEnv      = "GOWA_STICKER_CWEBP_PATH"
+	dwebpPathEnv      = "GOWA_STICKER_DWEBP_PATH"
+)
 
 // Use the packaged binary by default, or an absolute path set by the operator.
 // Neither request data nor the process search path selects a media tool.
@@ -40,15 +50,25 @@ func mediaToolPath(defaultPath, overrideEnv string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locating media tool (configure %s for a custom installation): %w", overrideEnv, err)
 	}
-	if runtime.GOOS != "windows" {
-		for _, target := range []string{path, filepath.Dir(path)} {
-			info, err := os.Stat(target)
-			if err != nil {
-				return "", err
-			}
-			if info.Mode().Perm()&0022 != 0 {
-				return "", fmt.Errorf("media tool installation must not be group- or world-writable")
-			}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s must point to a regular file", overrideEnv)
+	}
+	if runtime.GOOS == "windows" {
+		// Validate the exact executable, without allowing PATHEXT to select another file.
+		if !strings.EqualFold(filepath.Ext(path), ".exe") {
+			return "", fmt.Errorf("%s must point to an .exe file", overrideEnv)
+		}
+	} else {
+		dir, err := os.Stat(filepath.Dir(path))
+		if err != nil {
+			return "", err
+		}
+		if (info.Mode()|dir.Mode()).Perm()&0022 != 0 {
+			return "", fmt.Errorf("media tool installation must not be group- or world-writable")
 		}
 	}
 	// An absolute name checks executability without searching PATH.
