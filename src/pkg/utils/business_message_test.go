@@ -228,6 +228,17 @@ func TestExtractMessageTextFromProtoBusinessMessages(t *testing.T) {
 			want: "Product: Weekend package (IDR 2900.00)\nLimited offer",
 		},
 		{
+			name: "ProductMessageKeepsDescription",
+			msg: &waE2E.Message{ProductMessage: &waE2E.ProductMessage{
+				Body: proto.String("Ask us about dates"),
+				Product: &waE2E.ProductMessage_ProductSnapshot{
+					Title: proto.String("Day trip"), Description: proto.String("8 hours, up to 12 guests"),
+					CurrencyCode: proto.String("MXN"), PriceAmount1000: proto.Int64(27000000),
+				},
+			}},
+			want: "Product: Day trip (MXN 27000.00)\n8 hours, up to 12 guests\nAsk us about dates",
+		},
+		{
 			name: "ProductMessageWithoutText",
 			msg:  &waE2E.Message{ProductMessage: &waE2E.ProductMessage{}},
 			want: "Product",
