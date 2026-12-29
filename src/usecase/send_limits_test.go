@@ -2,7 +2,6 @@ package usecase
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -11,6 +10,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -87,6 +87,48 @@ func httpContentType(data []byte) string {
 	return ""
 }
 
+func TestMissingSendMediaTools(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.exe")
+	t.Setenv(sendFFmpegPathEnv, missing)
+	t.Setenv(ffprobePathEnv, missing)
+	t.Setenv(pdfinfoPathEnv, missing)
+	t.Setenv(webpmuxPathEnv, missing)
+
+	_, err := extractVideoThumbnail(t.Context(), "clip.mp4")
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	require.Zero(t, getAudioDuration(t.Context(), "voice.ogg"))
+	require.Equal(t, generateDefaultWaveform(), generateWaveform(t.Context(), "voice.ogg", 0))
+	require.Nil(t, generatePDFThumbnail(pdfWithMediaBox(612, 792)))
+
+	file := filepath.Join(t.TempDir(), "input.webp")
+	require.NoError(t, os.WriteFile(file, nil, 0600))
+	animated, width, height, delays := getWebPInfo(t.Context(), file)
+	require.False(t, animated)
+	require.Zero(t, width)
+	require.Zero(t, height)
+	require.Empty(t, delays)
+}
+
+func TestSendMediaToolValidatesExecutable(t *testing.T) {
+	tool := stubMediaTool(t, ffprobePathEnv)
+	t.Setenv("PATH", t.TempDir())
+	path, err := mediaToolPath("/usr/bin/ffprobe", ffprobePathEnv)
+	require.NoError(t, err)
+	require.Equal(t, tool, path)
+	t.Setenv(ffprobePathEnv, "ffprobe")
+	_, err = runFFProbe(t.Context(), "-version")
+	require.ErrorContains(t, err, "absolute executable path")
+	t.Setenv(ffprobePathEnv, filepath.Dir(tool))
+	_, err = runFFProbe(t.Context(), "-version")
+	require.ErrorContains(t, err, "regular file")
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(tool, 0600))
+		t.Setenv(ffprobePathEnv, tool)
+		_, err = mediaToolPath("/usr/bin/ffprobe", ffprobePathEnv)
+		require.Error(t, err)
+	}
+}
+
 func TestPDFRasterBudget(t *testing.T) {
 	require.True(t, pdfRasterWithinBudget(612, 792))
 	require.False(t, pdfRasterWithinBudget(200000, 200000))
@@ -102,65 +144,54 @@ func TestParsePDFInfoPageSize(t *testing.T) {
 }
 
 func TestGeneratePDFThumbnailDoesNotRenderOversizedPage(t *testing.T) {
-	withSendItemsDir(t)
-	var rendered []string
-	origRun := runExternal
-	origOut := runExternalOutput
-	runExternal = func(ctx context.Context, name string, args ...string) error {
-		rendered = append(rendered, name)
-		return fmt.Errorf("render should not be called")
-	}
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "pdfinfo" {
-			return []byte("Page 1 size: 200000 x 200000 pts\n"), nil
-		}
-		return nil, fmt.Errorf("unexpected %s", name)
-	}
-	t.Cleanup(func() {
-		runExternal = origRun
-		runExternalOutput = origOut
-	})
-
-	got := generatePDFThumbnail(pdfWithMediaBox(200000, 200000))
-	require.Nil(t, got)
-	require.NotContains(t, rendered, "pdftoppm")
-	require.NotContains(t, rendered, "convert")
+	requireOversizedPDFRejected(t, pdfWithMediaBox(200000, 200000))
 }
 
 func TestGeneratePDFThumbnailRejectsWhenPDFInfoDisagrees(t *testing.T) {
+	requireOversizedPDFRejected(t, pdfWithMediaBox(612, 792))
+}
+
+func requireOversizedPDFRejected(t *testing.T, pdf []byte) {
+	t.Helper()
 	withSendItemsDir(t)
-	var rendered []string
-	origRun := runExternal
-	origOut := runExternalOutput
-	runExternal = func(ctx context.Context, name string, args ...string) error {
-		rendered = append(rendered, name)
+	pdfinfo := stubMediaTool(t, pdfinfoPathEnv)
+	stubMediaTool(t, pdftoppmPathEnv)
+	stubMediaTool(t, convertPathEnv)
+	origRun, origOut := runExternal, runExternalOutput
+	t.Cleanup(func() { runExternal, runExternalOutput = origRun, origOut })
+	runExternal = func(cmd *exec.Cmd) error {
+		t.Fatalf("unexpected rasterizer %s", cmd.Path)
 		return nil
 	}
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		return []byte("Page    1 size:  200000 x 200000 pts\n"), nil
+	var measurements int
+	runExternalOutput = func(cmd *exec.Cmd) ([]byte, error) {
+		require.Equal(t, pdfinfo, cmd.Path)
+		require.Len(t, cmd.Args, 6)
+		require.Equal(t, []string{"-f", "1", "-l", "1"}, cmd.Args[1:5])
+		input, err := os.ReadFile(cmd.Args[5])
+		require.NoError(t, err)
+		require.Equal(t, pdf, input)
+		measurements++
+		return []byte("Page 1 size: 200000 x 200000 pts\n"), nil
 	}
-	t.Cleanup(func() {
-		runExternal = origRun
-		runExternalOutput = origOut
-	})
 
-	got := generatePDFThumbnail(pdfWithMediaBox(612, 792))
-	require.Nil(t, got)
-	require.NotContains(t, rendered, "pdftoppm")
-	require.NotContains(t, rendered, "convert")
+	require.Nil(t, generatePDFThumbnail(pdf))
+	require.Equal(t, 1, measurements)
 }
 
 func TestGeneratePDFThumbnailAttemptsRenderForLetterPage(t *testing.T) {
 	withSendItemsDir(t)
+	stubMediaTool(t, pdfinfoPathEnv)
+	pdftoppm := stubMediaTool(t, pdftoppmPathEnv)
+	convert := stubMediaTool(t, convertPathEnv)
 	var rendered []string
 	origRun := runExternal
 	origOut := runExternalOutput
-	runExternal = func(ctx context.Context, name string, args ...string) error {
-		rendered = append(rendered, name)
-		rendered = append(rendered, args...)
+	runExternal = func(cmd *exec.Cmd) error {
+		rendered = append(rendered, cmd.Args...)
 		return fmt.Errorf("stub")
 	}
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	runExternalOutput = func(*exec.Cmd) ([]byte, error) {
 		return []byte("Page    1 size:  612 x 792 pts\n"), nil
 	}
 	t.Cleanup(func() {
@@ -172,27 +203,32 @@ func TestGeneratePDFThumbnailAttemptsRenderForLetterPage(t *testing.T) {
 	pdf := append(pdfWithMediaBox(612, 792), "4 0 obj<</Type/Page/MediaBox[0 0 14400 14400]>>endobj\n"...)
 	got := generatePDFThumbnail(pdf)
 	require.Nil(t, got)
-	require.Contains(t, rendered, "pdftoppm")
+	require.Contains(t, rendered, pdftoppm)
+	require.Contains(t, rendered, convert)
 	require.Contains(t, rendered, "-cropbox")
 	require.Contains(t, rendered, "-scale-to-x")
 	require.Contains(t, rendered, "-scale-to-y")
-	require.Contains(t, rendered, "1275")
-	require.Contains(t, rendered, "1650")
+	require.Contains(t, rendered, "400")
+	require.Contains(t, rendered, "517")
 	require.NotContains(t, rendered, "-r")
 }
 
 func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 	withSendItemsDir(t)
+	pdfinfo := stubMediaTool(t, pdfinfoPathEnv)
+	stubMediaTool(t, pdftoppmPathEnv)
+	stubMediaTool(t, convertPathEnv)
 	var dir string
 	var rendered []string
 	origRun := runExternal
 	origOut := runExternalOutput
-	runExternal = func(ctx context.Context, name string, args ...string) error {
-		rendered = append(rendered, name)
+	runExternal = func(cmd *exec.Cmd) error {
+		rendered = append(rendered, cmd.Args[0])
 		return nil
 	}
-	runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		path := args[len(args)-1]
+	runExternalOutput = func(cmd *exec.Cmd) ([]byte, error) {
+		path := cmd.Args[len(cmd.Args)-1]
+		require.Equal(t, []string{pdfinfo, "-f", "1", "-l", "1", path}, cmd.Args)
 		dir = filepath.Dir(path)
 		require.NotEqual(t, config.PathSendItems, dir)
 		require.Equal(t, filepath.Clean(os.TempDir()), filepath.Dir(dir))
@@ -216,8 +252,7 @@ func TestGeneratePDFThumbnailDoesNotRasterizeWhenPDFInfoFails(t *testing.T) {
 	require.Nil(t, got)
 	require.NotEmpty(t, dir)
 	require.NoDirExists(t, dir)
-	require.NotContains(t, rendered, "pdftoppm")
-	require.NotContains(t, rendered, "convert")
+	require.Empty(t, rendered)
 }
 
 func TestOpenVideoThumbnailRejectsExtremeFrameBeforeDecode(t *testing.T) {

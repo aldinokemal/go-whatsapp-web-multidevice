@@ -52,6 +52,8 @@ func chatNameFallback(existing *domainChatStorage.Chat, jid types.JID, senderUse
 // Store the chat once per event. An edit can create a missing chat but
 // must not bump an existing chat's timestamp or change its settings.
 func storeEventChat(ctx context.Context, repo domainChatStorage.ChatEventStore, chat *domainChatStorage.Chat, jid types.JID, senderUser, pushName string, edit bool) error {
+	chat.ArchivePending = true
+	chat.TimerPending = chat.EphemeralExpiration == 0
 	existing, err := repo.GetChatByDeviceContext(ctx, chat.DeviceID, chat.JID)
 	if err != nil {
 		return fmt.Errorf("failed to get existing chat: %w", err)
@@ -109,16 +111,21 @@ func StoreMessageEvent(ctx context.Context, repo domainChatStorage.MessageEventS
 		senderUser, pushName = chat.User, ""
 	}
 	edited := protocol.GetType() == waE2E.ProtocolMessage_MESSAGE_EDIT && protocol.GetEditedMessage() != nil
+	// A plaintext channel edit is a full snapshot under the original post ID.
+	channelEdit := chat.Server == types.NewsletterServer && evt.NewsletterMeta != nil && !evt.NewsletterMeta.EditTS.IsZero()
 	row := &domainChatStorage.Chat{DeviceID: deviceID, JID: chat.String(), LastMessageTime: evt.Info.Timestamp}
-	if !edited {
+	if channelEdit && !evt.NewsletterMeta.OriginalTS.IsZero() {
+		row.LastMessageTime = evt.NewsletterMeta.OriginalTS
+	}
+	if !edited && !channelEdit {
 		row.EphemeralExpiration = utils.ExtractEphemeralExpiration(evt.Message)
 	}
-	if err := storeEventChat(ctx, repo, row, chat, senderUser, pushName, edited); err != nil {
+	if err := storeEventChat(ctx, repo, row, chat, senderUser, pushName, edited || channelEdit); err != nil {
 		return err
 	}
 	message := &domainChatStorage.Message{
 		ID: evt.Info.ID, ChatJID: row.JID, DeviceID: deviceID, Sender: sender.String(),
-		Timestamp: evt.Info.Timestamp, IsFromMe: evt.Info.IsFromMe,
+		Timestamp: row.LastMessageTime, IsFromMe: evt.Info.IsFromMe,
 	}
 	if edited {
 		return storeEditedMessage(ctx, repo, message, protocol, evt.Info.Sender.ToNonAD().String())
@@ -127,6 +134,11 @@ func StoreMessageEvent(ctx context.Context, repo domainChatStorage.MessageEventS
 	messageMetadata(message, evt.Message)
 	if message.Content == "" && message.MediaType == "" {
 		return nil
+	}
+	if channelEdit {
+		return repo.StoreHistoryEdit(ctx, &domainChatStorage.HistoryEdit{
+			Message: *message, EventID: message.ID, EditedAt: evt.NewsletterMeta.EditTS,
+		})
 	}
 	if referral := utils.ExtractExternalAdReply(evt.Message); referral != nil {
 		if data, err := json.Marshal(referral); err == nil {
@@ -236,6 +248,7 @@ func storeEditedMessage(ctx context.Context, repo domainChatStorage.MessageEvent
 		return nil
 	}
 	edited := protocol.GetEditedMessage()
+	message.Timestamp = senderTimestamp(protocol.GetTimestampMS(), message.Timestamp, senderClockSkew)
 	message.Content = utils.ExtractMessageTextFromProto(edited)
 	messageMetadata(message, edited)
 	applied, err := repo.ApplyMessageEdit(ctx, message, eventID, rawSender)
@@ -244,4 +257,16 @@ func storeEditedMessage(ctx context.Context, repo domainChatStorage.MessageEvent
 	}
 	NoteMessageEventAuthorization(message.DeviceID, eventID, applied)
 	return nil
+}
+
+const senderClockSkew = 5 * time.Second
+
+// Sender clocks can drift across linked devices. Keep millisecond precision
+// only when the sender's time is plausible relative to the envelope.
+func senderTimestamp(ms int64, envelope time.Time, maxAhead time.Duration) time.Time {
+	at := time.UnixMilli(ms)
+	if delta := at.Sub(envelope); ms <= 0 || delta < -senderClockSkew || delta > maxAhead {
+		return envelope
+	}
+	return at
 }

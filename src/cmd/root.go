@@ -183,7 +183,7 @@ var webhookHeaderEntries []string
 var sendPacingDaily, sendPacingNewChats string
 
 // loadSendPacingConfig applies the send pacing settings from the environment
-// unless the matching flag was passed. A malformed list stops startup instead
+// unless the matching flag was passed. A malformed limit stops startup instead
 // of silently running without the limits the operator asked for.
 func loadSendPacingConfig(cmd *cobra.Command) error {
 	flags := cmd.PersistentFlags()
@@ -193,6 +193,16 @@ func loadSendPacingConfig(cmd *cobra.Command) error {
 			return fmt.Errorf("WHATSAPP_SEND_PACING_ENABLED must be true or false")
 		}
 		config.SendPacingEnabled = enabled
+	}
+	if raw := viper.GetString("whatsapp_send_pacing_per_minute"); raw != "" && !flags.Changed("send-pacing-per-minute") {
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_SEND_PACING_PER_MINUTE must be a whole number, got %q", raw)
+		}
+		config.SendPacingPerMinute = n
+	}
+	if config.SendPacingPerMinute < 0 {
+		return fmt.Errorf("WHATSAPP_SEND_PACING_PER_MINUTE or --send-pacing-per-minute must be at least 0")
 	}
 	for _, list := range []struct {
 		env, flag string
@@ -366,6 +376,14 @@ func applyEnvSettings() error {
 	envBool("auto-mark-read", "whatsapp_auto_mark_read", &config.WhatsappAutoMarkRead)
 	envBool("auto-download-media", "whatsapp_auto_download_media", &config.WhatsappAutoDownloadMedia)
 	envBool("ignore-status-media", "whatsapp_ignore_status_media", &config.WhatsappIgnoreStatusMedia)
+	if raw := viper.GetString("whatsapp_send_exact_number"); raw != "" && !flags.Changed("send-exact-number") {
+		// A typo must not silently allow sends to another spelling.
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("WHATSAPP_SEND_EXACT_NUMBER must be true or false")
+		}
+		config.WhatsappSendExactNumber = enabled
+	}
 	envList("webhook", "whatsapp_webhook", &config.WhatsappWebhook)
 	envString("webhook-secret", "whatsapp_webhook_secret", &config.WhatsappWebhookSecret)
 	envBool("webhook-insecure-skip-verify", "whatsapp_webhook_insecure_skip_verify", &config.WhatsappWebhookInsecureSkipVerify)
@@ -457,7 +475,7 @@ func initFlags() {
 		&config.WhatsappFullHistorySync,
 		"full-history-sync", "",
 		config.WhatsappFullHistorySync,
-		`pair as Desktop and ask the phone for the FULL message history (new pairings only) --full-history-sync=<true|false> | example: --full-history-sync=true`,
+		`import FULL history batches and request them when pairing as Desktop --full-history-sync=<true|false> | example: --full-history-sync=true`,
 	)
 	rootCmd.PersistentFlags().Uint32VarP(
 		&config.WhatsappFullHistoryDays,
@@ -596,6 +614,12 @@ func initFlags() {
 		config.WhatsappIgnoreStatusMedia,
 		`ignore downloading status media --ignore-status-media <true/false> | example: --ignore-status-media=true`,
 	)
+	rootCmd.PersistentFlags().BoolVarP(
+		&config.WhatsappSendExactNumber,
+		"send-exact-number", "",
+		config.WhatsappSendExactNumber,
+		`send only to the exact number given, and reject one that WhatsApp registered under another spelling --send-exact-number <true/false> | example: --send-exact-number=true`,
+	)
 	rootCmd.PersistentFlags().StringSliceVarP(
 		&config.WhatsappWebhook,
 		"webhook", "w",
@@ -618,7 +642,7 @@ func initFlags() {
 		&config.WhatsappWebhookEvents,
 		"webhook-events", "",
 		config.WhatsappWebhookEvents,
-		`whitelist of events to forward to webhook (empty = all events) --webhook-events <string> | example: --webhook-events="message,message.ack,group.participants"`,
+		`whitelist of events to forward to webhook (empty = all events except device.qr) --webhook-events <string> | example: --webhook-events="message,message.ack,group.participants"`,
 	)
 	rootCmd.PersistentFlags().StringSliceVarP(
 		&config.WhatsappWebhookIgnoreJids,
@@ -692,7 +716,13 @@ func initFlags() {
 		&config.SendPacingEnabled,
 		"send-pacing-enabled", "",
 		config.SendPacingEnabled,
-		`limit daily sends and new conversations per account --send-pacing-enabled <true/false> | example: --send-pacing-enabled=true`,
+		`limit sends and new conversations per account --send-pacing-enabled <true/false> | example: --send-pacing-enabled=true`,
+	)
+	rootCmd.PersistentFlags().IntVarP(
+		&config.SendPacingPerMinute,
+		"send-pacing-per-minute", "",
+		config.SendPacingPerMinute,
+		`sends allowed per minute per account when pacing is enabled (0 = no cap) --send-pacing-per-minute <int> | example: --send-pacing-per-minute=15`,
 	)
 	rootCmd.PersistentFlags().StringVarP(
 		&sendPacingDaily,
@@ -1011,6 +1041,11 @@ func initApp(ctx context.Context) services {
 	repo := chatstorage.NewStorageRepositoryWithMedia(db, usecase.BlastAssetCleanup(config.PathStorages))
 	if err := repo.InitializeSchema(); err != nil {
 		logrus.WithError(err).Fatal("Failed to initialize chat storage schema")
+	}
+	if config.SendPacingEnabled && config.SendPacingPerMinute > 0 {
+		if err := repo.RecoverSendSlots(ctx, time.Now()); err != nil {
+			logrus.WithError(err).Fatal("Failed to recover send pacing slots")
+		}
 	}
 
 	whatsappDB := whatsapp.InitWaDB(ctx, config.DBURI)

@@ -141,6 +141,256 @@ func TestSQLiteRepositoryEditTestSuite(t *testing.T) {
 	suite.Run(t, new(SQLiteRepositoryEditTestSuite))
 }
 
+func TestHistoryEdit(t *testing.T) { testHistoryEdit(t, newTestSQLiteRepository(t)) }
+
+func TestPostgresHistoryEdit(t *testing.T) { testHistoryEdit(t, newPostgresTestRepository(t)) }
+
+func testHistoryEdit(t *testing.T, repo *SQLRepository) {
+	ctx := t.Context()
+	sent := time.Unix(1788249600, 0)
+	edit := &domainChatStorage.HistoryEdit{
+		Message: domainChatStorage.Message{
+			ID: "original", DeviceID: "a", ChatJID: "chat", Sender: "me", IsFromMe: true, Timestamp: sent, Content: "first",
+		},
+		EventID: "original", EditedAt: sent.Add(time.Second),
+	}
+	revision := repo.OutgoingRevision("a")
+	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+	require.Greater(t, repo.OutgoingRevision("a"), revision)
+
+	// The same message ID can occur in two chats on this account.
+	otherChat := *edit
+	otherChat.ChatJID = "other"
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &otherChat))
+	edits, err := repo.GetMessageEdits(edit.ID, edit.DeviceID)
+	require.NoError(t, err)
+	require.Len(t, edits, 2)
+	require.NotEqual(t, edits[0].ChatJID, edits[1].ChatJID)
+
+	// A live delivery after a snapshot must not append the same edit again.
+	echo := edit.Message
+	echo.Timestamp = edit.EditedAt.Truncate(time.Second)
+	_, err = repo.ApplyMessageEdit(ctx, &echo, "echo", "")
+	require.NoError(t, err)
+	edits, err = repo.GetMessageEdits(edit.ID, edit.DeviceID)
+	require.NoError(t, err)
+	require.Len(t, edits, 2)
+
+	// A duplicate snapshot can be the first copy carrying the quoted parent.
+	reply := *edit
+	reply.ContextMetadata = replyContextJSON
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &reply))
+	reply.ContextMetadata = `{"replied_to_id":"stale"}`
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &reply))
+	quoted, err := repo.GetMessageByIDChatAndDevice(edit.DeviceID, edit.ChatJID, edit.ID)
+	require.NoError(t, err)
+	require.Equal(t, replyContextJSON, quoted.ContextMetadata)
+
+	// Live delivery has second precision. The phone later sends the same
+	// edit as a snapshot with a millisecond timestamp and no event ID.
+	live := edit.Message
+	live.Content, live.Timestamp = "second", sent.Add(5*time.Second)
+	applied, err := repo.ApplyMessageEdit(ctx, &live, "live", "")
+	require.NoError(t, err)
+	require.True(t, applied)
+	edit.Content, edit.EditedAt = live.Content, live.Timestamp.Add(123*time.Millisecond)
+	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+
+	// A different author cannot overwrite a stored snapshot or create an
+	// original by naming a missing target in a separate event.
+	edit.IsFromMe, edit.Sender, edit.Content = false, "other", "invalid"
+	edit.EditedAt = sent.Add(10 * time.Second)
+	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+	edit.EventID, edit.DeviceID = "event", "b"
+	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+	other, err := repo.GetMessageByIDChatAndDevice("b", "chat", "original")
+	require.NoError(t, err)
+	require.Nil(t, other)
+	row, err := repo.GetMessageByIDChatAndDevice("a", "chat", "original")
+	require.NoError(t, err)
+	require.Equal(t, "second", row.Content)
+	edits, err = repo.GetMessageEdits("original", "a")
+	require.NoError(t, err)
+	require.Len(t, edits, 3)
+
+	// A caption-only live edit can create a stub without a downloadable file.
+	caption := domainChatStorage.Message{ID: "image", DeviceID: "a", ChatJID: "chat", IsFromMe: true,
+		Sender: "me", Content: "new caption", MediaType: "image", Timestamp: sent.Add(time.Minute)}
+	applied, err = repo.ApplyMessageEdit(ctx, &caption, "caption", "")
+	require.NoError(t, err)
+	require.True(t, applied)
+	snapshot := domainChatStorage.HistoryEdit{Message: caption, EventID: caption.ID, EditedAt: caption.Timestamp}
+	snapshot.Timestamp = sent
+	snapshot.URL, snapshot.MediaKey = "image.jpg", []byte{1, 2}
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &snapshot))
+	snapshot.URL, snapshot.MediaKey = "stale.jpg", []byte{3, 4}
+	snapshot.EditedAt = sent.Add(time.Second)
+	require.NoError(t, repo.StoreHistoryEdit(ctx, &snapshot))
+	row, err = repo.GetMessageByIDChatAndDevice("a", "chat", caption.ID)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.Equal(t, "image.jpg", row.URL)
+	require.Equal(t, []byte{1, 2}, row.MediaKey)
+	edits, err = repo.GetMessageEdits(caption.ID, "a")
+	require.NoError(t, err)
+	require.Len(t, edits, 1)
+}
+
+func TestHistoryRestoresSendTime(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	sent := time.Unix(1788249600, 0)
+	msg := domainChatStorage.Message{
+		ID: "m", ChatJID: "chat", DeviceID: "a", Sender: "me", IsFromMe: true,
+		Content: "latest", Timestamp: sent.Add(15 * time.Second),
+	}
+	applied, err := repo.ApplyMessageEdit(t.Context(), &msg, "live", "")
+	require.NoError(t, err)
+	require.True(t, applied)
+	snapshot := domainChatStorage.HistoryEdit{Message: msg, EventID: msg.ID, EditedAt: msg.Timestamp}
+	snapshot.Timestamp = sent
+	require.NoError(t, repo.StoreHistoryEdit(t.Context(), &snapshot))
+	got, err := repo.GetMessageByIDChatAndDevice("a", "chat", msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, sent.Unix(), got.Timestamp.Unix())
+	edits, err := repo.GetMessageEdits(msg.ID, "a")
+	require.NoError(t, err)
+	require.Len(t, edits, 1)
+
+	// The original can also arrive as an ordinary history message.
+	msg.ID = "other"
+	applied, err = repo.ApplyMessageEdit(t.Context(), &msg, "second", "")
+	require.NoError(t, err)
+	require.True(t, applied)
+	msg.Timestamp, msg.Content, msg.ContextMetadata = sent, "before", replyContextJSON
+	require.NoError(t, repo.StoreMessagesBatch([]*domainChatStorage.Message{&msg}))
+	got, err = repo.GetMessageByIDChatAndDevice("a", "chat", msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, sent.Unix(), got.Timestamp.Unix())
+	require.Equal(t, "latest", got.Content)
+	require.Equal(t, replyContextJSON, got.ContextMetadata)
+}
+
+func TestHistoryReplayKeepsEditedPost(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { testHistoryReplayKeepsEditedPost(t, newTestSQLiteRepository(t)) })
+	t.Run("postgres", func(t *testing.T) { testHistoryReplayKeepsEditedPost(t, newPostgresTestRepository(t)) })
+}
+
+func testHistoryReplayKeepsEditedPost(t *testing.T, repo *SQLRepository) {
+	post := domainChatStorage.Message{
+		DeviceID: "a", ChatJID: "123@newsletter", ID: "post", Sender: "123@newsletter",
+		Timestamp: time.Unix(1788249600, 0), Content: "before", MediaType: "image", URL: "before.jpg", ContextMetadata: "old",
+	}
+	edit := domainChatStorage.HistoryEdit{Message: post, EventID: "E1", EditedAt: post.Timestamp.Add(time.Minute)}
+	edit.Content, edit.URL, edit.ContextMetadata = "after", "after.jpg", "new"
+	for range 2 {
+		require.NoError(t, repo.StoreMessagesBatch([]*domainChatStorage.Message{&post}))
+		require.NoError(t, repo.StoreHistoryEdit(t.Context(), &edit))
+	}
+	got, err := repo.GetMessageByIDChatAndDevice(post.DeviceID, post.ChatJID, post.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, edit.Content, got.Content)
+	assert.Equal(t, edit.URL, got.URL)
+	assert.Equal(t, edit.ContextMetadata, got.ContextMetadata)
+
+	// Two separate image revisions can keep the same caption in one second.
+	edit.EventID, edit.URL = "E2", "replacement.jpg"
+	edit.EditedAt = edit.EditedAt.Add(800 * time.Millisecond)
+	require.NoError(t, repo.StoreHistoryEdit(t.Context(), &edit))
+	got, err = repo.GetMessageByIDChatAndDevice(post.DeviceID, post.ChatJID, post.ID)
+	require.NoError(t, err)
+	assert.Equal(t, edit.URL, got.URL)
+
+	// WhatsApp reuses the post ID for successive newsletter edits.
+	for _, text := range []string{"one", "two"} {
+		edit.Timestamp = edit.Timestamp.Add(2 * time.Minute)
+		edit.Content = text
+		applied, err := repo.ApplyMessageEdit(t.Context(), &edit.Message, post.ID, "")
+		require.NoError(t, err)
+		require.True(t, applied)
+	}
+	edit.Timestamp, edit.EventID, edit.Content = post.Timestamp, post.ID, "one"
+	edit.EditedAt = post.Timestamp.Add(2*time.Minute + 123*time.Millisecond)
+	require.NoError(t, repo.StoreHistoryEdit(t.Context(), &edit))
+	got, err = repo.GetMessageByIDChatAndDevice(post.DeviceID, post.ChatJID, post.ID)
+	require.NoError(t, err)
+	require.Equal(t, "two", got.Content)
+}
+
+func TestHistoryReplayOfEarlierLiveEdit(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	msg := domainChatStorage.Message{
+		ID: "m", ChatJID: "chat", DeviceID: "a", Sender: "me", IsFromMe: true, Timestamp: time.Unix(1788249600, 0),
+	}
+	for _, id := range []string{"first", "second"} {
+		msg.Content = id
+		applied, err := repo.ApplyMessageEdit(t.Context(), &msg, id, "")
+		require.NoError(t, err)
+		require.True(t, applied)
+	}
+	msg.Content = "first"
+	require.NoError(t, repo.StoreHistoryEdit(t.Context(), &domainChatStorage.HistoryEdit{
+		Message: msg, EventID: "first", EditedAt: msg.Timestamp.Add(123 * time.Millisecond),
+	}))
+	got, err := repo.GetMessageByIDChatAndDevice("a", "chat", msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, "second", got.Content)
+}
+
+func TestSameTextEditKeepsLatestTime(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { testSameTextEdit(t, newTestSQLiteRepository(t)) })
+	t.Run("postgres", func(t *testing.T) { testSameTextEdit(t, newPostgresTestRepository(t)) })
+}
+
+func testSameTextEdit(t *testing.T, repo *SQLRepository) {
+	sent := time.Unix(1788249600, 0)
+	edit := domainChatStorage.HistoryEdit{
+		Message: domainChatStorage.Message{DeviceID: "a", ChatJID: "chat", ID: "m", Sender: "peer", Timestamp: sent},
+		EventID: "m",
+	}
+	snapshot := func(ms int, body string) {
+		edit.EditedAt = sent.Add(time.Duration(ms) * time.Millisecond)
+		edit.Content = body
+		require.NoError(t, repo.StoreHistoryEdit(t.Context(), &edit))
+	}
+	snapshot(100, "A")
+	snapshot(900, "A")
+	snapshot(500, "B")
+	got, err := repo.GetMessageByIDChatAndDevice("a", "chat", "m")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "A", got.Content)
+	edits, err := repo.GetMessageEdits("m", "a")
+	require.NoError(t, err)
+	require.Len(t, edits, 1)
+	require.True(t, edits[0].EditedAt.Equal(sent.Add(100*time.Millisecond)))
+	snapshot(950, "C")
+	got, err = repo.GetMessageByIDChatAndDevice("a", "chat", "m")
+	require.NoError(t, err)
+	require.Equal(t, "C", got.Content)
+}
+
+func TestHistoryReplayWithMixedSQLiteOffsets(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	sent := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	seedChatMessage(t, repo, "a", "peer", "m", "latest", sent)
+	for id, stamp := range []string{"2026-11-18 15:31:00+05:30", "2026-11-18 05:05:00 -0500 EST"} {
+		_, err := repo.db.Exec(`INSERT INTO message_edits (original_message_id,edit_event_id,chat_jid,device_id,edited_at)
+			VALUES ('m',?,'peer','a',?)`, id, stamp)
+		require.NoError(t, err)
+	}
+	row, err := repo.GetMessageByIDChatAndDevice("a", "peer", "m")
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	row.Content = "older"
+	require.NoError(t, repo.StoreHistoryEdit(t.Context(), &domainChatStorage.HistoryEdit{
+		Message: *row, EventID: "old", EditedAt: sent.Add(2 * time.Minute),
+	}))
+	got, err := repo.GetMessageByIDChatAndDevice("a", "peer", "m")
+	require.NoError(t, err)
+	require.Equal(t, "latest", got.Content)
+}
+
 func TestCreateMessageEditRejectsOtherAuthor(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewStorageRepository(db).(*SQLiteRepository)

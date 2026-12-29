@@ -84,6 +84,7 @@ func (v *VoiceCalls) dropAudio(s *voiceSession, timeout bool) {
 		return
 	}
 	s.busy = true
+	s.because(endBrowserLost)
 	v.mu.Unlock()
 	// Closing a browser tab must not strand an answered call on the server.
 	_ = s.call.Hangup()

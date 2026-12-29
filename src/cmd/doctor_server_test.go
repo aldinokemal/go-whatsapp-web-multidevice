@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,62 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 )
+
+func TestDoctorDeviceAPICredentials(t *testing.T) {
+	const key = "gowa_dev_CANARYabcdefghijklmnopqrstuvwxyz1234567890A"
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		admin        bool
+		status, exit int
+		code         string
+	}{
+		{false, 200, 0, "DEVICE_READY"},
+		{true, 200, 0, "DEVICE_READY"},
+		{true, 401, 1, "DEVICE_API_KEY_INVALID"},
+		{true, 403, 1, "DEVICE_ACCESS_DENIED"},
+		{true, 302, 1, "API_INCOMPATIBLE"},
+	} {
+		var requests []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.RequestURI)
+			switch r.RequestURI {
+			case "/health":
+				if r.Header.Get("Authorization") != "" {
+					t.Error("credential sent to public /health")
+				}
+				fmt.Fprint(w, "OK")
+			case "/gowa/app/info":
+				if u, p, ok := r.BasicAuth(); !ok || u != "admin" || p != "CANARY" {
+					t.Error("global API received wrong credentials")
+				}
+				fmt.Fprint(w, `{"code":"SUCCESS","results":{"version":"v10.8.0"}}`)
+			case "/gowa/devices/support/status":
+				if r.Header.Get("Authorization") != "Bearer "+key {
+					t.Error("device API received wrong credentials")
+				}
+				w.Header().Set("Location", "/untrusted")
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, `{"code":"SUCCESS","results":{"device_id":"support","is_logged_in":true,"is_connected":true}}`)
+			default:
+				t.Error("unexpected request")
+			}
+		}))
+		env := []string{"GOWA_CLI_DEVICE_API_KEY=" + key}
+		paths := []string{"/health"}
+		if tc.admin {
+			env = append(env, "GOWA_CLI_AUTH=admin:CANARY")
+			paths = append(paths, "/gowa/app/info")
+		}
+		result := cliResult(t, dir, env, tc.exit, "doctor", "--json", "--server", server.URL+"/gowa", "--device", "support")
+		server.Close()
+		require.Equal(t, append(paths, "/gowa/devices/support/status"), requests)
+		require.Len(t, result.Checks, 3)
+		if !tc.admin {
+			require.Equal(t, "API_SKIPPED", result.Checks[1].Code)
+		}
+		require.Equal(t, tc.code, result.Checks[2].Code)
+	}
+}
 
 func TestDoctorServerContract(t *testing.T) {
 	oldAuth, oldUI, oldBase := config.AppBasicAuthCredential, config.AppUIEnabled, config.AppBasePath
@@ -57,6 +114,7 @@ func TestDoctorServerContract(t *testing.T) {
 	u, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	env := "APP_BASIC_AUTH=operator:CANARY\nAPP_PORT=" + u.Port() + "\nAPP_BASE_PATH=/gowa\nMEDIA_STORAGE=invalid\nAPP_TIMEZONE=invalid\nGOWA_CLI_AUTH=ignored:ignored\n"
+	env += "GOWA_CLI_DEVICE_API_KEY=ignored-CANARY\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte(env), 0600))
 	for _, tc := range []struct {
 		args, env    []string
@@ -124,6 +182,7 @@ func TestDoctorAuthBoundary(t *testing.T) {
 		{[]string{"--server", base, "--check-postgres"}, nil, 2},
 		{[]string{"--server", base, "--local-auth"}, []string{"GOWA_CLI_AUTH=user:CANARY"}, 2},
 		{[]string{"--server", base}, []string{"GOWA_CLI_AUTH=CANARY"}, 1},
+		{[]string{"--server", base, "--device", "support"}, []string{"GOWA_CLI_DEVICE_API_KEY=gowa_dev_CANARY\ninvalid"}, 1},
 		{[]string{"--server", base, "--local-auth"}, []string{"APP_BASIC_AUTH=admin:CANARY,other:CANARY"}, 1},
 		{[]string{"--server", base, "--local-auth"}, []string{"APP_BASIC_AUTH=admin:"}, 1},
 		{[]string{"--server", base, "--local-auth"}, []string{"APP_PORT=1"}, 1},

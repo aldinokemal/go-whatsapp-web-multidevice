@@ -95,6 +95,9 @@ func submitWebhook(ctx context.Context, payload map[string]any, endpoint string,
 	var lastErr error
 
 	for attempt := range maxAttempts {
+		if qrLoginOver(ctx, payload) {
+			return pkgError.WebhookError("the QR login is over")
+		}
 		// Rewind the body for each attempt. GetBody returns a fresh reader while
 		// leaving ContentLength intact, unlike assigning req.Body directly.
 		body, err := req.GetBody()
@@ -186,6 +189,9 @@ var (
 func newWebhookTransport(skipVerify bool) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: skipVerify}
+	// Deliveries usually share one host, up to 64 at a time. The default of 2
+	// idle connections closes the rest after every burst.
+	transport.MaxIdleConnsPerHost = 64
 	return transport
 }
 

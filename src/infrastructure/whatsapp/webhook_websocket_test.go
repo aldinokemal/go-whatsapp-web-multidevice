@@ -57,7 +57,7 @@ func TestWebSocketForwardingWithoutHTTPDelivery(t *testing.T) {
 	defer ln.Close()
 	go ws.RunHub()
 	go app.Listener(ln)
-	conn, resp, err := websocket.DefaultDialer.Dial("ws://"+ln.Addr().String()+"/ws?device_id=sales&events=message,device.connected,label.association", nil)
+	conn, resp, err := websocket.DefaultDialer.Dial("ws://"+ln.Addr().String()+"/ws?device_id=sales&events=message,device.connected,label.association,device.qr", nil)
 	require.NoError(t, err)
 	resp.Body.Close()
 	defer conn.Close()
@@ -136,6 +136,8 @@ func TestWebSocketForwardingWithoutHTTPDelivery(t *testing.T) {
 	require.Equal(t, "delayed", recvWebhook(t, httpCalls).body["payload"].(map[string]any)["id"])
 	forwardDeviceEvent(inCtx, EventTypeDeviceConnected, owner, map[string]any{})
 	require.Equal(t, EventTypeDeviceConnected, recvWebhook(t, httpCalls).body["event"])
+	// Nor may a QR code that was still queued when the slot paired.
+	ForwardLoginQR(t.Context(), slot, client, whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "late"})
 
 	// A removal clears both aliases. The socket gets the first one, while
 	// HTTP must get the phone alias even if the ignored LID arrives first.

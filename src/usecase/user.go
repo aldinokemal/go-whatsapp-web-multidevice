@@ -479,7 +479,7 @@ func (service serviceUser) ChangePushName(ctx context.Context, request domainUse
 	}
 	utils.MustLogin(client)
 
-	return client.SendAppState(ctx, appstate.BuildSettingPushName(request.PushName))
+	return whatsapp.SendAppState(ctx, client, appstate.BuildSettingPushName(request.PushName))
 }
 
 func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.CheckRequest) (response domainUser.CheckResponse, err error) {
@@ -529,11 +529,10 @@ func lookupLID(ctx context.Context, lids store.LIDStore, lookup recipientLookup,
 	}
 	if other.IsEmpty() && jid.Server == types.DefaultUserServer {
 		// The number lookup can answer without a LID. whatsmeow's send then reads it from the user info.
-		info, err := lookup.GetUserInfo(ctx, []types.JID{jid})
+		other, err = utils.LookupRecipientLID(ctx, lookup, jid)
 		if err != nil {
 			return response, err
 		}
-		other = info[jid].LID
 	}
 	if other.IsEmpty() {
 		return response, pkgError.ErrLIDNotFound

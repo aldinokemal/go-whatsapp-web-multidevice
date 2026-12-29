@@ -90,6 +90,8 @@ enabled; both transports share the same device manager and usecases.
   there is no committed `.goreleaser.yml`. Both release workflows require the
   reusable Go checks. A manual branch build publishes a commit-based Docker tag.
   Keep the Docker context restricted to build inputs when adding embedded files.
+  `docker/install-vps.sh` sets up HTTPS on a new server. GOWA Labs runs it from a pinned
+  commit. Run `docker/install-vps-test.sh` only in a disposable container.
 - Publishing a stable release: use [new-release](.agents/skills/new-release/SKILL.md)
   only when explicitly invoked. For an existing release's notes, use
   [update-release-note](.agents/skills/update-release-note/SKILL.md).

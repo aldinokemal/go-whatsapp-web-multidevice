@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
@@ -143,6 +144,149 @@ func TestScheduledSendStoresUserFacingDeviceID(t *testing.T) {
 	require.NotNil(t, created)
 	require.Equal(t, "slot-a", created.DeviceID)
 	require.Equal(t, "text", created.MessageType)
+}
+
+func TestScheduleRejectsReusedSlot(t *testing.T) {
+	service, repo := newScheduleTestService(t, nil)
+	service.manager = whatsapp.NewDeviceManager(nil, nil, repo.(domainChatStorage.IChatStorageRepository))
+	old := whatsapp.NewDeviceInstance("sales", nil, nil)
+	require.NoError(t, service.manager.AddDevice(old))
+	ctx := whatsapp.ContextWithDevice(t.Context(), old)
+	file, cleanup, err := utils.NewMultipartFile("file", "report.txt", "text/plain", bytes.NewBufferString("private"))
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	req := domainSend.FileRequest{BaseRequest: domainSend.BaseRequest{Phone: "12025550101"}, File: file}
+	options := domainSend.ScheduleOptions{ScheduledAt: scheduleTestNow.Add(time.Hour).Format(time.RFC3339), Timezone: "UTC"}
+
+	// Replace the slot after initial admission, while the upload is prepared.
+	next := whatsapp.NewDeviceInstance(old.ID(), nil, nil)
+	op := service.operations["file"]
+	validate := op.validate
+	op.validate = func(ctx context.Context, v any) error {
+		require.NoError(t, service.manager.PurgeDevice(t.Context(), old.ID()))
+		require.NoError(t, service.manager.AddDevice(next))
+		return validate(ctx, v)
+	}
+	service.operations["file"] = op
+	_, err = service.Create(ctx, "file", req.Phone, "report", options, req, file)
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	ids, err := repo.ListScheduledSendIDs()
+	require.NoError(t, err)
+	require.Empty(t, ids)
+	assets, err := os.ReadDir(filepath.Join(service.mediaRoot, "scheduled"))
+	require.NoError(t, err)
+	require.Empty(t, assets)
+
+	// The old request cannot replay, read or cancel the new owner's job.
+	ctx = whatsapp.ContextWithIdempotencyKey(ctx, "shared-key")
+	send := NewScheduledSendService(nil, service)
+	msg := domainSend.MessageRequest{BaseRequest: domainSend.BaseRequest{Phone: req.Phone, ScheduleOptions: options}, Message: "hello"}
+	replacement := whatsapp.ContextWithDevice(ctx, next)
+	receipt, err := send.SendText(replacement, msg)
+	require.NoError(t, err)
+	_, err = send.SendText(ctx, msg)
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	_, err = service.List(ctx, domainSend.ScheduleFilter{})
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	_, err = service.Get(ctx, receipt.ScheduleID)
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, service.Cancel(ctx, receipt.ScheduleID), pkgError.ErrDeviceNotFound)
+
+	// Purge cannot replace the slot between the ownership check and update.
+	_, release, err := service.beginScheduleChange(replacement, receipt.ScheduleID)
+	require.NoError(t, err)
+	purge, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	err = service.manager.PurgeDevice(purge, next.ID())
+	release()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, service.Cancel(replacement, receipt.ScheduleID))
+	require.NoError(t, service.manager.PurgeDevice(t.Context(), next.ID()))
+}
+
+func TestScheduleControlDoesNotWaitForLogin(t *testing.T) {
+	service, repo := newScheduleTestService(t, nil)
+	service.manager = whatsapp.NewDeviceManager(nil, nil, nil)
+	slot := whatsapp.NewDeviceInstance("device-a", nil, nil)
+	require.NoError(t, service.manager.AddDevice(slot))
+	job := newScheduleTestJob("job", "once", scheduleTestNow)
+	require.NoError(t, repo.CreateScheduledSend(job))
+
+	// Chatwoot inbox provisioning can hold this gate while a job comes due.
+	unlock, err := slot.LockLogin(t.Context())
+	require.NoError(t, err)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(whatsapp.ContextWithDevice(t.Context(), slot), time.Second)
+	defer cancel()
+	require.NoError(t, service.Pause(ctx, job.ID))
+	require.NoError(t, service.Resume(ctx, job.ID))
+	require.NoError(t, service.Cancel(ctx, job.ID))
+	claimed, err := repo.ClaimNextScheduledSend(scheduleTestNow, scheduleTestNow.Add(time.Minute), "lease")
+	require.NoError(t, err)
+	require.Nil(t, claimed)
+}
+
+type blockedLogoutRegistry struct {
+	domainChatStorage.IChatStorageRepository
+	entered, resume chan struct{}
+}
+
+func (r blockedLogoutRegistry) UpdateDeviceSession(record *domainChatStorage.DeviceRecord) (bool, error) {
+	close(r.entered)
+	<-r.resume
+	return r.IChatStorageRepository.UpdateDeviceSession(record)
+}
+
+func TestScheduleControlWaitsForLogout(t *testing.T) {
+	service, repo := newScheduleTestService(t, nil)
+	registry := blockedLogoutRegistry{repo.(domainChatStorage.IChatStorageRepository), make(chan struct{}), make(chan struct{})}
+	service.manager = whatsapp.NewDeviceManager(nil, nil, registry)
+	slot := whatsapp.NewDeviceInstance("device-a", nil, nil)
+	require.NoError(t, service.manager.AddDevice(slot))
+	job := newScheduleTestJob("job", "once", scheduleTestNow)
+	require.NoError(t, repo.CreateScheduledSend(job))
+
+	loggedOut := make(chan error, 1)
+	go func() { loggedOut <- service.manager.LogoutDeviceKeepSlot(context.Background(), slot.ID()) }()
+	<-registry.entered
+	// Logout keeps the slot and its schedules, so this is not a missing device.
+	ctx := whatsapp.ContextWithDevice(t.Context(), slot)
+	wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, service.Cancel(wait, job.ID), context.DeadlineExceeded)
+	cancelled := make(chan error, 1)
+	go func() { cancelled <- service.Cancel(ctx, job.ID) }()
+	close(registry.resume)
+	require.NoError(t, <-loggedOut)
+	require.NoError(t, <-cancelled)
+	stored, err := repo.GetScheduledSend(job.DeviceID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, scheduleStatusCancelled, stored.Status)
+}
+
+func TestScheduleControlsSerializePerSlot(t *testing.T) {
+	service, repo := newScheduleTestService(t, nil)
+	ctx := scheduleTestContext()
+	job := newScheduleTestJob("daily", "daily", scheduleTestNow.Add(time.Hour))
+	job.Status = scheduleStatusPaused
+	require.NoError(t, repo.CreateScheduledSend(job))
+	other := newScheduleTestJob("other", "once", scheduleTestNow)
+	other.DeviceID = "device-b"
+	require.NoError(t, repo.CreateScheduledSend(other))
+
+	// A second Resume must not read the same paused occurrence. That stale
+	// next_run_at could overwrite a later occurrence after another Pause.
+	_, release, err := service.beginScheduleChange(ctx, job.ID)
+	require.NoError(t, err)
+	defer release()
+	otherCtx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance(other.DeviceID, nil, nil))
+	require.NoError(t, service.Cancel(otherCtx, other.ID))
+	wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, service.Resume(wait, job.ID), context.DeadlineExceeded)
+	stored, err := repo.GetScheduledSend(job.DeviceID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, scheduleStatusPaused, stored.Status)
 }
 
 func TestScheduledSendIdempotency(t *testing.T) {
@@ -427,6 +571,30 @@ func TestScheduledSendPacingReadFailurePreservesLastAttempt(t *testing.T) {
 	require.NotNil(t, retry)
 	require.NoError(t, service.deliver(f.ctx, retry))
 	require.EqualValues(t, 1, f.sends.Load())
+}
+
+func TestScheduledSendWaitsBeforePreparingMedia(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, nil)
+	old, shared := config.SendPacingPerMinute, whatsapp.Pacing
+	t.Cleanup(func() { config.SendPacingPerMinute, whatsapp.Pacing = old, shared })
+	config.SendPacingPerMinute = 1
+	require.NoError(t, f.send(pacingContact(1)))
+	f.restart()
+	whatsapp.Pacing = f.service.pacing
+
+	service, repo := newScheduleTestService(t, &scheduleSendStub{sendText: func() (domainSend.GenericResponse, error) {
+		t.Error("prepared a message while the account was limited")
+		return domainSend.GenericResponse{}, nil
+	}})
+	job := newScheduleTestJob("paced", "once", scheduleTestNow)
+	claimed := claimScheduleTestJob(t, service, repo, job)
+	requirePaced(t, service.deliver(f.ctx, claimed), time.Minute, "minute")
+	stored, err := repo.GetScheduledSend(job.DeviceID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, scheduleStatusActive, stored.Status)
+	require.Zero(t, stored.Attempts)
+	require.Equal(t, claimed.PendingMessageID, stored.PendingMessageID)
+	require.True(t, stored.NextRunAt.Equal(scheduleTestNow.Add(time.Minute)))
 }
 
 func TestScheduledPollPacingPreservesPendingAttempt(t *testing.T) {

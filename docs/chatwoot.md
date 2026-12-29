@@ -394,6 +394,10 @@ stays in Chatwoot. Retry with the same webhook URL to reuse it.
   accepted methods (see [Which secret protects a delivery](#which-secret-protects-a-delivery)).
   Reads only report `webhook_secret_set`. For an existing binding, omit the field to keep
   the stored value or send an empty string to remove it.
+- **sign_msg** and **sign_delimiter** (optional) replace `CHATWOOT_SIGN_MSG` and
+  `CHATWOOT_SIGN_DELIMITER` for replies sent from this device. `false` switches the signature off
+  even when the global setting is on. Omit a field on update to keep the stored value; send `null`
+  to go back to the global setting. Reads report `null` while the global setting applies.
 - **`chatwoot_url`** is validated: only `http`/`https`, no embedded credentials, and hosts that
   resolve to private/loopback/link-local/metadata addresses are rejected (SSRF hardening). Set
   `CHATWOOT_ALLOWED_HOSTS` to a comma-separated allowlist to restrict it further.
@@ -617,7 +621,7 @@ History sync only touches a conversation when it has a message to add, so a rest
 
 ### Agent signature
 
-With `CHATWOOT_SIGN_MSG=true`, replies sent from Chatwoot are prefixed with the sending agent's name before delivery to WhatsApp, e.g. `*Jane*` followed by the body. The separator is `CHATWOOT_SIGN_DELIMITER` (default two newlines; a literal `\n` is expanded to a real newline).
+With `CHATWOOT_SIGN_MSG=true`, replies sent from Chatwoot are prefixed with the sending agent's name before delivery to WhatsApp, e.g. `*Jane*` followed by the body. The separator is `CHATWOOT_SIGN_DELIMITER` (default two newlines; a literal `\n` is expanded to a real newline). With per-device configs, `sign_msg` and `sign_delimiter` replace these settings for one device; see [Behavior & safety notes](#behavior--safety-notes).
 
 ### Formatting translation
 

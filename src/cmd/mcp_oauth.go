@@ -8,6 +8,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	mcpoauth "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
@@ -83,7 +84,7 @@ func mcpOAuthStorageURI() (string, error) {
 // registerMcpOAuth must run before the application's global Basic Auth
 // middleware is installed so standards discovery, authorization, registration,
 // and token endpoints remain reachable by OAuth clients.
-func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Deps, accounts basicAuthAccounts) (*mcpoauth.Server, error) {
+func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Deps, accounts basicAuthAccounts, keys *deviceapi.Policy) (*mcpoauth.Server, error) {
 	usernames := slices.Collect(maps.Keys(accounts))
 	uri, err := mcpOAuthStorageURI()
 	if err != nil {
@@ -110,11 +111,12 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Dep
 	}
 
 	oauthServer, err := mcpoauth.New(mcpoauth.Config{
-		IssuerURL:   config.McpOAuthIssuerURL,
-		ResourceURL: resourceURL,
-		StorageURI:  uri,
-		Usernames:   usernames,
-		DeviceIDs:   deviceIDs(dm),
+		IssuerURL:       config.McpOAuthIssuerURL,
+		ResourceURL:     resourceURL,
+		StorageURI:      uri,
+		Usernames:       usernames,
+		DeviceIDs:       deviceIDs(dm),
+		DeviceProtected: keys.Protected,
 	}, accounts.validate)
 	if err != nil {
 		return nil, err
@@ -126,7 +128,7 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Dep
 	if config.AppBasePath != "" {
 		mcpRouter = app.Group(config.AppBasePath)
 	}
-	useMcpOAuthMiddleware(mcpRouter, oauthServer.MCPAuthMiddleware(accounts.validate))
+	useMcpOAuthMiddleware(mcpRouter, keys.Authenticate(oauthServer.MCPAuthMiddleware(accounts.validate)))
 	uimcp.Register(mcpRouter, dm, deps)
 
 	return oauthServer, nil
@@ -136,7 +138,7 @@ func registerMcpOAuth(app *fiber.App, dm *whatsapp.DeviceManager, deps uimcp.Dep
 // transport. Mounting it on an empty-prefix group also intercepts unrelated
 // REST/UI routes registered later and replaces their normal Basic challenge.
 func useMcpOAuthMiddleware(router fiber.Router, auth fiber.Handler) {
-	router.Use("/mcp", auth, middleware.BrowserOriginGuard(), middleware.IdempotencyKey())
+	router.Use("/mcp", auth, deviceapi.AuthorizeRoute, middleware.BrowserOriginGuard(), middleware.IdempotencyKey())
 }
 
 // deviceIDs offers the registered device slots on the OAuth consent page.

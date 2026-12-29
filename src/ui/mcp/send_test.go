@@ -288,6 +288,13 @@ func TestHandleSendDispatch(t *testing.T) {
 		assert.True(t, svc.lastVideo.GifPlayback)
 		assert.False(t, svc.lastVideo.Compress) // video compress defaults false
 		assert.True(t, svc.lastVideo.HD)
+		assert.False(t, svc.lastVideo.AsNote)
+
+		_, err = h.handleSend(deviceCtx(), callReq(map[string]any{
+			"type": "video", "phone": "628", "video_url": "http://x/a.mp4", "as_note": true,
+		}))
+		require.NoError(t, err)
+		assert.True(t, svc.lastVideo.AsNote)
 	})
 
 	t.Run("allow_reshare", func(t *testing.T) {
