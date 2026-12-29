@@ -6,8 +6,9 @@ GOWA v10 changes 17 list operations. Check client and SDK compatibility before u
 
 - For [direct calls](voice-calls.md), allow outbound UDP on ports 3478 and 3480.
   Docker includes worker v0.2.1. Native installations download it when calls are
-  enabled. If you set `WHATSAPP_VOIP_PLUGIN_PATH`, replace the worker and its
-  matching `.json` and `.sig` files together and restart GOWA.
+  enabled. If you set `WHATSAPP_VOIP_PLUGIN_PATH`, put the new worker and its
+  matching `.json` and `.sig` files in a new directory. Point the setting at
+  the new executable and restart GOWA after active calls finish.
 - On Windows or if you installed [media tools](cli.md#media-tools-for-sending-messages)
   in custom locations, set their absolute paths in the server process environment.
   Sending media no longer searches `PATH`.
