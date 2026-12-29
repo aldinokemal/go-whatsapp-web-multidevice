@@ -324,6 +324,15 @@ The server log has one `Voice call ended` line per call with the call ID, reason
 code and counters. A call that could not be placed logs its cause as
 `Could not place voice call`, while the API keeps its general error message.
 
+With a worker newer than v0.2.1, two values in that line help when the caller's speech is cut off. The API
+does not return them. They stay `0` and empty with older workers.
+
+- `MissingAudio` counts audio packets that had not arrived when a later one did. Each is
+  usually 60 ms of speech. A packet that arrives out of order counts here and in `LateAudio`.
+- `DecodeError` says why the last packet in `DecodeFailures` was rejected, for example
+  `unsupported_frame-70-pt120-len63`. It holds the first byte, the RTP payload type and
+  the length in bytes, and no audio.
+
 The plugin routes are absent when disabled. Using `video: true` without
 `browser_audio: true` or with `test_tone: true` returns HTTP 400. A missing
 call on the selected device returns HTTP 404. A busy slot, an invalid

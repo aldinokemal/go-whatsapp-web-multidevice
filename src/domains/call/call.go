@@ -82,6 +82,9 @@ type MediaStats struct {
 	UnknownPayloads uint64 `json:"unknown_payloads"`
 	LateAudio       uint64 `json:"late_audio"`
 	DecodeFailures  uint64 `json:"decode_failures"`
+	// Only in the server log. Published Go SDKs reject unknown fields here.
+	MissingAudio uint64 `json:"-"`
+	DecodeError  string `json:"-"`
 }
 
 // One 60 ms mono frame at 16 kHz, signed 16-bit little-endian PCM.

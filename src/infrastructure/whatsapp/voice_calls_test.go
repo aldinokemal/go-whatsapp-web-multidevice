@@ -418,7 +418,7 @@ func TestVoiceLogsFinishedAndFailedCalls(t *testing.T) {
 		return found
 	}
 	t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks)) })
-	c := &fakeVoiceCall{id: "one", details: domainCall.CallDetails{EndReason: "peer_ended", EndCode: "timeout", Media: &domainCall.MediaStats{PacketsSent: 7}}}
+	c := &fakeVoiceCall{id: "one", details: domainCall.CallDetails{EndReason: "peer_ended", EndCode: "timeout", Media: &domainCall.MediaStats{PacketsSent: 7, MissingAudio: 2, DecodeError: "bad_frame-50-pt120-len63"}}}
 	dialErr := errors.New("no route")
 	v := &VoiceCalls{direct: true, dial: func(context.Context, string) (voiceCall, error) { return c, dialErr }}
 	t.Cleanup(v.close)
@@ -434,7 +434,7 @@ func TestVoiceLogsFinishedAndFailedCalls(t *testing.T) {
 	c.end()
 	require.Equal(t, []logrus.Fields{{
 		"call_id": "one", "reason": "peer_ended", "code": "timeout", "received_frames": 0, "received_video_frames": 0,
-		"media": "{RelayPort:0 Codec: PacketsSent:7 PacketsReceived:0 AuthFailures:0 UnknownPayloads:0 LateAudio:0 DecodeFailures:0}",
+		"media": "{RelayPort:0 Codec: PacketsSent:7 PacketsReceived:0 AuthFailures:0 UnknownPayloads:0 LateAudio:0 DecodeFailures:0 MissingAudio:2 DecodeError:bad_frame-50-pt120-len63}",
 	}}, lines("Voice call ended"))
 }
 

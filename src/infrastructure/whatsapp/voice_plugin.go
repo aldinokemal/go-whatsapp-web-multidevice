@@ -144,7 +144,7 @@ func (c *pluginCall) record(m wire.Message) {
 	}
 	if m.Stats != nil {
 		media := domainCall.MediaStats(*m.Stats)
-		media.Codec = plainCode(media.Codec)
+		media.Codec, media.DecodeError = plainCode(media.Codec), plainCode(media.DecodeError)
 		c.details.Media = &media
 	}
 	if m.Op != "ended" {
