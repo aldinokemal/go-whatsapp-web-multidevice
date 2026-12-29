@@ -231,11 +231,10 @@ func readGIFFrameDelays(ctx context.Context, r *bufio.Reader) ([]int, error) {
 }
 
 func stickerToolOutput(cmd *exec.Cmd, overrideEnv string) ([]byte, error) {
-	path, err := mediaToolPath(cmd.Path, overrideEnv)
+	cmd, err := mediaCommand(cmd, overrideEnv)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Path, cmd.Args[0] = path, path
 	return cmd.Output()
 }
 
