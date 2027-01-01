@@ -197,5 +197,6 @@ REST/MCP media downloads remain available. Webhook consumers that require local
 media files must account for this setting.
 
 If you only want to skip status media, use `WHATSAPP_IGNORE_STATUS_MEDIA=true` or
-`--ignore-status-media=true`. Chat and message records can still grow independently
+`--ignore-status-media=true`. This covers personal statuses and statuses posted to a
+group. Chat and message records can still grow independently
 of media downloads.

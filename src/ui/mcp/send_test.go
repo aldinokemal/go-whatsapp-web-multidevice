@@ -315,6 +315,23 @@ func TestHandleSendDispatch(t *testing.T) {
 		assert.True(t, svc.lastVideo.AllowReshare)
 	})
 
+	t.Run("as_group_status", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		for _, args := range []map[string]any{
+			{"type": "text", "message": "hi"},
+			{"type": "image", "image_url": "http://x/a.png"},
+			{"type": "video", "video_url": "http://x/a.mp4"},
+		} {
+			args["phone"], args["as_group_status"] = "120363025246125486@g.us", true
+			_, err := h.handleSend(deviceCtx(), callReq(args))
+			require.NoError(t, err)
+		}
+		assert.True(t, svc.lastText.AsGroupStatus)
+		assert.True(t, svc.lastImage.AsGroupStatus)
+		assert.True(t, svc.lastVideo.AsGroupStatus)
+	})
+
 	t.Run("audio", func(t *testing.T) {
 		svc := &stubSendService{}
 		h := InitMcpSend(svc, &stubResolver{})

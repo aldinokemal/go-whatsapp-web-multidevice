@@ -138,6 +138,7 @@ func appInfo(c fiber.Ctx, deviceAPIKeys bool) error {
 			"labels":                      true,
 			"privacy_update":              true,
 			"video_note":                  true,
+			"group_status":                true,
 			"ws_events":                   true,
 			"voip":                        voice,
 			"voice_calls":                 voice.Available,

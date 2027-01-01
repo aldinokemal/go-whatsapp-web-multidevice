@@ -81,7 +81,7 @@ func TestReactMessageUsesCurrentDeviceAndChat(t *testing.T) {
 				return groupJID, nil
 			}
 			sent := false
-			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, recipient types.JID, message *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 				sent = true
 				assert.Equal(t, groupJID, recipient)
 				reaction := message.GetReactionMessage()

@@ -108,6 +108,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			ReplyMessageID:  &replyID,
 			Mentions:        request.GetStringSlice("mentions", nil),
 			AllowReshare:    request.GetBool("allow_reshare", false),
+			AsGroupStatus:   request.GetBool("as_group_status", false),
 		})
 	case "image":
 		res, err = s.sendService.SendImage(ctx, domainSend.ImageRequest{
@@ -121,6 +122,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			Compress:       request.GetBool("compress", true),
 			HD:             request.GetBool("hd", false),
 			AllowReshare:   request.GetBool("allow_reshare", false),
+			AsGroupStatus:  request.GetBool("as_group_status", false),
 		})
 	case "video":
 		res, err = s.sendService.SendVideo(ctx, domainSend.VideoRequest{
@@ -136,6 +138,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			Compress:       request.GetBool("compress", false),
 			HD:             request.GetBool("hd", false),
 			AllowReshare:   request.GetBool("allow_reshare", false),
+			AsGroupStatus:  request.GetBool("as_group_status", false),
 		})
 	case "audio":
 		res, err = s.sendService.SendAudio(ctx, domainSend.AudioRequest{

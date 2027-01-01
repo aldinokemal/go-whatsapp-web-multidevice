@@ -702,6 +702,8 @@ Agent replies are quoted the other way: when an agent uses **Reply** in Chatwoot
 CHATWOOT_IGNORE_JIDS=@g.us,628123456789@s.whatsapp.net
 ```
 
+A status that a member posts to a group is mirrored as a message of that group.
+
 An exact entry matches a chat under either of its addresses, so `111222333@lid` still excludes that contact after its LID resolves to a phone number, for live forwarding and history import alike. Wildcards match only the address a message is delivered under. Live forwarding checks the chat and the sender, so `@lid` excludes a chat whose LID has not resolved to a phone number and also a group message whose sender's LID has not resolved, although the chat is `@g.us`. History import checks only the stored chat address.
 
 ## Supported Features

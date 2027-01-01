@@ -103,6 +103,29 @@ func TestExtractContextMetadataAuthorWithoutAReplyIsNotStored(t *testing.T) {
 	require.Equal(t, "", ExtractContextMetadata(msg), "metadata stays about replies only")
 }
 
+func TestExtractContextMetadataMarksGroupStatuses(t *testing.T) {
+	text := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("highlight")}}
+	inner := &waE2E.FutureProofMessage{Message: text}
+	for name, msg := range map[string]*waE2E.Message{
+		"v1": {GroupStatusMessage: inner},
+		"v2": {GroupStatusMessageV2: inner},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, IsGroupStatus(msg))
+			require.JSONEq(t, `{"is_group_status":true}`, ExtractContextMetadata(msg))
+			require.True(t, IsGroupStatusMetadata(ExtractContextMetadata(msg)))
+			require.Equal(t, "highlight", ExtractMessageTextFromProto(msg))
+		})
+	}
+	reply := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{ContextInfo: &waE2E.ContextInfo{
+		StanzaID: proto.String("STATUS-1"), QuotedMessage: &waE2E.Message{GroupStatusMessageV2: inner},
+	}}}
+	require.False(t, IsGroupStatus(reply), "a reply to a status is an ordinary message")
+	for _, metadata := range []string{"", "broken", ExtractContextMetadata(reply)} {
+		require.False(t, IsGroupStatusMetadata(metadata))
+	}
+}
+
 func TestExtractMentionedJIDs(t *testing.T) {
 	jids := []string{"628123456789@s.whatsapp.net", "", "123456789012345@lid"}
 	want := []string{"628123456789@s.whatsapp.net", "123456789012345@lid"}

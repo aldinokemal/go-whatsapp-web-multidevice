@@ -413,6 +413,9 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			prior.pendingPoll = nil
 			acknowledged = prior
 		}
+		if utils.IsGroupStatus(msg) {
+			return prior.resp, prior.storeErr
+		}
 		return prior.resp, nil
 	}
 	if poll && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
@@ -492,7 +495,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 
 	// Preserve the acknowledgement even if local storage is unavailable.
 	// Only failed polls need their original options for a storage-only replay.
-	var pollErr error
+	var storeErr error
 	if poll {
 		if err := store(ts, content, msg); err != nil {
 			logrus.WithError(err).Warn("Failed to store sent poll")
@@ -501,16 +504,27 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 				acknowledged.pendingPoll = &waE2E.PollCreationMessage{
 					Name: p.Name, Options: p.Options, SelectableOptionsCount: p.SelectableOptionsCount,
 				}
-				pollErr = err
+				storeErr = err
 			}
 		}
 		if mirror == nil && hook == nil {
-			return ts, pollErr
+			return ts, storeErr
+		}
+	}
+	stored := poll
+	if utils.IsGroupStatus(msg) {
+		// A revoke finds out from the stored row that the target is a group status,
+		// so write it before the caller learns the ID. A failed write is retried below.
+		err := store(ts, content, msg)
+		stored = err == nil
+		if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+			storeErr = err
+			acknowledged.storeErr = err
 		}
 	}
 	service.pending.Go(func() {
 		defer release()
-		if !poll {
+		if !stored {
 			err := store(ts, content, msg)
 			if err != nil && mirror != nil {
 				err = store(ts, content, msg)
@@ -533,7 +547,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	})
 	writing = true
 
-	return ts, pollErr
+	return ts, storeErr
 }
 
 // normalizeStoredSender renders a stored sender in the plain user form a quote's
@@ -716,6 +730,9 @@ func normalizeSendError(err error) error {
 	if whatsapp.IsReachoutTimelockError(err) {
 		return pkgError.ErrWaReachoutTimelock
 	}
+	if errors.Is(err, whatsmeow.ErrNoPermissionInGroup) {
+		return pkgError.GroupAdminRequiredError("only admins can post a status in this group")
+	}
 	return err
 }
 
@@ -758,7 +775,14 @@ func (service *serviceSend) SendText(ctx context.Context, request domainSend.Mes
 	if request.Font != "" {
 		msg.ExtendedTextMessage.Font = waE2E.ExtendedTextMessage_FontType(waE2E.ExtendedTextMessage_FontType_value[strings.ToUpper(request.Font)]).Enum()
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message)
+	var extra whatsmeow.SendRequestExtra
+	if request.AsGroupStatus {
+		msg, extra = asGroupStatus(msg)
+	}
+	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message, extra)
+	if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		return unstoredGroupStatus(ts, dataWaRecipient), nil
+	}
 	if err != nil {
 		return response, err
 	}
@@ -792,6 +816,9 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
 		return response, err
 	} else if prior != nil {
+		if prior.storeErr != nil {
+			return unstoredGroupStatus(prior.resp, dataWaRecipient), nil
+		}
 		return mediaReceipt(prior.resp, "Message sent to", request.Phone, dataWaRecipient.String()), nil
 	}
 
@@ -833,7 +860,14 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 	if request.Caption != "" {
 		caption = request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploadedImage.Handle})
+	extra := whatsmeow.SendRequestExtra{MediaHandle: uploadedImage.Handle}
+	if request.AsGroupStatus {
+		msg, extra = asGroupStatus(msg)
+	}
+	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, extra)
+	if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		return unstoredGroupStatus(ts, dataWaRecipient), nil
+	}
 	if err != nil {
 		return response, err
 	}
@@ -1352,6 +1386,9 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
 		return response, err
 	} else if prior != nil {
+		if prior.storeErr != nil {
+			return unstoredGroupStatus(prior.resp, dataWaRecipient), nil
+		}
 		return mediaReceipt(prior.resp, "Video sent to", request.Phone, dataWaRecipient.String()), nil
 	}
 
@@ -1399,7 +1436,14 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	if request.Caption != "" {
 		caption = "🎥 " + request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploaded.Handle})
+	extra := whatsmeow.SendRequestExtra{MediaHandle: uploaded.Handle}
+	if request.AsGroupStatus {
+		msg, extra = asGroupStatus(msg)
+	}
+	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, extra)
+	if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		return unstoredGroupStatus(ts, dataWaRecipient), nil
+	}
 	if err != nil {
 		return response, err
 	}

@@ -35,10 +35,12 @@ func (r *SQLRepository) GetMessageByIDChatAndDevice(deviceID, chatJID, id string
 // Locally synthesized rows (e.g. incoming calls, stored as media_type "call"
 // with id "call:<callID>") are excluded: the phone only recognizes real
 // WebMessageInfo IDs as history-sync anchors, so a call row would repeatedly
-// produce an invalid oldest_msg_id.
+// produce an invalid oldest_msg_id. Group statuses are excluded as well because
+// they expire after 24 hours.
 func (r *SQLRepository) GetOldestMessageByDevice(deviceID, chatJID string) (*domainChatStorage.Message, error) {
 	query := "SELECT " + r.messageProjection() + ` FROM messages
 		WHERE chat_jid = ? AND device_id = ? AND (media_type IS NULL OR media_type != 'call')
+		  AND COALESCE(context_metadata, '') NOT LIKE '%"is_group_status":true%'
 		ORDER BY timestamp ASC, id ASC
 		LIMIT 1
 	`
@@ -61,7 +63,7 @@ func (r *SQLRepository) GetNewestMessageAnchor(ctx context.Context, deviceID str
 	// Take one indexed candidate per spelling before comparing timestamps.
 	// Sorting all messages across the aliases would scan the entire chat.
 	var query sqlTemplate = `
-    SELECT id, sender, is_from_me, timestamp
+    SELECT id, sender, is_from_me, timestamp, COALESCE(context_metadata, '')
     FROM messages
     WHERE rowid IN (
         SELECT (SELECT rowid FROM messages
@@ -73,10 +75,10 @@ func (r *SQLRepository) GetNewestMessageAnchor(ctx context.Context, deviceID str
     ORDER BY timestamp DESC, id DESC, chat_jid DESC LIMIT 1`
 	if r.postgres {
 		query = `
-			SELECT m.id, m.sender, m.is_from_me, m.timestamp
+			SELECT m.id, m.sender, m.is_from_me, m.timestamp, COALESCE(m.context_metadata, '')
 			FROM json_array_elements_text(?2::json) AS alias
 			CROSS JOIN LATERAL (
-				SELECT id, sender, is_from_me, timestamp, chat_jid FROM messages
+				SELECT id, sender, is_from_me, timestamp, chat_jid, context_metadata FROM messages
 				WHERE chat_jid = alias.value AND device_id = ?1
 				  AND id != '' AND (media_type IS NULL OR media_type != 'call')
 				ORDER BY timestamp DESC, id DESC LIMIT 1
@@ -84,7 +86,7 @@ func (r *SQLRepository) GetNewestMessageAnchor(ctx context.Context, deviceID str
 			ORDER BY m.timestamp DESC, m.id DESC, m.chat_jid DESC LIMIT 1`
 	}
 	var m domainChatStorage.Message
-	err = r.bind(query).rowContext(ctx, r.db, deviceID, string(aliases)).Scan(&m.ID, &m.Sender, &m.IsFromMe, scanTime(&m.Timestamp))
+	err = r.bind(query).rowContext(ctx, r.db, deviceID, string(aliases)).Scan(&m.ID, &m.Sender, &m.IsFromMe, scanTime(&m.Timestamp), &m.ContextMetadata)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

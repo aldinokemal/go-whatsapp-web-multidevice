@@ -633,6 +633,34 @@ func TestGetNewestMessageAnchor(t *testing.T) {
 	}
 }
 
+// The phone may not know a group status by the time it is used as an anchor: it
+// expires after 24 hours.
+func TestMessageAnchorsTellGroupStatusesApart(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	assertGroupStatusAnchors(t, repo)
+}
+
+func assertGroupStatusAnchors(t *testing.T, repo *SQLRepository) {
+	t.Helper()
+	const device, group, marker = "a", "120363000000001158@g.us", `{"is_group_status":true}`
+	at := time.Unix(1798761600, 0)
+	if err := repo.StoreMessagesBatch([]*domainChatStorage.Message{
+		{DeviceID: device, ChatJID: group, ID: "first-status", Content: "fixture", Timestamp: at, ContextMetadata: marker},
+		{DeviceID: device, ChatJID: group, ID: "chat", Content: "fixture", Timestamp: at.Add(time.Second)},
+		{DeviceID: device, ChatJID: group, ID: "last-status", Content: "fixture", Timestamp: at.Add(time.Minute), ContextMetadata: marker},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldest, err := repo.GetOldestMessageByDevice(device, group)
+	if err != nil || oldest == nil || oldest.ID != "chat" {
+		t.Fatalf("oldest = %+v, err %v", oldest, err)
+	}
+	newest, err := repo.GetNewestMessageAnchor(context.Background(), device, group)
+	if err != nil || newest == nil || newest.ID != "last-status" || newest.ContextMetadata != marker {
+		t.Fatalf("newest = %+v, err %v", newest, err)
+	}
+}
+
 func TestSQLiteRepositoryGetOldestMessageByDevice(t *testing.T) {
 	repo := newTestSQLiteRepository(t)
 	deviceID := "device-a@s.whatsapp.net"

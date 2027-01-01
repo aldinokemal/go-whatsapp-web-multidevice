@@ -593,3 +593,37 @@ func TestAutoReplyOnlyForNewPrivateText(t *testing.T) {
 		}
 	}
 }
+
+// WhatsApp hands over a group's encryption key with a member's first message.
+// whatsmeow reports the key and the message as two events with the same ID.
+func TestHandleMessageSkipsSenderKeyOnlyEvents(t *testing.T) {
+	urls, webhookEvents, submit, originalLog := config.WhatsappWebhook, config.WhatsappWebhookEvents, submitWebhookFn, log
+	t.Cleanup(func() {
+		config.WhatsappWebhook, config.WhatsappWebhookEvents, submitWebhookFn, log = urls, webhookEvents, submit, originalLog
+	})
+	log = waLog.Noop
+	config.WhatsappWebhook, config.WhatsappWebhookEvents = []string{"https://example.test/webhook"}, nil
+	done := make(chan map[string]any, 4)
+	submitWebhookFn = func(_ context.Context, payload map[string]any, _ string, _ *domainChatStorage.DeviceWebhookConfig) error {
+		done <- payload
+		return nil
+	}
+	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("slot", nil, nil))
+	repo := eventTestStore(t)
+	key := &waE2E.SenderKeyDistributionMessage{GroupID: protoString(statusGroup.String()), AxolotlSenderKeyDistributionMessage: []byte("key")}
+	secret := &waE2E.MessageContextInfo{MessageSecret: []byte("secret")}
+	deliver := func(msg *waE2E.Message) {
+		evt := textEventForTest("first", statusGroup)
+		evt.Message = msg
+		handleMessage(ctx, evt, repo, nil)
+	}
+
+	deliver(&waE2E.Message{SenderKeyDistributionMessage: key, MessageContextInfo: secret})
+	deliver(&waE2E.Message{FastRatchetKeySenderKeyDistributionMessage: key})
+	// A single-part message carries the key next to its content.
+	deliver(&waE2E.Message{SenderKeyDistributionMessage: key, Conversation: protoString("hello")})
+
+	incomingMessageTasks.Wait()
+	require.Len(t, done, 1)
+	require.Equal(t, "hello", (<-done)["payload"].(map[string]any)["body"])
+}

@@ -420,8 +420,14 @@ func buildMessageContent(ctx context.Context, client *whatsmeow.Client, evt *eve
 			payload[key] = value
 		}
 	}
-	buildMediaFields(ctx, client, msg, put, evt.Info.ID)
+	isGroupStatus := utils.IsGroupStatus(evt.Message)
+	download := config.WhatsappAutoDownloadMedia && !(isGroupStatus && config.WhatsappIgnoreStatusMedia)
+	buildMediaFields(ctx, client, msg, put, evt.Info.ID, download)
 	buildOtherMessageTypes(msg, put)
+
+	if isGroupStatus {
+		payload["is_group_status"] = true
+	}
 
 	if evt.IsViewOnce {
 		payload["view_once"] = true
@@ -457,9 +463,9 @@ func addAlbumAssociation(evt *events.Message, msg *waE2E.Message, payload map[st
 	}
 }
 
-func buildMediaFields(ctx context.Context, client *whatsmeow.Client, msg *waE2E.Message, put func(string, any), messageID string) {
+func buildMediaFields(ctx context.Context, client *whatsmeow.Client, msg *waE2E.Message, put func(string, any), messageID string, download bool) {
 	add := func(key string, media whatsmeow.DownloadableMessage, reference map[string]any) {
-		if !config.WhatsappAutoDownloadMedia {
+		if !download {
 			put(key, reference)
 			return
 		}

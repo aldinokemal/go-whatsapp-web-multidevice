@@ -147,6 +147,11 @@ func TestHandleMessageDispatch(t *testing.T) {
 		_, err := h.handleMessage(deviceCtx(), callReq(withAction("revoke", nil)))
 		require.NoError(t, err)
 		require.NotNil(t, svc.revoked)
+		assert.False(t, svc.revoked.AsGroupStatus)
+
+		_, err = h.handleMessage(deviceCtx(), callReq(withAction("revoke", map[string]any{"as_group_status": true})))
+		require.NoError(t, err)
+		assert.True(t, svc.revoked.AsGroupStatus)
 	})
 
 	t.Run("delete", func(t *testing.T) {

@@ -6,8 +6,9 @@ type GenericResponse struct {
 }
 
 type RevokeRequest struct {
-	MessageID string `json:"message_id" uri:"message_id"`
-	Phone     string `json:"phone" form:"phone"`
+	MessageID     string `json:"message_id" uri:"message_id"`
+	Phone         string `json:"phone" form:"phone"`
+	AsGroupStatus bool   `json:"as_group_status,omitempty" form:"as_group_status"` // group phone only: the target is a group status that may not be in chat storage
 }
 
 type DeleteRequest struct {

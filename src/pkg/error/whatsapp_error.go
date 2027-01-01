@@ -130,6 +130,26 @@ func (e SendPacingError) RetryAfterSeconds() int {
 	return max(1, int(math.Ceil(e.RetryAfter.Seconds())))
 }
 
+// GroupAdminRequiredError means only admins can post in the group and this
+// account is not one. Unlike a validation error, the same request can succeed
+// later, so a recurring schedule keeps running.
+type GroupAdminRequiredError string
+
+// Error for complying the error interface
+func (e GroupAdminRequiredError) Error() string {
+	return string(e)
+}
+
+// ErrCode will return the error code based on the error data type
+func (e GroupAdminRequiredError) ErrCode() string {
+	return "GROUP_ADMIN_REQUIRED"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (e GroupAdminRequiredError) StatusCode() int {
+	return http.StatusForbidden
+}
+
 // AvatarNotSetError means the contact has no profile picture. It is a
 // confirmed absence, distinct from AvatarHiddenError: clients that cache
 // avatars may delete their copy on this one and must keep it on the other.

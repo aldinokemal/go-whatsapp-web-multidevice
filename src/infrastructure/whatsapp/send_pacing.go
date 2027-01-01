@@ -508,6 +508,7 @@ func (h *PacingHold) settle(resp whatsmeow.SendResponse, err error) (at time.Tim
 		}
 	// SendMessage sets ID before group/LID lookup, then Chat and Sender before dispatch.
 	case err == ErrSendExpired, err == whatsmeow.ErrNotLoggedIn, err == whatsmeow.ErrClientIsNil, err == whatsmeow.ErrRecipientADJID,
+		err == whatsmeow.ErrNoPermissionInGroup,
 		resp.ID != "" && resp.Chat.IsEmpty() && resp.Sender.IsEmpty():
 		unsent = true
 	}

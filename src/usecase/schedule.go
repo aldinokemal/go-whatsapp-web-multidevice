@@ -655,7 +655,9 @@ func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.Sc
 			}
 			return err
 		}
-		if job.Attempts+1 >= scheduleMaxAttempts {
+		// Another attempt would upload the media again for the same answer.
+		_, refused := errors.AsType[pkgError.GroupAdminRequiredError](err)
+		if refused || job.Attempts+1 >= scheduleMaxAttempts {
 			if skipErr := s.skipOccurrence(job, err.Error()); skipErr != nil {
 				return skipErr
 			}
