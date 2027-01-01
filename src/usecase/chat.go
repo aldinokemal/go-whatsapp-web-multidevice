@@ -692,7 +692,8 @@ func counterpartJID(ctx context.Context, lids store.LIDStore, jid types.JID) (ty
 
 // lastMessageKey returns the timestamp and key of the newest stored message of
 // a chat across all the keys it may be stored under. It returns a zero time and
-// a nil key when the device or the chat has no stored message.
+// a nil key when the device or the chat has no stored message. A group status is
+// not part of the conversation, so it only contributes its time.
 func (service serviceChat) lastMessageKey(ctx context.Context, deviceID string, target types.JID, keys ...string) (time.Time, *waCommon.MessageKey, error) {
 	if deviceID == "" || service.chatStorageRepo == nil {
 		return time.Time{}, nil, nil
@@ -703,6 +704,9 @@ func (service serviceChat) lastMessageKey(ctx context.Context, deviceID string, 
 	}
 	if newest == nil {
 		return time.Time{}, nil, nil
+	}
+	if utils.IsGroupStatusMetadata(newest.ContextMetadata) {
+		return newest.Timestamp, nil, nil
 	}
 
 	messageKey := &waCommon.MessageKey{

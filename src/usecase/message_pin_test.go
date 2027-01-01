@@ -55,7 +55,7 @@ func TestPinMessageUsesStoredTarget(t *testing.T) {
 			}
 			calls := 0
 			start := time.Now().UnixMilli()
-			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, recipient types.JID, m *waE2E.Message) (whatsmeow.SendResponse, error) {
+			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, recipient types.JID, m *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 				calls++
 				require.Equal(t, tc.chat, recipient)
 				pin := m.GetPinInChatMessage()
@@ -101,7 +101,7 @@ func TestPinMessageAfterLIDResolvesToPhone(t *testing.T) {
 		}))
 	}
 	var key *waCommon.MessageKey
-	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, to types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, to types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		require.Equal(t, phone, to)
 		key = msg.GetPinInChatMessage().GetKey()
 		return whatsmeow.SendResponse{}, nil
@@ -168,7 +168,7 @@ func TestPinMessageRejectsUnresolvedTargetsBeforeSend(t *testing.T) {
 			service.validateJIDFn = func(_ *whatsmeow.Client, phone string) (types.JID, error) {
 				return types.ParseJID(phone)
 			}
-			service.sendMessageFn = func(context.Context, *whatsmeow.Client, types.JID, *waE2E.Message) (whatsmeow.SendResponse, error) {
+			service.sendMessageFn = func(context.Context, *whatsmeow.Client, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 				t.Fatal("sent an action for an unresolved target")
 				return whatsmeow.SendResponse{}, nil
 			}

@@ -697,6 +697,8 @@ Agent replies are quoted the other way: when an agent uses **Reply** in Chatwoot
 
 `CHATWOOT_IGNORE_JIDS` lets you exclude chats from Chatwoot entirely, on top of the always-ignored system JIDs (`status@broadcast`, `0@s.whatsapp.net`). It accepts a comma-separated list of exact JIDs or the wildcards `@g.us` (all groups), `@s.whatsapp.net` (all DMs), or `@lid`:
 
+A status that a member posts to a group is mirrored as a message of that group.
+
 ```bash
 # Ignore all groups and one specific contact
 CHATWOOT_IGNORE_JIDS=@g.us,628123456789@s.whatsapp.net

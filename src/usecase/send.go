@@ -716,6 +716,9 @@ func normalizeSendError(err error) error {
 	if whatsapp.IsReachoutTimelockError(err) {
 		return pkgError.ErrWaReachoutTimelock
 	}
+	if errors.Is(err, whatsmeow.ErrNoPermissionInGroup) {
+		return pkgError.ValidationError("only admins can post a status in this group")
+	}
 	return err
 }
 
@@ -758,7 +761,11 @@ func (service *serviceSend) SendText(ctx context.Context, request domainSend.Mes
 	if request.Font != "" {
 		msg.ExtendedTextMessage.Font = waE2E.ExtendedTextMessage_FontType(waE2E.ExtendedTextMessage_FontType_value[strings.ToUpper(request.Font)]).Enum()
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message)
+	var extra whatsmeow.SendRequestExtra
+	if request.AsGroupStatus {
+		msg, extra = asGroupStatus(msg)
+	}
+	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message, extra)
 	if err != nil {
 		return response, err
 	}
@@ -833,7 +840,11 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 	if request.Caption != "" {
 		caption = request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploadedImage.Handle})
+	extra := whatsmeow.SendRequestExtra{MediaHandle: uploadedImage.Handle}
+	if request.AsGroupStatus {
+		msg, extra = asGroupStatus(msg)
+	}
+	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, extra)
 	if err != nil {
 		return response, err
 	}
@@ -1399,7 +1410,11 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	if request.Caption != "" {
 		caption = "🎥 " + request.Caption
 	}
-	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, whatsmeow.SendRequestExtra{MediaHandle: uploaded.Handle})
+	extra := whatsmeow.SendRequestExtra{MediaHandle: uploaded.Handle}
+	if request.AsGroupStatus {
+		msg, extra = asGroupStatus(msg)
+	}
+	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, extra)
 	if err != nil {
 		return response, err
 	}

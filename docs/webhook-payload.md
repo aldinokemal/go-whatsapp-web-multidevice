@@ -2156,6 +2156,32 @@ When a message is edited, the webhook includes the original message ID to track 
 }
 ```
 
+### Group Status
+
+A status that a member posts to a group arrives as a `message` event of that group with `is_group_status`. Members see
+it as a status, not in the conversation, so a bot that answers every group message should check this field. Ordinary
+messages omit it, including replies to a status.
+
+```json
+{
+  "event": "message",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
+  "payload": {
+    "id": "3EB0C127D7BACC83D6C3",
+    "chat_id": "120363402106123456@g.us",
+    "from": "628123456789@s.whatsapp.net",
+    "from_name": "John Doe",
+    "timestamp": "2027-01-01T11:40:00Z",
+    "body": "Today's highlight",
+    "is_group_status": true
+  }
+}
+```
+
+With `WHATSAPP_IGNORE_STATUS_MEDIA=true` the media field holds the WhatsApp URL instead of a downloaded file. Personal
+statuses (`status@broadcast`) are never sent to webhooks.
+
 ### Media Album
 
 When several photos or videos are sent together, WhatsApp first sends an album header that only announces how many items

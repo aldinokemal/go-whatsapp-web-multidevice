@@ -50,7 +50,7 @@ type serviceMessage struct {
 	pollGroupInfoFn func(context.Context, types.JID) (*types.GroupInfo, error)
 	validateJIDFn   func(client *whatsmeow.Client, jid string) (types.JID, error)
 	markReadFn      markReadFunc
-	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error)
+	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	sendAppStateFn  func(ctx context.Context, client *whatsmeow.Client, patch appstate.PatchInfo) error
 	// sendChannelReactionFn reacts to a channel post; nil uses whatsapp.SendChannelReaction.
 	sendChannelReactionFn func(ctx context.Context, client *whatsmeow.Client, channel types.JID, serverID types.MessageServerID, emoji string) (whatsmeow.SendResponse, error)
@@ -76,11 +76,11 @@ func (service serviceMessage) validateJID(client *whatsmeow.Client, jid string) 
 	return utils.ValidateJidWithLogin(client, jid)
 }
 
-func (service serviceMessage) sendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+func (service serviceMessage) sendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	if service.sendMessageFn != nil {
-		return service.sendMessageFn(ctx, client, recipient, message)
+		return service.sendMessageFn(ctx, client, recipient, message, extra...)
 	}
-	return client.SendMessage(ctx, recipient, message)
+	return client.SendMessage(ctx, recipient, message, extra...)
 }
 
 func (service serviceMessage) markRead(ctx context.Context, client *whatsmeow.Client, ids []types.MessageID, timestamp time.Time, chat, sender types.JID, receiptTypeExtra ...types.ReceiptType) error {
@@ -549,6 +549,7 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 	// IsFromMe belongs to a device's copy of the message, so resolve it
 	// within the current device and chat before choosing self- or admin-revoke.
 	senderJID := types.EmptyJID
+	var extra []whatsmeow.SendRequestExtra
 	deviceID := storageDeviceID(ctx)
 	if service.chatStorageRepo == nil || deviceID == "" {
 		return response, fmt.Errorf("cannot revoke without device-scoped chat storage")
@@ -571,7 +572,11 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 		}
 	}
 
-	ts, err := service.sendMessage(ctx, client, dataWaRecipient, client.BuildRevoke(dataWaRecipient, senderJID, request.MessageID))
+	if message != nil && utils.IsGroupStatusMetadata(message.ContextMetadata) {
+		extra = append(extra, groupStatusExtra())
+	}
+
+	ts, err := service.sendMessage(ctx, client, dataWaRecipient, client.BuildRevoke(dataWaRecipient, senderJID, request.MessageID), extra...)
 	if err != nil {
 		return response, err
 	}

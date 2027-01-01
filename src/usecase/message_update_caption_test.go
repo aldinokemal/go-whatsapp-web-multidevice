@@ -45,7 +45,7 @@ func captionEditTestService(t *testing.T, media domainChatStorage.Message) (serv
 	require.NoError(t, repo.StoreMessage(&media))
 
 	var sent *waE2E.Message
-	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, message *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		sent = message
 		return whatsmeow.SendResponse{ID: "edit-event-1"}, nil
 	}
@@ -133,7 +133,7 @@ func TestUpdateMessageWithMediaTypeLeavesUncachedOriginalOutOfStorage(t *testing
 			service, repo, ctx := newMessageActionTestService(t, nil)
 			messageID := "uncached-" + tt.mediaType
 			var sent *waE2E.Message
-			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, message *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 				sent = message
 				return whatsmeow.SendResponse{ID: "edit-event-1"}, nil
 			}
@@ -178,7 +178,7 @@ func TestUpdateMessageRejectsMediaTypeOfAnotherStoredType(t *testing.T) {
 			document := storedMediaMessage("document-1", "document", "invoice.pdf")
 			require.NoError(t, repo.StoreMessage(&image))
 			require.NoError(t, repo.StoreMessage(&document))
-			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, _ *waE2E.Message) (whatsmeow.SendResponse, error) {
+			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, _ *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 				t.Fatal("a mismatched caption edit must not reach WhatsApp")
 				return whatsmeow.SendResponse{}, nil
 			}

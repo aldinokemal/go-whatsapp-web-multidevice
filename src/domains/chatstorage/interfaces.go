@@ -163,7 +163,7 @@ type IChatStorageRepository interface {
 	// used to anchor on-demand history sync requests. Returns nil (no error)
 	// when the chat has no stored messages.
 	GetOldestMessageByDevice(deviceID, chatJID string) (*Message, error)
-	// GetNewestMessageAnchor returns only the identity, sender, direction and time of the newest non-call message.
+	// GetNewestMessageAnchor returns only the identity, sender, direction, time and context metadata of the newest non-call message.
 	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*Message, error)
 	UpdateChatTimer(deviceID, chatJID, alias string, seconds uint32) error
 	DeleteChatByDevice(deviceID string, through, storedBefore time.Time, chatJIDs ...string) error

@@ -1,0 +1,149 @@
+package usecase
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/png"
+	"mime/multipart"
+	"testing"
+	"time"
+
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+)
+
+var groupStatusNodes = []waBinary.Node{{Tag: "meta", Attrs: waBinary.Attrs{"is_group_status": "true", "origin": "group_status"}}}
+
+func TestSendGroupStatus(t *testing.T) {
+	f := newScopeFixture(t)
+	f.storeChat(t, scopeDeviceA, 604800) // the group's own disappearing timer must not reach the status
+	ctx := scopeContext(scopeDeviceA)
+	service := NewSendService(f.repo)
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
+		return whatsmeow.UploadResponse{URL: "https://mmg.example/m", DirectPath: "/m", FileLength: 4}, nil
+	}
+	var id string
+	var sent *waE2E.Message
+	var extra whatsmeow.SendRequestExtra
+	service.sendMessage = func(_ *whatsmeow.Client, _ context.Context, to types.JID, msg *waE2E.Message, extras ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		require.Equal(t, scopeGroup, to)
+		sent, extra = msg, whatsmeow.SendRequestExtra{}
+		if len(extras) > 0 {
+			extra = extras[0]
+		}
+		return whatsmeow.SendResponse{ID: id, Timestamp: time.Now().Truncate(time.Second)}, nil
+	}
+	file := func(field, name, mime string, data []byte) *multipart.FileHeader {
+		upload, cleanup, err := utils.NewMultipartFile(field, name, mime, bytes.NewReader(data))
+		require.NoError(t, err)
+		t.Cleanup(cleanup)
+		return upload
+	}
+	var photo bytes.Buffer
+	require.NoError(t, png.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+	base := domainSend.BaseRequest{Phone: scopeGroup.String()}
+
+	for name, tt := range map[string]struct {
+		send      func() error
+		source    waE2E.ContextInfo_StatusSourceType
+		mediaType string
+		context   func(*waE2E.Message) *waE2E.ContextInfo
+	}{
+		"text": {func() error {
+			_, err := service.SendText(ctx, domainSend.MessageRequest{BaseRequest: base, Message: "highlight", BackgroundColor: "#00aa33", AsGroupStatus: true})
+			return err
+		}, waE2E.ContextInfo_TEXT, "", func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetExtendedTextMessage().GetContextInfo() }},
+		"image": {func() error {
+			_, err := service.SendImage(ctx, domainSend.ImageRequest{BaseRequest: base, Image: file("image", "a.png", "image/png", photo.Bytes()), Caption: "highlight", AsGroupStatus: true})
+			return err
+		}, waE2E.ContextInfo_IMAGE, "image", func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetImageMessage().GetContextInfo() }},
+		"video": {func() error {
+			_, err := service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: file("video", "a.avi", "video/avi", testAVI(t)), AsGroupStatus: true})
+			return err
+		}, waE2E.ContextInfo_VIDEO, "video", func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetVideoMessage().GetContextInfo() }},
+		"gif": {func() error {
+			_, err := service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: file("video", "a.avi", "video/avi", testAVI(t)), GifPlayback: true, AsGroupStatus: true})
+			return err
+		}, waE2E.ContextInfo_GIF, "video", func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetVideoMessage().GetContextInfo() }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id = "STATUS-" + name
+			require.NoError(t, tt.send())
+			info := tt.context(sent.GetGroupStatusMessageV2().GetMessage())
+			require.NotNil(t, info, "the content goes inside the group status wrapper")
+			require.True(t, info.GetIsGroupStatus())
+			require.NotNil(t, info.StatusSourceType, "image is the zero value, so it must be set explicitly")
+			require.Equal(t, tt.source, info.GetStatusSourceType())
+			require.Nil(t, info.Expiration)
+			require.Len(t, sent.GetMessageContextInfo().GetMessageSecret(), 32)
+			require.NotNil(t, extra.AdditionalNodes)
+			require.Equal(t, groupStatusNodes, *extra.AdditionalNodes)
+			require.True(t, extra.CheckPermissions, "WhatsApp accepts a status it then delivers to nobody")
+
+			service.Wait()
+			stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeGroup.String(), id)
+			require.NoError(t, err)
+			require.NotNil(t, stored)
+			require.Equal(t, tt.mediaType, stored.MediaType)
+			require.True(t, utils.IsGroupStatusMetadata(stored.ContextMetadata))
+		})
+	}
+
+	id = "CHAT"
+	_, err := service.SendText(ctx, domainSend.MessageRequest{BaseRequest: base, Message: "hi"})
+	require.NoError(t, err)
+	require.Equal(t, "hi", sent.GetExtendedTextMessage().GetText())
+	require.False(t, extra.CheckPermissions)
+	require.Nil(t, extra.AdditionalNodes)
+
+	service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{}, whatsmeow.ErrNoPermissionInGroup
+	}
+	_, err = service.SendText(ctx, domainSend.MessageRequest{BaseRequest: base, Message: "hi", AsGroupStatus: true})
+	var refused pkgError.ValidationError
+	require.ErrorAs(t, err, &refused, "the caller can fix this, and a scheduled send must not retry it")
+}
+
+// WhatsApp acknowledges a plain revoke of a group status and leaves the status up.
+func TestRevokeGroupStatusCarriesTheStatusMarker(t *testing.T) {
+	const marker = `{"is_group_status":true}`
+	for name, tt := range map[string]struct {
+		message domainChatStorage.Message
+		nodes   []waBinary.Node
+	}{
+		"own status":       {domainChatStorage.Message{Sender: scopeDeviceA, IsFromMe: true, ContextMetadata: marker}, groupStatusNodes},
+		"member's status":  {domainChatStorage.Message{Sender: scopeMember.String(), ContextMetadata: marker}, groupStatusNodes},
+		"ordinary message": {domainChatStorage.Message{Sender: scopeDeviceA, IsFromMe: true}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newScopeFixture(t)
+			tt.message.ID, tt.message.DeviceID, tt.message.Content = "target", scopeDeviceA, "highlight"
+			f.storeMessage(t, tt.message)
+			var nodes []waBinary.Node
+			f.service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+				// whatsmeow sets the edit attribute only on an unwrapped revoke.
+				require.Equal(t, "target", msg.GetProtocolMessage().GetKey().GetID())
+				require.Equal(t, tt.message.IsFromMe, msg.GetProtocolMessage().GetKey().GetFromMe())
+				if len(extra) > 0 {
+					require.False(t, extra[0].CheckPermissions)
+					nodes = *extra[0].AdditionalNodes
+				}
+				return whatsmeow.SendResponse{ID: "revoke"}, nil
+			}
+			_, err := f.service.RevokeMessage(scopeContext(scopeDeviceA), domainMessage.RevokeRequest{MessageID: "target", Phone: scopeGroup.String()})
+			require.NoError(t, err)
+			require.Equal(t, tt.nodes, nodes)
+		})
+	}
+}

@@ -270,6 +270,9 @@ paths:
                       video_note:
                         type: boolean
                         description: Supports `as_note` on POST /send/video.
+                      group_status:
+                        type: boolean
+                        description: Supports `as_group_status` on POST /send/message, /send/image and /send/video.
                       status_styling:
                         type: boolean
                         description: Supports colors and fonts for text statuses.
@@ -2052,7 +2055,7 @@ paths:
       tags:
         - send
       summary: Send Message
-      description: Send text to a phone or chat. Only text sent to status@broadcast accepts background_color, text_color and font.
+      description: Send text to a phone or chat. Only a status (phone status@broadcast or as_group_status) accepts background_color, text_color and font.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2096,20 +2099,29 @@ paths:
                   type: string
                   pattern: '^#[0-9a-fA-F]{6}$'
                   example: '#14532D'
-                  description: Background color for text sent to status@broadcast only.
+                  description: Background color of a text status. Requires `phone` to be `status@broadcast` or `as_group_status`.
                 text_color:
                   type: string
                   pattern: '^#[0-9a-fA-F]{6}$'
                   example: '#FFFFFF'
-                  description: Text color for status@broadcast only.
+                  description: Text color of a text status. Requires `phone` to be `status@broadcast` or `as_group_status`.
                 font:
                   type: string
                   enum: [system, system_text, fb_script, system_bold, morningbreeze_regular, calistoga_regular, exo2_extrabold, courierprime_bold]
-                  description: Text status font. Only valid for status@broadcast.
+                  description: Font of a text status. Requires `phone` to be `status@broadcast` or `as_group_status`.
                 allow_reshare:
                   type: boolean
                   example: false
-                  description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast`; GOWA rejects the field for any other recipient.
+                  description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast` or `as_group_status`; GOWA rejects the field for an ordinary message.
+                as_group_status:
+                  type: boolean
+                  example: false
+                  description: >-
+                    Post as a status of the group in `phone` instead of a chat message. Only members of that
+                    group can see it, and it expires after 24 hours. Requires a group JID and cannot be combined
+                    with `duration` or `reply_message_id`. In a group where only admins can send
+                    messages, the account must be an admin. Check `group_status` in `/app/info` first; older
+                    servers ignore this field and send an ordinary message to the group.
       responses:
         '200':
           description: OK
@@ -2205,7 +2217,16 @@ paths:
                 allow_reshare:
                   type: boolean
                   example: false
-                  description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast`; GOWA rejects the field for any other recipient.
+                  description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast` or `as_group_status`; GOWA rejects the field for an ordinary message.
+                as_group_status:
+                  type: boolean
+                  example: false
+                  description: >-
+                    Post as a status of the group in `phone` instead of a chat message. Only members of that
+                    group can see it, and it expires after 24 hours. Requires a group JID and cannot be combined
+                    with `duration`, `reply_message_id` or `view_once`. In a group where only admins can send
+                    messages, the account must be an admin. Check `group_status` in `/app/info` first; older
+                    servers ignore this field and send an ordinary message to the group.
       responses:
         '200':
           description: OK
@@ -2528,7 +2549,16 @@ paths:
                 allow_reshare:
                   type: boolean
                   example: false
-                  description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast`; GOWA rejects the field for any other recipient.
+                  description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast` or `as_group_status`; GOWA rejects the field for an ordinary message.
+                as_group_status:
+                  type: boolean
+                  example: false
+                  description: >-
+                    Post as a status of the group in `phone` instead of a chat message. Only members of that
+                    group can see it, and it expires after 24 hours. Requires a group JID and cannot be combined
+                    with `duration`, `reply_message_id`, `view_once` or `as_note`. In a group where only admins can send
+                    messages, the account must be an admin. Check `group_status` in `/app/info` first; older
+                    servers ignore this field and send an ordinary message to the group.
                 as_note:
                   type: boolean
                   example: false
@@ -3459,6 +3489,10 @@ paths:
         To delete one of your own status posts, set `phone` to `status@broadcast` and use
         the message ID returned when the status was sent. The deletion reaches the
         contacts that your current status privacy setting includes.
+
+        To delete a group status, set `phone` to the group JID. The status must be in chat
+        storage, which is how GOWA recognizes it. Otherwise WhatsApp accepts the request and
+        leaves the status up.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -10348,7 +10382,7 @@ components:
         context_metadata:
           type: string
           example: '{"replied_to_id":"AC625C65EA7143E71D784176C4A90A93"}'
-          description: JSON string containing the replied-to message ID when reply context is known. Captured from live, sent, and history-sync messages. Omitted when no reply context is available, including older stored rows until they are reingested with context.
+          description: JSON string containing the replied-to message ID when reply context is known, and `"is_group_status":true` for a status posted to the group. Captured from live, sent, and history-sync messages. Omitted when neither applies, including older stored rows until they are reingested with context.
         filename:
           type: string
           example: 'photo.jpg'

@@ -32,7 +32,7 @@ func channelEditTestService(t *testing.T, channel ...*types.NewsletterMessage) (
 	// seconds even when the client sends two revisions within a second.
 	ack := time.Unix(1788249600, 0)
 	ms := ack.UnixMilli()
-	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, m *waE2E.Message) (whatsmeow.SendResponse, error) {
+	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, m *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		message = m
 		edit := m.GetEditedMessage().GetMessage().GetProtocolMessage()
 		ms += 100

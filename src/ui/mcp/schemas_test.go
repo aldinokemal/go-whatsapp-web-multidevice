@@ -35,6 +35,10 @@ func TestSchemas(t *testing.T) {
 	}{
 		{"styled text status", sendSchema, `{"type":"text","phone":"status@broadcast","message":"Hi","font":"system","background_color":"#003344"}`, false},
 		{"no status styling on direct text", sendSchema, `{"type":"text","phone":"628","message":"Hi","text_color":"#003344"}`, true},
+		{"styled group status", sendSchema, `{"type":"text","phone":"120363025246125486@g.us","message":"Hi","as_group_status":true,"font":"system","text_color":"#003344"}`, false},
+		{"no status styling on a plain group text", sendSchema, `{"type":"text","phone":"120363025246125486@g.us","message":"Hi","as_group_status":false,"font":"system"}`, true},
+		{"video group status", sendSchema, `{"type":"video","phone":"120363025246125486@g.us","video_url":"http://x/a.mp4","as_group_status":true}`, false},
+		{"no audio group status", sendSchema, `{"type":"audio","phone":"120363025246125486@g.us","audio_url":"http://x/a.ogg","as_group_status":true}`, true},
 		{"custom preview requires a link send", sendSchema, `{"type":"text","phone":"628","message":"Hi","preview_title":"Title"}`, true},
 		{"cannot withdraw by omission", messageSchema, `{"action":"poll_vote","phone":"628","message_id":"p1"}`, true},
 		{"explicit poll withdrawal", messageSchema, `{"action":"poll_vote","phone":"628","message_id":"p1","options":[]}`, false},

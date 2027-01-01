@@ -769,6 +769,17 @@ func TestLastMessageKey(t *testing.T) {
 		assert.Equal(t, deviceID, repo.devices[0])
 	})
 
+	t.Run("group status only sets the time", func(t *testing.T) {
+		group := types.NewJID("120363025982934543", types.GroupServer)
+		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			group.String(): {{ID: "STATUS", Sender: "628111111111", Timestamp: sentAt, ContextMetadata: `{"is_group_status":true}`}},
+		}}
+		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, group, group.String())
+		require.NoError(t, err)
+		assert.Nil(t, key, "the status is not part of the conversation")
+		assert.True(t, ts.Equal(sentAt))
+	})
+
 	t.Run("group message carries the participant", func(t *testing.T) {
 		group := types.NewJID("120363025982934543", types.GroupServer)
 		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{

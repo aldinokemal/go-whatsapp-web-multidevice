@@ -58,6 +58,7 @@ func TestPostgresChatActivityAndSearch(t *testing.T) {
 
 func TestPostgresHistoryAndCalls(t *testing.T) {
 	r := newPostgresTestRepository(t)
+	assertGroupStatusAnchors(t, r)
 	const peer, lid = "123@s.whatsapp.net", "42@lid"
 	now := time.Unix(1800000000, 123456789).UTC()
 	end := now.Add(time.Nanosecond)

@@ -166,6 +166,9 @@ func TestSendPacingMinuteHoldsAcrossMidnight(t *testing.T) {
 	hold.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
 	hold, err = reserve()
 	require.NoError(t, err)
+	hold.Finish(whatsmeow.SendResponse{ID: "refused", Chat: types.NewJID("123", types.GroupServer)}, whatsmeow.ErrNoPermissionInGroup)
+	hold, err = reserve()
+	require.NoError(t, err, "whatsmeow refuses this send before dispatch")
 	hold.Finish(whatsmeow.SendResponse{ID: "uncertain", Chat: types.NewJID("123", types.DefaultUserServer)}, whatsmeow.ErrMessageTimedOut)
 	// A retry that would actually reach WhatsApp still needs a minute slot.
 	_, err = gate.Reserve(ContextWithSendMessageID(t.Context(), "uncertain"), repo, slot, types.JID{})

@@ -72,6 +72,10 @@ This package owns clients, device lifecycle, JIDs, events, presence, and forward
   Reconcile phone sends after outgoing events and imports. On new chat
   admission, check current history and both phone and LID keys with
   `GetAltJID`. Keep storage I/O outside the ACK lock. Drop refused auto-replies.
+- Group statuses arrive under the group JID inside `GroupStatusMessageV2`, which
+  whatsmeow does not unwrap. Call `utils.IsGroupStatus` on the message before
+  `utils.UnwrapMessage`. Keep them out of auto mark read, history anchors and
+  app state message keys.
 - JIDs: use `NormalizeJIDFromLID` in `jid_utils.go` before phone-JID lookups/storage
   and `ToNonAD()` for stable identities. LID lookup may fail or have nil client,
   store, or LID store; preserve the original JID fallback.

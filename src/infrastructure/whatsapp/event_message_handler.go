@@ -168,12 +168,12 @@ func downloadBroadcastImage(ctx context.Context, evt *events.Message, client *wh
 	})
 }
 
-// A read receipt on status@broadcast tells the poster that this account
-// viewed their status, so auto mark read leaves statuses unread. Compare the
-// user and server so AD JIDs are skipped too.
+// A read receipt on a status tells the poster that this account viewed it, so
+// auto mark read leaves statuses unread, including those posted to a group.
+// Compare the user and server so AD JIDs are skipped too.
 func shouldAutoMarkRead(enabled bool, evt *events.Message) bool {
 	chat := evt.Info.Chat
-	isStatus := chat.Server == types.BroadcastServer && chat.User == types.StatusBroadcastJID.User
+	isStatus := chat.Server == types.BroadcastServer && chat.User == types.StatusBroadcastJID.User || utils.IsGroupStatus(evt.Message)
 	return enabled && !evt.Info.IsFromMe && !isStatus
 }
 

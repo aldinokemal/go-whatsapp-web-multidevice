@@ -74,7 +74,7 @@ type MessageInfo struct {
 	Reactions         []ReactionInfo `json:"reactions,omitempty"`
 	// CallMetadata is JSON when media_type is "call" (incoming call log).
 	CallMetadata string `json:"call_metadata,omitempty"`
-	// ContextMetadata is a JSON string containing replied_to_id when this message is a reply.
+	// ContextMetadata is a JSON string with replied_to_id for a reply and is_group_status for a status posted to the group.
 	ContextMetadata  string `json:"context_metadata,omitempty"`
 	ReferralMetadata string `json:"referral_metadata,omitempty"`
 	Filename         string `json:"filename"`
