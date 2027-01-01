@@ -54,14 +54,21 @@ func validateAllowReshare(allow, asGroupStatus bool, phone string) error {
 	return nil
 }
 
+func validateGroupStatusPhone(asGroupStatus bool, phone string) error {
+	if asGroupStatus && utils.FormatJID(strings.TrimSpace(phone)).Server != types.GroupServer {
+		return pkgError.ValidationError("as_group_status requires a group phone")
+	}
+	return nil
+}
+
 // validateGroupStatus checks as_group_status. excluded reports options of the
 // request that a status cannot carry.
 func validateGroupStatus(asGroupStatus bool, request domainSend.BaseRequest, replyMessageID *string, excluded bool) error {
 	if !asGroupStatus {
 		return nil
 	}
-	if utils.FormatJID(strings.TrimSpace(request.Phone)).Server != types.GroupServer {
-		return pkgError.ValidationError("as_group_status requires a group phone")
+	if err := validateGroupStatusPhone(asGroupStatus, request.Phone); err != nil {
+		return err
 	}
 	if excluded || request.Duration != nil && *request.Duration != 0 || replyMessageID != nil && *replyMessageID != "" {
 		return pkgError.ValidationError("as_group_status cannot be combined with duration, reply_message_id, view_once or as_note")

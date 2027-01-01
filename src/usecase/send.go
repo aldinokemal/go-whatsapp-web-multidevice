@@ -720,7 +720,7 @@ func normalizeSendError(err error) error {
 		return pkgError.ErrWaReachoutTimelock
 	}
 	if errors.Is(err, whatsmeow.ErrNoPermissionInGroup) {
-		return pkgError.ValidationError("only admins can post a status in this group")
+		return pkgError.GroupAdminRequiredError("only admins can post a status in this group")
 	}
 	return err
 }

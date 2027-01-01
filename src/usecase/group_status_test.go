@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"mime/multipart"
+	"net/http"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestSendGroupStatus(t *testing.T) {
 		}
 		return whatsmeow.SendResponse{ID: id, Timestamp: time.Now().Truncate(time.Second)}, nil
 	}
-	file := func(field, name, mime string, data []byte) *multipart.FileHeader {
+	file := func(t *testing.T, field, name, mime string, data []byte) *multipart.FileHeader {
 		upload, cleanup, err := utils.NewMultipartFile(field, name, mime, bytes.NewReader(data))
 		require.NoError(t, err)
 		t.Cleanup(cleanup)
@@ -55,31 +56,31 @@ func TestSendGroupStatus(t *testing.T) {
 	base := domainSend.BaseRequest{Phone: scopeGroup.String()}
 
 	for name, tt := range map[string]struct {
-		send      func() error
+		send      func(*testing.T) error
 		source    waE2E.ContextInfo_StatusSourceType
 		mediaType string
 		context   func(*waE2E.Message) *waE2E.ContextInfo
 	}{
-		"text": {func() error {
+		"text": {func(t *testing.T) error {
 			_, err := service.SendText(ctx, domainSend.MessageRequest{BaseRequest: base, Message: "highlight", BackgroundColor: "#00aa33", AsGroupStatus: true})
 			return err
 		}, waE2E.ContextInfo_TEXT, "", func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetExtendedTextMessage().GetContextInfo() }},
-		"image": {func() error {
-			_, err := service.SendImage(ctx, domainSend.ImageRequest{BaseRequest: base, Image: file("image", "a.png", "image/png", photo.Bytes()), Caption: "highlight", AsGroupStatus: true})
+		"image": {func(t *testing.T) error {
+			_, err := service.SendImage(ctx, domainSend.ImageRequest{BaseRequest: base, Image: file(t, "image", "a.png", "image/png", photo.Bytes()), Caption: "highlight", AsGroupStatus: true})
 			return err
 		}, waE2E.ContextInfo_IMAGE, "image", func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetImageMessage().GetContextInfo() }},
-		"video": {func() error {
-			_, err := service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: file("video", "a.avi", "video/avi", testAVI(t)), AsGroupStatus: true})
+		"video": {func(t *testing.T) error {
+			_, err := service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: file(t, "video", "a.avi", "video/avi", testAVI(t)), AsGroupStatus: true})
 			return err
 		}, waE2E.ContextInfo_VIDEO, "video", func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetVideoMessage().GetContextInfo() }},
-		"gif": {func() error {
-			_, err := service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: file("video", "a.avi", "video/avi", testAVI(t)), GifPlayback: true, AsGroupStatus: true})
+		"gif": {func(t *testing.T) error {
+			_, err := service.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: file(t, "video", "a.avi", "video/avi", testAVI(t)), GifPlayback: true, AsGroupStatus: true})
 			return err
 		}, waE2E.ContextInfo_GIF, "video", func(m *waE2E.Message) *waE2E.ContextInfo { return m.GetVideoMessage().GetContextInfo() }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			id = "STATUS-" + name
-			require.NoError(t, tt.send())
+			require.NoError(t, tt.send(t))
 			info := tt.context(sent.GetGroupStatusMessageV2().GetMessage())
 			require.NotNil(t, info, "the content goes inside the group status wrapper")
 			require.True(t, info.GetIsGroupStatus())
@@ -111,8 +112,10 @@ func TestSendGroupStatus(t *testing.T) {
 		return whatsmeow.SendResponse{}, whatsmeow.ErrNoPermissionInGroup
 	}
 	_, err = service.SendText(ctx, domainSend.MessageRequest{BaseRequest: base, Message: "hi", AsGroupStatus: true})
-	var refused pkgError.ValidationError
-	require.ErrorAs(t, err, &refused, "the caller can fix this, and a scheduled send must not retry it")
+	var refused pkgError.GenericError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, http.StatusForbidden, refused.StatusCode())
+	require.Equal(t, "GROUP_ADMIN_REQUIRED", refused.ErrCode())
 }
 
 // slowSentStore gives a caller time to act between the send and its history row.
@@ -176,4 +179,24 @@ func TestRevokeGroupStatusCarriesTheStatusMarker(t *testing.T) {
 			require.Equal(t, tt.nodes, nodes)
 		})
 	}
+}
+
+// The row can be gone, for example after the chat was deleted here.
+func TestRevokeGroupStatusWithoutItsRow(t *testing.T) {
+	f := newScopeFixture(t)
+	var sent []whatsmeow.SendRequestExtra
+	f.service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		require.True(t, msg.GetProtocolMessage().GetKey().GetFromMe())
+		sent = extra
+		return whatsmeow.SendResponse{ID: "revoke"}, nil
+	}
+	ctx := scopeContext(scopeDeviceA)
+	_, err := f.service.RevokeMessage(ctx, domainMessage.RevokeRequest{MessageID: "gone", Phone: scopeGroup.String(), AsGroupStatus: true})
+	require.NoError(t, err)
+	require.Len(t, sent, 1)
+	require.Equal(t, groupStatusNodes, *sent[0].AdditionalNodes)
+
+	_, err = f.service.RevokeMessage(ctx, domainMessage.RevokeRequest{MessageID: "gone", Phone: scopeMember.String(), AsGroupStatus: true})
+	var invalid pkgError.ValidationError
+	require.ErrorAs(t, err, &invalid)
 }

@@ -2120,7 +2120,8 @@ paths:
                     Post as a status of the group in `phone` instead of a chat message. Only members of that
                     group can see it, and it expires after 24 hours. Requires a group JID and cannot be combined
                     with `duration` or `reply_message_id`. In a group where only admins can send
-                    messages, the account must be an admin. Check `group_status` in `/app/info` first; older
+                    messages, the account must be an admin. Otherwise GOWA answers 403 with
+                    `GROUP_ADMIN_REQUIRED`. Check `group_status` in `/app/info` first; older
                     servers ignore this field and send an ordinary message to the group.
       responses:
         '200':
@@ -2225,7 +2226,8 @@ paths:
                     Post as a status of the group in `phone` instead of a chat message. Only members of that
                     group can see it, and it expires after 24 hours. Requires a group JID and cannot be combined
                     with `duration`, `reply_message_id` or `view_once`. In a group where only admins can send
-                    messages, the account must be an admin. Check `group_status` in `/app/info` first; older
+                    messages, the account must be an admin. Otherwise GOWA answers 403 with
+                    `GROUP_ADMIN_REQUIRED`. Check `group_status` in `/app/info` first; older
                     servers ignore this field and send an ordinary message to the group.
       responses:
         '200':
@@ -2557,7 +2559,8 @@ paths:
                     Post as a status of the group in `phone` instead of a chat message. Only members of that
                     group can see it, and it expires after 24 hours. Requires a group JID and cannot be combined
                     with `duration`, `reply_message_id`, `view_once` or `as_note`. In a group where only admins can send
-                    messages, the account must be an admin. Check `group_status` in `/app/info` first; older
+                    messages, the account must be an admin. Otherwise GOWA answers 403 with
+                    `GROUP_ADMIN_REQUIRED`. Check `group_status` in `/app/info` first; older
                     servers ignore this field and send an ordinary message to the group.
                 as_note:
                   type: boolean
@@ -3490,9 +3493,9 @@ paths:
         the message ID returned when the status was sent. The deletion reaches the
         contacts that your current status privacy setting includes.
 
-        To delete a group status, set `phone` to the group JID. The status must be in chat
-        storage, which is how GOWA recognizes it. Otherwise WhatsApp accepts the request and
-        leaves the status up.
+        To delete a group status, set `phone` to the group JID. GOWA recognizes a status that
+        is in chat storage. Set `as_group_status` when it may not be, for example after the
+        chat was deleted. Otherwise WhatsApp accepts the request and leaves the status up.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
@@ -3511,6 +3514,10 @@ paths:
                   type: string
                   example: '6289685024051@s.whatsapp.net'
                   description: Phone number with country code, group JID, or `status@broadcast` to delete a status post
+                as_group_status:
+                  type: boolean
+                  example: false
+                  description: The message is a status posted to the group in `phone`. Only needed when it may no longer be in chat storage. Requires a group JID.
       responses:
         '200':
           description: OK

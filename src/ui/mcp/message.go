@@ -90,7 +90,9 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		}
 		return mcpg.NewToolResultStructured(resp, fmt.Sprintf("Message edited (ID: %s)", resp.MessageID)), nil
 	case "revoke":
-		resp, err := h.messageService.RevokeMessage(ctx, domainMessage.RevokeRequest{MessageID: messageID, Phone: phone})
+		resp, err := h.messageService.RevokeMessage(ctx, domainMessage.RevokeRequest{
+			MessageID: messageID, Phone: phone, AsGroupStatus: request.GetBool("as_group_status", false),
+		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
