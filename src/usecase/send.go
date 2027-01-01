@@ -508,9 +508,12 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			return ts, pollErr
 		}
 	}
+	// A revoke finds out from the stored row that the target is a group status,
+	// so write it before the caller learns the ID. A failed write is retried below.
+	stored := poll || utils.IsGroupStatus(msg) && store(ts, content, msg) == nil
 	service.pending.Go(func() {
 		defer release()
-		if !poll {
+		if !stored {
 			err := store(ts, content, msg)
 			if err != nil && mirror != nil {
 				err = store(ts, content, msg)

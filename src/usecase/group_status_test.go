@@ -115,6 +115,36 @@ func TestSendGroupStatus(t *testing.T) {
 	require.ErrorAs(t, err, &refused, "the caller can fix this, and a scheduled send must not retry it")
 }
 
+// slowSentStore gives a caller time to act between the send and its history row.
+type slowSentStore struct {
+	domainChatStorage.IChatStorageRepository
+}
+
+func (r slowSentStore) StoreSentMessage(ctx context.Context, message *domainChatStorage.Message) error {
+	time.Sleep(100 * time.Millisecond)
+	return r.IChatStorageRepository.StoreSentMessage(ctx, message)
+}
+
+// A revoke right after the send needs the stored marker to remove the status.
+func TestGroupStatusIsStoredBeforeTheSendReturns(t *testing.T) {
+	f := newScopeFixture(t)
+	f.storeChat(t, scopeDeviceA, 0)
+	service := NewSendService(slowSentStore{f.repo})
+	t.Cleanup(service.Wait)
+	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+	service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{ID: "FRESH", Timestamp: time.Now().Truncate(time.Second)}, nil
+	}
+	_, err := service.SendText(scopeContext(scopeDeviceA), domainSend.MessageRequest{
+		BaseRequest: domainSend.BaseRequest{Phone: scopeGroup.String()}, Message: "highlight", AsGroupStatus: true,
+	})
+	require.NoError(t, err)
+	stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeGroup.String(), "FRESH")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.True(t, utils.IsGroupStatusMetadata(stored.ContextMetadata))
+}
+
 // WhatsApp acknowledges a plain revoke of a group status and leaves the status up.
 func TestRevokeGroupStatusCarriesTheStatusMarker(t *testing.T) {
 	const marker = `{"is_group_status":true}`

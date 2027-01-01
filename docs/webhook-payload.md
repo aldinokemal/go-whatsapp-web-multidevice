@@ -2179,8 +2179,9 @@ messages omit it, including replies to a status.
 }
 ```
 
-With `WHATSAPP_IGNORE_STATUS_MEDIA=true` the media field holds the WhatsApp URL instead of a downloaded file. Personal
-statuses (`status@broadcast`) are never sent to webhooks.
+With `WHATSAPP_IGNORE_STATUS_MEDIA=true` the media field holds the WhatsApp URL instead of a downloaded file. Incoming
+personal statuses (`status@broadcast`) are never sent to webhooks. Your own API posts to either kind of status are, when
+`WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true`.
 
 ### Media Album
 

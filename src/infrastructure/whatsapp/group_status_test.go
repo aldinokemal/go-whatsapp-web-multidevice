@@ -50,7 +50,7 @@ func TestIncomingGroupStatusReachesWebhookAndStorage(t *testing.T) {
 			require.Equal(t, tt.body, payload["body"])
 			require.Equal(t, true, payload["is_group_status"])
 			if tt.mediaType != "" {
-				require.Contains(t, payload, tt.mediaType)
+				require.Equal(t, map[string]any{"url": "https://mmg.example/i", "caption": tt.body}, payload[tt.mediaType])
 			}
 
 			require.NoError(t, StoreMessageEvent(ctx, repo, evt))
