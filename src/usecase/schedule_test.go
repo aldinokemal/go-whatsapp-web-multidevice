@@ -511,15 +511,22 @@ func TestScheduleDeliverClassifiesFailures(t *testing.T) {
 			wantAttempts: scheduleMaxAttempts - 1,
 		},
 		{
-			name:       "refused group status only costs a recurring job this occurrence",
+			name:       "refused group status skips a recurring occurrence at once",
 			recurrence: "daily",
-			attempts:   scheduleMaxAttempts - 1,
 			send: func() (domainSend.GenericResponse, error) {
 				return domainSend.GenericResponse{}, normalizeSendError(whatsmeow.ErrNoPermissionInGroup)
 			},
 			wantStatus: scheduleStatusActive,
 			wantNext:   scheduleTestNow.Add(24*time.Hour - time.Minute),
 			wantAssets: true,
+		},
+		{
+			name:       "refused one-time group status fails at once",
+			recurrence: "once",
+			send: func() (domainSend.GenericResponse, error) {
+				return domainSend.GenericResponse{}, normalizeSendError(whatsmeow.ErrNoPermissionInGroup)
+			},
+			wantStatus: scheduleStatusFailed,
 		},
 		{
 			name:       "exhausted recurring job skips to its next slot",

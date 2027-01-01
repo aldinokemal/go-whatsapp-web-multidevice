@@ -2136,6 +2136,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '403':
+          description: 'GROUP_ADMIN_REQUIRED: only admins can post in this group and the account is not one'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorForbidden'
+              example:
+                code: GROUP_ADMIN_REQUIRED
+                message: only admins can post a status in this group
         '409':
           $ref: '#/components/responses/SendConflict'
         '429':
@@ -2242,6 +2251,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '403':
+          description: 'GROUP_ADMIN_REQUIRED: only admins can post in this group and the account is not one'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorForbidden'
+              example:
+                code: GROUP_ADMIN_REQUIRED
+                message: only admins can post a status in this group
         '409':
           $ref: '#/components/responses/SendConflict'
         '429':
@@ -2579,6 +2597,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '403':
+          description: 'GROUP_ADMIN_REQUIRED: only admins can post in this group and the account is not one'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorForbidden'
+              example:
+                code: GROUP_ADMIN_REQUIRED
+                message: only admins can post a status in this group
         '409':
           $ref: '#/components/responses/SendConflict'
         '429':
@@ -3496,6 +3523,8 @@ paths:
         To delete a group status, set `phone` to the group JID. GOWA recognizes a status that
         is in chat storage. Set `as_group_status` when it may not be, for example after the
         chat was deleted. Otherwise WhatsApp accepts the request and leaves the status up.
+        Without the stored row GOWA does not know the author, so this only deletes the
+        account's own status, not one that another member posted.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
         - in: path
