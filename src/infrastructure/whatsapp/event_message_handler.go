@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,11 @@ func startMessageTask(ctx context.Context, slots chan struct{}, timeout time.Dur
 }
 
 func handleMessage(ctx context.Context, evt *events.Message, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
+	// The message itself follows as another event with the same ID.
+	if isSenderKeyOnly(evt.Message) {
+		return
+	}
+
 	// Keep message bodies, media keys and protocol secrets out of logs.
 	// Escape metadata so sender-controlled fields cannot forge a second line.
 	metaParts := buildMessageMetaParts(evt)
@@ -93,6 +99,17 @@ func handleMessage(ctx context.Context, evt *events.Message, chatStorageRepo dom
 
 	// Forward to webhook if configured
 	handleWebhookForward(ctx, evt, client, pollPayload)
+}
+
+// isSenderKeyOnly reports an event that only hands over a group's encryption
+// key. WhatsApp sends one with a member's first message in a group.
+func isSenderKeyOnly(msg *waE2E.Message) bool {
+	if msg.GetSenderKeyDistributionMessage() == nil && msg.GetFastRatchetKeySenderKeyDistributionMessage() == nil {
+		return false
+	}
+	return !slices.ContainsFunc(populatedMessageFields(msg), func(field string) bool {
+		return field != "senderKeyDistributionMessage" && field != "fastRatchetKeySenderKeyDistributionMessage" && field != "messageContextInfo"
+	})
 }
 
 func buildMessageMetaParts(evt *events.Message) []string {
