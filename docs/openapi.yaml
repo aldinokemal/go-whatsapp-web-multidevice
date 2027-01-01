@@ -3522,7 +3522,7 @@ paths:
 
         To delete a group status, set `phone` to the group JID. GOWA recognizes a status that
         is in chat storage. Set `as_group_status` when it may not be, for example after the
-        chat was deleted. Otherwise WhatsApp accepts the request and leaves the status up.
+        chat was deleted or when the send response said that local storage failed. Otherwise WhatsApp accepts the request and leaves the status up.
         Without the stored row GOWA does not know the author, so this only deletes the
         account's own status, not one that another member posted.
       parameters:

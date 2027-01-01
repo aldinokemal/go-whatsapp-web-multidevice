@@ -492,7 +492,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 
 	// Preserve the acknowledgement even if local storage is unavailable.
 	// Only failed polls need their original options for a storage-only replay.
-	var pollErr error
+	var storeErr error
 	if poll {
 		if err := store(ts, content, msg); err != nil {
 			logrus.WithError(err).Warn("Failed to store sent poll")
@@ -501,16 +501,23 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 				acknowledged.pendingPoll = &waE2E.PollCreationMessage{
 					Name: p.Name, Options: p.Options, SelectableOptionsCount: p.SelectableOptionsCount,
 				}
-				pollErr = err
+				storeErr = err
 			}
 		}
 		if mirror == nil && hook == nil {
-			return ts, pollErr
+			return ts, storeErr
 		}
 	}
-	// A revoke finds out from the stored row that the target is a group status,
-	// so write it before the caller learns the ID. A failed write is retried below.
-	stored := poll || utils.IsGroupStatus(msg) && store(ts, content, msg) == nil
+	stored := poll
+	if utils.IsGroupStatus(msg) {
+		// A revoke finds out from the stored row that the target is a group status,
+		// so write it before the caller learns the ID. A failed write is retried below.
+		err := store(ts, content, msg)
+		stored = err == nil
+		if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+			storeErr = err
+		}
+	}
 	service.pending.Go(func() {
 		defer release()
 		if !stored {
@@ -536,7 +543,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	})
 	writing = true
 
-	return ts, pollErr
+	return ts, storeErr
 }
 
 // normalizeStoredSender renders a stored sender in the plain user form a quote's
@@ -769,6 +776,9 @@ func (service *serviceSend) SendText(ctx context.Context, request domainSend.Mes
 		msg, extra = asGroupStatus(msg)
 	}
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message, extra)
+	if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		return unstoredGroupStatus(ts, dataWaRecipient), nil
+	}
 	if err != nil {
 		return response, err
 	}
@@ -848,6 +858,9 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 		msg, extra = asGroupStatus(msg)
 	}
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, extra)
+	if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		return unstoredGroupStatus(ts, dataWaRecipient), nil
+	}
 	if err != nil {
 		return response, err
 	}
@@ -1418,6 +1431,9 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 		msg, extra = asGroupStatus(msg)
 	}
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, caption, extra)
+	if errors.Is(err, whatsapp.ErrStoreSentMessage) {
+		return unstoredGroupStatus(ts, dataWaRecipient), nil
+	}
 	if err != nil {
 		return response, err
 	}

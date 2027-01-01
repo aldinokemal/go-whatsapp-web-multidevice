@@ -3,10 +3,12 @@ package usecase
 import (
 	"crypto/rand"
 
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 )
 
 // groupStatusExtra marks a stanza as part of the group's status feed. WhatsApp
@@ -45,4 +47,11 @@ func asGroupStatus(msg *waE2E.Message) (*waE2E.Message, whatsmeow.SendRequestExt
 		GroupStatusMessageV2: &waE2E.FutureProofMessage{Message: msg},
 		MessageContextInfo:   &waE2E.MessageContextInfo{MessageSecret: secret},
 	}, extra
+}
+
+// unstoredGroupStatus answers for a status that WhatsApp accepted but GOWA could
+// not store yet. A send error would make a schedule post it again.
+func unstoredGroupStatus(ts whatsmeow.SendResponse, recipient types.JID) domainSend.GenericResponse {
+	return domainSend.GenericResponse{MessageID: ts.ID, RecipientJID: recipient.String(),
+		Status: "Group status posted, but local storage failed. Set as_group_status to revoke it."}
 }

@@ -19,8 +19,9 @@ to drain pending writes before shutdown.
   `GetMessageByIDAndDevice` to keep quotes scoped to the sending device.
 - `group_status.go` posts to a group's status feed. A revoke needs the same stanza
   marker, and GOWA finds out from `is_group_status` in the stored context metadata.
-  Store an acknowledged group status before returning its ID. `as_group_status` on
-  the revoke covers a missing row.
+  Store an acknowledged group status before returning its ID, and say so in the
+  response when that write fails. `as_group_status` on the revoke covers a
+  missing row.
   `CheckPermissions` is required: WhatsApp accepts a member's status in an
   admins-only group and delivers it to nobody.
 - `SendForward` reuses stored media by default. `force_reupload` recovers media

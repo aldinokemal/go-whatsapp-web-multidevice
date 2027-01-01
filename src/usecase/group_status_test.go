@@ -3,10 +3,12 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/png"
 	"mime/multipart"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,6 +148,74 @@ func TestGroupStatusIsStoredBeforeTheSendReturns(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, stored)
 	require.True(t, utils.IsGroupStatusMetadata(stored.ContextMetadata))
+}
+
+// firstWriteFails loses the first history row and holds the retry until released.
+type firstWriteFails struct {
+	domainChatStorage.IChatStorageRepository
+	writes  *atomic.Int32
+	release chan struct{}
+}
+
+func (r firstWriteFails) StoreSentMessage(ctx context.Context, message *domainChatStorage.Message) error {
+	if r.writes.Add(1) == 1 {
+		return errors.New("database is locked")
+	}
+	<-r.release
+	return r.IChatStorageRepository.StoreSentMessage(ctx, message)
+}
+
+// Until the retry writes the row, only the caller can tell a revoke what to delete.
+func TestUnstoredGroupStatusTellsTheCaller(t *testing.T) {
+	var photo bytes.Buffer
+	require.NoError(t, png.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+	base := domainSend.BaseRequest{Phone: scopeGroup.String()}
+	for name, send := range map[string]func(*testing.T, domainSend.ISendUsecase) (domainSend.GenericResponse, error){
+		"text": func(_ *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
+			return s.SendText(scopeContext(scopeDeviceA), domainSend.MessageRequest{BaseRequest: base, Message: "highlight", AsGroupStatus: true})
+		},
+		"image": func(t *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
+			upload, cleanup, err := utils.NewMultipartFile("image", "a.png", "image/png", bytes.NewReader(photo.Bytes()))
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			return s.SendImage(scopeContext(scopeDeviceA), domainSend.ImageRequest{BaseRequest: base, Image: upload, AsGroupStatus: true})
+		},
+		"video": func(t *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
+			upload, cleanup, err := utils.NewMultipartFile("video", "a.avi", "video/avi", bytes.NewReader(testAVI(t)))
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			return s.SendVideo(scopeContext(scopeDeviceA), domainSend.VideoRequest{BaseRequest: base, Video: upload, AsGroupStatus: true})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newScopeFixture(t)
+			f.storeChat(t, scopeDeviceA, 0)
+			release := make(chan struct{})
+			service := NewSendService(firstWriteFails{f.repo, new(atomic.Int32), release})
+			service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) { return types.ParseJID(phone) }
+			service.uploadMediaFn = func(context.Context, *whatsmeow.Client, whatsmeow.MediaType, []byte, types.JID) (whatsmeow.UploadResponse, error) {
+				return whatsmeow.UploadResponse{URL: "https://mmg.example/m", DirectPath: "/m", FileLength: 4}, nil
+			}
+			var sends atomic.Int32
+			service.sendMessage = func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+				sends.Add(1)
+				return whatsmeow.SendResponse{ID: "UNSTORED", Timestamp: time.Now().Truncate(time.Second)}, nil
+			}
+
+			response, err := send(t, service)
+			close(release)
+			service.Wait()
+			require.NoError(t, err, "WhatsApp accepted it, so a schedule must not send it again")
+			require.Equal(t, "UNSTORED", response.MessageID)
+			require.Equal(t, scopeGroup.String(), response.RecipientJID)
+			require.Contains(t, response.Status, "as_group_status")
+			require.EqualValues(t, 1, sends.Load())
+			stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeGroup.String(), "UNSTORED")
+			require.NoError(t, err)
+			require.NotNil(t, stored, "the background write repairs the row")
+			require.True(t, utils.IsGroupStatusMetadata(stored.ContextMetadata))
+		})
+	}
 }
 
 // WhatsApp acknowledges a plain revoke of a group status and leaves the status up.
