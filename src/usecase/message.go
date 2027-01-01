@@ -572,7 +572,11 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 		}
 	}
 
-	if request.AsGroupStatus || message != nil && utils.IsGroupStatusMetadata(message.ContextMetadata) {
+	isStatus := request.AsGroupStatus
+	if message != nil {
+		isStatus = utils.IsGroupStatusMetadata(message.ContextMetadata)
+	}
+	if isStatus {
 		extra = append(extra, groupStatusExtra())
 	}
 

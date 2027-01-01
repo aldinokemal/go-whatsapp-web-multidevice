@@ -153,11 +153,13 @@ func TestRevokeGroupStatusCarriesTheStatusMarker(t *testing.T) {
 	const marker = `{"is_group_status":true}`
 	for name, tt := range map[string]struct {
 		message domainChatStorage.Message
+		flag    bool
 		nodes   []waBinary.Node
 	}{
-		"own status":       {domainChatStorage.Message{Sender: scopeDeviceA, IsFromMe: true, ContextMetadata: marker}, groupStatusNodes},
-		"member's status":  {domainChatStorage.Message{Sender: scopeMember.String(), ContextMetadata: marker}, groupStatusNodes},
-		"ordinary message": {domainChatStorage.Message{Sender: scopeDeviceA, IsFromMe: true}, nil},
+		"own status":                {domainChatStorage.Message{Sender: scopeDeviceA, IsFromMe: true, ContextMetadata: marker}, false, groupStatusNodes},
+		"member's status":           {domainChatStorage.Message{Sender: scopeMember.String(), ContextMetadata: marker}, false, groupStatusNodes},
+		"ordinary message":          {domainChatStorage.Message{Sender: scopeDeviceA, IsFromMe: true}, false, nil},
+		"stored row beats the flag": {domainChatStorage.Message{Sender: scopeDeviceA, IsFromMe: true}, true, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newScopeFixture(t)
@@ -174,7 +176,7 @@ func TestRevokeGroupStatusCarriesTheStatusMarker(t *testing.T) {
 				}
 				return whatsmeow.SendResponse{ID: "revoke"}, nil
 			}
-			_, err := f.service.RevokeMessage(scopeContext(scopeDeviceA), domainMessage.RevokeRequest{MessageID: "target", Phone: scopeGroup.String()})
+			_, err := f.service.RevokeMessage(scopeContext(scopeDeviceA), domainMessage.RevokeRequest{MessageID: "target", Phone: scopeGroup.String(), AsGroupStatus: tt.flag})
 			require.NoError(t, err)
 			require.Equal(t, tt.nodes, nodes)
 		})

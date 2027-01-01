@@ -3546,7 +3546,7 @@ paths:
                 as_group_status:
                   type: boolean
                   example: false
-                  description: The message is a status posted to the group in `phone`. Only needed when it may no longer be in chat storage. Requires a group JID.
+                  description: The message is a status posted to the group in `phone`. Only needed when it may no longer be in chat storage, and ignored when it is. Requires a group JID.
       responses:
         '200':
           description: OK
