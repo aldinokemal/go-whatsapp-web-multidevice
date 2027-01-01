@@ -413,6 +413,9 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 			prior.pendingPoll = nil
 			acknowledged = prior
 		}
+		if utils.IsGroupStatus(msg) {
+			return prior.resp, prior.storeErr
+		}
 		return prior.resp, nil
 	}
 	if poll && whatsapp.IdempotencyKeyFromContext(ctx) != "" {
@@ -516,6 +519,7 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		stored = err == nil
 		if errors.Is(err, whatsapp.ErrStoreSentMessage) {
 			storeErr = err
+			acknowledged.storeErr = err
 		}
 	}
 	service.pending.Go(func() {
@@ -812,6 +816,9 @@ func (service *serviceSend) SendImage(ctx context.Context, request domainSend.Im
 	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
 		return response, err
 	} else if prior != nil {
+		if prior.storeErr != nil {
+			return unstoredGroupStatus(prior.resp, dataWaRecipient), nil
+		}
 		return mediaReceipt(prior.resp, "Message sent to", request.Phone, dataWaRecipient.String()), nil
 	}
 
@@ -1379,6 +1386,9 @@ func (service *serviceSend) SendVideo(ctx context.Context, request domainSend.Vi
 	if prior, err := service.completedSend(ctx, client, dataWaRecipient); err != nil {
 		return response, err
 	} else if prior != nil {
+		if prior.storeErr != nil {
+			return unstoredGroupStatus(prior.resp, dataWaRecipient), nil
+		}
 		return mediaReceipt(prior.resp, "Video sent to", request.Phone, dataWaRecipient.String()), nil
 	}
 

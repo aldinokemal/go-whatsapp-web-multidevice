@@ -42,6 +42,7 @@ type sentRecord struct {
 	expires         time.Time
 	animatedSticker bool
 	pendingPoll     *waE2E.PollCreationMessage // Only retained when the acknowledged write failed.
+	storeErr        error                      // Why the first write of a group status failed.
 }
 
 // idempotencyGuard serialises sends that share a message id and remembers

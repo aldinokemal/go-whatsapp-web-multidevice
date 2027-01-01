@@ -15,6 +15,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
@@ -170,21 +171,21 @@ func TestUnstoredGroupStatusTellsTheCaller(t *testing.T) {
 	var photo bytes.Buffer
 	require.NoError(t, png.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 8, 8))))
 	base := domainSend.BaseRequest{Phone: scopeGroup.String()}
-	for name, send := range map[string]func(*testing.T, domainSend.ISendUsecase) (domainSend.GenericResponse, error){
-		"text": func(_ *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
-			return s.SendText(scopeContext(scopeDeviceA), domainSend.MessageRequest{BaseRequest: base, Message: "highlight", AsGroupStatus: true})
+	for name, send := range map[string]func(context.Context, *testing.T, domainSend.ISendUsecase) (domainSend.GenericResponse, error){
+		"text": func(ctx context.Context, _ *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
+			return s.SendText(ctx, domainSend.MessageRequest{BaseRequest: base, Message: "highlight", AsGroupStatus: true})
 		},
-		"image": func(t *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
+		"image": func(ctx context.Context, t *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
 			upload, cleanup, err := utils.NewMultipartFile("image", "a.png", "image/png", bytes.NewReader(photo.Bytes()))
 			require.NoError(t, err)
 			t.Cleanup(cleanup)
-			return s.SendImage(scopeContext(scopeDeviceA), domainSend.ImageRequest{BaseRequest: base, Image: upload, AsGroupStatus: true})
+			return s.SendImage(ctx, domainSend.ImageRequest{BaseRequest: base, Image: upload, AsGroupStatus: true})
 		},
-		"video": func(t *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
+		"video": func(ctx context.Context, t *testing.T, s domainSend.ISendUsecase) (domainSend.GenericResponse, error) {
 			upload, cleanup, err := utils.NewMultipartFile("video", "a.avi", "video/avi", bytes.NewReader(testAVI(t)))
 			require.NoError(t, err)
 			t.Cleanup(cleanup)
-			return s.SendVideo(scopeContext(scopeDeviceA), domainSend.VideoRequest{BaseRequest: base, Video: upload, AsGroupStatus: true})
+			return s.SendVideo(ctx, domainSend.VideoRequest{BaseRequest: base, Video: upload, AsGroupStatus: true})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -202,9 +203,13 @@ func TestUnstoredGroupStatusTellsTheCaller(t *testing.T) {
 				return whatsmeow.SendResponse{ID: "UNSTORED", Timestamp: time.Now().Truncate(time.Second)}, nil
 			}
 
-			response, err := send(t, service)
+			ctx := whatsapp.ContextWithIdempotencyKey(scopeContext(scopeDeviceA), t.Name())
+			response, err := send(ctx, t, service)
+			repeat, repeatErr := send(ctx, t, service)
 			close(release)
 			service.Wait()
+			require.NoError(t, repeatErr)
+			require.Equal(t, response, repeat, "a caller who lost the first response needs the same warning")
 			require.NoError(t, err, "WhatsApp accepted it, so a schedule must not send it again")
 			require.Equal(t, "UNSTORED", response.MessageID)
 			require.Equal(t, scopeGroup.String(), response.RecipientJID)
