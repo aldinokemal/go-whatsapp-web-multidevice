@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"image"
 	"image/png"
@@ -203,7 +204,7 @@ func TestUnstoredGroupStatusTellsTheCaller(t *testing.T) {
 				return whatsmeow.SendResponse{ID: "UNSTORED", Timestamp: time.Now().Truncate(time.Second)}, nil
 			}
 
-			ctx := whatsapp.ContextWithIdempotencyKey(scopeContext(scopeDeviceA), t.Name())
+			ctx := whatsapp.ContextWithIdempotencyKey(scopeContext(scopeDeviceA), rand.Text())
 			response, err := send(ctx, t, service)
 			repeat, repeatErr := send(ctx, t, service)
 			close(release)
