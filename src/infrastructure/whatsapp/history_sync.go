@@ -228,6 +228,11 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 			for _, reaction := range embeddedReactions {
 				reaction.ChatAlias = alias
+				// Direct reactions can omit the participant. The peer's LID
+				// is already known from the chat in that case.
+				if !reaction.IsFromMe && reaction.ReactorJID == chatJID && reaction.ReactorAlias == "" {
+					reaction.ReactorAlias = alias
+				}
 				if err := chatStorageRepo.StoreReaction(reaction); err != nil {
 					log.Warnf("Failed to store history reaction for %s: %v", sanitizeLogText(reaction.MessageID), err)
 				}
@@ -293,11 +298,16 @@ func historyEmbeddedReactions(
 		if at := time.UnixMilli(raw.GetSenderTimestampMS()); raw.GetSenderTimestampMS() > 0 && !at.After(time.Now()) {
 			reactionTS = at
 		}
+		var reactorAlias string
+		if rawSender.Server == types.HiddenUserServer && rawSender.ToNonAD().String() != reactor {
+			reactorAlias = rawSender.ToNonAD().String()
+		}
 		reactions = append(reactions, &domainChatStorage.Reaction{
 			DeviceID:         deviceID,
 			ChatJID:          chatJID,
 			MessageID:        messageID,
 			ReactorJID:       reactor,
+			ReactorAlias:     reactorAlias,
 			IsFromMe:         key.GetFromMe(),
 			Emoji:            raw.GetText(),
 			Timestamp:        reactionTS,
