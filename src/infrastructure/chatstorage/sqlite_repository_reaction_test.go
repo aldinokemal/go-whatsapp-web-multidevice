@@ -17,6 +17,48 @@ func TestReactionClockUpgrade(t *testing.T) {
 	t.Run("postgres", func(t *testing.T) { testReactionClockUpgrade(t, newPostgresTestRepository(t)) })
 }
 
+func TestReactionClockCleanupWithoutForeignKeys(t *testing.T) {
+	for _, action := range []string{"message", "chat", "device"} {
+		t.Run(action, func(t *testing.T) {
+			repo := newTestSQLiteRepository(t)
+			repo.db.SetMaxOpenConns(1)
+			_, err := repo.db.Exec("PRAGMA foreign_keys = OFF")
+			require.NoError(t, err)
+			at := time.Now().Add(-time.Hour)
+			r := domain.Reaction{MessageID: "m", ChatJID: "chat", ReactorJID: "peer",
+				Timestamp: at, EmbeddedSenderMS: at.Add(time.Minute).UnixMilli(), EmbeddedID: "r", Emoji: "yes"}
+			for _, device := range []string{"b", "a"} {
+				r.DeviceID = device
+				seedChatMessage(t, repo, device, "chat", "m", "hello", at)
+				require.NoError(t, repo.StoreReaction(&r))
+			}
+			switch action {
+			case "message":
+				err = repo.DeleteMessageByDevice("a", "m", "chat")
+			case "chat":
+				err = repo.DeleteChatByDevice("a", time.Now(), time.Now(), "chat")
+			case "device":
+				err = repo.PurgeDeviceData("a", "a")
+			}
+			require.NoError(t, err)
+			var remaining string
+			require.NoError(t, repo.db.QueryRow("SELECT group_concat(device_id) FROM rejected_reaction_clocks").Scan(&remaining))
+			require.Equal(t, "b", remaining)
+
+			// Restore an older row first. Its replacement must not be rejected
+			// because the same snapshot appeared in the deleted history.
+			older := domain.Reaction{DeviceID: "a", ChatJID: "chat", MessageID: "m", ReactorJID: "peer", Timestamp: at}
+			require.NoError(t, repo.StoreReaction(&older))
+			r.Timestamp = time.UnixMilli(r.EmbeddedSenderMS)
+			require.NoError(t, repo.StoreReaction(&r))
+			got, err := repo.GetReaction(t.Context(), &r)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.Equal(t, "yes", got.Emoji)
+		})
+	}
+}
+
 func testReactionClockUpgrade(t *testing.T, repo *SQLRepository) {
 	if !repo.postgres {
 		repo.db.SetMaxOpenConns(1)
@@ -27,6 +69,10 @@ func testReactionClockUpgrade(t *testing.T, repo *SQLRepository) {
 	live := domain.Reaction{DeviceID: "a", ChatJID: "chat", MessageID: "m", ReactorJID: "peer", Emoji: "live", Timestamp: at}
 	require.NoError(t, repo.StoreReaction(&live))
 	// Recreate the previous schema with an existing reaction.
+	if !repo.postgres {
+		_, err := repo.db.Exec("DROP TRIGGER delete_reaction_clocks")
+		require.NoError(t, err)
+	}
 	_, err := repo.db.Exec("DROP TABLE rejected_reaction_clocks")
 	require.NoError(t, err)
 	if repo.postgres {

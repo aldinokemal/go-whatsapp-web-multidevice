@@ -524,7 +524,13 @@ func (r *SQLRepository) getMigrations() []string {
 		sendPacingSlots,
 
 		// Migration 77: remember embedded reaction clocks rejected on import.
-		rejectedReactionClocks,
+		// SQLite connections can run without foreign-key enforcement.
+		rejectedReactionClocks + `;
+		CREATE TRIGGER delete_reaction_clocks AFTER DELETE ON message_reactions
+		BEGIN
+			DELETE FROM rejected_reaction_clocks
+			WHERE message_id = OLD.message_id AND reactor_jid = OLD.reactor_jid AND device_id = OLD.device_id;
+		END`,
 	}
 }
 
