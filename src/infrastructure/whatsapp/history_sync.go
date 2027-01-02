@@ -291,9 +291,10 @@ func historyEmbeddedReactions(
 			continue
 		}
 		reactionTS := fallbackTimestamp
-		if tsMS := raw.GetSenderTimestampMS(); tsMS > 0 {
-			// A fast sender clock must not outrank later live changes.
-			reactionTS = time.UnixMilli(min(tsMS, time.Now().UnixMilli()))
+		// A future time from a fast sender clock would outrank later live changes.
+		// Fall back to a fixed time, so importing the message again cannot undo a removal.
+		if at := time.UnixMilli(raw.GetSenderTimestampMS()); raw.GetSenderTimestampMS() > 0 && !at.After(time.Now()) {
+			reactionTS = at
 		}
 		reactions = append(reactions, &domainChatStorage.Reaction{
 			DeviceID:   deviceID,
