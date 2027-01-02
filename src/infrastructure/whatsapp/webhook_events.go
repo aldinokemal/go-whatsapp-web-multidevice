@@ -9,6 +9,7 @@ const (
 	EventTypeMessageEdited          = "message.edited"
 	EventTypeMessageDeleted         = "message.deleted"
 	EventTypeMessageAck             = "message.ack"
+	EventTypeMessageScheduled       = "message.scheduled"
 	EventTypeChatPresence           = "chat_presence"
 	EventTypePresence               = "presence"
 	EventTypeGroupParticipants      = "group.participants"
