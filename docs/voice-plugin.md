@@ -8,8 +8,8 @@ private code. No private Go module or token is needed for builds or tests.
 
 ## Trust and installation
 
-GOWA v10.11.1 uses protocol 1 and pins worker v0.2.1. The release path
-is `aldinokemal/gowa-voip-releases/releases/download/v0.2.1/`.
+GOWA v10.12.0 uses protocol 1 and pins worker v0.2.2. The release path
+is `aldinokemal/gowa-voip-releases/releases/download/v0.2.2/`.
 Use `gowa-voip-{os}-{arch}`, with `.exe` on Windows. The targets are Linux on
 amd64, arm64 and arm (32-bit ARM, including ARMv7), macOS on amd64 and arm64,
 and Windows on amd64. Use GOOS names such as darwin.
@@ -20,7 +20,7 @@ complete executable name. A manifest has these fields.
 
 ```json
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "protocol": 1,
   "os": "linux",
   "arch": "amd64",
@@ -64,7 +64,7 @@ target. Never use a source checkout or signing directory as this context.
 
 ```sh
 docker buildx build --load --build-context voip-assets=/path/to/release-files \
-  -f docker/golang.Dockerfile -t gowa-local:v10.11.1 .
+  -f docker/golang.Dockerfile -t gowa-local:v10.12.0 .
 ```
 
 ## Framing and ownership
@@ -117,8 +117,10 @@ is one of the `Reason` constants in `wire.go`. The host reports any other value
 as `unknown`. `Code` is WhatsApp's own reason or error code. `Stats` holds
 cumulative counters for the call, the relay port and the outbound codec, never
 addresses, identities or keys. A host or worker without these fields keeps
-working. The host exposes them through
+working. The host reports the end reason, code and media counters through
 [`GET /call/status?details=true`](voice-calls.md#find-out-why-a-call-ended).
+Worker v0.2.2 adds `Stats.MissingAudio` and `Stats.DecodeError`. GOWA writes
+these two fields only to the `Voice call ended` log entry.
 
 Both sides ignore JSON fields they do not know, so an optional field can be
 added without a new protocol version. An unknown `Op` is a protocol violation

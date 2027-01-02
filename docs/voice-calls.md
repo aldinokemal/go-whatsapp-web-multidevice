@@ -9,7 +9,7 @@ The existing [call webhooks](webhook-payload.md#call-events),
 Use consenting test accounts and protect the REST API with authentication.
 GOWA reuses each paired device and supports one live call per device.
 It needs direct UDP access to the WhatsApp media relay. Allow outbound UDP to
-ports 3478 and 3480 for worker v0.2.1. No inbound port or
+ports 3478 and 3480 for worker v0.2.2. No inbound port or
 port mapping is needed. Devices using a proxy keep regular messaging and native
 call signaling, with direct calls disabled.
 Group offers and unsupported video offers stay on the native path.
@@ -17,7 +17,7 @@ Auto-reject takes precedence over manual answering.
 
 **Video is experimental.** Check `results.video_calls` in `GET /app/info`.
 The server returns `true` only when both it and the verified worker support
-video. GOWA v10.11.1 pins worker v0.2.1. A missing or false flag means video
+video. GOWA v10.12.0 pins worker v0.2.2. A missing or false flag means video
 is unavailable. Use gowa-ui v1.19.0 or later, or build a REST client with
 WebSockets. MCP has no call tools. Test both directions on the devices
 and browsers you plan to support.
@@ -36,9 +36,9 @@ or fork can use the same binary as long as it implements the
 activation service, license key or required telemetry.
 
 On native installations the loader checks its verified cache for the pinned
-v0.2.1 first. If that version is missing, it requests the files from
+v0.2.2 first. If that version is missing, it requests the files from
 [gowa-voip-releases](https://github.com/aldinokemal/gowa-voip-releases/releases).
-A previous working version, such as v0.2.0, serves calls until the new worker
+A previous working version, such as v0.2.1, serves calls until the new worker
 is installed, without a restart. If the download fails or the new worker does
 not start, the loader keeps the previous version and logs a warning with both
 versions. It tries the download again on the next restart. Without a previous
@@ -324,8 +324,9 @@ The server log has one `Voice call ended` line per call with the call ID, reason
 code and counters. A call that could not be placed logs its cause as
 `Could not place voice call`, while the API keeps its general error message.
 
-With a worker newer than v0.2.1, two values in that line help when the caller's speech is cut off. The API
-does not return them. They stay `0` and empty with older workers.
+Starting with worker v0.2.2, two values in that log line help diagnose gaps in
+speech. They appear only in the log. If they stay zero and empty, check
+`results.voip.version` in `GET /app/info`. Older workers omit both values.
 
 - `MissingAudio` counts audio packets that had not arrived when a later one did. Each is
   usually 60 ms of speech. A packet that arrives out of order counts here and in `LateAudio`.

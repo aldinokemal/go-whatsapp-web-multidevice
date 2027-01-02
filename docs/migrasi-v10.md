@@ -2,6 +2,33 @@
 
 GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
+## Upgrading from v10.11.1 to v10.12.0
+
+Stop GOWA and back up the databases, `storages` and `statics` together.
+Startup adds a table to SQLite and PostgreSQL chat storage to keep replayed
+reactions from undoing later changes. GOWA v10.11.1 rejects the upgraded
+PostgreSQL schema. To roll back, save newer writes and restore the backup.
+
+- Before posting a [group status](sdk/readme.md#group-statuses-in-v10120),
+  check that `GET /app/info` returns `results.group_status: true`. Older
+  servers ignore the flag and send an ordinary group message. Use the group
+  JID and the returned message ID to revoke your own status. Include
+  `as_group_status: true` if the chat was deleted or the send reported a local
+  storage failure. Star, unstar and delete-for-me return HTTP 400 for stored
+  group statuses.
+- Check chat bot filters before upgrading. A [group status](webhook-payload.md#group-status)
+  arrives as a `message` with `payload.is_group_status`. A [linked clip or HD copy](webhook-payload.md#linked-messages)
+  can repeat the parent's caption with a different message ID. To avoid a
+  second reply, check for `payload.association.type` equal to `motion_photo`
+  or ending in `_dual_upload`. Keep album items separate.
+- History sync can now import reactions from the parent message. Chatwoot
+  skips duplicate HD uploads during live forwarding and history import.
+- For [direct calls](voice-calls.md#install-the-voice-plugin), wait for active
+  calls to finish before upgrading. If you set `WHATSAPP_VOIP_PLUGIN_PATH`
+  or `--voip-plugin-path`, install the signed v0.2.2 worker and its matching
+  sidecars together. Check `results.voip.version` in `GET /app/info` for
+  `0.2.2` before using the new call diagnostics.
+
 ## Upgrading from v10.11.0 to v10.11.1
 
 - For [direct calls](voice-calls.md), allow outbound UDP on ports 3478 and 3480.
