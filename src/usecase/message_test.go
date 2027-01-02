@@ -307,6 +307,30 @@ func TestStarAndDeleteUseStoredMessageIdentity(t *testing.T) {
 	}
 }
 
+func TestStarAndDeleteRejectGroupStatus(t *testing.T) {
+	f := newScopeFixture(t)
+	f.storeMessage(t, domainChatStorage.Message{
+		ID: "status", DeviceID: scopeDeviceA, Sender: scopeMember.String(),
+		Content: "highlight", ContextMetadata: `{"is_group_status":true}`,
+	})
+	f.service.sendAppStateFn = func(context.Context, *whatsmeow.Client, appstate.PatchInfo) error {
+		t.Fatal("a group status must not be used in a chat app-state patch")
+		return nil
+	}
+	ctx := scopeContext(scopeDeviceA)
+	for _, starred := range []bool{true, false} {
+		require.ErrorContains(t, f.service.StarMessage(ctx, domainMessage.StarRequest{
+			Phone: scopeGroup.String(), MessageID: "status", IsStarred: starred,
+		}), "group status")
+	}
+	require.ErrorContains(t, f.service.DeleteMessage(ctx, domainMessage.DeleteRequest{
+		Phone: scopeGroup.String(), MessageID: "status",
+	}), "group status")
+	stored, err := f.repo.GetMessageByIDChatAndDevice(scopeDeviceA, scopeGroup.String(), "status")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+}
+
 func TestStarAndDeleteRejectOtherDevicesMessage(t *testing.T) {
 	service, repo, ctx := newMessageActionTestService(t, nil)
 	const chat = "628123456789@s.whatsapp.net"

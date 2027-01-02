@@ -16,4 +16,13 @@ type Reaction struct {
 
 	// A verified LID for matching reactions stored before the phone was known.
 	ChatAlias string `db:"-" json:"-"`
+
+	// A verified LID for matching replay markers saved before the reactor's
+	// phone was known. In a group this is independent of the chat JID.
+	ReactorAlias string `db:"-" json:"-"`
+
+	// Embedded history snapshots have no server timestamp. Keep the original
+	// event identity for replay detection when Timestamp had to fall back.
+	EmbeddedID       string `db:"-" json:"-"`
+	EmbeddedSenderMS int64  `db:"-" json:"-"`
 }

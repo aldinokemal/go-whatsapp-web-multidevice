@@ -1,16 +1,32 @@
 # Official GOWA SDKs
 
 Use the OpenAPI `info.version` shipped with your GOWA release to select a
-compatible SDK. GOWA v10.11.0 uses OpenAPI 10.11.0. The packages ship separately.
+compatible SDK. GOWA v10.12.0 uses OpenAPI 10.12.0. The packages ship separately.
 For local builds, run the corresponding SDK repository's generator against
 the [server contract](../openapi.yaml). The release scripts preserve compatibility
 and handle request encoding that the stock generator misses.
 
-| SDK | Install once published for OpenAPI 10.11.0 |
+| SDK | Install once published for OpenAPI 10.12.0 |
 | --- | --- |
-| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.11.0` |
-| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.11.0` |
-| PHP | `composer require aldinokemal/gowa-sdk-php:10.11.0` |
+| Go | `go get github.com/aldinokemal/gowa-sdk-go/v10@v10.12.0` |
+| Node / TypeScript | `npm install @aldinokemal2104/gowa-sdk-node@10.12.0` |
+| PHP | `composer require aldinokemal/gowa-sdk-php:10.12.0` |
+
+## Group statuses in v10.12.0
+
+Check `results.group_status` in `GET /app/info` before posting. Older servers
+ignore `as_group_status` and send an ordinary group message. If you use a
+Device API key, ask the administrator to confirm support on that server.
+
+Use the group JID as `phone`. For text, set `as_group_status` to `true` in
+the request body. Use the same field on revoke if the local row may be missing.
+In Go, call `SetAsGroupStatus(true)` on either request model and use
+`.AsGroupStatus(true)` on the image or video request builder.
+
+In Node.js and PHP, the new flag is argument 22 of `sendImage` and argument 24
+of `sendVideo`. Argument 23 of `sendVideo` still selects a video note.
+Leave it unset for a status. The official SDKs still accept trailing Axios
+options or a PHP content type in their previous positions.
 
 ## Interactive replies in v10.11.0
 

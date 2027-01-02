@@ -115,7 +115,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				reactions[key] = rec
 			}
 		}
-		var standaloneReactions []*domainChatStorage.Reaction
+		var embeddedReactions []*domainChatStorage.Reaction
 		var latestTimestamp time.Time
 
 		for _, histMsg := range messages {
@@ -147,7 +147,7 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
 					at := senderTimestamp(reaction.GetSenderTimestampMS(), timestamp, senderClockSkew)
-					standaloneReactions = append(standaloneReactions, &domainChatStorage.Reaction{
+					recordReaction(&domainChatStorage.Reaction{
 						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: sender,
 						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: at,
 					})
@@ -196,18 +196,10 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			} else {
 				messageBatch = append(messageBatch, message)
 			}
-			for _, rec := range historyEmbeddedReactions(ctx, client, deviceID, jid, message.ID, timestamp, msg.GetReactions()) {
-				recordReaction(rec)
-			}
+			embeddedReactions = append(embeddedReactions, historyEmbeddedReactions(ctx, client, deviceID, jid, message.ID, timestamp, msg.GetReactions())...)
 			if timestamp.After(latestTimestamp) {
 				latestTimestamp = timestamp
 			}
-		}
-
-		// Overlay standalone events after embedded snapshots so standalone
-		// reactions win equal-timestamp ties while removals remain authoritative.
-		for _, rec := range standaloneReactions {
-			recordReaction(rec)
 		}
 
 		if len(messageBatch) > 0 || len(edits) > 0 {
@@ -227,10 +219,20 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 
 		// Store reactions last so alias updates see same-batch parents. Even
 		// if the batch failed, a reaction can target an existing message.
-		if len(reactions) > 0 {
+		if len(embeddedReactions) > 0 || len(reactions) > 0 {
 			alias := utils.ResolvePhoneToLID(ctx, jid, client).ToNonAD().String()
+			// Storage must see even a losing snapshot to recognize a replay
+			// after a fast sender clock catches up. Standalone events win ties.
 			for _, reaction := range reactions {
+				embeddedReactions = append(embeddedReactions, reaction)
+			}
+			for _, reaction := range embeddedReactions {
 				reaction.ChatAlias = alias
+				// Direct reactions can omit the participant. The peer's LID
+				// is already known from the chat in that case.
+				if !reaction.IsFromMe && reaction.ReactorJID == chatJID && reaction.ReactorAlias == "" {
+					reaction.ReactorAlias = alias
+				}
 				if err := chatStorageRepo.StoreReaction(reaction); err != nil {
 					log.Warnf("Failed to store history reaction for %s: %v", sanitizeLogText(reaction.MessageID), err)
 				}
@@ -292,18 +294,25 @@ func historyEmbeddedReactions(
 		}
 		reactionTS := fallbackTimestamp
 		// A future time from a fast sender clock would outrank later live changes.
-		// Fall back to a fixed time, so importing the message again cannot undo a removal.
+		// Storage remembers which snapshot used the fallback across later imports.
 		if at := time.UnixMilli(raw.GetSenderTimestampMS()); raw.GetSenderTimestampMS() > 0 && !at.After(time.Now()) {
 			reactionTS = at
 		}
+		var reactorAlias string
+		if rawSender.Server == types.HiddenUserServer && rawSender.ToNonAD().String() != reactor {
+			reactorAlias = rawSender.ToNonAD().String()
+		}
 		reactions = append(reactions, &domainChatStorage.Reaction{
-			DeviceID:   deviceID,
-			ChatJID:    chatJID,
-			MessageID:  messageID,
-			ReactorJID: reactor,
-			IsFromMe:   key.GetFromMe(),
-			Emoji:      raw.GetText(),
-			Timestamp:  reactionTS,
+			DeviceID:         deviceID,
+			ChatJID:          chatJID,
+			MessageID:        messageID,
+			ReactorJID:       reactor,
+			ReactorAlias:     reactorAlias,
+			IsFromMe:         key.GetFromMe(),
+			Emoji:            raw.GetText(),
+			Timestamp:        reactionTS,
+			EmbeddedID:       key.GetID(),
+			EmbeddedSenderMS: raw.GetSenderTimestampMS(),
 		})
 	}
 	return reactions

@@ -31,6 +31,7 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"go.mau.fi/whatsmeow/util/cbcutil"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -1735,6 +1736,16 @@ func GetMessageDigestOrSignature(msg, key []byte) (string, error) {
 // such as a motion photo's clip).
 // The original message is not modified; the unwrapped inner message is returned.
 func UnwrapMessage(msg *waE2E.Message) *waE2E.Message {
+	return unwrapMessage(msg, false)
+}
+
+// unwrapOuterMessage retains group-status and linked-message envelopes so
+// their metadata is available after stripping ephemeral and view-once wrappers.
+func unwrapOuterMessage(msg *waE2E.Message) *waE2E.Message {
+	return unwrapMessage(msg, true)
+}
+
+func unwrapMessage(msg *waE2E.Message, outerOnly bool) *waE2E.Message {
 	if msg == nil {
 		return msg
 	}
@@ -1756,6 +1767,9 @@ func UnwrapMessage(msg *waE2E.Message) *waE2E.Message {
 			inner = vm2e.GetMessage()
 			continue
 		}
+		if outerOnly {
+			break
+		}
 		if status := inner.GetGroupStatusMessageV2().GetMessage(); status != nil {
 			inner = status
 			continue
@@ -1764,13 +1778,28 @@ func UnwrapMessage(msg *waE2E.Message) *waE2E.Message {
 			inner = status
 			continue
 		}
-		if ac := inner.GetAssociatedChildMessage(); ac != nil && ac.GetMessage() != nil {
-			inner = ac.GetMessage()
+		if child := inner.GetAssociatedChildMessage().GetMessage(); child != nil && !hasOuterContent(inner) {
+			inner = child
 			continue
 		}
 		break
 	}
 	return inner
+}
+
+// An associated child is the message body only if the envelope carries no
+// content of its own. Group sender keys and message context are metadata.
+func hasOuterContent(msg *waE2E.Message) bool {
+	found := false
+	msg.ProtoReflect().Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		switch field.Name() {
+		case "associatedChildMessage", "messageContextInfo", "senderKeyDistributionMessage", "fastRatchetKeySenderKeyDistributionMessage":
+			return true
+		}
+		found = true
+		return false
+	})
+	return found
 }
 
 // BuildEventMessage builds event message structure

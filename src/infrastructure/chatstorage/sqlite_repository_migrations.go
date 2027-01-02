@@ -522,8 +522,30 @@ func (r *SQLRepository) getMigrations() []string {
 
 		// Migration 76: a rolling minute counts dispatches independently of message history.
 		sendPacingSlots,
+
+		// Migration 77: remember embedded reaction clocks rejected on import.
+		// SQLite connections can run without foreign-key enforcement.
+		rejectedReactionClocks + `;
+		CREATE TRIGGER delete_reaction_clocks AFTER DELETE ON message_reactions
+		BEGIN
+			DELETE FROM rejected_reaction_clocks
+			WHERE message_id = OLD.message_id AND reactor_jid = OLD.reactor_jid AND device_id = OLD.device_id;
+		END`,
 	}
 }
+
+// A history snapshot can be replayed after a fast sender clock catches up.
+// Remember only those outliers. The reaction owns them across chat aliases.
+const rejectedReactionClocks = `CREATE TABLE rejected_reaction_clocks (
+	message_id TEXT NOT NULL,
+	reactor_jid TEXT NOT NULL,
+	device_id TEXT NOT NULL,
+	sender_ms BIGINT NOT NULL,
+	event_id TEXT NOT NULL,
+	PRIMARY KEY (message_id, reactor_jid, device_id, sender_ms, event_id),
+	FOREIGN KEY (message_id, reactor_jid, device_id)
+		REFERENCES message_reactions(message_id, reactor_jid, device_id) ON DELETE CASCADE
+)`
 
 // labelTables keys labels by account. postgresLabelTables must match it.
 const labelTables = `CREATE TABLE labels (
