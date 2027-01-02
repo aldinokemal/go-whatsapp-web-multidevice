@@ -359,6 +359,37 @@ func TestHistorySyncFillsOnlyUnknownSettings(t *testing.T) {
 	}
 }
 
+func TestHistorySyncKeepsEditWithoutOriginal(t *testing.T) {
+	old := log
+	log = waLog.Noop
+	t.Cleanup(func() { log = old })
+	repo := eventTestStore(t).(*chatstorage.SQLRepository)
+	peer := types.NewJID("15550101140", types.DefaultUserServer)
+	client, ctx := historyNameTestDevice(t, peer, types.ContactInfo{})
+	device := StorageDeviceID(ctx, client)
+	raw := client.BuildEdit(peer, "original", &waE2E.Message{Conversation: proto.String("after")})
+	data := historySyncWithContextMessage(waHistorySync.HistorySync_RECENT, peer.String(), raw)
+	data.Conversations[0].Messages[0].Message.Key.FromMe = proto.Bool(true)
+	revision := repo.OutgoingRevision(device)
+	require.NoError(t, processHistorySync(ctx, data, repo, client))
+	row, err := repo.GetMessageByIDChatAndDevice(device, peer.String(), "original")
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.Equal(t, "after", row.Content)
+	chat, err := repo.GetChatByDevice(device, peer.String())
+	require.NoError(t, err)
+	require.NotNil(t, chat)
+	require.Equal(t, row.Timestamp.Unix(), chat.LastMessageTime.Unix())
+	require.Greater(t, repo.OutgoingRevision(device), revision)
+
+	data.Conversations[0].Archived = proto.Bool(true)
+	data.Conversations[0].Messages[0].Message.MessageTimestamp = proto.Uint64(uint64(row.Timestamp.Unix()) + 60)
+	require.NoError(t, processHistorySync(ctx, data, repo, client))
+	after, err := repo.GetChatByDevice(device, peer.String())
+	require.NoError(t, err)
+	require.Equal(t, chat, after, "an edit must not change an existing chat")
+}
+
 func TestHistoryEditMatchesOriginalLIDAfterPhoneMapping(t *testing.T) {
 	old := log
 	log = waLog.Noop
