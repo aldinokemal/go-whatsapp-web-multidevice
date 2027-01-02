@@ -32,7 +32,7 @@ const sendSchema = `{
     "ptt": {"type": "boolean", "description": "type=audio: send as voice note (requires ffmpeg server-side, default false)"},
     "file_url": {"type": "string", "description": "type=document: URL of the file; MIME type and filename derived server-side"},
     "sticker_url": {"type": "string", "description": "type=sticker: URL of an image to convert to a WebP sticker"},
-    "content_base64": {"type": "string", "minLength": 1, "description": "image/video/audio/document/sticker: standard base64 file contents. Supply exactly one media source. The entire MCP HTTP request must fit within 4 MiB, including base64 and JSON overhead. Decoded media size limits also apply."},
+    "content_base64": {"type": "string", "contentEncoding": "base64", "minLength": 1, "description": "image/video/audio/document/sticker: standard base64 file contents. Supply exactly one media source. The entire MCP HTTP request must fit within 4 MiB, including base64 and JSON overhead. Decoded media size limits also apply."},
     "filename": {"type": "string", "description": "Optional name for inline media. For documents, the recipient sees the base name."},
     "mime_type": {"type": "string", "description": "Optional media type for inline bytes, e.g. application/pdf. Otherwise the type comes from the filename extension or file contents."},
     "latitude": {"type": "string", "description": "type=location: latitude as string"},

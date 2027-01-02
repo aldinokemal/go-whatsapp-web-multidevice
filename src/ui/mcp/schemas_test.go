@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -74,6 +75,7 @@ func TestSchemas(t *testing.T) {
 		{"send audio base64 ok", sendSchema, `{"type":"audio","phone":"628","content_base64":"aGk=","mime_type":"audio/ogg"}`, false},
 		{"send video base64 ok", sendSchema, `{"type":"video","phone":"628","content_base64":"aGk="}`, false},
 		{"send sticker base64 ok", sendSchema, `{"type":"sticker","phone":"628","content_base64":"aGk="}`, false},
+		{"send image data URL ok", sendSchema, `{"type":"image","phone":"628","content_base64":"data:image/png;base64,aGk="}`, false},
 		{"send image url and base64", sendSchema, `{"type":"image","phone":"628","image_url":"http://x/a.png","content_base64":"aGk="}`, true},
 		{"send location ok", sendSchema, `{"type":"location","phone":"628","latitude":"-6.2","longitude":"106.8"}`, false},
 		{"send location missing lng", sendSchema, `{"type":"location","phone":"628","latitude":"-6.2"}`, true},
@@ -321,5 +323,23 @@ func TestSchemas(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+// Clients can tell from contentEncoding that the argument holds a file's bytes.
+func TestSendSchemaMarksInlineContentAsBase64(t *testing.T) {
+	var schema struct {
+		Properties map[string]struct {
+			ContentEncoding string `json:"contentEncoding"`
+		} `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(sendSchema), &schema))
+	require.Contains(t, schema.Properties, "content_base64")
+	for name, property := range schema.Properties {
+		if name == "content_base64" {
+			require.Equal(t, "base64", property.ContentEncoding)
+			continue
+		}
+		require.Empty(t, property.ContentEncoding, name)
 	}
 }
