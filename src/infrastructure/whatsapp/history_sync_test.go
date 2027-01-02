@@ -388,6 +388,17 @@ func TestHistorySyncKeepsEditWithoutOriginal(t *testing.T) {
 	after, err := repo.GetChatByDevice(device, peer.String())
 	require.NoError(t, err)
 	require.Equal(t, chat, after, "an edit must not change an existing chat")
+
+	named := types.NewJID("15550101141", types.DefaultUserServer)
+	require.NoError(t, processHistorySync(ctx, &waHistorySync.HistorySync{
+		SyncType:  waHistorySync.HistorySync_PUSH_NAME.Enum(),
+		Pushnames: []*waHistorySync.Pushname{{ID: proto.String(named.String()), Pushname: proto.String("Name")}},
+	}, repo, client))
+	data.Conversations[0].ID = proto.String(named.String())
+	require.NoError(t, processHistorySync(ctx, data, repo, client))
+	chat, err = repo.GetChatByDevice(device, named.String())
+	require.NoError(t, err)
+	require.Equal(t, row.Timestamp.Unix()+60, chat.LastMessageTime.Unix(), "a chat with only a name has no activity yet")
 }
 
 func TestHistoryEditMatchesOriginalLIDAfterPhoneMapping(t *testing.T) {
