@@ -2157,6 +2157,30 @@ When a message is edited, the webhook includes the original message ID to track 
 }
 ```
 
+WhatsApp often keeps view-once content on the phone and only tells linked devices that the message exists. GOWA then
+sends the same event with `unavailable` set and no body or media field. This also covers view-once messages sent from
+the phone (`is_from_me: true`).
+
+```json
+{
+  "event": "message",
+  "device_id": "my-device",
+  "device_jid": "628987654321@s.whatsapp.net",
+  "payload": {
+    "id": "3EB0C127D7BACC83D6B3",
+    "chat_id": "628123456789@s.whatsapp.net",
+    "from": "628123456789@s.whatsapp.net",
+    "from_name": "John Doe",
+    "timestamp": "2023-10-15T11:42:00Z",
+    "is_from_me": false,
+    "view_once": true,
+    "unavailable": true
+  }
+}
+```
+
+These messages are not added to chat storage or forwarded to Chatwoot.
+
 ### Group Status
 
 A status that a member posts to a group arrives as a `message` event of that group with `is_group_status`. Members see
