@@ -137,15 +137,20 @@ func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *even
 func rawMessagePayload(evt *events.Message) map[string]any {
 	raw := map[string]any{"info": evt.Info}
 	msg := utils.UnwrapMessage(evt.Message)
+	child := evt.Message.GetAssociatedChildMessage()
 	// Keep the associatedChildMessage envelope: it holds the full link to the
 	// parent (messageAssociation, with messageIndex).
-	if evt.Message.GetAssociatedChildMessage() != nil {
+	if child != nil {
 		msg = evt.Message
 	}
 	// A sender-key distribution is the group's Signal key, never message content.
-	if msg.GetSenderKeyDistributionMessage() != nil || msg.GetFastRatchetKeySenderKeyDistributionMessage() != nil {
+	if child != nil || msg.GetSenderKeyDistributionMessage() != nil || msg.GetFastRatchetKeySenderKeyDistributionMessage() != nil {
 		msg = proto.Clone(msg).(*waE2E.Message)
-		msg.SenderKeyDistributionMessage, msg.FastRatchetKeySenderKeyDistributionMessage = nil, nil
+		for _, m := range []*waE2E.Message{msg, msg.GetAssociatedChildMessage().GetMessage()} {
+			if m != nil {
+				m.SenderKeyDistributionMessage, m.FastRatchetKeySenderKeyDistributionMessage = nil, nil
+			}
+		}
 	}
 	if message, err := protojson.Marshal(msg); err == nil {
 		raw["message"] = json.RawMessage(message)

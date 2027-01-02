@@ -170,7 +170,8 @@ func TestRawMessageKeepsTheAssociatedChildEnvelope(t *testing.T) {
 			MessageIndex:     proto.Int32(1),
 		}},
 		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
-			VideoMessage: &waE2E.VideoMessage{Caption: proto.String("clip")},
+			SenderKeyDistributionMessage: &waE2E.SenderKeyDistributionMessage{GroupID: proto.String("120363000000000001@g.us")},
+			VideoMessage:                 &waE2E.VideoMessage{Caption: proto.String("clip")},
 		}},
 	}
 
