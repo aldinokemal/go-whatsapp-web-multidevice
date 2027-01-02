@@ -107,6 +107,15 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 		var edits []*domainChatStorage.HistoryEdit
 		type reactionKey struct{ messageID, reactor string }
 		reactions := make(map[reactionKey]*domainChatStorage.Reaction)
+		recordReaction := func(rec *domainChatStorage.Reaction) {
+			// Match StoreReaction: later arrivals win a tie unless already removed.
+			key := reactionKey{rec.MessageID, rec.ReactorJID}
+			if current := reactions[key]; current == nil || rec.Timestamp.After(current.Timestamp) ||
+				(rec.Timestamp.Equal(current.Timestamp) && current.Emoji != "") {
+				reactions[key] = rec
+			}
+		}
+		var standaloneReactions []*domainChatStorage.Reaction
 		var latestTimestamp time.Time
 
 		for _, histMsg := range messages {
@@ -126,24 +135,22 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			// WhatsApp history sync timestamps are in seconds, not milliseconds
 			timestamp := time.Unix(int64(msg.GetMessageTimestamp()), 0)
 
-			if msg.GetMessage().GetReactionMessage() != nil {
+			// ParseWebMessage replaces the outer ID and discards the edit
+			// protocol. Keep both so we can distinguish snapshots from events.
+			body := msg.GetMessage()
+			unwrapped := events.UnwrapMessage(body)
+			if reaction := unwrapped.GetReactionMessage(); reaction != nil {
 				if rawSender.IsEmpty() {
 					log.Warnf("Skipping reaction %s with invalid sender %q", sanitizeLogText(messageID), sender)
 					continue
 				}
 
-				reaction := msg.GetMessage().GetReactionMessage()
 				if targetID := reaction.GetKey().GetID(); targetID != "" {
-					// Match StoreReaction: later arrivals win a tie unless already removed.
 					at := senderTimestamp(reaction.GetSenderTimestampMS(), timestamp, senderClockSkew)
-					key := reactionKey{targetID, sender}
-					if current := reactions[key]; current == nil || at.After(current.Timestamp) ||
-						(at.Equal(current.Timestamp) && current.Emoji != "") {
-						reactions[key] = &domainChatStorage.Reaction{
-							DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: sender,
-							IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: at,
-						}
-					}
+					standaloneReactions = append(standaloneReactions, &domainChatStorage.Reaction{
+						DeviceID: deviceID, ChatJID: chatJID, MessageID: targetID, ReactorJID: sender,
+						IsFromMe: isFromMe, Emoji: reaction.GetText(), Timestamp: at,
+					})
 				}
 				if timestamp.After(latestTimestamp) {
 					latestTimestamp = timestamp
@@ -151,10 +158,6 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 				continue
 			}
 
-			// ParseWebMessage replaces the outer ID and discards the edit
-			// protocol. Keep both so we can distinguish snapshots from events.
-			body := msg.GetMessage()
-			unwrapped := events.UnwrapMessage(body)
 			if secret := unwrapped.GetSecretEncryptedMessage(); secret != nil && secret.GetSecretEncType() == waE2E.SecretEncryptedMessage_MESSAGE_EDIT {
 				log.Warnf("Skipping encrypted history edit %s: replacement content unavailable", sanitizeLogText(messageID))
 				continue
@@ -193,9 +196,18 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			} else {
 				messageBatch = append(messageBatch, message)
 			}
+			for _, rec := range historyEmbeddedReactions(ctx, client, deviceID, jid, message.ID, timestamp, msg.GetReactions()) {
+				recordReaction(rec)
+			}
 			if timestamp.After(latestTimestamp) {
 				latestTimestamp = timestamp
 			}
+		}
+
+		// Overlay standalone events after embedded snapshots so standalone
+		// reactions win equal-timestamp ties while removals remain authoritative.
+		for _, rec := range standaloneReactions {
+			recordReaction(rec)
 		}
 
 		if len(messageBatch) > 0 || len(edits) > 0 {
@@ -253,6 +265,48 @@ func storeHistoryMessages(ctx context.Context, repo domainChatStorage.IChatStora
 			log.Warnf("Failed to store history edit %s: %v", sanitizeLogText(edit.EventID), err)
 		}
 	}
+}
+
+// historyEmbeddedReactions converts WebMessageInfo.Reactions attached to a
+// synced message into chatstorage Reaction records. WhatsApp history sync
+// primarily embeds historical reactions on the parent WebMessageInfo rather
+// than emitting standalone ReactionMessage entries.
+func historyEmbeddedReactions(
+	ctx context.Context,
+	client *whatsmeow.Client,
+	deviceID string,
+	chat types.JID,
+	messageID string,
+	fallbackTimestamp time.Time,
+	rawReactions []*waWeb.Reaction,
+) []*domainChatStorage.Reaction {
+	chatJID := chat.String()
+	reactions := make([]*domainChatStorage.Reaction, 0, len(rawReactions))
+	for _, raw := range rawReactions {
+		key := raw.GetKey()
+		rawSender, reactor := historySender(ctx, client, chat, &waWeb.WebMessageInfo{Key: key})
+		// An empty key in a private chat would otherwise count as the peer.
+		if !isPrivateChat(rawSender) || (key.GetID() == "" && !key.GetFromMe() && key.GetParticipant() == "") {
+			log.Warnf("Skipping embedded reaction on %s in chat %s: reactor unavailable", sanitizeLogText(messageID), sanitizeLogText(chatJID))
+			continue
+		}
+		reactionTS := fallbackTimestamp
+		// A future time from a fast sender clock would outrank later live changes.
+		// Fall back to a fixed time, so importing the message again cannot undo a removal.
+		if at := time.UnixMilli(raw.GetSenderTimestampMS()); raw.GetSenderTimestampMS() > 0 && !at.After(time.Now()) {
+			reactionTS = at
+		}
+		reactions = append(reactions, &domainChatStorage.Reaction{
+			DeviceID:   deviceID,
+			ChatJID:    chatJID,
+			MessageID:  messageID,
+			ReactorJID: reactor,
+			IsFromMe:   key.GetFromMe(),
+			Emoji:      raw.GetText(),
+			Timestamp:  reactionTS,
+		})
+	}
+	return reactions
 }
 
 // historySender returns the original JID for author checks and the normalized

@@ -281,6 +281,7 @@ func (s *SyncService) syncChat(
 	if err != nil {
 		return fmt.Errorf("failed to get messages: %w", err)
 	}
+	messages = withoutDualUploadCopies(messages)
 
 	if len(messages) == 0 {
 		logrus.Debugf("Chatwoot Sync: No messages to sync for %s", chat.JID)
@@ -379,6 +380,7 @@ func (s *SyncService) syncChatPG(
 	if err != nil {
 		return fmt.Errorf("failed to get messages: %w", err)
 	}
+	messages = withoutDualUploadCopies(messages)
 	if len(messages) == 0 {
 		logrus.Debugf("Chatwoot pgimport: No messages to sync for %s", chat.JID)
 		return nil
@@ -483,6 +485,19 @@ func (s *SyncService) findOrCreateHistoryConversation(ctx context.Context, chat 
 }
 
 var errConversationStillResolved = errors.New("conversation is still resolved after the reopen attempt")
+
+// withoutDualUploadCopies drops stored HD (dual-upload) copies: they repeat the
+// parent's media and caption, and live forwarding skips them without a link,
+// so history sync would otherwise post them as missing messages.
+func withoutDualUploadCopies(messages []*domainChatStorage.Message) []*domainChatStorage.Message {
+	kept := make([]*domainChatStorage.Message, 0, len(messages))
+	for _, msg := range messages {
+		if !utils.IsDualUploadCopyMetadata(msg.ContextMetadata) {
+			kept = append(kept, msg)
+		}
+	}
+	return kept
+}
 
 // splitAlreadyLinkedMessages returns the messages not yet linked to a Chatwoot
 // message and how many were. A failed lookup aborts instead of treating the
