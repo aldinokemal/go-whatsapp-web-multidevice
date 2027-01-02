@@ -18,7 +18,7 @@ type stubCalls struct{ domainCall.ICallUsecase }
 func (stubCalls) CallStatus(_ context.Context, details bool) (domainCall.CallStatus, error) {
 	status := domainCall.CallStatus{CallID: "one", State: "ended"}
 	if details {
-		status.Details = &domainCall.CallDetails{EndReason: "server_error", EndCode: "463", Media: &domainCall.MediaStats{RelayPort: 3480, Codec: "mlow"}}
+		status.Details = &domainCall.CallDetails{EndReason: "server_error", EndCode: "463", Media: &domainCall.MediaStats{RelayPort: 3480, Codec: "mlow", MissingAudio: 2, DecodeError: "bad_frame-50"}}
 	}
 	return status, nil
 }

@@ -72,6 +72,8 @@ type Stats struct {
 	UnknownPayloads uint64 `json:",omitempty"` // authenticated RTP with an unsupported type
 	LateAudio       uint64 `json:",omitempty"` // audio dropped as late or duplicate
 	DecodeFailures  uint64 `json:",omitempty"` // audio packets the codec could not decode
+	MissingAudio    uint64 `json:",omitempty"` // audio packets absent when a later one arrived
+	DecodeError     string `json:",omitempty"` // why the last undecodable packet was rejected
 }
 
 func Write(w io.Writer, m Message) error {

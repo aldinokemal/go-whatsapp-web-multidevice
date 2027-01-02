@@ -335,7 +335,7 @@ func TestPluginHangupFetchesCounters(t *testing.T) {
 	go func() {
 		for m := range p.sent {
 			if m.Op == "ping" {
-				p.events <- wire.Message{Op: "pong", Stats: &wire.Stats{PacketsSent: 3}}
+				p.events <- wire.Message{Op: "pong", Stats: &wire.Stats{PacketsSent: 3, MissingAudio: 2, DecodeError: "bad_frame-50\n"}}
 				continue
 			}
 			p.events <- wire.Message{Op: "signal", ID: "A", To: "2@lid", Part: &wire.Part{Tag: "terminate"}}
@@ -344,7 +344,7 @@ func TestPluginHangupFetchesCounters(t *testing.T) {
 		}
 	}()
 	require.NoError(t, c.Hangup())
-	require.Equal(t, &domainCall.MediaStats{PacketsSent: 3}, c.Details().Media)
+	require.Equal(t, &domainCall.MediaStats{PacketsSent: 3, MissingAudio: 2, DecodeError: "bad_frame-50"}, c.Details().Media)
 }
 
 func TestPluginCallBoundaries(t *testing.T) {
