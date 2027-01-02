@@ -612,6 +612,9 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 	if err != nil {
 		return err
 	}
+	if utils.IsGroupStatusMetadata(target.ContextMetadata) {
+		return pkgError.ValidationError("delete for me is not supported for a group status")
+	}
 	isFromMe, participant := "0", key.GetParticipant()
 	if key.GetFromMe() {
 		isFromMe = "1"
@@ -897,9 +900,12 @@ func (service serviceMessage) StarMessage(ctx context.Context, request domainMes
 	if err != nil {
 		return err
 	}
-	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chatJID, request.MessageID)
+	key, target, err := service.storedMessageKey(ctx, client, request.Phone, chatJID, request.MessageID)
 	if err != nil {
 		return err
+	}
+	if utils.IsGroupStatusMetadata(target.ContextMetadata) {
+		return pkgError.ValidationError("cannot star or unstar a group status")
 	}
 
 	// BuildStar emits "0" for an absent participant when sender == chat.

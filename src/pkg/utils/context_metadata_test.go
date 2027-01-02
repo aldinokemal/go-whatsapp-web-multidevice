@@ -110,6 +110,12 @@ func TestExtractContextMetadataMarksGroupStatuses(t *testing.T) {
 	for name, msg := range map[string]*waE2E.Message{
 		"v1": {GroupStatusMessage: inner},
 		"v2": {GroupStatusMessageV2: inner},
+		"ephemeral history": {EphemeralMessage: &waE2E.FutureProofMessage{
+			Message: &waE2E.Message{GroupStatusMessageV2: inner},
+		}},
+		"view once history": {ViewOnceMessageV2: &waE2E.FutureProofMessage{
+			Message: &waE2E.Message{GroupStatusMessage: inner},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.True(t, IsGroupStatus(msg))

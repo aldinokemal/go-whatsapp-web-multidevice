@@ -44,9 +44,7 @@ type webhookContactPayload struct {
 // envelope that also carries content of its own is not treated as a copy.
 func isDualUploadCopy(msg *waE2E.Message) bool {
 	a := utils.ExtractMessageAssociation(msg)
-	return a != nil && utils.IsDualUploadAssociation(a.Type) &&
-		// Beside an envelope, only messageContextInfo may be set.
-		(msg.GetAssociatedChildMessage() == nil || len(populatedMessageFields(msg)) == 2)
+	return a != nil && utils.IsDualUploadAssociation(a.Type)
 }
 
 // forwardMessageToWebhook is a helper function to forward message event to webhook url

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/assert"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -741,9 +742,10 @@ func TestIsDualUploadCopy(t *testing.T) {
 	orphan.MessageContextInfo.MessageAssociation.ParentMessageKey = nil
 	assert.False(t, isDualUploadCopy(orphan))
 
-	withContent := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, video)
-	withContent.Conversation = protoString("text of its own")
-	assert.False(t, isDualUploadCopy(withContent))
+	withKey := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, video)
+	withKey.SenderKeyDistributionMessage = &waE2E.SenderKeyDistributionMessage{}
+	assert.True(t, isDualUploadCopy(withKey))
+	assert.Same(t, video, utils.UnwrapMessage(withKey))
 
 	// An HD video can also arrive without the envelope.
 	unwrapped := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, nil)
@@ -754,4 +756,41 @@ func TestIsDualUploadCopy(t *testing.T) {
 	// Media without an association is an ordinary message.
 	assert.False(t, isDualUploadCopy(video))
 	assert.False(t, isDualUploadCopy(nil))
+}
+
+func TestMixedHDEnvelopeKeepsOuterContent(t *testing.T) {
+	download := config.WhatsappAutoDownloadMedia
+	config.WhatsappAutoDownloadMedia = false
+	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = download })
+
+	msg := &waE2E.Message{
+		Conversation: protoString("text of its own"),
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: protoString("PARENT")},
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			VideoMessage: &waE2E.VideoMessage{Caption: protoString("duplicate")},
+		}},
+	}
+	_, payload := buildEventPayload(t.Context(), nil, albumEventForTest("CHILD", msg))
+	assert.Equal(t, "text of its own", payload["body"])
+	assert.NotContains(t, payload, "video")
+	assert.NotContains(t, payload, "association")
+	assert.False(t, isDualUploadCopy(msg))
+	assert.Equal(t, "text of its own", utils.ExtractMessageTextFromProto(msg))
+
+	msg.Conversation = nil
+	msg.ImageMessage = &waE2E.ImageMessage{
+		URL: protoString("https://example.invalid/photo"), Caption: protoString("original"),
+		ContextInfo: &waE2E.ContextInfo{StanzaID: protoString("REPLY")},
+	}
+	history := &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: msg}}
+	assert.Equal(t, "original", utils.ExtractMessageTextFromProto(history))
+	kind, _, url, _, _, _, _, _ := utils.ExtractMediaInfo(history)
+	assert.Equal(t, "image", kind)
+	assert.Equal(t, msg.ImageMessage.GetURL(), url)
+	metadata := utils.ExtractContextMetadata(history)
+	assert.JSONEq(t, `{"replied_to_id":"REPLY"}`, metadata)
+	assert.False(t, utils.IsDualUploadCopyMetadata(metadata))
 }

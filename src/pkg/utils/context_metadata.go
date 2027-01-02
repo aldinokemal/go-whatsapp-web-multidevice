@@ -27,7 +27,13 @@ type contextMetadata struct {
 // associatedChildMessage envelope, which an unparsed history message can still
 // carry inside an ephemeral or view-once wrapper.
 func ExtractMessageAssociation(msg *waE2E.Message) *MessageAssociation {
-	for _, level := range []*waE2E.Message{msg, events.UnwrapMessage(msg), UnwrapMessage(msg)} {
+	body := UnwrapMessage(msg)
+	// A retained envelope has its own content. The child's association would
+	// cause consumers to discard the outer message as a duplicate HD upload.
+	if body.GetAssociatedChildMessage() != nil && hasOuterContent(body) {
+		return nil
+	}
+	for _, level := range []*waE2E.Message{msg, events.UnwrapMessage(msg), body} {
 		association := level.GetMessageContextInfo().GetMessageAssociation()
 		if parentID := association.GetParentMessageKey().GetID(); parentID != "" {
 			return &MessageAssociation{
@@ -66,6 +72,8 @@ func ExtractContextMetadata(msg *waE2E.Message) string {
 // IsGroupStatus reports whether msg is a status posted to a group. It needs the
 // wrapper that UnwrapMessage removes. A reply that quotes a status is not one.
 func IsGroupStatus(msg *waE2E.Message) bool {
+	// History can still carry the outer envelopes that live events have shed.
+	msg = unwrapOuterMessage(msg)
 	return msg.GetGroupStatusMessageV2().GetMessage() != nil || msg.GetGroupStatusMessage().GetMessage() != nil
 }
 
