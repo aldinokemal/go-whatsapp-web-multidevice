@@ -73,7 +73,7 @@ func TestValidateSendMessage(t *testing.T) {
 				Message:      "Hello this is testing",
 				AllowReshare: true,
 			}},
-			err: pkgError.ValidationError("allow_reshare is only supported when phone is status@broadcast"),
+			err: pkgError.ValidationError("allow_reshare requires phone status@broadcast or as_group_status"),
 		},
 	}
 
@@ -122,7 +122,7 @@ func TestValidateSendImage(t *testing.T) {
 				Image:        image,
 				AllowReshare: true,
 			}},
-			err: pkgError.ValidationError("allow_reshare is only supported when phone is status@broadcast"),
+			err: pkgError.ValidationError("allow_reshare requires phone status@broadcast or as_group_status"),
 		},
 		{
 			name: "should error with empty phone",
@@ -249,6 +249,86 @@ func TestValidateSendFile(t *testing.T) {
 	}
 }
 
+func TestValidateGroupStatus(t *testing.T) {
+	const group, combined, recipient = "120363000000000000@g.us",
+		"as_group_status cannot be combined with duration, reply_message_id, view_once or as_note", "as_group_status requires a group phone"
+	empty, reply, off, day := "", "3EB089B9D6ADD58153C561", 0, 86400
+	for name, tt := range map[string]struct {
+		phone    string
+		reply    *string
+		duration *int
+		viewOnce bool
+		asNote   bool
+		reason   string
+	}{
+		"group":            {phone: group},
+		"empty MCP fields": {phone: group, reply: &empty, duration: &off},
+		"contact":          {phone: "1728937129312@s.whatsapp.net", reason: recipient},
+		"personal status":  {phone: "status@broadcast", reason: recipient},
+		"channel":          {phone: "120363000000000000@newsletter", reason: recipient},
+		"reply":            {phone: group, reply: &reply, reason: combined},
+		"timer":            {phone: group, duration: &day, reason: combined},
+		"view once":        {phone: group, viewOnce: true, reason: combined},
+		"video note":       {phone: group, asNote: true, reason: combined},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var want error
+			if tt.reason != "" {
+				want = pkgError.ValidationError(tt.reason)
+			}
+			base := domainSend.BaseRequest{Phone: tt.phone, Duration: tt.duration}
+			if !tt.viewOnce && !tt.asNote {
+				assert.Equal(t, want, ValidateSendMessage(t.Context(), domainSend.MessageRequest{
+					BaseRequest: base, Message: "hi", ReplyMessageID: tt.reply, AsGroupStatus: true,
+					AllowReshare: true, BackgroundColor: "#112233", TextColor: "#ffffff", Font: "system",
+				}))
+			}
+			if !tt.asNote {
+				assert.Equal(t, want, ValidateSendImage(t.Context(), domainSend.ImageRequest{
+					BaseRequest: base, ReplyMessageID: tt.reply, ViewOnce: tt.viewOnce, AsGroupStatus: true, AllowReshare: true,
+					Image: &multipart.FileHeader{Filename: "a.png", Size: 100, Header: map[string][]string{"Content-Type": {"image/png"}}},
+				}))
+			}
+			assert.Equal(t, want, ValidateSendVideo(t.Context(), domainSend.VideoRequest{
+				BaseRequest: base, ReplyMessageID: tt.reply, ViewOnce: tt.viewOnce, AsNote: tt.asNote, AsGroupStatus: true, AllowReshare: true,
+				Video: &multipart.FileHeader{Filename: "a.mp4", Size: 100, Header: map[string][]string{"Content-Type": {"video/mp4"}}},
+			}))
+		})
+	}
+	assert.Error(t, ValidateSendMessage(t.Context(), domainSend.MessageRequest{
+		BaseRequest: domainSend.BaseRequest{Phone: group}, Message: "hi", BackgroundColor: "#112233",
+	}), "an ordinary group message has no styling")
+}
+
+func TestValidateSendVideoNote(t *testing.T) {
+	const contact, combined, recipient = "1728937129312@s.whatsapp.net",
+		"as_note cannot be combined with caption, view_once or gif_playback", "as_note is not supported for channels or status"
+	file := &multipart.FileHeader{Filename: "note.mp4", Size: 100, Header: map[string][]string{"Content-Type": {"video/mp4"}}}
+	for name, tt := range map[string]struct {
+		phone   string
+		request domainSend.VideoRequest
+		reason  string
+	}{
+		"contact":       {contact, domainSend.VideoRequest{Compress: true, HD: true}, ""},
+		"group":         {"120363000000000000@g.us", domainSend.VideoRequest{}, ""},
+		"caption":       {contact, domainSend.VideoRequest{Caption: "hi"}, combined},
+		"view once":     {contact, domainSend.VideoRequest{ViewOnce: true}, combined},
+		"gif playback":  {contact, domainSend.VideoRequest{GifPlayback: true}, combined},
+		"channel":       {"120363000000000000@newsletter", domainSend.VideoRequest{}, recipient},
+		"padded status": {" status@broadcast ", domainSend.VideoRequest{}, recipient},
+		"status with +": {"+status@broadcast", domainSend.VideoRequest{}, recipient},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.request.Phone, tt.request.Video, tt.request.AsNote = tt.phone, file, true
+			var want error
+			if tt.reason != "" {
+				want = pkgError.ValidationError(tt.reason)
+			}
+			assert.Equal(t, want, ValidateSendVideo(t.Context(), tt.request))
+		})
+	}
+}
+
 func TestValidateSendVideo(t *testing.T) {
 	file := &multipart.FileHeader{
 		Filename: "sample-video.mp4",
@@ -288,7 +368,7 @@ func TestValidateSendVideo(t *testing.T) {
 				Video:        file,
 				AllowReshare: true,
 			}},
-			err: pkgError.ValidationError("allow_reshare is only supported when phone is status@broadcast"),
+			err: pkgError.ValidationError("allow_reshare requires phone status@broadcast or as_group_status"),
 		},
 		{
 			name: "should error with empty phone",
@@ -1021,6 +1101,14 @@ func TestValidateSendChatPresence(t *testing.T) {
 			args: args{request: domainSend.ChatPresenceRequest{
 				Phone:  "1728937129312@s.whatsapp.net",
 				Action: "stop",
+			}},
+			err: nil,
+		},
+		{
+			name: "should success with recording action",
+			args: args{request: domainSend.ChatPresenceRequest{
+				Phone:  "1728937129312@s.whatsapp.net",
+				Action: "recording",
 			}},
 			err: nil,
 		},

@@ -68,6 +68,8 @@ type MessageEventStore interface {
 	DeleteMessageByDevice(deviceID, id, chatJID string) error
 	// ApplyMessageEdit changes the row and appends its history in one transaction.
 	ApplyMessageEdit(ctx context.Context, message *Message, eventID, senderAlias string) (applied bool, err error)
+	// StoreHistoryEdit also accepts a live channel revision carrying the original post ID.
+	StoreHistoryEdit(ctx context.Context, edit *HistoryEdit) error
 }
 
 type SentMessageStore interface {
@@ -88,11 +90,19 @@ type PacingChatStart struct {
 	At          time.Time
 }
 
-// SendPacingStore reads an account's own activity for the opt-in send pacing gate.
+// SendPacingStore tracks an account's activity for the opt-in send pacing gate.
 type SendPacingStore interface {
 	// OutgoingRevision changes when a live event or history sync can add phone sends.
 	OutgoingRevision(deviceID string) uint64
 	SentIDsSince(ctx context.Context, deviceID string, since time.Time) ([]string, error)
+	// Each dispatch gets its own slot, even for retries with the same message ID.
+	ReserveSendSlot(ctx context.Context, deviceID, messageID string, now time.Time) (string, error)
+	// A zero outcome time releases a slot that provably never dispatched.
+	FinishSendSlot(ctx context.Context, id, messageID string, at time.Time) error
+	// Recover interrupted slots once at startup, before clients or workers can send.
+	RecoverSendSlots(ctx context.Context, now time.Time) error
+	RecentSendTimes(ctx context.Context, deviceID string, now time.Time, limit int) ([]time.Time, error)
+	RecentPhoneSends(ctx context.Context, deviceID string, since time.Time, tracked []string) (map[string]time.Time, error)
 	// HasChatHistory checks both keys before a send.
 	HasChatHistory(ctx context.Context, deviceID, chat, alias string) (bool, error)
 	// ChatStartsSince returns the first outbound message time for each new direct
@@ -120,7 +130,20 @@ type LabelStore interface {
 	ListChatLabels(deviceID string, chatJIDs []string) (map[string][]string, error)
 }
 
+type DeviceAPIKeyRepository interface {
+	// DeviceAPIKey returns nil only for a known slot without a key.
+	DeviceAPIKey(ctx context.Context, deviceID string) (*DeviceAPIKey, error)
+	DeviceAPIKeyByHash(ctx context.Context, hash string) (*DeviceAPIKey, error)
+	// ListDeviceAPIKeyScopes returns active keys for the listed slots without their hashes.
+	ListDeviceAPIKeyScopes(ctx context.Context, deviceIDs []string) (map[string]DeviceAPIKey, error)
+	HasDeviceAPIKeys(ctx context.Context) (bool, error)
+	// SetDeviceAPIKey changes a key only if the slot and its previous hash
+	// still match. An empty previous hash generates, an empty new hash revokes.
+	SetDeviceAPIKey(ctx context.Context, key DeviceAPIKey, previousHash string) (bool, error)
+}
+
 type IChatStorageRepository interface {
+	DeviceAPIKeyRepository
 	BlastRepository
 	ScheduledSendRepository
 	LabelStore
@@ -140,12 +163,17 @@ type IChatStorageRepository interface {
 	// used to anchor on-demand history sync requests. Returns nil (no error)
 	// when the chat has no stored messages.
 	GetOldestMessageByDevice(deviceID, chatJID string) (*Message, error)
-	// GetNewestMessageAnchor returns only the identity, sender, direction and time of the newest non-call message.
+	// GetNewestMessageAnchor returns only the identity, sender, direction, time and context metadata of the newest non-call message.
 	GetNewestMessageAnchor(ctx context.Context, deviceID string, chatJIDs ...string) (*Message, error)
+	UpdateChatTimer(deviceID, chatJID, alias string, seconds uint32) error
 	DeleteChatByDevice(deviceID string, through, storedBefore time.Time, chatJIDs ...string) error
 	// GetCallRecords lists call records (media_type "call") newest first, plus the unpaginated total.
 	GetCallRecords(filter *CallRecordFilter) ([]*Message, int64, error)
 	StoreReaction(reaction *Reaction) error
+	// ApplyReaction reports whether the chat and timestamp guards accepted the write.
+	ApplyReaction(reaction *Reaction) (bool, error)
+	// RemoveReaction returns the emoji actually removed, or "" if none was removed.
+	RemoveReaction(ctx context.Context, reaction *Reaction) (string, error)
 	GetReaction(ctx context.Context, target *Reaction) (*Reaction, error)
 
 	// Poll definition operations
@@ -210,6 +238,8 @@ type IChatStorageRepository interface {
 	// Chat summaries
 	GetFilteredChatCount(filter *ChatFilter) (int64, error)
 
+	// MarkDevicePurge records a confirmed account before unlinking its session.
+	MarkDevicePurge(ctx context.Context, id string, createdAt time.Time, account string) error
 	// PurgeDeviceData removes a slot and its unshared storage partitions atomically.
 	PurgeDeviceData(deviceID string, partitions ...string) error
 

@@ -5,6 +5,29 @@ selection. It is immediate-only and cannot be scheduled. MCP clients send the
 same fields through `whatsapp_send` with `type: "interactive"`. It uses Whatsmeow protobuf messages and binary business nodes, not
 XML in visible message text. No bot/AI marker is added.
 
+## Answer a menu
+
+Use `POST /send/interactive-reply` to answer a menu stored for the same device and chat.
+A [Device API key](device-api.md) needs both `whatsapp:read` and `whatsapp:send`.
+Replies are immediate and REST-only. Replace the example values with the sender,
+message ID and row from the received list.
+
+```json
+{
+  "phone": "12025550101",
+  "reply_message_id": "MENU_ID",
+  "kind": "list",
+  "selected_id": "sales",
+  "title": "Sales"
+}
+```
+
+For a quick reply, use the webhook button's `reply_kind` as `kind` and its `id` as
+`selected_id`. For `native_flow`, also pass `name` as `quick_reply`. If supplied,
+`params_json` must encode a JSON object as a string. The final object must fit
+in 8192 UTF-8 bytes. A successful response confirms WhatsApp accepted the reply.
+The bot may still ignore it.
+
 ## Buttons
 
 ```sh

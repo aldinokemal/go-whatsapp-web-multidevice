@@ -32,7 +32,7 @@ func InitMcpSend(sendService domainSend.ISendUsecase, resolver deviceResolver) *
 
 func (s *SendHandler) AddSendTools(mcpServer *server.MCPServer) {
 	tool := mcpg.NewTool("whatsapp_send",
-		mcpg.WithDescription("Send a WhatsApp message. The `type` field selects what to send: text, image, video, audio, document, sticker, location, contact, poll, link, interactive (experimental native-flow buttons or image carousel, immediate only), forward an existing message, chat_presence (start or stop typing for a phone number, LID, or group JID), or presence (set this account online/offline; no phone)."),
+		mcpg.WithDescription("Send a WhatsApp message. The `type` field selects what to send: text, image, video, audio, document, sticker, location, contact, poll, link, interactive (experimental native-flow buttons or image carousel, immediate only), forward an existing message, chat_presence (show or clear typing or recording audio for a phone number, LID, or group JID), or presence (set this account online/offline; no phone)."),
 		mcpg.WithTitleAnnotation("Send WhatsApp Message"),
 		mcpg.WithReadOnlyHintAnnotation(false),
 		mcpg.WithDestructiveHintAnnotation(false),
@@ -108,6 +108,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			ReplyMessageID:  &replyID,
 			Mentions:        request.GetStringSlice("mentions", nil),
 			AllowReshare:    request.GetBool("allow_reshare", false),
+			AsGroupStatus:   request.GetBool("as_group_status", false),
 		})
 	case "image":
 		res, err = s.sendService.SendImage(ctx, domainSend.ImageRequest{
@@ -121,6 +122,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			Compress:       request.GetBool("compress", true),
 			HD:             request.GetBool("hd", false),
 			AllowReshare:   request.GetBool("allow_reshare", false),
+			AsGroupStatus:  request.GetBool("as_group_status", false),
 		})
 	case "video":
 		res, err = s.sendService.SendVideo(ctx, domainSend.VideoRequest{
@@ -132,9 +134,11 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			Mentions:       request.GetStringSlice("mentions", nil),
 			ViewOnce:       request.GetBool("view_once", false),
 			GifPlayback:    request.GetBool("gif_playback", false),
+			AsNote:         request.GetBool("as_note", false),
 			Compress:       request.GetBool("compress", false),
 			HD:             request.GetBool("hd", false),
 			AllowReshare:   request.GetBool("allow_reshare", false),
+			AsGroupStatus:  request.GetBool("as_group_status", false),
 		})
 	case "audio":
 		res, err = s.sendService.SendAudio(ctx, domainSend.AudioRequest{
@@ -167,6 +171,8 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			BaseRequest: base,
 			Latitude:    request.GetString("latitude", ""),
 			Longitude:   request.GetString("longitude", ""),
+			Name:        request.GetString("name", ""),
+			Address:     request.GetString("address", ""),
 		})
 	case "contact":
 		res, err = s.sendService.SendContact(ctx, domainSend.ContactRequest{

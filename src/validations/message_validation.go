@@ -33,7 +33,7 @@ func ValidateRevokeMessage(ctx context.Context, request domainMessage.RevokeRequ
 		return pkgError.ValidationError(err.Error())
 	}
 
-	return nil
+	return validateGroupStatusPhone(request.AsGroupStatus, request.Phone)
 }
 
 // ValidateUpdateMessage checks an edit request. MediaType, when set, must be

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -49,8 +50,10 @@ type serviceMessage struct {
 	pollGroupInfoFn func(context.Context, types.JID) (*types.GroupInfo, error)
 	validateJIDFn   func(client *whatsmeow.Client, jid string) (types.JID, error)
 	markReadFn      markReadFunc
-	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error)
+	sendMessageFn   func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	sendAppStateFn  func(ctx context.Context, client *whatsmeow.Client, patch appstate.PatchInfo) error
+	// sendChannelReactionFn reacts to a channel post; nil uses whatsapp.SendChannelReaction.
+	sendChannelReactionFn func(ctx context.Context, client *whatsmeow.Client, channel types.JID, serverID types.MessageServerID, emoji string) (whatsmeow.SendResponse, error)
 	// newsletterMessagesFn lists a channel's latest messages; nil uses whatsmeow.
 	newsletterMessagesFn func(ctx context.Context, client *whatsmeow.Client, channel types.JID) ([]*types.NewsletterMessage, error)
 
@@ -73,11 +76,11 @@ func (service serviceMessage) validateJID(client *whatsmeow.Client, jid string) 
 	return utils.ValidateJidWithLogin(client, jid)
 }
 
-func (service serviceMessage) sendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+func (service serviceMessage) sendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, message *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	if service.sendMessageFn != nil {
-		return service.sendMessageFn(ctx, client, recipient, message)
+		return service.sendMessageFn(ctx, client, recipient, message, extra...)
 	}
-	return client.SendMessage(ctx, recipient, message)
+	return client.SendMessage(ctx, recipient, message, extra...)
 }
 
 func (service serviceMessage) markRead(ctx context.Context, client *whatsmeow.Client, ids []types.MessageID, timestamp time.Time, chat, sender types.JID, receiptTypeExtra ...types.ReceiptType) error {
@@ -91,7 +94,7 @@ func (service serviceMessage) sendAppState(ctx context.Context, client *whatsmeo
 	if service.sendAppStateFn != nil {
 		return service.sendAppStateFn(ctx, client, patch)
 	}
-	return client.SendAppState(ctx, patch)
+	return whatsapp.SendAppState(ctx, client, patch)
 }
 
 func (service serviceMessage) deleteStoredMessage(deviceID, messageID, chatJID string) error {
@@ -305,6 +308,9 @@ func (service serviceMessage) PollVote(ctx context.Context, request domainMessag
 	if err != nil {
 		return response, err
 	}
+	if chat.Server == types.NewsletterServer {
+		return response, pkgError.ValidationError("phone: voting in a channel poll is not supported.")
+	}
 	key, _, err := service.storedMessageKey(ctx, client, request.Phone, chat, request.MessageID)
 	if err != nil {
 		return response, err
@@ -456,6 +462,10 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 		return response, err
 	}
 
+	if dataWaRecipient.Server == types.NewsletterServer {
+		return service.reactToChannelMessage(ctx, client, dataWaRecipient, request)
+	}
+
 	// Determine the sender of the original message for BuildReaction.
 	// BuildReaction uses BuildMessageKey internally, which correctly sets the
 	// Participant field for group chats — required by the WhatsApp protocol.
@@ -492,6 +502,32 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 	return response, nil
 }
 
+// reactToChannelMessage names the post by its server ID. WhatsApp rejects the
+// ordinary reaction message in a channel with error 479.
+func (service serviceMessage) reactToChannelMessage(ctx context.Context, client *whatsmeow.Client, channel types.JID, request domainMessage.ReactionRequest) (response domainMessage.GenericResponse, err error) {
+	posts, err := service.latestNewsletterMessages(ctx, client, channel)
+	if err != nil {
+		return response, err
+	}
+	i := slices.IndexFunc(posts, func(post *types.NewsletterMessage) bool {
+		return post != nil && string(post.MessageID) == request.MessageID
+	})
+	if i < 0 {
+		return response, newsletterMessageNotFound(request.MessageID)
+	}
+	react := whatsapp.SendChannelReaction
+	if service.sendChannelReactionFn != nil {
+		react = service.sendChannelReactionFn
+	}
+	ts, err := react(ctx, client, channel, posts[i].MessageServerID, request.Emoji)
+	if err != nil {
+		return response, err
+	}
+	response.MessageID = ts.ID
+	response.Status = fmt.Sprintf("Reaction sent to %s (server timestamp: %s)", request.Phone, ts.Timestamp)
+	return response, nil
+}
+
 func (service serviceMessage) RevokeMessage(ctx context.Context, request domainMessage.RevokeRequest) (response domainMessage.GenericResponse, err error) {
 	if err = validations.ValidateRevokeMessage(ctx, request); err != nil {
 		return response, err
@@ -513,6 +549,7 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 	// IsFromMe belongs to a device's copy of the message, so resolve it
 	// within the current device and chat before choosing self- or admin-revoke.
 	senderJID := types.EmptyJID
+	var extra []whatsmeow.SendRequestExtra
 	deviceID := storageDeviceID(ctx)
 	if service.chatStorageRepo == nil || deviceID == "" {
 		return response, fmt.Errorf("cannot revoke without device-scoped chat storage")
@@ -535,7 +572,15 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 		}
 	}
 
-	ts, err := service.sendMessage(ctx, client, dataWaRecipient, client.BuildRevoke(dataWaRecipient, senderJID, request.MessageID))
+	isStatus := request.AsGroupStatus
+	if message != nil {
+		isStatus = utils.IsGroupStatusMetadata(message.ContextMetadata)
+	}
+	if isStatus {
+		extra = append(extra, groupStatusExtra())
+	}
+
+	ts, err := service.sendMessage(ctx, client, dataWaRecipient, client.BuildRevoke(dataWaRecipient, senderJID, request.MessageID), extra...)
 	if err != nil {
 		return response, err
 	}
@@ -595,39 +640,10 @@ func (service serviceMessage) DeleteMessage(ctx context.Context, request domainM
 	return service.deleteStoredMessage(target.DeviceID, request.MessageID, key.GetRemoteJID())
 }
 
-// updateStoredMessage mirrors an edit sent through the API into local chat
-// storage, the same way deleteStoredMessage does for a revoke or delete.
-//
-// An edit that ARRIVES from another device is already applied: CreateMessage
-// spots the MESSAGE_EDIT protocol message and calls storeEditedMessage. An edit
-// we send ourselves is never echoed back to us, so nothing applied it, and the
-// stored copy keeps the text as first sent — indefinitely.
-//
-// That matters beyond the chat viewer, because mergeReplyContext builds a
-// reply's quoted context from the stored copy. Quoting a message that was edited
-// therefore sends the recipient the PRE-EDIT text, so the quote can show wording
-// the message no longer contains.
-//
-// The edit is replayed in the ProtocolMessage shape CreateMessage already
-// recognises, so it runs through the existing, tested edit path (content update
-// plus a message_edits history row) rather than a second implementation that
-// could drift from it. It replays the content that was sent, so a row created
-// for a message missing from storage gets that content's type and media.
-//
-// This is an adapter for local storage, not a claim of equivalence with a
-// dispatched event. whatsmeow's ParseWebMessage unwraps MESSAGE_EDIT before a
-// history-synced edit is handled (Info.ID becomes the target id and Message
-// becomes the edited content); only the live receive path leaves the
-// ProtocolMessage intact.
-func (service serviceMessage) updateStoredMessage(
-	ctx context.Context,
-	client *whatsmeow.Client,
-	messageID string,
-	recipient types.JID,
-	edited *waE2E.Message,
-	editEventID string,
-	editedAt time.Time,
-) error {
+// API edits are not echoed. Replay the sent protocol locally so the same
+// storage path sees the original key, replacement media and millisecond time.
+func (service serviceMessage) updateStoredMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, edit *waE2E.Message, ack whatsmeow.SendResponse) error {
+	messageID := edit.GetProtocolMessage().GetKey().GetID()
 	if service.chatStorageRepo == nil {
 		return fmt.Errorf("WhatsApp action succeeded, but local message %s could not be updated without chat storage", messageID)
 	}
@@ -644,20 +660,10 @@ func (service serviceMessage) updateStoredMessage(
 				Sender:   senderJID,
 				IsFromMe: true,
 			},
-			ID:        editEventID,
-			Timestamp: editedAt,
+			ID:        ack.ID,
+			Timestamp: ack.Timestamp,
 		},
-		Message: &waE2E.Message{
-			ProtocolMessage: &waE2E.ProtocolMessage{
-				Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
-				Key: &waCommon.MessageKey{
-					ID:        proto.String(messageID),
-					RemoteJID: proto.String(recipient.String()),
-					FromMe:    proto.Bool(true),
-				},
-				EditedMessage: edited,
-			},
-		},
+		Message: edit,
 	}
 
 	if err := whatsapp.StoreMessageEvent(ctx, service.chatStorageRepo, evt); err != nil {
@@ -742,7 +748,7 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	}
 
 	if !uncachedCaptionEdit {
-		if err := service.updateStoredMessage(ctx, client, request.MessageID, dataWaRecipient.ToNonAD(), msg, ts.ID, ts.Timestamp); err != nil {
+		if err := service.updateStoredMessage(ctx, client, dataWaRecipient.ToNonAD(), edit.GetEditedMessage().GetMessage(), ts); err != nil {
 			return response, err
 		}
 	}
@@ -752,9 +758,25 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 	return response, nil
 }
 
-// newsletterEditLookback is how many of a channel's latest messages an edit
-// searches for its target. It is the largest page GOWA requests elsewhere.
-const newsletterEditLookback = 100
+// newsletterLookback is how many of a channel's latest messages an edit or
+// reaction searches for its target. It is the largest page GOWA requests elsewhere.
+const newsletterLookback = 100
+
+func (service serviceMessage) latestNewsletterMessages(ctx context.Context, client *whatsmeow.Client, channel types.JID) (messages []*types.NewsletterMessage, err error) {
+	if service.newsletterMessagesFn != nil {
+		messages, err = service.newsletterMessagesFn(ctx, client, channel)
+	} else {
+		messages, err = client.GetNewsletterMessages(ctx, channel, &whatsmeow.GetNewsletterMessagesParams{Count: newsletterLookback})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get channel messages: %w", err)
+	}
+	return messages, nil
+}
+
+func newsletterMessageNotFound(messageID string) error {
+	return pkgError.ValidationError(fmt.Sprintf("message_id: %s is not among the channel's latest %d messages.", messageID, newsletterLookback))
+}
 
 // newsletterEdit returns the content of a channel edit. whatsmeow sends it as a
 // plaintext stanza with edit="3", the target's ID and no edit key, and WhatsApp
@@ -762,17 +784,9 @@ const newsletterEditLookback = 100
 // and a Conversation turns an image or link preview into plain text. The edit
 // copies the original from the channel and replaces only its text or caption.
 func (service serviceMessage) newsletterEdit(ctx context.Context, client *whatsmeow.Client, channel types.JID, messageID, text string) (*waE2E.Message, error) {
-	var (
-		messages []*types.NewsletterMessage
-		err      error
-	)
-	if service.newsletterMessagesFn != nil {
-		messages, err = service.newsletterMessagesFn(ctx, client, channel)
-	} else {
-		messages, err = client.GetNewsletterMessages(ctx, channel, &whatsmeow.GetNewsletterMessagesParams{Count: newsletterEditLookback})
-	}
+	messages, err := service.latestNewsletterMessages(ctx, client, channel)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get channel messages: %w", err)
+		return nil, err
 	}
 	for _, original := range messages {
 		if original == nil || string(original.MessageID) != messageID || original.Message == nil {
@@ -799,7 +813,7 @@ func (service serviceMessage) newsletterEdit(ctx context.Context, client *whatsm
 		}
 		return msg, nil
 	}
-	return nil, pkgError.ValidationError(fmt.Sprintf("message_id: %s is not among the channel's latest %d messages.", messageID, newsletterEditLookback))
+	return nil, newsletterMessageNotFound(messageID)
 }
 
 // containsLinkToken reports whether link already appears in text as a complete

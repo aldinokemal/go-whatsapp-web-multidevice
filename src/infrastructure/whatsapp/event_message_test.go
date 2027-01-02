@@ -665,10 +665,11 @@ func TestBuildEventPayloadAlbumItemIncludesAlbumID(t *testing.T) {
 	eventType, payload := buildEventPayload(context.Background(), nil, evt)
 	assert.Equal(t, EventTypeMessage, eventType)
 	assert.Equal(t, "ALBUM1", payload["album_id"])
+	assert.Equal(t, map[string]any{"type": "media_album", "parent_id": "ALBUM1"}, payload["association"])
 	assert.Contains(t, payload, "image")
 }
 
-func TestBuildEventPayloadIgnoresNonAlbumAssociations(t *testing.T) {
+func TestBuildEventPayloadNonAlbumAssociationHasNoAlbumID(t *testing.T) {
 	previous := config.WhatsappAutoDownloadMedia
 	config.WhatsappAutoDownloadMedia = false
 	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = previous })
@@ -687,6 +688,24 @@ func TestBuildEventPayloadIgnoresNonAlbumAssociations(t *testing.T) {
 	_, payload := buildEventPayload(context.Background(), nil, evt)
 	_, hasAlbumID := payload["album_id"]
 	assert.False(t, hasAlbumID)
+	assert.Equal(t, map[string]any{"type": "motion_photo", "parent_id": "PARENT"}, payload["association"])
+}
+
+func TestBuildEventPayloadOmitsAssociationWithoutParent(t *testing.T) {
+	previous := config.WhatsappAutoDownloadMedia
+	config.WhatsappAutoDownloadMedia = false
+	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = previous })
+
+	hdType := waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD
+	evt := albumEventForTest("ITEM3", &waE2E.Message{
+		ImageMessage: &waE2E.ImageMessage{},
+		MessageContextInfo: &waE2E.MessageContextInfo{
+			MessageAssociation: &waE2E.MessageAssociation{AssociationType: &hdType},
+		},
+	})
+
+	_, payload := buildEventPayload(context.Background(), nil, evt)
+	assert.NotContains(t, payload, "association")
 }
 
 func TestAlbumHeaderIsNotForwardedToChatwootAsUnsupported(t *testing.T) {
@@ -697,4 +716,42 @@ func TestAlbumHeaderIsNotForwardedToChatwootAsUnsupported(t *testing.T) {
 	assert.True(t, isAlbumHeaderPayload(eventType, payload))
 	assert.False(t, isAlbumHeaderPayload(EventTypeMessage, map[string]any{"album_id": "ALBUM2", "image": "x.jpg"}))
 	assert.False(t, isAlbumHeaderPayload(EventTypeMessageReaction, payload))
+}
+
+func TestIsDualUploadCopy(t *testing.T) {
+	associated := func(kind waE2E.MessageAssociation_AssociationType, child *waE2E.Message) *waE2E.Message {
+		return &waE2E.Message{
+			MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+				AssociationType:  kind.Enum(),
+				ParentMessageKey: &waCommon.MessageKey{ID: protoString("PARENT")},
+			}},
+			AssociatedChildMessage: &waE2E.FutureProofMessage{Message: child},
+		}
+	}
+	image := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
+	video := &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}}
+
+	assert.True(t, isDualUploadCopy(associated(waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD, image)))
+	assert.True(t, isDualUploadCopy(associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, video)))
+
+	// A motion photo's clip is content of its own, so it is still posted.
+	assert.False(t, isDualUploadCopy(associated(waE2E.MessageAssociation_MOTION_PHOTO, video)))
+
+	orphan := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, video)
+	orphan.MessageContextInfo.MessageAssociation.ParentMessageKey = nil
+	assert.False(t, isDualUploadCopy(orphan))
+
+	withContent := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, video)
+	withContent.Conversation = protoString("text of its own")
+	assert.False(t, isDualUploadCopy(withContent))
+
+	// An HD video can also arrive without the envelope.
+	unwrapped := associated(waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD, nil)
+	unwrapped.AssociatedChildMessage = nil
+	unwrapped.VideoMessage = &waE2E.VideoMessage{}
+	assert.True(t, isDualUploadCopy(unwrapped))
+
+	// Media without an association is an ordinary message.
+	assert.False(t, isDualUploadCopy(video))
+	assert.False(t, isDualUploadCopy(nil))
 }

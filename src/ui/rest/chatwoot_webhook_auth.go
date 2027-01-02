@@ -320,5 +320,14 @@ func (h *ChatwootHandler) chatwootWebhookRouteGate(c fiber.Ctx, route *chatwootW
 		logrus.Warnf("Chatwoot Webhook: Refusing a signed request whose identical copy is still being handled (%s)", chatwootSignatureHeader)
 		return fiber.StatusServiceUnavailable
 	}
+	// Use the verified row. A second lookup after deletion or rebinding
+	// could expose the agent's name despite the device's opt-out.
+	route.SignMsg, route.SignDelimiter = config.ChatwootSignMsg, config.ChatwootSignDelimiter
+	if cfg != nil && cfg.SignMsg != nil {
+		route.SignMsg = *cfg.SignMsg
+	}
+	if cfg != nil && cfg.SignDelimiter != nil {
+		route.SignDelimiter = *cfg.SignDelimiter
+	}
 	return 0
 }

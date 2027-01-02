@@ -1,13 +1,15 @@
 package config
 
 import (
+	"path"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 )
 
 var (
-	AppVersion             = "v10.8.0"
+	AppVersion             = "v10.11.1"
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
@@ -63,13 +65,14 @@ var (
 	WhatsappAutoMarkRead      = false // Auto-mark incoming messages as read
 	WhatsappAutoDownloadMedia = true  // Auto-download media from incoming messages
 	WhatsappIgnoreStatusMedia = false // Ignore downloading status media
+	WhatsappSendExactNumber   = false // Reject a number registered under another spelling instead of sending to that spelling
 	WhatsappWebhook           []string
 	// WhatsappWebhookSecret signs outbound webhooks. Empty, and the published
 	// default "secret", are replaced at startup with a random per-process key
 	// so receivers are not asked to trust a key that ships in the documentation.
 	WhatsappWebhookSecret             = ""
 	WhatsappWebhookInsecureSkipVerify = false                    // Skip TLS certificate verification for webhooks (insecure)
-	WhatsappWebhookEvents             []string                   // Whitelist of events to forward to webhook (empty = all events)
+	WhatsappWebhookEvents             []string                   // Whitelist of events to forward to webhook (empty = all events except device.qr)
 	WhatsappWebhookIgnoreJids         []string                   // JIDs (or "@g.us"/"@s.whatsapp.net"/"@lid" wildcards) to skip when forwarding to webhooks
 	WhatsappWebhookAllDeviceReceipts  = false                    // Forward receipts from all linked devices, not only the primary device
 	WhatsappWebhookIncludeOutgoing    = false                    // Forward messages sent through the API as message events with source "api"
@@ -227,4 +230,9 @@ func MediaUploadLimit(field string) int64 {
 	default:
 		return 0
 	}
+}
+
+// StaticPrefix is shared by file URL generation, authorization and serving.
+func StaticPrefix() string {
+	return path.Join("/", strings.TrimSpace(AppBasePath), "statics")
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,8 +82,8 @@ func TestPublicStaticPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := publicStaticPath(tt.filePath); got != tt.want {
-				t.Fatalf("publicStaticPath() = %q, want %q", got, tt.want)
+			if got := deviceapi.StoredFilePath(t.Context(), tt.filePath); got != tt.want {
+				t.Fatalf("StoredFilePath() = %q, want %q", got, tt.want)
 			}
 		})
 	}

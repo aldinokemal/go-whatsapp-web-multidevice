@@ -17,10 +17,19 @@ to drain pending writes before shutdown.
   embedding `BaseRequest`. An omitted duration inherits the device's stored chat
   timer and an explicit zero disables it. `mergeReplyContext` must use
   `GetMessageByIDAndDevice` to keep quotes scoped to the sending device.
+- `group_status.go` posts to a group's status feed. A revoke needs the same stanza
+  marker, and GOWA finds out from `is_group_status` in the stored context metadata.
+  Store an acknowledged group status before returning its ID, and say so in the
+  response when that write fails. `as_group_status` on the revoke covers a
+  missing row.
+  `CheckPermissions` is required: WhatsApp accepts a member's status in an
+  admins-only group and delivers it to nobody.
 - `SendForward` reuses stored media by default. `force_reupload` recovers media
   before sending. Newsletter media always needs a fresh upload and its handle.
   Never resend after an ambiguous WhatsApp acknowledgement.
-- `wrapSendMessage` calls whatsmeow's `SendMessage` and normalizes errors. Code 463
+- `wrapSendMessage` calls `whatsapp.SendMessage` and normalizes errors. It sends channel
+  polls itself because whatsmeow omits their `polltype`. Channel reactions go through
+  `SendChannelReaction` with the post's server ID. Both wait for WhatsApp's answer. Code 463
   is surfaced as a server-side reach-out restriction; whatsmeow owns the token lifecycle.
   Persist the acknowledged poll with its options before releasing the idempotency key.
   On a failed transaction, keep the message ID and warn that local voting data is
@@ -30,6 +39,8 @@ to drain pending writes before shutdown.
   policy later changes or cannot be confirmed. Do not log endpoint URLs.
   Use the paired sender snapshot for idempotency, poll secrets and scheduled
   IDs. Resolve unique mentions within the parent send deadline.
+  Resolve recipients through `lookupForSend`: `WHATSAPP_SEND_EXACT_NUMBER` skips
+  the phone-number lookup there, so sends never switch spelling.
   After HTTP requests and the scheduler finish, drain the base sender with
   `Wait` before closing storage.
   `sendAndStore` also applies an `Idempotency-Key` from the context
@@ -98,10 +109,11 @@ to drain pending writes before shutdown.
   Preserve the poll creator in the original message key. For a group poll
   created under a phone JID, refresh group info before voting. Use the
   current group addressing mode for the voter, including withdrawals.
-  Direct votes use the paired LID. Only whatsmeow writes the actual poll ID in the
-  message secret store. Reserve keyed retries under `gowa-poll-retry:` so
-  a phone alias cannot mask the original LID. An explicit empty option
-  list withdraws a vote. Never infer a missing list.
+  Direct votes use the paired LID. Only whatsmeow, and `whatsapp.SendMessage` for
+  channel polls, write the actual poll ID in the message secret store. Reserve
+  keyed retries under `gowa-poll-retry:` so a phone alias cannot mask the
+  original LID. An explicit empty option list withdraws a vote. Never infer a
+  missing list.
   Chat deletion uses the latest message across phone and LID aliases. Clean up
   only the acknowledged range, after `SendAppState` succeeds.
 - `group.go` handles participant JIDs and group settings, `user.go` account/contact

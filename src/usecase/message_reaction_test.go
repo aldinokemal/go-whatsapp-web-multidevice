@@ -7,11 +7,13 @@ import (
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestReactMessageUsesCurrentDeviceAndChat(t *testing.T) {
@@ -79,7 +81,7 @@ func TestReactMessageUsesCurrentDeviceAndChat(t *testing.T) {
 				return groupJID, nil
 			}
 			sent := false
-			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, recipient types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+			service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, recipient types.JID, message *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 				sent = true
 				assert.Equal(t, groupJID, recipient)
 				reaction := message.GetReactionMessage()
@@ -102,4 +104,42 @@ func TestReactMessageUsesCurrentDeviceAndChat(t *testing.T) {
 			assert.Equal(t, "reaction-1", response.MessageID)
 		})
 	}
+}
+
+// WhatsApp rejects an ordinary reaction message in a channel. A channel reaction
+// names the post by its server ID instead.
+func TestReactMessageOnChannelUsesTheServerID(t *testing.T) {
+	service, ctx, _, sent := channelEditTestService(t, channelMessage("post-1", &waE2E.Message{Conversation: proto.String("hello")}))
+	type reaction struct {
+		channel  types.JID
+		serverID types.MessageServerID
+		emoji    string
+	}
+	var reactions []reaction
+	service.sendChannelReactionFn = func(_ context.Context, _ *whatsmeow.Client, channel types.JID, serverID types.MessageServerID, emoji string) (whatsmeow.SendResponse, error) {
+		reactions = append(reactions, reaction{channel, serverID, emoji})
+		return whatsmeow.SendResponse{ID: "reaction-1"}, nil
+	}
+	for _, emoji := range []string{"👍", ""} {
+		response, err := service.ReactMessage(ctx, domainMessage.ReactionRequest{MessageID: "post-1", Phone: testChannel.String(), Emoji: emoji})
+		require.NoError(t, err)
+		assert.Equal(t, "reaction-1", response.MessageID)
+	}
+	assert.Equal(t, []reaction{{testChannel, 7, "👍"}, {testChannel, 7, ""}}, reactions)
+
+	_, err := service.ReactMessage(ctx, domainMessage.ReactionRequest{MessageID: "older-post", Phone: testChannel.String(), Emoji: "👍"})
+	var validation pkgError.ValidationError
+	require.ErrorAs(t, err, &validation)
+	assert.Len(t, reactions, 2)
+	assert.Nil(t, sent())
+}
+
+// No known way to vote in a channel poll works yet, see tulir/whatsmeow#908.
+func TestPollVoteRejectsChannels(t *testing.T) {
+	service, ctx, _, sent := channelEditTestService(t)
+	_, err := service.PollVote(ctx, domainMessage.PollVoteRequest{MessageID: "poll-1", Phone: testChannel.String(), Options: []string{"Yes"}})
+	var validation pkgError.ValidationError
+	require.ErrorAs(t, err, &validation)
+	require.ErrorContains(t, err, "channel")
+	assert.Nil(t, sent())
 }

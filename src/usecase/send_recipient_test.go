@@ -5,6 +5,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -25,6 +29,7 @@ type fakeRecipientLookup struct {
 	numbers  []types.IsOnWhatsAppResponse
 	userInfo map[types.JID]types.UserInfo
 	err      error
+	infoErr  error
 	calls    int
 }
 
@@ -35,7 +40,7 @@ func (f *fakeRecipientLookup) IsOnWhatsApp(context.Context, []string) ([]types.I
 
 func (f *fakeRecipientLookup) GetUserInfo(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
 	f.calls++
-	return f.userInfo, f.err
+	return f.userInfo, f.infoErr
 }
 
 func TestRegisteredRecipient(t *testing.T) {
@@ -45,13 +50,14 @@ func TestRegisteredRecipient(t *testing.T) {
 	group := types.NewJID("120363000000000000", types.GroupServer)
 
 	for _, tc := range []struct {
-		name      string
-		jid       types.JID
-		lids      fakeLIDs
-		lookup    *fakeRecipientLookup
-		want      types.JID
-		wantErr   error
-		wantCalls int
+		name          string
+		jid           types.JID
+		lids          fakeLIDs
+		lookup        *fakeRecipientLookup
+		want          types.JID
+		wantErr       error
+		wantTransient bool
+		wantCalls     int
 	}{
 		{name: "groups are sent as given", jid: group, lookup: &fakeRecipientLookup{}, want: group},
 		{name: "a known number costs no lookup", jid: typed, lids: fakeLIDs{lid: lid}, lookup: &fakeRecipientLookup{}, want: typed},
@@ -79,10 +85,18 @@ func TestRegisteredRecipient(t *testing.T) {
 			wantCalls: 2,
 		},
 		{
-			name:      "a failed lookup is an error",
+			name:          "a transient lookup failure is retryable",
+			jid:           typed,
+			lookup:        &fakeRecipientLookup{err: context.DeadlineExceeded},
+			wantErr:       context.DeadlineExceeded,
+			wantTransient: true,
+			wantCalls:     1,
+		},
+		{
+			name:      "a permanent lookup refusal stays permanent",
 			jid:       typed,
-			lookup:    &fakeRecipientLookup{err: context.DeadlineExceeded},
-			wantErr:   context.DeadlineExceeded,
+			lookup:    &fakeRecipientLookup{err: whatsmeow.ErrIQBadRequest},
+			wantErr:   whatsmeow.ErrIQBadRequest,
 			wantCalls: 1,
 		},
 	} {
@@ -91,12 +105,84 @@ func TestRegisteredRecipient(t *testing.T) {
 			require.Equal(t, tc.wantCalls, tc.lookup.calls)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
+				var transient pkgError.RecipientLookupError
+				require.Equal(t, tc.wantTransient, errors.As(err, &transient))
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestLookupLIDFallbackTimeout(t *testing.T) {
+	jid := types.NewJID("557312345678", types.DefaultUserServer)
+	lookup := &fakeRecipientLookup{
+		numbers: []types.IsOnWhatsAppResponse{{IsIn: true, JID: jid}},
+		infoErr: context.DeadlineExceeded,
+	}
+	_, err := lookupLID(t.Context(), fakeLIDs{}, lookup, jid)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	var transient pkgError.RecipientLookupError
+	require.ErrorAs(t, err, &transient)
+	require.Equal(t, 503, transient.StatusCode())
+}
+
+// The phone-number lookup would answer with another spelling here, so a send must not ask it.
+func TestRegisteredRecipientExactNumber(t *testing.T) {
+	previous := config.WhatsappSendExactNumber
+	config.WhatsappSendExactNumber = true
+	t.Cleanup(func() { config.WhatsappSendExactNumber = previous })
+
+	typed := types.NewJID("5573912345678", types.DefaultUserServer)
+	lid := types.NewJID("123456789012345", types.HiddenUserServer)
+	other := []types.IsOnWhatsAppResponse{{IsIn: true, PhoneNumber: types.NewJID("557312345678", types.DefaultUserServer)}}
+
+	for _, tc := range []struct {
+		name      string
+		lids      fakeLIDs
+		lookup    *fakeRecipientLookup
+		wantErr   error
+		wantCalls int
+	}{
+		{
+			name:      "a number registered under another spelling is rejected",
+			lookup:    &fakeRecipientLookup{numbers: other, userInfo: map[types.JID]types.UserInfo{typed: {}}},
+			wantErr:   whatsmeow.ErrRecipientNotOnWhatsApp,
+			wantCalls: 1,
+		},
+		{
+			name:      "the exact registered number is used",
+			lookup:    &fakeRecipientLookup{numbers: other, userInfo: map[types.JID]types.UserInfo{typed: {LID: lid}}},
+			wantCalls: 1,
+		},
+		{name: "a known number costs no lookup", lids: fakeLIDs{lid: lid}, lookup: &fakeRecipientLookup{}},
+		{
+			name:      "a failed lookup is an error",
+			lookup:    &fakeRecipientLookup{infoErr: context.DeadlineExceeded},
+			wantErr:   context.DeadlineExceeded,
+			wantCalls: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := registeredRecipient(t.Context(), tc.lids, lookupForSend(tc.lookup), typed)
+			require.Equal(t, tc.wantCalls, tc.lookup.calls)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, typed, got)
+		})
+	}
+
+	// GET /user/lid still answers with the registered spelling, so a caller can find it.
+	registered := other[0].PhoneNumber
+	response, err := lookupLID(t.Context(), fakeLIDs{}, &fakeRecipientLookup{
+		numbers: other, userInfo: map[types.JID]types.UserInfo{registered: {LID: lid}},
+	}, typed)
+	require.NoError(t, err)
+	require.Equal(t, registered.String(), response.PN)
 }
 
 func TestChatPresenceRecipient(t *testing.T) {
@@ -124,6 +210,36 @@ func TestChatPresenceRecipient(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestChatPresenceState(t *testing.T) {
+	for action, want := range map[string]struct {
+		state types.ChatPresence
+		media types.ChatPresenceMedia
+		label string
+	}{
+		"start":     {types.ChatPresenceComposing, types.ChatPresenceMediaText, "start typing"},
+		"recording": {types.ChatPresenceComposing, types.ChatPresenceMediaAudio, "start recording"},
+		"stop":      {types.ChatPresencePaused, types.ChatPresenceMediaText, "stop typing"},
+	} {
+		state, media, label, err := chatPresenceState(action)
+		require.NoError(t, err)
+		require.Equal(t, want.state, state, action)
+		require.Equal(t, want.media, media, action)
+		require.Equal(t, want.label, label, action)
+	}
+	_, _, _, err := chatPresenceState("typing")
+	require.Error(t, err)
+}
+
+func TestSendPresenceReportsDisconnectedDevice(t *testing.T) {
+	account := types.NewJID("62812", types.DefaultUserServer)
+	client := whatsmeow.NewClient(&store.Device{ID: &account, PushName: "GOWA"}, nil)
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("test", client, nil))
+
+	_, err := (&serviceSend{}).SendPresence(ctx, domainSend.PresenceRequest{Type: "available"})
+
+	require.ErrorIs(t, err, pkgError.ErrNotConnected)
 }
 
 func TestKeepMentionAfterLookupError(t *testing.T) {

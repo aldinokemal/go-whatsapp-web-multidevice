@@ -2,7 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -101,11 +100,11 @@ func TestSendPacingAgeFollowsPairedNumber(t *testing.T) {
 	manager, slot := reload()
 	slot.SetClient(&whatsmeow.Client{Store: &store.Device{ID: &first}})
 	require.True(t, slot.PairedSender().pairedAt.Equal(created))
-	require.NoError(t, manager.resetDeviceKeepSlot(slot, slot.GetClient()))
+	require.NoError(t, manager.resetDeviceKeepSlot(slot, slot.GetClient(), false))
 	manager, slot = reload()
 	same := pair(slot, types.NewADJID(first.User, 0, 2))
 	require.True(t, slot.PairedSender().pairedAt.Equal(created), "same number after logout and restart")
-	require.NoError(t, manager.resetDeviceKeepSlot(slot, same))
+	require.NoError(t, manager.resetDeviceKeepSlot(slot, same, false))
 	second := types.NewADJID("12025550104", 0, 3)
 	before := time.Now()
 	client := pair(slot, second)
@@ -144,6 +143,177 @@ func TestSendPacingCountsACKBeforeStorage(t *testing.T) {
 	require.ErrorContains(t, err, "daily allowance")
 }
 
+func TestSendPacingMinuteHoldsAcrossMidnight(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
+	now := time.Now().UTC().Truncate(utcDay).Add(-time.Second)
+	gate := NewSendPacing(func() time.Time { return now })
+	client, _ := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	reserve := func() (*PacingHold, error) {
+		return gate.Reserve(t.Context(), repo, slot, types.JID{})
+	}
+	hold, err := reserve()
+	require.NoError(t, err)
+	now = now.Add(time.Second)
+	_, err = reserve()
+	var limited pkgError.SendPacingError
+	require.ErrorAs(t, err, &limited)
+	require.Equal(t, time.Second, limited.RetryAfter)
+	hold.Finish(whatsmeow.SendResponse{}, whatsmeow.ErrNotLoggedIn)
+	hold, err = reserve()
+	require.NoError(t, err)
+	hold.Finish(whatsmeow.SendResponse{ID: "refused", Chat: types.NewJID("123", types.GroupServer)}, whatsmeow.ErrNoPermissionInGroup)
+	hold, err = reserve()
+	require.NoError(t, err, "whatsmeow refuses this send before dispatch")
+	hold.Finish(whatsmeow.SendResponse{ID: "uncertain", Chat: types.NewJID("123", types.DefaultUserServer)}, whatsmeow.ErrMessageTimedOut)
+	// A retry that would actually reach WhatsApp still needs a minute slot.
+	_, err = gate.Reserve(ContextWithSendMessageID(t.Context(), "uncertain"), repo, slot, types.JID{})
+	require.ErrorAs(t, err, &limited)
+	require.Equal(t, time.Minute, limited.RetryAfter)
+}
+
+// whatsmeow sends one message at a time, so a reservation can wait before it leaves.
+func TestSendPacingMinuteStartsAtTheOutcome(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	gate := NewSendPacing(func() time.Time { return now })
+	client, _ := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	requireWait := func(want time.Duration) {
+		t.Helper()
+		_, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
+		var limited pkgError.SendPacingError
+		require.ErrorAs(t, err, &limited)
+		require.Equal(t, want, limited.RetryAfter)
+		require.Equal(t, err, gate.Limited(t.Context(), slot))
+	}
+	require.NoError(t, gate.Limited(t.Context(), slot))
+	queued, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
+	require.NoError(t, err)
+	now = now.Add(40 * time.Second)
+	queued.Finish(whatsmeow.SendResponse{ID: "queued", Timestamp: now}, nil)
+	now = now.Add(20 * time.Second)
+	requireWait(40 * time.Second)
+
+	// Even another slot must wait for the first send's outcome. The
+	// whatsmeow send lock can be held past the end of a minute.
+	now = now.Add(40 * time.Second)
+	slow, err := gate.Reserve(t.Context(), repo, slot, types.JID{})
+	require.NoError(t, err)
+	slot = NewDeviceInstance("support", client, repo)
+	now = now.Add(75 * time.Second)
+	requireWait(time.Second)
+	slow.Finish(whatsmeow.SendResponse{ID: "slow", Timestamp: now}, nil)
+	requireWait(time.Minute)
+}
+
+func TestSendPacingMinuteRestoresEachAttempt(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 2
+	now := time.Date(2026, 12, 28, 12, 0, 0, 900000000, time.UTC)
+	clock := func() time.Time { return now }
+	gate := NewSendPacing(clock)
+	client, _ := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	to := types.NewJID("123", types.DefaultUserServer)
+	ctx := ContextWithSendMessageID(t.Context(), "same-id")
+	first, err := gate.Reserve(ctx, repo, slot, to)
+	require.NoError(t, err)
+	first.Finish(whatsmeow.SendResponse{ID: "same-id", Chat: to}, whatsmeow.ErrMessageTimedOut)
+	retry, err := gate.Reserve(ctx, repo, slot, to)
+	require.NoError(t, err)
+	retry.Finish(whatsmeow.SendResponse{ID: "same-id", Timestamp: now.Truncate(time.Second)}, nil)
+	now = now.Add(59200 * time.Millisecond)
+	for _, g := range []*SendPacing{gate, NewSendPacing(clock)} {
+		_, err = g.Reserve(t.Context(), repo, slot, to)
+		var limited pkgError.SendPacingError
+		require.ErrorAs(t, err, &limited)
+		require.Equal(t, 800*time.Millisecond, limited.RetryAfter)
+	}
+}
+
+func TestSendPacingMinuteClockMovesBack(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 2
+	now := time.Now().UTC()
+	account := pacedAccount{recent: []time.Time{now, now.Add(-30 * time.Second)}}
+	var limited pkgError.SendPacingError
+	require.ErrorAs(t, account.limitError(now, 300, ""), &limited)
+	require.Equal(t, 30*time.Second, limited.RetryAfter)
+	require.NoError(t, account.limitError(now.Add(30*time.Second), 300, ""))
+	account.phone = map[string]time.Time{"phone": now}
+	now = now.Add(-5 * time.Minute)
+	require.ErrorAs(t, account.limitError(now, 300, ""), &limited)
+	require.Equal(t, time.Minute, limited.RetryAfter)
+	require.NoError(t, account.limitError(now.Add(time.Minute), 300, ""))
+	account.recent = []time.Time{now}
+	require.NoError(t, account.limitError(now, 300, ""), "a backward step cannot revive an expired phone charge")
+}
+
+func TestSendPacingPhoneClockLeadAfterRestart(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
+	client, jid := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	msg := domain.Message{ID: "phone", DeviceID: jid.String(), ChatJID: "123@s.whatsapp.net",
+		Sender: jid.String(), IsFromMe: true, Content: "test", Timestamp: time.Now().Add(5 * time.Second)}
+	require.NoError(t, repo.StoreMessage(&msg))
+	now := msg.CreatedAt.Add(30 * time.Second)
+	gate := NewSendPacing(func() time.Time { return now })
+	var limited pkgError.SendPacingError
+	require.ErrorAs(t, gate.Limited(t.Context(), slot), &limited)
+	require.InDelta(t, 30, limited.RetryAfter.Seconds(), 0.001)
+	now = now.Add(31 * time.Second)
+	require.NoError(t, gate.Limited(t.Context(), slot))
+}
+
+func TestSendPacingPhoneTimeCorrections(t *testing.T) {
+	setSendPacing(t, true, []int{300})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
+	midnight := time.Now().UTC().Truncate(utcDay)
+	now := midnight.Add(-10 * time.Minute)
+	gate := NewSendPacing(func() time.Time { return now })
+	client, jid := pacingTestClient()
+	repo := eventTestStore(t)
+	slot := NewDeviceInstance("sales", client, repo)
+	msg := domain.Message{ID: "phone", DeviceID: jid.String(), ChatJID: "123@s.whatsapp.net",
+		Sender: jid.String(), IsFromMe: true, Content: "test", Timestamp: midnight.Add(-time.Second)}
+	require.NoError(t, repo.StoreMessage(&msg))
+	require.ErrorContains(t, gate.Limited(t.Context(), slot), "minute")
+	now = midnight.Add(5 * time.Second)
+	require.NoError(t, gate.Limited(t.Context(), slot), "midnight must not renew a previously clamped timestamp")
+
+	msg.ID, msg.Timestamp = "edited", now
+	require.NoError(t, repo.StoreMessage(&msg))
+	require.ErrorContains(t, gate.Limited(t.Context(), slot), "minute")
+	msg.Timestamp = now.Add(-50 * time.Second)
+	require.NoError(t, repo.StoreMessage(&msg))
+	var limited pkgError.SendPacingError
+	require.ErrorAs(t, gate.Limited(t.Context(), slot), &limited)
+	require.Equal(t, 10*time.Second, limited.RetryAfter)
+	msg.Timestamp = now.Add(-2 * time.Minute)
+	require.NoError(t, repo.StoreMessage(&msg))
+	require.NoError(t, gate.Limited(t.Context(), slot))
+}
+
 func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
 	_, account := pacingTestClient()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -155,6 +325,9 @@ func TestStoreSentMessageReportsARowItNeverWrote(t *testing.T) {
 
 func TestAutoReplyUsesTheSendAllowance(t *testing.T) {
 	setSendPacing(t, true, []int{1})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 1
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	// The refused reply is logged. Only the running app sets the logger.
 	shared, logger := Pacing, log
@@ -166,9 +339,11 @@ func TestAutoReplyUsesTheSendAllowance(t *testing.T) {
 	ctx := ContextWithDevice(t.Context(), NewDeviceInstance("auto-reply", client, repo))
 	contact := types.NewJID("628222000222", types.DefaultUserServer)
 	sent := 0
-	send := func(context.Context, *waE2E.Message) (whatsmeow.SendResponse, error) {
+	send := func(ctx context.Context, _ *waE2E.Message) (whatsmeow.SendResponse, error) {
 		sent++
-		return whatsmeow.SendResponse{ID: fmt.Sprintf("auto-reply-%d", sent), Timestamp: now}, nil
+		id := SendMessageIDFromContext(ctx)
+		require.NotEmpty(t, id)
+		return whatsmeow.SendResponse{ID: id, Timestamp: now}, nil
 	}
 	for range 2 {
 		sendAutoReply(ctx, repo, contact, "Back on Monday", send)

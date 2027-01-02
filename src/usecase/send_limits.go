@@ -25,15 +25,10 @@ const (
 	waveformMaxPCMBytes = waveformSampleRate * waveformMaxSeconds
 )
 
-// runExternal and runExternalOutput are replaceable so tests can prove an
-// oversized PDF never reaches a rasterizer.
-var runExternal = func(ctx context.Context, name string, args ...string) error {
-	return exec.CommandContext(ctx, name, args...).Run()
-}
-
-var runExternalOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).Output()
-}
+// Callers fix the executable when building the command. Tests replace only
+// execution to check PDF limits and sticker encoder fallback.
+var runExternal = (*exec.Cmd).Run
+var runExternalOutput = (*exec.Cmd).Output
 
 var pdfInfoPageSizePattern = regexp.MustCompile(`Page(?:\s+\d+)?\s+size:\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s+x\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s+pts`)
 
@@ -116,7 +111,11 @@ func pdfRasterPixels(widthPts, heightPts float64) (int, int, bool) {
 func pdfInfoPagePoints(path string) (float64, float64, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := runExternalOutput(ctx, "pdfinfo", "-f", "1", "-l", "1", path)
+	pdfinfo, err := mediaCommand(exec.CommandContext(ctx, "/usr/bin/pdfinfo", "-f", "1", "-l", "1", path), pdfinfoPathEnv)
+	if err != nil {
+		return 0, 0, false
+	}
+	out, err := runExternalOutput(pdfinfo)
 	if err != nil {
 		return 0, 0, false
 	}

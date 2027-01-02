@@ -414,7 +414,7 @@ func newMessageActionTestService(t *testing.T, remoteErr error) (serviceMessage,
 		validateJIDFn: func(_ *whatsmeow.Client, _ string) (types.JID, error) {
 			return recipient, nil
 		},
-		sendMessageFn: func(_ context.Context, _ *whatsmeow.Client, _ types.JID, _ *waE2E.Message) (whatsmeow.SendResponse, error) {
+		sendMessageFn: func(_ context.Context, _ *whatsmeow.Client, _ types.JID, _ *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 			return whatsmeow.SendResponse{ID: "action-1", Timestamp: timestamp}, remoteErr
 		},
 		sendAppStateFn: func(_ context.Context, _ *whatsmeow.Client, _ appstate.PatchInfo) error {

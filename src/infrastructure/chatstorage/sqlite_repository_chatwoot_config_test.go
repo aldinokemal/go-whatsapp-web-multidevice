@@ -556,6 +556,10 @@ func TestSQLiteRepositoryWebhookSecretMigrationKeepsExistingConfigs(t *testing.T
 	if err != nil || len(all) != 2 {
 		t.Fatalf("list after upgrade: %v (%d rows, want 2)", err, len(all))
 	}
+	for _, cfg := range all {
+		require.Nil(t, cfg.SignMsg)
+		require.Nil(t, cfg.SignDelimiter)
+	}
 	busine, err := repo.GetChatwootDeviceConfigByIdentifier("628111111111@s.whatsapp.net")
 	if err != nil || busine == nil {
 		t.Fatalf("get upgraded row: %v (%+v)", err, busine)
@@ -578,4 +582,40 @@ func TestSQLiteRepositoryWebhookSecretMigrationKeepsExistingConfigs(t *testing.T
 	if err != nil || got == nil || got.WebhookSecret != "channel-secret" || got.ID != busine.ID {
 		t.Fatalf("secret on upgraded row: %v (%+v)", err, got)
 	}
+}
+
+func TestSQLiteRepositoryChatwootDeviceConfigSignature(t *testing.T) {
+	checkChatwootDeviceConfigSignature(t, newTestSQLiteRepository(t))
+}
+
+func TestPostgresChatwootDeviceConfigSignature(t *testing.T) {
+	checkChatwootDeviceConfigSignature(t, newPostgresTestRepository(t))
+}
+
+func checkChatwootDeviceConfigSignature(t *testing.T, repo *SQLRepository) {
+	t.Helper()
+	off, dash := false, " - "
+	cfg := &domainChatStorage.ChatwootDeviceConfig{
+		DeviceID: "dev", DeviceJID: "628111111111@s.whatsapp.net", ChatwootURL: "https://chat.example.com",
+		AccountID: 1, InboxID: 5, APIToken: "tok", Enabled: true,
+	}
+	check := func(signMsg *bool, delimiter *string) {
+		t.Helper()
+		cfg.SignMsg, cfg.SignDelimiter = signMsg, delimiter
+		require.NoError(t, repo.SaveChatwootDeviceConfig(cfg))
+		byDevice, err := repo.GetChatwootDeviceConfig("dev")
+		require.NoError(t, err)
+		byInbox, err := repo.GetChatwootDeviceConfigByInbox(1, 5)
+		require.NoError(t, err)
+		all, err := repo.ListChatwootDeviceConfigs()
+		require.NoError(t, err)
+		require.Len(t, all, 1)
+		for _, got := range []*domainChatStorage.ChatwootDeviceConfig{byDevice, byInbox, all[0]} {
+			require.Equal(t, signMsg, got.SignMsg)
+			require.Equal(t, delimiter, got.SignDelimiter)
+		}
+	}
+	check(nil, nil)
+	check(&off, &dash)
+	check(nil, nil)
 }

@@ -20,6 +20,63 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
+func TestGetChatMessagesReactionsAcrossVerifiedAliases(t *testing.T) {
+	repo := newScopeFixture(t).repo
+	service := NewChatService(repo)
+	ctx := scopeContext(scopeDeviceA)
+	client := whatsapp.ClientFromContext(ctx)
+	const lid, phone = "111@lid", "628123@s.whatsapp.net"
+	now := time.Unix(1788249600, 0)
+	storeCopy := func(jid string) {
+		t.Helper()
+		require.NoError(t, repo.StoreChat(&domainChatStorage.Chat{DeviceID: scopeDeviceA, JID: jid, LastMessageTime: now}))
+		require.NoError(t, repo.StoreMessage(&domainChatStorage.Message{
+			DeviceID: scopeDeviceA, ChatJID: jid, ID: "shared", Sender: jid, Content: jid, Timestamp: now,
+		}))
+	}
+	check := func(jid, emoji string) {
+		t.Helper()
+		got, err := service.GetChatMessages(ctx, domainChat.GetChatMessagesRequest{ChatJID: jid, Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 1, got.Pagination.Total)
+		require.Len(t, got.Data, 1)
+		require.Equal(t, jid, got.Data[0].Content)
+		if emoji == "" {
+			require.Empty(t, got.Data[0].Reactions)
+			return
+		}
+		require.Len(t, got.Data[0].Reactions, 1)
+		require.Equal(t, emoji, got.Data[0].Reactions[0].Emoji)
+	}
+
+	storeCopy(lid)
+	reaction := &domainChatStorage.Reaction{
+		DeviceID: scopeDeviceA, ChatJID: lid, MessageID: "shared", ReactorJID: scopeDeviceA,
+		IsFromMe: true, Emoji: "👍", Timestamp: now,
+	}
+	require.NoError(t, repo.StoreReaction(reaction))
+	storeCopy(phone)
+	check(phone, "") // No verified mapping yet.
+	client.Store.LIDs = callLogsLIDs{}
+	check(phone, "👍") // The reaction still lives on the LID copy.
+	reaction.ChatJID, reaction.ChatAlias = phone, lid
+	reaction.Emoji, reaction.Timestamp = "older", now.Add(-time.Second)
+	require.NoError(t, repo.StoreReaction(reaction))
+	require.NoError(t, repo.StoreReaction(&domainChatStorage.Reaction{
+		DeviceID: scopeDeviceB, ChatJID: phone, MessageID: "shared", ReactorJID: scopeDeviceB, Emoji: "other", Timestamp: now,
+	}))
+	check(phone, "👍")
+	check(lid, "👍")
+	client.Store.LIDs = lidStoreStub{err: errors.New("mapping unavailable")}
+	check(lid, "")
+	check(phone, "👍")
+	client.Store.LIDs = callLogsLIDs{}
+	reaction.Emoji, reaction.Timestamp = "", now.Add(time.Second)
+	require.NoError(t, repo.StoreReaction(reaction))
+	check(lid, "")
+	check(phone, "")
+}
+
 func TestGetChatMessagesMapsReactions(t *testing.T) {
 	accountJID := types.NewJID("628999999999", types.DefaultUserServer)
 	deviceID := accountJID.String()
@@ -509,6 +566,10 @@ func (r *chatUsecaseRepoStub) ListChatLabels(string, []string) (map[string][]str
 	return nil, nil
 }
 
+func (r *chatUsecaseRepoStub) UpdateChatTimer(string, string, string, uint32) error {
+	panic("unexpected timer change")
+}
+
 func (r *chatUsecaseRepoStub) DeleteChatByDevice(string, time.Time, time.Time, ...string) error {
 	panic("unexpected chat deletion")
 }
@@ -706,6 +767,17 @@ func TestLastMessageKey(t *testing.T) {
 		assert.True(t, ts.Equal(sentAt))
 		require.NotEmpty(t, repo.devices)
 		assert.Equal(t, deviceID, repo.devices[0])
+	})
+
+	t.Run("group status only sets the time", func(t *testing.T) {
+		group := types.NewJID("120363025982934543", types.GroupServer)
+		repo := &lastMessageRepoStub{byChat: map[string][]*domainChatStorage.Message{
+			group.String(): {{ID: "STATUS", Sender: "628111111111", Timestamp: sentAt, ContextMetadata: `{"is_group_status":true}`}},
+		}}
+		ts, key, err := serviceChat{chatStorageRepo: repo}.lastMessageKey(context.Background(), deviceID, group, group.String())
+		require.NoError(t, err)
+		assert.Nil(t, key, "the status is not part of the conversation")
+		assert.True(t, ts.Equal(sentAt))
 	})
 
 	t.Run("group message carries the participant", func(t *testing.T) {

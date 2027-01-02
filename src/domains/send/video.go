@@ -12,6 +12,8 @@ type VideoRequest struct {
 	Compress       bool                  `json:"compress"`
 	HD             bool                  `json:"hd" form:"hd"`
 	GifPlayback    bool                  `json:"gif_playback" form:"gif_playback"`
+	AsNote         bool                  `json:"as_note,omitempty" form:"as_note"` // round video note (PtvMessage)
 	VideoURL       *string               `json:"video_url" form:"video_url"`
-	AllowReshare   bool                  `json:"allow_reshare,omitempty" form:"allow_reshare"` // status@broadcast only: let viewers reshare the status
+	AllowReshare   bool                  `json:"allow_reshare,omitempty" form:"allow_reshare"`     // status posts only: let viewers reshare the status
+	AsGroupStatus  bool                  `json:"as_group_status,omitempty" form:"as_group_status"` // group phone only: post as a 24-hour status of that group
 }

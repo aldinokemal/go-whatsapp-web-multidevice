@@ -24,6 +24,33 @@ func (e InvalidJID) StatusCode() int {
 	return http.StatusBadRequest
 }
 
+// RecipientLookupError marks a transient failure before dispatch. The caller
+// can retry without risking a duplicate send.
+type RecipientLookupError struct {
+	Phone string
+	Err   error
+}
+
+// Error for complying the error interface
+func (e RecipientLookupError) Error() string {
+	return fmt.Sprintf("failed to check %s on WhatsApp: %v", e.Phone, e.Err)
+}
+
+// Unwrap returns the failed lookup's error
+func (e RecipientLookupError) Unwrap() error {
+	return e.Err
+}
+
+// ErrCode will return the error code based on the error data type
+func (e RecipientLookupError) ErrCode() string {
+	return "RECIPIENT_LOOKUP_FAILED"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (e RecipientLookupError) StatusCode() int {
+	return http.StatusServiceUnavailable
+}
+
 type WebhookError string
 
 // Error for complying the error interface
@@ -101,6 +128,26 @@ func (e SendPacingError) StatusCode() int {
 // RetryAfterSeconds rounds up so a client that waits this long is admitted.
 func (e SendPacingError) RetryAfterSeconds() int {
 	return max(1, int(math.Ceil(e.RetryAfter.Seconds())))
+}
+
+// GroupAdminRequiredError means only admins can post in the group and this
+// account is not one. Unlike a validation error, the same request can succeed
+// later, so a recurring schedule keeps running.
+type GroupAdminRequiredError string
+
+// Error for complying the error interface
+func (e GroupAdminRequiredError) Error() string {
+	return string(e)
+}
+
+// ErrCode will return the error code based on the error data type
+func (e GroupAdminRequiredError) ErrCode() string {
+	return "GROUP_ADMIN_REQUIRED"
+}
+
+// StatusCode will return the HTTP status code based on the error data type
+func (e GroupAdminRequiredError) StatusCode() int {
+	return http.StatusForbidden
 }
 
 // AvatarNotSetError means the contact has no profile picture. It is a

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	mcpg "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -53,10 +54,10 @@ var toolScopes = map[string]map[string]string{
 		"live_updates_subscribe": oauth.ScopeManage, "live_updates_unsubscribe": oauth.ScopeManage,
 	},
 	"whatsapp_user": {
-		"info": oauth.ScopeRead, "check": oauth.ScopeRead, "business_profile": oauth.ScopeRead, "avatar": oauth.ScopeRead,
+		"info": oauth.ScopeRead, "check": oauth.ScopeRead, "lid": oauth.ScopeRead, "business_profile": oauth.ScopeRead, "avatar": oauth.ScopeRead,
 		"my_privacy": oauth.ScopeRead, "my_groups": oauth.ScopeRead, "my_newsletters": oauth.ScopeRead, "my_contacts_detailed": oauth.ScopeRead,
 		"subscribe_presence": oauth.ScopeManage, "set_push_name": oauth.ScopeManage, "set_about": oauth.ScopeManage,
-		"remove_avatar": oauth.ScopeManage,
+		"remove_avatar": oauth.ScopeManage, "set_privacy": oauth.ScopePrivacy,
 	},
 }
 
@@ -72,7 +73,8 @@ func requiredScope(tool, action string) string {
 	return "unmapped:" + tool + "/" + action
 }
 
-// scopeToolFilter hides tools the token cannot use for any action.
+// scopeToolFilter hides tools the token cannot use for any action and marks
+// the ones it can only read with as read-only.
 // shortcut: a visible tool still lists every action in its schema; the
 // middleware rejects the ungranted ones. Narrow the enum if clients need it.
 func scopeToolFilter(ctx context.Context, tools []mcpg.Tool) []mcpg.Tool {
@@ -82,14 +84,32 @@ func scopeToolFilter(ctx context.Context, tools []mcpg.Tool) []mcpg.Tool {
 	}
 	visible := tools[:0:0]
 	for _, tool := range tools {
+		granted, readOnly := false, true
 		for _, scope := range toolScopes[tool.Name] {
 			if grant.Allows(scope) {
-				visible = append(visible, tool)
-				break
+				granted = true
+				readOnly = readOnly && scope == oauth.ScopeRead
 			}
 		}
+		if !granted {
+			continue
+		}
+		if readOnly {
+			tool.Annotations.ReadOnlyHint = mcpg.ToBoolPtr(true)
+			tool.Annotations.DestructiveHint = mcpg.ToBoolPtr(false)
+		}
+		visible = append(visible, tool)
 	}
 	return visible
+}
+
+// argumentScope is a second scope an argument needs: a private group invite
+// is a message, so a manage-only token cannot send one.
+func argumentScope(request mcpg.CallToolRequest) string {
+	if request.Params.Name == "whatsapp_group" && request.GetString("action", "") == "add_participants" && request.GetBool("send_invite", false) {
+		return oauth.ScopeSend
+	}
+	return ""
 }
 
 // scopeMiddleware rejects a call whose action needs a scope the token lacks.
@@ -97,10 +117,21 @@ func scopeMiddleware(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 		if grant, ok := oauth.MCPGrant(ctx); ok {
 			action := request.GetString("action", "")
-			if scope := requiredScope(request.Params.Name, action); !grant.Allows(scope) {
-				return mcpg.NewToolResultError(fmt.Sprintf(
-					"insufficient scope: %s %s requires %s; re-authorize this client with that permission",
-					request.Params.Name, action, scope)), nil
+			_, keyed := deviceapi.Grant(ctx)
+			extra := argumentScope(request)
+			if keyed && request.Params.Name == "whatsapp_send" &&
+				(request.GetString("type", "") == "forward" || request.GetString("reply_message_id", "") != "") {
+				extra = oauth.ScopeRead
+			}
+			for _, scope := range []string{requiredScope(request.Params.Name, action), extra} {
+				if scope != "" && !grant.Allows(scope) {
+					if keyed {
+						return mcpg.NewToolResultError(deviceapi.ErrAccessDenied.Error()), nil
+					}
+					return mcpg.NewToolResultError(fmt.Sprintf(
+						"insufficient scope: %s %s requires %s; re-authorize this client with that permission",
+						request.Params.Name, action, scope)), nil
+				}
 			}
 		}
 		return next(ctx, request)

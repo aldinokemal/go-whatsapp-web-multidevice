@@ -20,7 +20,8 @@ var ErrVideoDropped = errors.New("worker video queue full")
 // Each process gets one call. An independent bounded queue prevents a stalled
 // worker from blocking the whatsmeow event loop or another device.
 type Process struct {
-	video    bool // immutable after the verified hello
+	path     string // verified source, set before the process is shared
+	video    bool   // immutable after the verified hello
 	events   chan wire.Message
 	commands chan wire.Message
 	stop     chan struct{}

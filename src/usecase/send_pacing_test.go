@@ -47,7 +47,7 @@ func newPacingFixture(t *testing.T, daily, newChats []int) *pacingFixture {
 
 	jid, _ := types.ParseJID(scopeDeviceA)
 	f := &pacingFixture{t: t, repo: newScopeFixture(t).repo, client: &whatsmeow.Client{Store: &store.Device{ID: &jid, LIDs: callLogsLIDs{}}}}
-	slot := whatsapp.NewDeviceInstance("device-a", f.client, nil)
+	slot := whatsapp.NewDeviceInstance("device-a", f.client, f.repo)
 	f.ctx = whatsapp.ContextWithDevice(context.Background(), slot)
 	// Noon of the UTC day the slot was created on.
 	f.now = slot.CreatedAt().UTC().Truncate(utcDay).Add(12 * time.Hour)
@@ -128,6 +128,39 @@ func TestSendPacingDisabledRunsNoQueries(t *testing.T) {
 	for i := range 3 {
 		require.NoError(t, f.send(pacingContact(i)))
 	}
+}
+
+func TestSendPacingRollingMinutePerAccount(t *testing.T) {
+	f := newPacingFixture(t, []int{300}, []int{30})
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 15
+
+	contact := pacingContact(1)
+	f.stored(idempotentMessageID(scopeDeviceA, t.Name()), contact, true, f.now.Add(-utcDay))
+	f.now = f.now.Add(30 * time.Second)
+	for range 15 {
+		require.NoError(t, f.send(contact))
+	}
+	requirePaced(t, f.send(contact), time.Minute, "minute")
+	f.restart()
+	f.now = f.now.Add(59 * time.Second)
+	f.ctx = whatsapp.ContextWithIdempotencyKey(f.ctx, t.Name())
+	require.NoError(t, f.send(contact), "a replay still returns its stored receipt")
+	require.EqualValues(t, 15, f.sends.Load())
+
+	f.ctx = scopeContext(scopeDeviceB)
+	f.client = whatsapp.ClientFromContext(f.ctx)
+	require.NoError(t, f.send(contact), "a different number has its own allowance")
+	f.service.Wait()
+
+	// A second slot for this number shares the remaining wait.
+	f.ctx = scopeContext(scopeDeviceA)
+	f.client = whatsapp.ClientFromContext(f.ctx)
+	requirePaced(t, f.send(pacingContact(2)), time.Second, "minute")
+	require.EqualValues(t, 16, f.sends.Load())
+	f.now = f.now.Add(time.Second)
+	require.NoError(t, f.send(contact))
 }
 
 func TestSendPacingDailyAllowanceFollowsUTCDays(t *testing.T) {
@@ -241,6 +274,114 @@ func TestSendPacingCountsMessagesFromTheLinkedPhone(t *testing.T) {
 	requirePaced(t, f.send(contact), 12*time.Hour, "daily allowance")
 }
 
+func newMinutePacingFixture(t *testing.T, limit int) *pacingFixture {
+	t.Helper()
+	f := newPacingFixture(t, []int{300}, nil)
+	// Keep simulated phone times before the database's real receipt time.
+	f.now = f.now.Add(-utcDay)
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = limit
+	return f
+}
+
+func TestSendPacingMinuteReconcilesPhoneMessages(t *testing.T) {
+	f := newMinutePacingFixture(t, 3)
+	to := pacingContact(1)
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	f.stored("paced-1", to, true, f.now) // Echo of the first dispatch.
+	f.stored("phone", to, true, f.now)
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	requirePaced(t, f.send(to), time.Minute, "minute")
+	f.restart()
+	requirePaced(t, f.send(to), time.Minute, "minute")
+	f.now = f.now.Add(time.Minute)
+	require.NoError(t, f.send(to))
+}
+
+func TestSendPacingMinuteDoesNotRenewFuturePhoneTimes(t *testing.T) {
+	f := newMinutePacingFixture(t, 3)
+	to := pacingContact(1)
+	f.stored("future", to, true, f.now.Add(time.Hour))
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	f.now = f.now.Add(30 * time.Second)
+	f.stored("phone", to, true, f.now)
+	requirePaced(t, f.send(to), 30*time.Second, "minute")
+	f.now = f.now.Add(30 * time.Second)
+	require.NoError(t, f.send(to))
+	require.NoError(t, f.send(to))
+}
+
+func TestSendPacingMinuteRecoversInterruptedDispatchWithEcho(t *testing.T) {
+	f := newMinutePacingFixture(t, 2)
+	to := pacingContact(1)
+	ctx := whatsapp.ContextWithSendMessageID(f.ctx, "interrupted")
+	_, err := f.service.pacing.Reserve(ctx, f.repo, sentMessageDevice(ctx, f.client), to)
+	require.NoError(t, err)
+	f.stored("interrupted", to, true, f.now)
+	f.restart()
+	require.NoError(t, f.repo.RecoverSendSlots(f.ctx, f.now))
+	require.NoError(t, f.send(to), "the recovered attempt and its echo count once")
+	requirePaced(t, f.send(to), time.Minute, "minute")
+}
+
+type delayedSlotWrite struct {
+	domainChatStorage.IChatStorageRepository
+	after func()
+}
+
+func (r delayedSlotWrite) ReserveSendSlot(ctx context.Context, account, id string, now time.Time) (string, error) {
+	slot, err := r.IChatStorageRepository.ReserveSendSlot(ctx, account, id, now)
+	r.after()
+	return slot, err
+}
+
+func TestSendPacingRechecksPhoneSendsAfterReservation(t *testing.T) {
+	f := newMinutePacingFixture(t, 2)
+	to := pacingContact(1)
+	f.stored("first", to, true, f.now)
+	f.service.chatStorageRepo = delayedSlotWrite{f.repo, sync.OnceFunc(func() {
+		f.stored("second", to, true, f.now)
+	})}
+	requirePaced(t, f.send(to), time.Minute, "minute")
+	require.Zero(t, f.sends.Load())
+	require.NoError(t, f.repo.RecoverSendSlots(f.ctx, f.now))
+	recent, err := f.repo.RecentSendTimes(f.ctx, scopeDeviceA, f.now, 2)
+	require.NoError(t, err)
+	require.Empty(t, recent, "a rejected reservation must not survive a restart")
+}
+
+func TestSendPacingRechecksTheDayAfterReservation(t *testing.T) {
+	f := newPacingFixture(t, []int{1}, nil)
+	old := config.SendPacingPerMinute
+	t.Cleanup(func() { config.SendPacingPerMinute = old })
+	config.SendPacingPerMinute = 5
+	midnight := f.now.Truncate(utcDay).Add(utcDay)
+	f.now = midnight.Add(-time.Second)
+	sender := sentMessageDevice(f.ctx, f.client)
+	repo := delayedSlotWrite{f.repo, func() { f.now = midnight }}
+	_, err := f.service.pacing.Reserve(f.ctx, repo, sender, pacingContact(1))
+	require.NoError(t, err)
+	_, err = f.service.pacing.Reserve(f.ctx, f.repo, sender, pacingContact(2))
+	requirePaced(t, err, time.Second, "daily allowance")
+}
+
+func TestSendPacingKeepsDeletedPhoneSendsUntilExpiry(t *testing.T) {
+	f := newMinutePacingFixture(t, 3)
+	to := pacingContact(1)
+	f.stored("first", to, true, f.now)
+	require.NoError(t, f.send(to))
+	f.service.Wait()
+	require.NoError(t, f.repo.DeleteMessageByDevice(scopeDeviceA, "first", to.String()))
+	f.stored("second", to, true, f.now)
+	requirePaced(t, f.send(to), time.Minute, "minute")
+	f.now = f.now.Add(time.Minute)
+	require.NoError(t, f.send(to))
+}
+
 func TestSendPacingNewConversationCap(t *testing.T) {
 	f := newPacingFixture(t, []int{100}, []int{1, 2})
 	// callLogsLIDs knows this one contact under both forms.
@@ -348,6 +489,9 @@ func TestSendPacingConcurrentSendsStayWithinBothCaps(t *testing.T) {
 func TestSendPacingReleasesOnlyASendThatNeverLeft(t *testing.T) {
 	f := newPacingFixture(t, []int{1}, []int{1})
 	contact := pacingContact(1)
+	hold, err := f.service.pacing.Reserve(f.ctx, f.repo, sentMessageDevice(f.ctx, f.client), pacingContact(2))
+	require.NoError(t, err)
+	hold.Finish(whatsmeow.SendResponse{}, whatsapp.ErrSendExpired)
 	// whatsmeow checks its login before it prepares or writes a frame.
 	f.fail = func() error { return whatsmeow.ErrNotLoggedIn }
 	require.ErrorIs(t, f.send(contact), whatsmeow.ErrNotLoggedIn)

@@ -2,7 +2,81 @@
 
 GOWA v10 changes 17 list operations. Check client and SDK compatibility before upgrading the server.
 
+## Upgrading from v10.11.0 to v10.11.1
+
+- For [direct calls](voice-calls.md), allow outbound UDP on ports 3478 and 3480.
+  Wait for active calls to finish before upgrading. The official v10.11.1
+  Docker image includes worker v0.2.1. With calls enabled and no path
+  override, native installations download it on startup if needed.
+- For a [manual installation](voice-calls.md#install-the-voice-plugin), put
+  the signed worker for your platform and its matching `.json` and `.sig`
+  files in a new directory. Update `WHATSAPP_VOIP_PLUGIN_PATH` or
+  `--voip-plugin-path` to point to the new executable. The flag takes
+  precedence. Restart native installations. With Docker Compose, bind-mount
+  the host directory read-only, use the path inside the container and
+  recreate the GOWA service with your existing data volumes. A restart alone
+  keeps the old environment.
+- With calls enabled, check `GET /app/info` for both `results.voip.state` set to
+  `available` and `results.voip.version` set to `0.2.1`. A cached worker can
+  remain available while GOWA downloads the new one or if the download fails.
+- On Windows or if you installed [media tools](cli.md#media-tools-for-sending-messages)
+  in custom locations, set their absolute paths in the server process environment.
+  Sending media no longer searches `PATH`.
+
+## Upgrading from v10.10.0 to v10.11.0
+
+Stop GOWA and back up the databases and the `storages` and `statics` volumes together.
+Startup migrates SQLite and PostgreSQL even if [send pacing](#send-pacing) is off.
+GOWA v10.10.0 rejects the upgraded PostgreSQL schema. To roll back, stop GOWA,
+save newer writes and restore the pre-upgrade backup.
+
+- The session database now keeps [copies of sent messages](media-storage.md) for resend
+  requests. Deleting a message or chat leaves those copies in place. GOWA removes
+  copies older than 7 days the next time the account sends a message.
+- `WHATSAPP_FULL_HISTORY_SYNC=true` also enables importing incoming `FULL` batches.
+  Only a new Desktop pairing requests the full history from the phone.
+- To send only to the number supplied, set `WHATSAPP_SEND_EXACT_NUMBER=true`.
+  By default GOWA can use the number as registered with WhatsApp.
+- Check webhook filters for [`chat.archive`](webhook-payload.md#chat-archive-events).
+  Native-flow button parameters can include sensitive payment details.
+- Review [SDK changes](sdk/readme.md#interactive-replies-in-v10110) before using menu
+  replies, per-device Chatwoot signatures or retrying failed lookups.
+
+## Upgrading from v10.9.0 to v10.10.0
+
+Back up all databases and the `storages` and `statics` volumes together before starting
+the new server. Startup migrates both [PostgreSQL](../src/infrastructure/chatstorage/postgres_migrations.go)
+and [SQLite](../src/infrastructure/chatstorage/sqlite_repository_migrations.go) application
+storage, even if you never issue a Device API key.
+GOWA v10.9.0 rejects the new PostgreSQL schema. It can open the upgraded SQLite
+file but does not enforce Device API keys. To roll back, stop the server, preserve
+newer writes and restore a consistent pre-upgrade backup. Check access before
+reopening the service.
+
+Review `WHATSAPP_WEBHOOK` and replace any sample administrator credentials in
+existing installations. The new `.env.example` leaves both settings empty and
+sets `APP_STATICS_REQUIRE_AUTH=true`, so set `APP_BASIC_AUTH` before starting.
+The runtime default for static file authentication remains off when unset.
+
+Before issuing a [Device API key](device-api.md), check that the device's clients
+support Bearer authentication. Basic Auth and MCP OAuth lose access to that device's
+WhatsApp operations immediately. While any key exists, every device must use the
+complete signed `qr_link` or `file_url` with the original credentials.
+Review the [SDK changes](sdk/readme.md#device-access-in-v10100) before regenerating clients.
+
 ## Send pacing
+
+The optional `WHATSAPP_SEND_PACING_PER_MINUTE` limit defaults to 0 (off).
+To enable it, set `WHATSAPP_SEND_PACING_ENABLED=true`, a positive minute limit
+and `WHATSAPP_SEND_PACING_DAILY_LIMITS`. Slots paired to the same account share
+the rolling limit. Startup creates `send_pacing_slots` even when the limit is off.
+
+With the limit enabled, each attempt holds a slot until it finishes. The slot
+then counts for 60 seconds unless GOWA can confirm the message never left.
+Interrupted attempts count for 60 seconds from server startup. GOWA also counts
+synced phone sends and ignores echoes of its own sends.
+
+### Daily schedules
 
 Back up chat storage before upgrading. Startup adds two columns to `devices` even when
 pacing is disabled. GOWA v10.7.0 rejects the upgraded PostgreSQL schema. To roll back,
@@ -11,7 +85,7 @@ preserve newer writes before restoring the backup.
 Existing paired slots use their creation time because earlier versions did not record
 pairing time. GOWA keeps the last paired number and pairing time across logout so the
 same number keeps its age. A first pairing or a different number starts both
-[send pacing schedules](../README.md#configuration) on day 1.
+[send pacing schedules](https://docs.gowaoss.dev/configuration#send-pacing) on day 1.
 
 ## Chat labels and notifications in v10.7.0
 
@@ -89,7 +163,7 @@ Channel creation returns the channel JID in `results.id`. Pass that value as `ne
 Send the original slot ID in `X-Device-Id` for the seven POST requests. Encode spaces as `%20` and literal plus signs as `%2B`. In n8n version 2, enter the raw ID and let the node encode it. For device status, the URL selects the slot.
 
 - **Polls** use the creation message ID and exact option names from the [poll event](webhook-payload.md#poll-messages). Send `"options":[]` to withdraw. GOWA needs the original message, its option list and the account's encryption secret. For an older group poll created with a phone JID, GOWA checks the current group mode before encrypting a vote. Keep the same group JID and poll ID after a switch to LID addressing.
-- **Chat deletion** removes the conversation for this account across linked devices. After WhatsApp accepts the request, GOWA removes the corresponding local history. Other participants, downloaded files, call logs and scheduled sends are unaffected. To let an MCP OAuth client delete chats, authorize it again and select `whatsapp:delete_chat`. Existing permissions stay unchanged.
+- **Chat deletion** removes the conversation for this account across linked devices. After WhatsApp accepts the request, GOWA removes the corresponding local history. Other participants, downloaded files, call logs and scheduled sends are unaffected. The session database also keeps [copies of sent messages](media-storage.md) for resend requests until that account sends again after 7 days. To let an MCP OAuth client delete chats, authorize it again and select `whatsapp:delete_chat`. Existing permissions stay unchanged.
 - **Group settings** accept `admin_add` or `all_member_add`. Pass an explicit boolean for `join_approval`. Changing it leaves pending requests alone. Read `member_add_mode` and `is_join_approval_required` from `GET /group/info` after a partial failure.
 - **Status colors** use `#RRGGBB`. For links, any nonempty `preview_title`, `preview_description` or `preview_thumbnail_url` replaces automatic metadata. Omit all three to keep automatic previews.
 - **Business status** is true when a logged-in account has a recognized Business platform or a nonblank business name. False can mean no login or missing metadata. The incoming webhook's `is_business` describes the message sender separately.
@@ -151,7 +225,7 @@ For message history, use the same full chat JID on both transports (for example,
 
 All three return every row if you omit `limit` or set it to `0`. Set `limit` to 1 through 100 to request a page. For groups, `search` matches part of a name or JID regardless of case. Keep the device and `search` unchanged across pages. For members and join requests, keep the same `group_id` and device.
 
-Starting in v10.4.0, use `GET /user/my/groups?participants=true` or pass `{"action":"my_groups","participants":true}` to `whatsapp_user`. Each returned group includes a `participants` array without `display_name`. Pagination applies to groups, not members. An empty array means WhatsApp returned no members for that group. See the [SDK upgrade guide](sdk/readme.md#joined-groups) if you pass optional arguments by position.
+Starting in v10.4.0, use `GET /user/my/groups?participants=true` or pass `{"action":"my_groups","participants":true}` to `whatsapp_user`. Each returned group includes a `participants` array without `display_name`. Pagination applies to groups, not members. An empty array means WhatsApp returned no members for that group. WhatsApp has capped this query at 500 groups ([#553](https://github.com/aldinokemal/go-whatsapp-web-multidevice/issues/553)), so `pagination.total` counts the groups it returned. See the [SDK upgrade guide](sdk/readme.md#joined-groups) if you pass optional arguments by position.
 
 For earlier v10 builds, display names or member pagination, use the group `jid` to request its members. For a group with 26 members, `GET /group/participants?group_id=120363000000000000@g.us` returns all 26. With `limit=25`, the first page contains 25 members and `limit=25&offset=25` returns the last one. The equivalent MCP request for page two uses these arguments.
 
@@ -265,9 +339,11 @@ Every webhook now includes a top-level `timestamp`, including `message`, `messag
 
 ## MCP OAuth permissions
 
-OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. Only then does the consent page show the registered devices and let users deselect individual permissions.
+OAuth tokens for `/mcp` carry explicit permissions for `whatsapp:read`, `whatsapp:send`, `whatsapp:manage`, `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session`. Users first sign in with their `APP_BASIC_AUTH` username and password. The consent page then lists devices without a Device API key and lets users deselect individual permissions.
 
-The page leaves `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` unchecked even when the client requests them. Users must select devices individually or explicitly check **All devices**, which starts unchecked. Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error. Basic Auth retains full access.
+The page leaves `whatsapp:privacy`, `whatsapp:delete`, `whatsapp:delete_chat` and `whatsapp:session` unchecked even when the client requests them. If any registered device has a key, the page hides **All devices** and users must select eligible devices individually. Otherwise, **All devices** is available and starts unchecked. Neither Basic Auth nor an existing **All devices** grant can operate a protected device.
+
+Tools with no permitted actions disappear from `tools/list`. An unauthorized action or device returns a tool error.
 
 When GOWA opens the OAuth store, it revokes old grants with the `mcp` scope. Clients such as the Claude connector must authorize again after the upgrade. See [MCP OAuth](mcp-oauth.md#permissions-and-devices).
 

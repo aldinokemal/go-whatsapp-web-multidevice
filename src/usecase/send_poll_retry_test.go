@@ -222,7 +222,7 @@ func TestPollVoteUsesOriginalSenderAndScopedOptions(t *testing.T) {
 		require.Error(t, err)
 	}
 	var sent *waE2E.Message
-	f.service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, chat types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+	f.service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, chat types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		require.Equal(t, scopeGroup, chat)
 		sent = msg
 		return whatsmeow.SendResponse{ID: "vote"}, nil
@@ -261,7 +261,7 @@ func TestDirectPollVote(t *testing.T) {
 				DeviceID: scopeDeviceB, ChatJID: scopeMember.String(), PollMessageID: "p1", Options: []db.PollOption{{Name: "Pizza"}, {Name: "Sushi"}},
 			}))
 			f.service.validateJIDFn = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
-			f.service.sendMessageFn = func(ctx context.Context, _ *whatsmeow.Client, _ types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+			f.service.sendMessageFn = func(ctx context.Context, _ *whatsmeow.Client, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 				decoded, err := creator.DecryptPollVote(ctx, &events.Message{
 					Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: voter.Store.LID, Sender: voter.Store.LID}, ID: "vote"}, Message: msg,
 				})
@@ -301,7 +301,7 @@ func TestVoteOnOwnKeyedDirectPoll(t *testing.T) {
 		DeviceID: scopeDeviceB, ChatJID: scopeMember.String(), PollMessageID: "poll", Options: []db.PollOption{{Name: "Pizza"}, {Name: "Sushi"}},
 	}))
 	f.service.validateJIDFn = func(*whatsmeow.Client, string) (types.JID, error) { return scopeMember, nil }
-	f.service.sendMessageFn = func(ctx context.Context, _ *whatsmeow.Client, _ types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+	f.service.sendMessageFn = func(ctx context.Context, _ *whatsmeow.Client, _ types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		require.True(t, msg.GetPollUpdateMessage().GetPollCreationMessageKey().GetFromMe())
 		decoded, err := peer.DecryptPollVote(ctx, &events.Message{
 			Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: creator.Store.LID, Sender: creator.Store.LID}, ID: "vote"}, Message: msg,
@@ -367,7 +367,7 @@ func TestPollVoteGroupAddressingMigration(t *testing.T) {
 				}{{"vote", []string{"Pizza", "Sushi"}}, {"withdraw", []string{}}} {
 					t.Run(string(mode)+"/"+choice.name, func(t *testing.T) {
 						var received *events.Message
-						f.service.sendMessageFn = func(ctx context.Context, cli *whatsmeow.Client, chat types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+						f.service.sendMessageFn = func(ctx context.Context, cli *whatsmeow.Client, chat types.JID, msg *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 							require.Same(t, voter, cli)
 							require.Equal(t, scopeGroup, chat)
 							received = simulateGroupPollDelivery(t, ctx, cli, peer, msg, mode)
@@ -429,7 +429,7 @@ func TestPollVoteStopsWhenGroupIdentityUnavailable(t *testing.T) {
 		DeviceID: scopeDeviceB, ChatJID: scopeGroup.String(), PollMessageID: "legacy", Options: []db.PollOption{{Name: "Pizza"}},
 	}))
 	require.NoError(t, voter.Store.MsgSecrets.PutMessageSecret(ctx, scopeGroup, scopeMember, "legacy", make([]byte, 32)))
-	f.service.sendMessageFn = func(context.Context, *whatsmeow.Client, types.JID, *waE2E.Message) (whatsmeow.SendResponse, error) {
+	f.service.sendMessageFn = func(context.Context, *whatsmeow.Client, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		t.Fatal("unexpected vote dispatch")
 		return whatsmeow.SendResponse{}, nil
 	}

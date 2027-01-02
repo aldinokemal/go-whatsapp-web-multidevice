@@ -15,6 +15,11 @@ type Chat struct {
 	CreatedAt           time.Time `db:"created_at"`
 	UpdatedAt           time.Time `db:"updated_at"`
 	Archived            bool      `db:"archived"`
+	// Backfill imports older history without resetting current chat settings.
+	Backfill bool `db:"-" json:"-"`
+	// A write may omit either setting. Zero and false can also be explicit choices.
+	TimerPending   bool `db:"-" json:"-"`
+	ArchivePending bool `db:"-" json:"-"`
 }
 
 // Message represents a WhatsApp message
@@ -74,6 +79,15 @@ func MessageAuthorMatches(storedSender string, storedFromMe bool, eventSender, e
 		}
 	}
 	return false
+}
+
+// HistoryEdit keeps the message's send time separate from the edit time.
+// A snapshot has the same outer event ID as the original message.
+type HistoryEdit struct {
+	Message
+	EventID     string
+	SenderAlias string
+	EditedAt    time.Time
 }
 
 // MessageEdit represents a single edit applied to an existing WhatsApp message.
@@ -166,6 +180,10 @@ type ChatwootDeviceConfig struct {
 	// WebhookSecret authenticates Chatwoot's webhooks on this device's own
 	// endpoint. Empty means the global CHATWOOT_WEBHOOK_SECRET applies.
 	WebhookSecret string `db:"webhook_secret"`
+	// SignMsg and SignDelimiter replace CHATWOOT_SIGN_MSG and
+	// CHATWOOT_SIGN_DELIMITER for this device; nil inherits the global value.
+	SignMsg       *bool   `db:"sign_msg"`
+	SignDelimiter *string `db:"sign_delimiter"`
 }
 
 // ChatwootForwardEvent is a durable retry record for a live WhatsApp event
@@ -190,6 +208,8 @@ type ChatwootForwardEvent struct {
 // pairing (the :NN suffix is only known once the socket authenticates).
 type DeviceRecord struct {
 	DeviceID                  string  `db:"device_id"`
+	HasAPIKey                 bool    `json:"-"` // Startup reconciliation must not guess a keyed slot's owner.
+	PurgeAccount              string  `json:"-"` // Confirmed before unlink for a retry of an interrupted purge.
 	DisplayName               string  `db:"display_name"`
 	JID                       string  `db:"jid"`
 	ADJID                     string  `db:"ad_jid"`
@@ -202,6 +222,15 @@ type DeviceRecord struct {
 	PairedAt                  time.Time `db:"paired_at"`
 	CreatedAt                 time.Time `db:"created_at"`
 	UpdatedAt                 time.Time `db:"updated_at"`
+}
+
+// DeviceAPIKey belongs to one registry slot. CreatedAt identifies the slot
+// generation, so a delayed key change cannot affect a reused device ID.
+type DeviceAPIKey struct {
+	DeviceID  string
+	Hash      string `json:"-"`
+	Scopes    string
+	CreatedAt time.Time
 }
 
 // DeviceWebhookPatch distinguishes omitted fields from explicit empty values.
@@ -235,6 +264,8 @@ type MessageFilter struct {
 	EndTime   *time.Time
 	MediaOnly bool
 	IsFromMe  *bool
+	// Verified alternate JID for reaction reads only. Messages stay scoped to ChatJID.
+	ReactionChatAlias string `json:"-"`
 }
 
 // CallRecordFilter represents query filters for stored call records

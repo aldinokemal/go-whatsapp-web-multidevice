@@ -11,18 +11,22 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/socket"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"go.mau.fi/whatsmeow/util/cbcutil"
@@ -252,6 +256,11 @@ func ExtractMessageTextFromProto(msg *waE2E.Message) string {
 		return doc.GetCaption()
 	}
 
+	// Check for a private group invite with caption
+	if invite := msg.GetGroupInviteMessage(); invite != nil && invite.GetCaption() != "" {
+		return invite.GetCaption()
+	}
+
 	// Check for business messages (template, interactive, buttons, list,
 	// product, order) and the button/list replies to them
 	if text := extractBusinessMessageText(msg); text != "" {
@@ -313,7 +322,7 @@ func ExtractPollCreationMessage(msg *waE2E.Message) (*waE2E.PollCreationMessage,
 	}
 }
 
-// ExtractMediaCaption extracts caption text from media messages (image, video, document, PTV).
+// ExtractMediaCaption extracts caption text from media messages (image, video, document, PTV) and group invites.
 func ExtractMediaCaption(msg *waE2E.Message) string {
 	if msg == nil {
 		return ""
@@ -330,7 +339,7 @@ func ExtractMediaCaption(msg *waE2E.Message) string {
 	if ptv := msg.GetPtvMessage(); ptv != nil {
 		return ptv.GetCaption()
 	}
-	return ""
+	return msg.GetGroupInviteMessage().GetCaption()
 }
 
 // ExtractMediaInfo extracts media information from a WhatsApp message
@@ -445,35 +454,23 @@ var forwardableMediaTypes = map[string]struct{}{
 	"sticker":    {},
 }
 
+// SentLocationPrefix marks the text summary stored by SendLocation.
+const SentLocationPrefix = "📍 "
+
 // IsForwardableStorageMessage reports whether a stored row can be forwarded by ID.
 func IsForwardableStorageMessage(message *domainChatStorage.Message) bool {
-	if message == nil {
+	if message == nil || message.MediaType != "" {
+		return IsForwardMediaMessage(message)
+	}
+	text := strings.TrimSpace(message.Content)
+	if text == "" || strings.HasPrefix(text, "Contact:") || strings.HasPrefix(text, "Contacts:") {
 		return false
 	}
-	if message.MediaType == "call" {
-		return false
+	if strings.Contains(text, "https://maps.google.com/?q=") {
+		// A sent pin can contain a Maps link in its name or address.
+		return message.IsFromMe && strings.HasPrefix(text, SentLocationPrefix)
 	}
-	if _, ok := forwardableMediaTypes[message.MediaType]; ok {
-		return true
-	}
-	if message.MediaType != "" {
-		return false
-	}
-	if strings.TrimSpace(message.Content) == "" {
-		return false
-	}
-	return !isUnsupportedTextForwardContent(message.Content)
-}
-
-func isUnsupportedTextForwardContent(content string) bool {
-	trimmed := strings.TrimSpace(content)
-	if strings.HasPrefix(trimmed, "Contact:") || strings.HasPrefix(trimmed, "Contacts:") {
-		return true
-	}
-	if strings.Contains(trimmed, "https://maps.google.com/?q=") {
-		return true
-	}
-	return false
+	return true
 }
 
 // IsForwardMediaMessage reports whether the stored row represents forwardable media (not plain text).
@@ -1535,7 +1532,7 @@ func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID
 	// the spelling the account registered (Brazil's ninth digit, Mexico's 521 vs 52).
 	results, err := lookup.IsOnWhatsApp(ctx, []string{"+" + jid.User})
 	if err != nil {
-		return jid, false, fmt.Errorf("failed to check %s on WhatsApp: %w", jid.User, err)
+		return jid, false, recipientLookupFailure(jid.User, err)
 	}
 	for _, result := range results {
 		if !result.IsIn {
@@ -1551,11 +1548,54 @@ func ResolveOnWhatsapp(ctx context.Context, lookup whatsappLookup, jid types.JID
 
 	// The phone-number lookup misses some valid numbers (short Indonesian ones).
 	// Sending looks the JID up directly, so ask the same way before rejecting it.
+	lid, err := LookupRecipientLID(ctx, lookup, jid)
+	return jid, !lid.IsEmpty(), err
+}
+
+// LookupRecipientLID applies the same retry rules to the user info fallback
+// for sends and /user/lid.
+func LookupRecipientLID(ctx context.Context, lookup whatsappLookup, jid types.JID) (types.JID, error) {
 	info, err := lookup.GetUserInfo(ctx, []types.JID{jid})
 	if err != nil {
-		return jid, false, fmt.Errorf("failed to check %s on WhatsApp: %w", jid.User, err)
+		return types.EmptyJID, recipientLookupFailure(jid.User, err)
 	}
-	return jid, !info[jid].LID.IsEmpty(), nil
+	return info[jid].LID, nil
+}
+
+// recipientLookupFailure marks a failed lookup as retryable only when asking
+// again can succeed. A refusal from WhatsApp and a canceled caller stay as they are.
+func recipientLookupFailure(phone string, err error) error {
+	if transientLookupFailure(err) {
+		return pkgError.RecipientLookupError{Phone: phone, Err: err}
+	}
+	return fmt.Errorf("failed to check %s on WhatsApp: %w", phone, err)
+}
+
+func transientLookupFailure(err error) bool {
+	if iq, ok := errors.AsType[*whatsmeow.IQError](err); ok {
+		return iq.Code == http.StatusTooManyRequests || iq.Code >= http.StatusInternalServerError
+	}
+	if disconnected, ok := errors.AsType[*whatsmeow.DisconnectedError](err); ok {
+		return !sessionEnded(disconnected.Node)
+	}
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, whatsmeow.ErrIQTimedOut) ||
+		errors.Is(err, whatsmeow.ErrNotConnected) ||
+		errors.Is(err, socket.ErrSocketClosed) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
+// sessionEnded reports a disconnect that whatsmeow does not reconnect after:
+// WhatsApp rejected the session, or another client took it over.
+func sessionEnded(node *waBinary.Node) bool {
+	if node == nil || node.Tag != "stream:error" {
+		return false
+	}
+	conflict := node.GetChildByTag("conflict")
+	reason := conflict.AttrGetter().OptionalString("type")
+	return node.AttrGetter().OptionalString("code") == "401" || reason == "replaced" || reason == "device_removed"
 }
 
 // ValidateJidWithLogin validates JID with login check
@@ -1690,7 +1730,9 @@ func GetMessageDigestOrSignature(msg, key []byte) (string, error) {
 
 // UnwrapMessage unwraps FutureProof wrappers (ephemeral, view-once, etc.)
 // to access the inner message content. WhatsApp wraps messages in these
-// containers when disappearing messages or view-once is enabled.
+// containers when disappearing messages or view-once is enabled, for a status
+// posted to a group, and for a message tied to another one (associatedChildMessage,
+// such as a motion photo's clip).
 // The original message is not modified; the unwrapped inner message is returned.
 func UnwrapMessage(msg *waE2E.Message) *waE2E.Message {
 	if msg == nil {
@@ -1712,6 +1754,18 @@ func UnwrapMessage(msg *waE2E.Message) *waE2E.Message {
 		}
 		if vm2e := inner.GetViewOnceMessageV2Extension(); vm2e != nil && vm2e.GetMessage() != nil {
 			inner = vm2e.GetMessage()
+			continue
+		}
+		if status := inner.GetGroupStatusMessageV2().GetMessage(); status != nil {
+			inner = status
+			continue
+		}
+		if status := inner.GetGroupStatusMessage().GetMessage(); status != nil {
+			inner = status
+			continue
+		}
+		if ac := inner.GetAssociatedChildMessage(); ac != nil && ac.GetMessage() != nil {
+			inner = ac.GetMessage()
 			continue
 		}
 		break

@@ -13,6 +13,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/dustin/go-humanize"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-ozzo/ozzo-validation/v4/is"
@@ -45,10 +46,32 @@ func validateDuration(dur *int) error {
 }
 
 // validateAllowReshare rejects allow_reshare outside a status post: the
-// reshare eligibility flag only has meaning on status@broadcast.
-func validateAllowReshare(allow bool, phone string) error {
-	if allow && strings.TrimSpace(phone) != types.StatusBroadcastJID.String() {
-		return pkgError.ValidationError("allow_reshare is only supported when phone is status@broadcast")
+// reshare eligibility flag has no meaning on an ordinary message.
+func validateAllowReshare(allow, asGroupStatus bool, phone string) error {
+	if allow && !asGroupStatus && strings.TrimSpace(phone) != types.StatusBroadcastJID.String() {
+		return pkgError.ValidationError("allow_reshare requires phone status@broadcast or as_group_status")
+	}
+	return nil
+}
+
+func validateGroupStatusPhone(asGroupStatus bool, phone string) error {
+	if asGroupStatus && utils.FormatJID(strings.TrimSpace(phone)).Server != types.GroupServer {
+		return pkgError.ValidationError("as_group_status requires a group phone")
+	}
+	return nil
+}
+
+// validateGroupStatus checks as_group_status. excluded reports options of the
+// request that a status cannot carry.
+func validateGroupStatus(asGroupStatus bool, request domainSend.BaseRequest, replyMessageID *string, excluded bool) error {
+	if !asGroupStatus {
+		return nil
+	}
+	if err := validateGroupStatusPhone(asGroupStatus, request.Phone); err != nil {
+		return err
+	}
+	if excluded || request.Duration != nil && *request.Duration != 0 || replyMessageID != nil && *replyMessageID != "" {
+		return pkgError.ValidationError("as_group_status cannot be combined with duration, reply_message_id, view_once or as_note")
 	}
 	return nil
 }
@@ -98,13 +121,17 @@ func ValidateSendMessage(ctx context.Context, request domainSend.MessageRequest)
 		return err
 	}
 
-	if err := validateAllowReshare(request.AllowReshare, request.Phone); err != nil {
+	if err := validateGroupStatus(request.AsGroupStatus, request.BaseRequest, request.ReplyMessageID, false); err != nil {
+		return err
+	}
+
+	if err := validateAllowReshare(request.AllowReshare, request.AsGroupStatus, request.Phone); err != nil {
 		return err
 	}
 
 	if request.BackgroundColor != "" || request.TextColor != "" || request.Font != "" {
-		if strings.TrimSpace(request.Phone) != types.StatusBroadcastJID.String() {
-			return pkgError.ValidationError("text styling requires phone status@broadcast")
+		if !request.AsGroupStatus && strings.TrimSpace(request.Phone) != types.StatusBroadcastJID.String() {
+			return pkgError.ValidationError("text styling requires phone status@broadcast or as_group_status")
 		}
 		for _, color := range []string{request.BackgroundColor, request.TextColor} {
 			if color != "" && !statusColor.MatchString(color) {
@@ -207,7 +234,11 @@ func ValidateSendImage(ctx context.Context, request domainSend.ImageRequest) err
 		return err
 	}
 
-	if err := validateAllowReshare(request.AllowReshare, request.Phone); err != nil {
+	if err := validateGroupStatus(request.AsGroupStatus, request.BaseRequest, request.ReplyMessageID, request.ViewOnce); err != nil {
+		return err
+	}
+
+	if err := validateAllowReshare(request.AllowReshare, request.AsGroupStatus, request.Phone); err != nil {
 		return err
 	}
 
@@ -318,11 +349,25 @@ func ValidateSendVideo(ctx context.Context, request domainSend.VideoRequest) err
 		return err
 	}
 
+	if request.AsNote {
+		if request.Caption != "" || request.ViewOnce || request.GifPlayback {
+			return pkgError.ValidationError("as_note cannot be combined with caption, view_once or gif_playback")
+		}
+		// whatsmeow has no media type for a PtvMessage yet, so channels and statuses stay out.
+		if to := utils.FormatJID(strings.TrimSpace(request.Phone)); to.Server == types.NewsletterServer || to == types.StatusBroadcastJID {
+			return pkgError.ValidationError("as_note is not supported for channels or status")
+		}
+	}
+
 	if err := validateDuration(request.Duration); err != nil {
 		return err
 	}
 
-	if err := validateAllowReshare(request.AllowReshare, request.Phone); err != nil {
+	if err := validateGroupStatus(request.AsGroupStatus, request.BaseRequest, request.ReplyMessageID, request.ViewOnce || request.AsNote); err != nil {
+		return err
+	}
+
+	if err := validateAllowReshare(request.AllowReshare, request.AsGroupStatus, request.Phone); err != nil {
 		return err
 	}
 
@@ -503,7 +548,7 @@ func ValidateSendPresence(ctx context.Context, request domainSend.PresenceReques
 func ValidateSendChatPresence(ctx context.Context, request domainSend.ChatPresenceRequest) error {
 	err := validation.ValidateStructWithContext(ctx, &request,
 		validation.Field(&request.Phone, validation.Required),
-		validation.Field(&request.Action, validation.Required, validation.In("start", "stop")),
+		validation.Field(&request.Action, validation.Required, validation.In("start", "recording", "stop")),
 	)
 
 	if err != nil {

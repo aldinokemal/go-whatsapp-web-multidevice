@@ -15,10 +15,25 @@ func TestPostgresChatActivityAndSearch(t *testing.T) {
 	now := time.Unix(1800000000, 1).In(time.FixedZone("WIB", 7*3600))
 	chat := &domain.Chat{DeviceID: "a", JID: peer, Name: "Peer", LastMessageTime: now, Archived: true}
 	require.NoError(t, r.StoreChat(chat))
+	chat.Backfill = true
+	chat.Archived = false
+	chat.EphemeralExpiration = 86400
+	require.NoError(t, r.StoreChat(chat))
+	current, err := r.GetChatByDevice("a", peer)
+	require.NoError(t, err)
+	require.Zero(t, current.EphemeralExpiration)
 	chat.LastMessageTime = now.UTC().Add(-time.Nanosecond)
 	require.NoError(t, r.StoreChat(chat))
 	require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: "a", JID: group, Name: "Group 42", LastMessageTime: now}))
-	require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: "b", JID: peer, Name: "Peer", LastMessageTime: now}))
+	require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: "b", JID: peer, Name: "Peer", TimerPending: true, ArchivePending: true}))
+	require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: "b", JID: peer, Name: "Renamed", TimerPending: true, ArchivePending: true}))
+	require.NoError(t, r.StoreChat(&domain.Chat{
+		DeviceID: "b", JID: peer, Name: "Peer", LastMessageTime: now, Backfill: true, Archived: true, EphemeralExpiration: 86400,
+	}))
+	initialized, err := r.GetChatByDevice("b", peer)
+	require.NoError(t, err)
+	require.True(t, initialized.Archived)
+	require.EqualValues(t, 86400, initialized.EphemeralExpiration)
 	names, err := r.GetPrivateChatNames("a")
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{peer: "Peer"}, names)
@@ -43,6 +58,7 @@ func TestPostgresChatActivityAndSearch(t *testing.T) {
 
 func TestPostgresHistoryAndCalls(t *testing.T) {
 	r := newPostgresTestRepository(t)
+	assertGroupStatusAnchors(t, r)
 	const peer, lid = "123@s.whatsapp.net", "42@lid"
 	now := time.Unix(1800000000, 123456789).UTC()
 	end := now.Add(time.Nanosecond)
@@ -147,5 +163,27 @@ func TestPostgresSentMessagePreservesConcurrentEdit(t *testing.T) {
 		edits, err := r.GetMessageEdits(original.ID, "a")
 		require.NoError(t, err)
 		require.Len(t, edits, 1)
+	}
+}
+
+func TestPostgresChatTimerUpdatesOnlyThePairedChats(t *testing.T) {
+	r := newPostgresTestRepository(t)
+	const phone, lid = "123@s.whatsapp.net", "456@lid"
+	for _, device := range []string{"a", "b"} {
+		for _, jid := range []string{phone, lid} {
+			require.NoError(t, r.StoreChat(&domain.Chat{DeviceID: device, JID: jid, Name: "Peer", Archived: true, TimerPending: true}))
+		}
+	}
+	require.NoError(t, r.UpdateChatTimer("a", phone, lid, 3600))
+	for _, jid := range []string{phone, lid} {
+		chat, err := r.GetChatByDevice("a", jid)
+		require.NoError(t, err)
+		require.EqualValues(t, 3600, chat.EphemeralExpiration)
+		require.False(t, chat.TimerPending)
+		require.True(t, chat.Archived)
+		other, err := r.GetChatByDevice("b", jid)
+		require.NoError(t, err)
+		require.True(t, other.TimerPending)
+		require.Zero(t, other.EphemeralExpiration)
 	}
 }

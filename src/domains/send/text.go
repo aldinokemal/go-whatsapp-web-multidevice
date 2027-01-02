@@ -7,6 +7,7 @@ type MessageRequest struct {
 	Font            string   `json:"font,omitempty" form:"font"`
 	Message         string   `json:"message" form:"message"`
 	ReplyMessageID  *string  `json:"reply_message_id" form:"reply_message_id"`
-	Mentions        []string `json:"mentions,omitempty" form:"mentions"`           // List of phone numbers/JIDs to mention (ghost mentions)
-	AllowReshare    bool     `json:"allow_reshare,omitempty" form:"allow_reshare"` // status@broadcast only: let viewers reshare the status
+	Mentions        []string `json:"mentions,omitempty" form:"mentions"`               // List of phone numbers/JIDs to mention (ghost mentions)
+	AllowReshare    bool     `json:"allow_reshare,omitempty" form:"allow_reshare"`     // status posts only: let viewers reshare the status
+	AsGroupStatus   bool     `json:"as_group_status,omitempty" form:"as_group_status"` // group phone only: post as a 24-hour status of that group
 }

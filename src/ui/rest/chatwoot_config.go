@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
@@ -28,8 +29,25 @@ type chatwootConfigRequest struct {
 	// WebhookSecret is the secret Chatwoot signs this inbox's webhooks with.
 	// Provisioning supplies the default. An explicit empty string clears it.
 	WebhookSecret *string `json:"webhook_secret"`
-	AutoCreate    bool    `json:"auto_create"`
-	InboxName     string  `json:"inbox_name"`
+	// SignMsg and SignDelimiter replace CHATWOOT_SIGN_MSG and
+	// CHATWOOT_SIGN_DELIMITER for this device. Omitted keeps the stored value;
+	// null clears it (the global setting then applies).
+	SignMsg       optionalField[bool]   `json:"sign_msg"`
+	SignDelimiter optionalField[string] `json:"sign_delimiter"`
+	AutoCreate    bool                  `json:"auto_create"`
+	InboxName     string                `json:"inbox_name"`
+}
+
+// optionalField tells an omitted JSON key (Set false) from an explicit null
+// (Set true, Value nil).
+type optionalField[T any] struct {
+	Set   bool
+	Value *T
+}
+
+func (o *optionalField[T]) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	return json.Unmarshal(data, &o.Value)
 }
 
 // maskAPIToken redacts a stored token for read responses, revealing only the
@@ -73,8 +91,11 @@ func chatwootConfigView(cfg *domainChatStorage.ChatwootDeviceConfig) map[string]
 		"webhook_url":  perDeviceWebhookURL(cfg.DeviceID),
 		// The secret itself is never returned, only whether one is set.
 		"webhook_secret_set": strings.TrimSpace(cfg.WebhookSecret) != "",
-		"created_at":         cfg.CreatedAt,
-		"updated_at":         cfg.UpdatedAt,
+		// null while the global setting applies.
+		"sign_msg":       cfg.SignMsg,
+		"sign_delimiter": cfg.SignDelimiter,
+		"created_at":     cfg.CreatedAt,
+		"updated_at":     cfg.UpdatedAt,
 	}
 }
 
@@ -144,7 +165,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 	}
 	req.ChatwootURL, _ = chatwoot.CanonicalizeChatwootURL(req.ChatwootURL)
 	if req.AccountID <= 0 || req.InboxID < 0 || (req.InboxID == 0 && !req.AutoCreate) {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)"})
+		return utils.ResponseError(c, "account_id and inbox_id must be positive (inbox_id may be omitted with auto_create)")
 	}
 
 	// Serialize manual and automatic saves from the first read through cache
@@ -176,7 +197,7 @@ func (h *ChatwootHandler) UpsertChatwootConfig(c fiber.Ctx) error {
 		}
 	}
 	if cfg.APIToken == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "api_token is required"})
+		return utils.ResponseError(c, "api_token is required")
 	}
 
 	provision := cfg.InboxID == 0
@@ -213,6 +234,7 @@ func (req chatwootConfigRequest) deviceConfig(deviceID string, existing *domainC
 	}
 	if existing != nil {
 		cfg.ID, cfg.CreatedAt, cfg.Enabled = existing.ID, existing.CreatedAt, existing.Enabled
+		cfg.SignMsg, cfg.SignDelimiter = existing.SignMsg, existing.SignDelimiter
 		sameServer := existing.ChatwootURL == cfg.ChatwootURL
 		if cfg.InboxID == 0 && sameServer && existing.AccountID == cfg.AccountID {
 			cfg.InboxID = existing.InboxID
@@ -234,6 +256,12 @@ func (req chatwootConfigRequest) deviceConfig(deviceID string, existing *domainC
 	}
 	if req.WebhookSecret != nil {
 		cfg.WebhookSecret = strings.TrimSpace(*req.WebhookSecret)
+	}
+	if req.SignMsg.Set {
+		cfg.SignMsg = req.SignMsg.Value
+	}
+	if req.SignDelimiter.Set {
+		cfg.SignDelimiter = req.SignDelimiter.Value
 	}
 	return cfg
 }
@@ -262,10 +290,10 @@ func chatwootConfigConflict(c fiber.Ctx) error {
 
 func provisionDeviceInbox(cfg *domainChatStorage.ChatwootDeviceConfig, req chatwootConfigRequest, jid string) (bool, *utils.ResponseData) {
 	if cfg.DeviceID == "." || cfg.DeviceID == ".." {
-		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "a dot segment cannot identify a device in a webhook URL"}
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "VALIDATION_ERROR", Message: "a dot segment cannot identify a device in a webhook URL"}
 	}
 	if req.WebhookSecret != nil && cfg.WebhookSecret == "" && strings.TrimSpace(config.ChatwootWebhookSecret) == "" {
-		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "INVALID_REQUEST", Message: "omit webhook_secret to use the inbox signing secret"}
+		return false, &utils.ResponseData{Status: fiber.StatusBadRequest, Code: "VALIDATION_ERROR", Message: "omit webhook_secret to use the inbox signing secret"}
 	}
 	webhookURL, public := publicDeviceWebhookURL(cfg.DeviceID)
 	if !public {

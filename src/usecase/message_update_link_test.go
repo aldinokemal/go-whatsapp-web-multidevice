@@ -34,7 +34,7 @@ func editLinkTestService(t *testing.T) (serviceMessage, func() *waE2E.Message, c
 	t.Helper()
 	service, repo, ctx := newMessageActionTestService(t, nil)
 	var sent *waE2E.Message
-	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+	service.sendMessageFn = func(_ context.Context, _ *whatsmeow.Client, _ types.JID, message *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		sent = message
 		return whatsmeow.SendResponse{ID: "edit-event-1"}, nil
 	}

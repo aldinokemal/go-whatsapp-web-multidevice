@@ -24,6 +24,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -377,7 +378,31 @@ func privacySettingsResponse(settings *types.PrivacySettings) domainUser.MyPriva
 		Status:       string(settings.Status),
 		Profile:      string(settings.Profile),
 		ReadReceipts: string(settings.ReadReceipts),
+		Online:       string(settings.Online),
+		CallAdd:      string(settings.CallAdd),
+		Messages:     string(settings.Messages),
+		Defense:      string(settings.Defense),
+		Stickers:     string(settings.Stickers),
 	}
+}
+
+func (service serviceUser) ChangePrivacySetting(ctx context.Context, request domainUser.ChangePrivacySettingRequest) (response domainUser.MyPrivacySettingResponse, err error) {
+	if err = validations.ValidateChangePrivacySetting(ctx, request); err != nil {
+		return response, err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if err = utils.CheckLogin(client); err != nil {
+		return response, err
+	}
+	if _, err = client.SetPrivacySetting(ctx, validations.PrivacySettings[request.Setting].Type, types.PrivacySetting(request.Value)); err != nil {
+		return response, err
+	}
+	// SetPrivacySetting leaves messages, defense and stickers stale in its result and cache, so read every setting back.
+	settings, err := client.TryFetchPrivacySettings(ctx, true)
+	if err != nil {
+		return response, fmt.Errorf("privacy setting changed, but reading the settings back failed: %w", err)
+	}
+	return privacySettingsResponse(settings), nil
 }
 
 func (service serviceUser) ChangeAvatar(ctx context.Context, request domainUser.ChangeAvatarRequest) (err error) {
@@ -454,7 +479,7 @@ func (service serviceUser) ChangePushName(ctx context.Context, request domainUse
 	}
 	utils.MustLogin(client)
 
-	return client.SendAppState(ctx, appstate.BuildSettingPushName(request.PushName))
+	return whatsapp.SendAppState(ctx, client, appstate.BuildSettingPushName(request.PushName))
 }
 
 func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.CheckRequest) (response domainUser.CheckResponse, err error) {
@@ -470,6 +495,52 @@ func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.
 
 	_, response.IsOnWhatsApp, err = utils.ResolveOnWhatsapp(ctx, client, jid)
 	return response, err
+}
+
+// LID returns a contact's LID and phone JID. A phone number this server has not
+// seen is looked up like a send recipient, which also stores its LID. WhatsApp
+// offers no lookup from a LID, so a LID resolves only from the stored pairs.
+func (service serviceUser) LID(ctx context.Context, request domainUser.LIDRequest) (response domainUser.LIDResponse, err error) {
+	request.Phone = strings.TrimSpace(request.Phone) // a raw + in a query string arrives as a space
+	if err = validations.ValidateLIDLookup(ctx, request); err != nil {
+		return response, err
+	}
+	client := whatsapp.ClientFromContext(ctx)
+	if err = utils.CheckLogin(client); err != nil {
+		return response, err
+	}
+	return lookupLID(ctx, client.Store.LIDs, client, utils.FormatJID(request.Phone))
+}
+
+func lookupLID(ctx context.Context, lids store.LIDStore, lookup recipientLookup, jid types.JID) (response domainUser.LIDResponse, err error) {
+	// registeredRecipient ignores store errors to keep sends going; here they could end as a false 404.
+	if _, err = counterpartJID(ctx, lids, jid); err != nil {
+		return response, err
+	}
+	jid, err = registeredRecipient(ctx, lids, lookup, jid)
+	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
+		return response, pkgError.ErrLIDNotFound
+	} else if err != nil {
+		return response, err
+	}
+	other, err := counterpartJID(ctx, lids, jid)
+	if err != nil {
+		return response, err
+	}
+	if other.IsEmpty() && jid.Server == types.DefaultUserServer {
+		// The number lookup can answer without a LID. whatsmeow's send then reads it from the user info.
+		other, err = utils.LookupRecipientLID(ctx, lookup, jid)
+		if err != nil {
+			return response, err
+		}
+	}
+	if other.IsEmpty() {
+		return response, pkgError.ErrLIDNotFound
+	}
+	if jid.Server == types.HiddenUserServer {
+		return domainUser.LIDResponse{LID: jid.String(), PN: other.String()}, nil
+	}
+	return domainUser.LIDResponse{LID: other.String(), PN: jid.String()}, nil
 }
 
 func (service serviceUser) SubscribePresence(ctx context.Context, request domainUser.SubscribePresenceRequest) (response domainUser.SubscribePresenceResponse, err error) {

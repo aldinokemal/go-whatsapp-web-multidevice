@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -323,6 +324,20 @@ func TestExtractMediaInfoUnwrapsWrappers(t *testing.T) {
 	}
 }
 
+func TestUnwrapMessageUnwrapsAssociatedChild(t *testing.T) {
+	video := &waE2E.VideoMessage{DirectPath: proto.String("/v/t62/clip")}
+	msg := &waE2E.Message{
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  waE2E.MessageAssociation_MOTION_PHOTO.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: proto.String("PHOTO1")},
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{VideoMessage: video}},
+	}
+	if got := UnwrapMessage(msg).GetVideoMessage(); got != video {
+		t.Fatalf("associated child not unwrapped: %v", UnwrapMessage(msg))
+	}
+}
+
 func TestBuildTemplatePayloadKeepsAllRows(t *testing.T) {
 	template := BuildTemplatePayload(&waE2E.Message{TemplateMessage: hydratedOrderTemplate()})
 	if template == nil {
@@ -335,7 +350,7 @@ func TestBuildTemplatePayloadKeepsAllRows(t *testing.T) {
 	want := []BusinessButton{
 		{Type: "url", Text: "Track order", URL: "https://acme.example/track/1234"},
 		{Type: "call", Text: "Call us", Phone: "+15550100"},
-		{Type: "quick_reply", Text: "Stop updates", ID: "stop"},
+		{Type: "quick_reply", ReplyKind: "template", Text: "Stop updates", ID: "stop"},
 	}
 	if !reflect.DeepEqual(template.Buttons, want) {
 		t.Fatalf("buttons = %+v, want %+v", template.Buttons, want)
@@ -381,7 +396,7 @@ func TestBuildTemplatePayloadCarouselKeepsCardsAndQuickReplyIDs(t *testing.T) {
 	if second.Body != "Four nights" || second.Subtitle != "Today only" || second.HeaderType != "image" {
 		t.Fatalf("card rows not kept: %+v", second)
 	}
-	if len(second.Buttons) != 1 || second.Buttons[0].ID != "book-4" {
+	if len(second.Buttons) != 1 || second.Buttons[0].ID != "book-4" || second.Buttons[0].ReplyKind != "native_flow" {
 		t.Fatalf("quick reply id not kept: %+v", second.Buttons)
 	}
 }
@@ -392,6 +407,9 @@ func TestBuildButtonsPayload(t *testing.T) {
 		ContentText: proto.String("Please choose the service"),
 		Buttons: []*waE2E.ButtonsMessage_Button{
 			{ButtonID: proto.String("support"), ButtonText: &waE2E.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("Support")}},
+			{NativeFlowInfo: &waE2E.ButtonsMessage_Button_NativeFlowInfo{
+				Name: proto.String("quick_reply"), ParamsJSON: proto.String(`{"id":"help","display_text":"Help"}`),
+			}},
 			{ButtonID: proto.String("menu"), NativeFlowInfo: &waE2E.ButtonsMessage_Button_NativeFlowInfo{
 				Name: proto.String("single_select"), ParamsJSON: proto.String(`{"title":"Choose"}`),
 			}},
@@ -401,7 +419,8 @@ func TestBuildButtonsPayload(t *testing.T) {
 		t.Fatalf("rows not kept: %+v", buttons)
 	}
 	want := []BusinessButton{
-		{Type: "quick_reply", Text: "Support", ID: "support"},
+		{Type: "quick_reply", ReplyKind: "buttons", Text: "Support", ID: "support"},
+		{Type: "quick_reply", ReplyKind: "native_flow", Text: "Help", ID: "help"},
 		{Type: "single_select", Text: "Choose", ID: "menu"},
 	}
 	if !reflect.DeepEqual(buttons.Buttons, want) {
@@ -515,7 +534,7 @@ func TestBuildButtonsPayloadTopLevelInteractive(t *testing.T) {
 	if buttons == nil || buttons.Body != "Confirma o horário?" {
 		t.Fatalf("top-level interactive not exposed: %+v", buttons)
 	}
-	want := []BusinessButton{{Type: "quick_reply", Text: "Sim", ID: "sim"}, {Type: "quick_reply", Text: "Não", ID: "nao"}}
+	want := []BusinessButton{{Type: "quick_reply", ReplyKind: "native_flow", Text: "Sim", ID: "sim"}, {Type: "quick_reply", ReplyKind: "native_flow", Text: "Não", ID: "nao"}}
 	if !reflect.DeepEqual(buttons.Buttons, want) {
 		t.Fatalf("buttons = %+v, want %+v", buttons.Buttons, want)
 	}
@@ -610,5 +629,28 @@ func TestFormatInteractiveMessageSummaryFullBodyDropsButtons(t *testing.T) {
 	})
 	if got != body {
 		t.Fatalf("summary after a full body = len %d, want the body alone (len %d)", len(got), len(body))
+	}
+}
+
+func TestNativeFlowAsButtonForwardsPaymentParams(t *testing.T) {
+	params := `{"currency":"BRL","payment_settings":[{"type":"pix_static_code","pix_static_code":{"merchant_name":"Loja","key":"5531900000000","key_type":"PHONE"}}]}`
+
+	pix := nativeFlowAsButton("payment_info", params, "")
+	if string(pix.Params) != params {
+		t.Fatal("missing payment_info parameters")
+	}
+	for _, tc := range []struct{ name, raw string }{
+		{"quick_reply", `{"id":"yes"}`},
+		{"single_select", `{"sections":[]}`},
+		{"payment_info", "{"},
+		{"payment_info", "{}"},
+		{"payment_info", " { \n }\t"},
+		{"payment_info", "null"},
+		{"payment_info", "[]"},
+		{"payment_info", `{"x":"` + strings.Repeat("a", 8192) + `"}`},
+	} {
+		if got := nativeFlowAsButton(tc.name, tc.raw, ""); got.Params != nil {
+			t.Errorf("unexpected parameters for %s (%d bytes)", tc.name, len(tc.raw))
+		}
 	}
 }

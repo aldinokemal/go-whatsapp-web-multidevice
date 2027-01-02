@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -103,6 +104,29 @@ func TestExtractContextMetadataAuthorWithoutAReplyIsNotStored(t *testing.T) {
 	require.Equal(t, "", ExtractContextMetadata(msg), "metadata stays about replies only")
 }
 
+func TestExtractContextMetadataMarksGroupStatuses(t *testing.T) {
+	text := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("highlight")}}
+	inner := &waE2E.FutureProofMessage{Message: text}
+	for name, msg := range map[string]*waE2E.Message{
+		"v1": {GroupStatusMessage: inner},
+		"v2": {GroupStatusMessageV2: inner},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, IsGroupStatus(msg))
+			require.JSONEq(t, `{"is_group_status":true}`, ExtractContextMetadata(msg))
+			require.True(t, IsGroupStatusMetadata(ExtractContextMetadata(msg)))
+			require.Equal(t, "highlight", ExtractMessageTextFromProto(msg))
+		})
+	}
+	reply := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{ContextInfo: &waE2E.ContextInfo{
+		StanzaID: proto.String("STATUS-1"), QuotedMessage: &waE2E.Message{GroupStatusMessageV2: inner},
+	}}}
+	require.False(t, IsGroupStatus(reply), "a reply to a status is an ordinary message")
+	for _, metadata := range []string{"", "broken", ExtractContextMetadata(reply)} {
+		require.False(t, IsGroupStatusMetadata(metadata))
+	}
+}
+
 func TestExtractMentionedJIDs(t *testing.T) {
 	jids := []string{"628123456789@s.whatsapp.net", "", "123456789012345@lid"}
 	want := []string{"628123456789@s.whatsapp.net", "123456789012345@lid"}
@@ -114,4 +138,51 @@ func TestExtractMentionedJIDs(t *testing.T) {
 	for _, msg := range []*waE2E.Message{nil, {}, {Conversation: proto.String("plain")}} {
 		require.Nil(t, ExtractMentionedJIDs(msg))
 	}
+}
+
+func associatedChildForTest(kind waE2E.MessageAssociation_AssociationType) *waE2E.Message {
+	return &waE2E.Message{
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  kind.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: proto.String("PARENT")},
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			ImageMessage: &waE2E.ImageMessage{Caption: proto.String("same caption")},
+		}},
+	}
+}
+
+func TestExtractContextMetadataStoresTheAssociation(t *testing.T) {
+	metadata := ExtractContextMetadata(associatedChildForTest(waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD))
+	require.JSONEq(t, `{"association":{"type":"hd_image_dual_upload","parent_id":"PARENT"}}`, metadata)
+	require.True(t, IsDualUploadCopyMetadata(metadata))
+
+	clip := ExtractContextMetadata(associatedChildForTest(waE2E.MessageAssociation_MOTION_PHOTO))
+	require.JSONEq(t, `{"association":{"type":"motion_photo","parent_id":"PARENT"}}`, clip)
+	require.False(t, IsDualUploadCopyMetadata(clip), "a motion photo clip is content of its own")
+}
+
+func TestExtractContextMetadataWithoutParentHasNoAssociation(t *testing.T) {
+	msg := associatedChildForTest(waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD)
+	msg.MessageContextInfo.MessageAssociation.ParentMessageKey = nil
+	require.Equal(t, "", ExtractContextMetadata(msg))
+}
+
+func TestIsDualUploadCopyMetadataIgnoresOtherMetadata(t *testing.T) {
+	require.False(t, IsDualUploadCopyMetadata(""))
+	require.False(t, IsDualUploadCopyMetadata(`{"replied_to_id":"X"}`))
+	require.False(t, IsDualUploadCopyMetadata(`not json`))
+	require.True(t, IsDualUploadCopyMetadata(`{"replied_to_id":"X","association":{"type":"hd_video_dual_upload","parent_id":"P"}}`))
+}
+
+func TestExtractMessageAssociationInsideAWrapper(t *testing.T) {
+	child := &waE2E.Message{
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}},
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: proto.String("PARENT")},
+		}},
+	}
+	wrapped := &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: child}}
+	require.Equal(t, &MessageAssociation{Type: "hd_image_dual_upload", ParentID: "PARENT"}, ExtractMessageAssociation(wrapped))
 }

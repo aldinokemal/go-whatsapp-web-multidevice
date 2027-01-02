@@ -2,7 +2,9 @@ package validations
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -66,20 +68,20 @@ func TestValidateLoginWithCode(t *testing.T) {
 }
 
 func TestValidatePasskeyResponse(t *testing.T) {
-	// Sample PublicKeyCredential.toJSON() output. The binary fields are unpadded
-	// base64url encodings of obviously fake placeholders (e.g. "fake-signature")
-	// so secret scanners don't flag them as high-entropy credentials.
-	validJSON := `{
-		"id": "ZmFrZS1jcmVkZW50aWFsLWlk",
-		"rawId": "ZmFrZS1jcmVkZW50aWFsLWlk",
+	// PublicKeyCredential.toJSON() uses unpadded base64url for binary fields.
+	encode := base64.RawURLEncoding.EncodeToString
+	validJSON := fmt.Sprintf(`{
+		"id": %[1]q,
+		"rawId": %[1]q,
 		"type": "public-key",
 		"response": {
-			"clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0In0",
-			"authenticatorData": "ZmFrZS1hdXRoZW50aWNhdG9yLWRhdGE",
-			"signature": "ZmFrZS1zaWduYXR1cmU",
+			"clientDataJSON": %q,
+			"authenticatorData": %q,
+			"signature": %q,
 			"userHandle": null
 		}
-	}`
+	}`, encode([]byte("fake-credential-id")), encode([]byte(`{"type":"webauthn.get"}`)),
+		encode([]byte("fake-authenticator-data")), encode([]byte("fake-signature")))
 
 	parse := func(t *testing.T, raw string) *types.WebAuthnResponse {
 		var resp types.WebAuthnResponse

@@ -22,10 +22,12 @@ const sendSchema = `{
     "hd": {"type": "boolean", "description": "image/video: send HD without upscaling (image: 2560px max edge; video: H.264 8-bit YUV 4:2:0 at CRF 23, capped at 1280x1280); overrides compress when true (default false)"},
     "video_url": {"type": "string", "description": "type=video: URL of the video (mp4/mkv/avi, fetched server-side)"},
     "gif_playback": {"type": "boolean", "description": "type=video: play as looping GIF (default false)"},
-    "background_color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "Text status background for status@broadcast"},
-    "text_color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "Text status foreground for status@broadcast"},
-    "font": {"type": "string", "enum": ["system","system_text","fb_script","system_bold","morningbreeze_regular","calistoga_regular","exo2_extrabold","courierprime_bold"], "description": "Text status font for status@broadcast"},
-    "allow_reshare": {"type": "boolean", "description": "text/image/video: let viewers reshare the status; requires phone status@broadcast (default false)"},
+    "as_note": {"type": "boolean", "description": "type=video: send as a round video note; not with caption, view_once, gif_playback, a channel or status@broadcast (default false)"},
+    "background_color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "Text status background; requires phone status@broadcast or as_group_status"},
+    "text_color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "Text status foreground; requires phone status@broadcast or as_group_status"},
+    "font": {"type": "string", "enum": ["system","system_text","fb_script","system_bold","morningbreeze_regular","calistoga_regular","exo2_extrabold","courierprime_bold"], "description": "Text status font; requires phone status@broadcast or as_group_status"},
+    "allow_reshare": {"type": "boolean", "description": "text/image/video: let viewers reshare the status; requires phone status@broadcast or as_group_status (default false)"},
+    "as_group_status": {"type": "boolean", "description": "text/image/video: post as a 24-hour status of the group in phone, visible only to its members, instead of a chat message; not with duration, reply_message_id, view_once or as_note. In a group where only admins can send messages, this account must be an admin (default false)"},
     "audio_url": {"type": "string", "description": "type=audio: URL of the audio file (fetched server-side)"},
     "ptt": {"type": "boolean", "description": "type=audio: send as voice note (requires ffmpeg server-side, default false)"},
     "file_url": {"type": "string", "description": "type=document: URL of the file; MIME type and filename derived server-side"},
@@ -35,6 +37,8 @@ const sendSchema = `{
     "mime_type": {"type": "string", "description": "Optional media type for inline bytes, e.g. application/pdf. Otherwise the type comes from the filename extension or file contents."},
     "latitude": {"type": "string", "description": "type=location: latitude as string"},
     "longitude": {"type": "string", "description": "type=location: longitude as string"},
+    "name": {"type": "string", "description": "type=location: optional place name"},
+    "address": {"type": "string", "description": "type=location: optional place address"},
     "contact_name": {"type": "string", "description": "type=contact: contact display name"},
     "contact_phone": {"type": "string", "description": "type=contact: contact phone number"},
     "question": {"type": "string", "description": "type=poll: the poll question"},
@@ -46,7 +50,7 @@ const sendSchema = `{
     "link": {"type": "string", "description": "type=link: the URL to send"},
     "message_id": {"type": "string", "description": "type=forward: source message ID from chat storage"},
     "duration": {"type": "integer", "enum": [0, 86400, 604800, 7776000], "description": "Disappearing timer seconds for the sent message (0, 86400, 604800, 7776000); all types except interactive, chat_presence and presence"},
-    "action": {"type": "string", "enum": ["start", "stop"], "description": "type=chat_presence: start or stop the typing indicator in the chat with phone"},
+    "action": {"type": "string", "enum": ["start", "recording", "stop"], "description": "type=chat_presence: show typing (start) or recording audio (recording) in the chat with phone, or clear either one (stop)"},
     "presence": {"type": "string", "enum": ["available", "unavailable"], "description": "type=presence: set this account online (available) or offline (unavailable)"},
     "force_reupload": {"type": "boolean", "description": "type=forward: re-upload media instead of reusing references (default false)"},
     "body": {"type": "string", "description": "type=interactive: message body text (max 4096 bytes)"},
@@ -62,7 +66,8 @@ const sendSchema = `{
     "occurrence_limit": {"type": "integer", "minimum": 1, "description": "Recurring only: stop after this many sends"}
   },
   "allOf": [
-    {"if": {"anyOf": [{"required": ["font"]}, {"required": ["text_color"]}, {"required": ["background_color"]}]}, "then": {"properties": {"type": {"const": "text"}, "phone": {"const": "status@broadcast"}}}},
+    {"if": {"anyOf": [{"required": ["font"]}, {"required": ["text_color"]}, {"required": ["background_color"]}]}, "then": {"properties": {"type": {"const": "text"}}, "anyOf": [{"properties": {"phone": {"const": "status@broadcast"}}}, {"required": ["as_group_status"], "properties": {"as_group_status": {"const": true}}}]}},
+    {"if": {"required": ["as_group_status"], "properties": {"as_group_status": {"const": true}}}, "then": {"properties": {"type": {"enum": ["text","image","video"]}, "view_once": {"const": false}, "as_note": {"const": false}}}},
     {"if": {"anyOf": [{"required": ["preview_title"]}, {"required": ["preview_description"]}, {"required": ["preview_thumbnail_url"]}]}, "then": {"properties": {"type": {"const": "link"}}}},
     {"if": {"properties": {"type": {"const": "text"}}},     "then": {"required": ["message"]}},
     {"if": {"properties": {"type": {"const": "image"}}},    "then": {"oneOf": [{"required": ["image_url"]}, {"required": ["content_base64"]}]}},
@@ -106,18 +111,20 @@ const messageSchema = `{
     "action": {"type": "string", "enum": ["react","poll_vote","edit","revoke","delete","mark_read","mark_played","star","unstar","pin","unpin","download_media"], "description": "Operation on an existing message. revoke = delete for everyone (destructive); delete = delete for me only; mark_played sends the played receipt for an incoming audio message; pin/unpin requests a change for everyone in the chat"},
     "phone": {"type": "string", "description": "Phone number or group JID of the chat containing the message"},
     "message_id": {"type": "string", "description": "The WhatsApp message ID"},
-    "return": {"type": "string", "enum": ["path","content"], "default": "path", "description": "download_media: return the GOWA statics path or include media up to 5 MiB in an authenticated MCP response"},
+    "return": {"type": "string", "enum": ["path","content"], "default": "path", "description": "download_media: path returns file_path and, while Device API keys are active, a signed file_url to fetch with Basic Auth or the device key. content includes media up to 5 MiB in the authenticated MCP response"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "options": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true, "description": "poll_vote: exact option names. Send [] to withdraw a vote."},
     "emoji": {"type": "string", "description": "action=react: emoji to react with; empty string removes the reaction"},
     "message": {"type": "string", "description": "action=edit: replacement text (works ~15 minutes after send)"},
+    "as_group_status": {"type": "boolean", "description": "action=revoke: the message is a status posted to the group in phone. GOWA recognizes a stored one by itself; set this when it may no longer be in chat storage (default false)"},
     "link": {"type": "string", "description": "action=edit: optional URL; the edit is sent with a rich link preview for it, like send link (appended to message if absent). On @newsletter channels it replaces the whole post"},
     "media_type": {"type": "string", "enum": ["image","document"], "description": "action=edit: set when message_id is an image or document; the edit replaces its caption. Cannot be combined with link. Optional for @newsletter channels, whose edits keep the original message"},
     "duration": {"type": "integer", "enum": [86400, 604800, 2592000], "description": "action=pin: requested pin duration in seconds (24h, 7d or 30d); default 7 days"}
   },
   "allOf": [
     {"if": {"properties": {"action": {"const": "poll_vote"}}}, "then": {"required": ["options"]}},
-    {"if": {"properties": {"action": {"const": "edit"}}}, "then": {"required": ["message"]}}
+    {"if": {"properties": {"action": {"const": "edit"}}}, "then": {"required": ["message"]}},
+    {"if": {"required": ["as_group_status"], "properties": {"as_group_status": {"const": true}}}, "then": {"properties": {"action": {"const": "revoke"}}}}
   ]
 }`
 
@@ -174,6 +181,8 @@ const groupSchema = `{
     "group_id": {"type": "string", "description": "Group JID or numeric ID (all actions except create/join_with_link/info_from_link)"},
     "title": {"type": "string", "description": "create: group subject"},
     "participants": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "create / add_participants / remove_participants / promote / demote / manage_join_requests: phone numbers without suffix"},
+    "send_invite": {"type": "boolean", "description": "add_participants: privately invite participants when WhatsApp refuses the add and provides an invite code (default false, also requires whatsapp:send)"},
+    "invite_caption": {"type": "string", "description": "add_participants with send_invite: invitation message text"},
     "invite_link": {"type": "string", "minLength": 1, "description": "join_with_link/info_from_link: WhatsApp invite link or code"},
     "reset": {"type": "boolean", "description": "invite_link: revoke and regenerate the link (default false)"},
     "name": {"type": "string", "maxLength": 25, "description": "set_name: new group name (max 25 characters)"},
@@ -247,21 +256,24 @@ const userSchema = `{
   "type": "object",
   "required": ["action"],
   "properties": {
-    "action": {"type": "string", "enum": ["info","check","business_profile","avatar","subscribe_presence","set_about","set_push_name","remove_avatar","my_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. remove_avatar deletes this account's profile photo. my_* reads this account's own data."},
+    "action": {"type": "string", "enum": ["info","check","lid","business_profile","avatar","subscribe_presence","set_about","set_push_name","remove_avatar","my_privacy","set_privacy","my_groups","my_newsletters","my_contacts_detailed"], "description": "check looks up a phone number. lid returns a contact's LID and phone JID, using the spelling WhatsApp registered; a LID resolves only when this server's session store already holds the pair. subscribe_presence receives this user's online/offline events while this account is available. Set WHATSAPP_PRESENCE_ON_CONNECT=available or call whatsapp_send with type=presence and presence=available at runtime. set_push_name changes this account's display name. remove_avatar deletes this account's profile photo. set_privacy changes one setting and returns all of them. my_* reads this account's own data."},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "participants": {"type": "boolean", "default": false, "description": "my_groups: include members of each returned group without display_name. Use limit to bound the number of groups."},
     "search": {"type": "string", "description": "my_groups: match a substring of the group name or JID (case-insensitive)"},
     "limit": {"type": "integer", "minimum": 0, "maximum": 100, "description": "my_groups/my_newsletters/my_contacts_detailed: rows per page; omit or 0 returns all"},
     "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "my_groups/my_newsletters/my_contacts_detailed: rows to skip"},
-    "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. avatar also accepts a group JID."},
+    "phone": {"type": "string", "description": "User phone number or JID. check accepts an international number of up to 15 digits or its @s.whatsapp.net JID. lid also accepts a LID such as 123456789012345@lid. avatar also accepts a group JID."},
     "is_preview": {"type": "boolean", "description": "avatar: return the low-resolution preview (default false)"},
     "is_community": {"type": "boolean", "description": "avatar: phone is a community group JID (default false)"},
     "about": {"type": "string", "minLength": 1, "maxLength": 139, "description": "set_about: profile About text"},
-    "push_name": {"type": "string", "minLength": 1, "description": "set_push_name: new display name for this account"}
+    "push_name": {"type": "string", "minLength": 1, "description": "set_push_name: new display name for this account"},
+    "setting": {"type": "string", "enum": ["group_add","last_seen","status","profile","read_receipts","online","call_add","messages","defense","stickers"], "description": "set_privacy: the my_privacy field to change"},
+    "value": {"type": "string", "enum": ["all","contacts","contact_allowlist","contact_blacklist","match_last_seen","known","none","on_standard","off"], "description": "set_privacy: group_add/last_seen/status/profile accept all, contacts, contact_blacklist or none; read_receipts all or none; online all or match_last_seen; call_add all or known; messages all or contacts; defense on_standard or off; stickers contacts, contact_allowlist or none"}
   },
   "allOf": [
-    {"if": {"properties": {"action": {"enum": ["info","check","business_profile","avatar","subscribe_presence"]}}}, "then": {"required": ["phone"]}},
+    {"if": {"properties": {"action": {"enum": ["info","check","lid","business_profile","avatar","subscribe_presence"]}}}, "then": {"required": ["phone"]}},
     {"if": {"properties": {"action": {"const": "set_about"}}}, "then": {"required": ["about"]}},
+    {"if": {"properties": {"action": {"const": "set_privacy"}}}, "then": {"required": ["setting", "value"]}},
     {"if": {"properties": {"action": {"const": "set_push_name"}}}, "then": {"required": ["push_name"]}}
   ]
 }`
