@@ -334,6 +334,7 @@ func TestSendSchemaMarksInlineContentAsBase64(t *testing.T) {
 		} `json:"properties"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(sendSchema), &schema))
+	require.Contains(t, schema.Properties, "content_base64")
 	for name, property := range schema.Properties {
 		if name == "content_base64" {
 			require.Equal(t, "base64", property.ContentEncoding)
