@@ -1067,13 +1067,18 @@ func TestChatwootSkipsOnlyAssociatedHDImageChild(t *testing.T) {
 	require.Equal(t, 2, lookups)
 	child.ImageMessage = nil
 
+	// Without the envelope the association alone marks the copy.
 	child.AssociatedChildMessage = nil
-	send("NO_CHILD", child)
+	child.ImageMessage = photo.ImageMessage
+	send("NO_ENVELOPE", child)
+	require.Equal(t, 2, lookups)
+	child.ImageMessage = nil
 	child.AssociatedChildMessage = &waE2E.FutureProofMessage{Message: photo}
 	association.ParentMessageKey = nil
 	send("ORPHAN", child)
 	association.ParentMessageKey = &waCommon.MessageKey{ID: protoString("PARENT")}
 	association.AssociationType = waE2E.MessageAssociation_MOTION_PHOTO.Enum()
 	send("OTHER", child)
-	require.Equal(t, 5, lookups)
+	require.Equal(t, 4, lookups)
+	require.Equal(t, 6, deliveries)
 }

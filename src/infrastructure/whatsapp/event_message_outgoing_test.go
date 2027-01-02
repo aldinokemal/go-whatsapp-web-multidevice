@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -158,4 +159,27 @@ func TestRawMessageLeavesOutSenderKeys(t *testing.T) {
 			assert.True(t, proto.Equal(original, tc.msg), "the event's own message stays intact")
 		})
 	}
+}
+
+func TestRawMessageKeepsTheAssociatedChildEnvelope(t *testing.T) {
+	msg := &waE2E.Message{
+		SenderKeyDistributionMessage: &waE2E.SenderKeyDistributionMessage{GroupID: proto.String("120363000000000001@g.us")},
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  waE2E.MessageAssociation_MOTION_PHOTO.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: proto.String("PARENT")},
+			MessageIndex:     proto.Int32(1),
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+			VideoMessage: &waE2E.VideoMessage{Caption: proto.String("clip")},
+		}},
+	}
+
+	raw := rawMessagePayload(&events.Message{Message: msg})
+
+	assert.JSONEq(t, `{
+		"messageContextInfo": {"messageAssociation": {
+			"associationType": "MOTION_PHOTO", "parentMessageKey": {"ID": "PARENT"}, "messageIndex": 1
+		}},
+		"associatedChildMessage": {"message": {"videoMessage": {"caption": "clip"}}}
+	}`, string(raw["message"].(json.RawMessage)))
 }
