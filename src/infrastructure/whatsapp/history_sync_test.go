@@ -912,6 +912,17 @@ func TestProcessConversationMessagesPersistsEmbeddedDirectChatReactionsAndRemova
 	assert.True(t, msgs[0].Reactions[0].Timestamp.Equal(reactTS))
 }
 
+func TestHistoryEmbeddedReactionCapsAFastSenderClock(t *testing.T) {
+	chat := types.NewJID("628222222222", types.DefaultUserServer)
+	got := historyEmbeddedReactions(t.Context(), nil, "device", chat, "m1", time.Now(), []*waWeb.Reaction{{
+		Key:               &waCommon.MessageKey{ID: proto.String("r1")},
+		Text:              proto.String("\U0001f44d"),
+		SenderTimestampMS: proto.Int64(time.Now().Add(2 * time.Hour).UnixMilli()),
+	}})
+	require.Len(t, got, 1)
+	assert.False(t, got[0].Timestamp.After(time.Now()), "a live removal made now must win")
+}
+
 func TestProcessConversationMessagesPersistsWrappedReactionEvent(t *testing.T) {
 	originalLog := log
 	log = waLog.Noop

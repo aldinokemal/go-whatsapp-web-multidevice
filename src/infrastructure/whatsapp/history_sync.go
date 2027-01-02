@@ -11,7 +11,6 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
@@ -197,10 +196,8 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			} else {
 				messageBatch = append(messageBatch, message)
 			}
-			if rawReactions := msg.GetReactions(); len(rawReactions) > 0 {
-				for _, rec := range historyEmbeddedReactions(ctx, client, deviceID, jid, message.ID, timestamp, rawReactions) {
-					recordReaction(rec)
-				}
+			for _, rec := range historyEmbeddedReactions(ctx, client, deviceID, jid, message.ID, timestamp, msg.GetReactions()) {
+				recordReaction(rec)
 			}
 			if timestamp.After(latestTimestamp) {
 				latestTimestamp = timestamp
@@ -270,10 +267,6 @@ func storeHistoryMessages(ctx context.Context, repo domainChatStorage.IChatStora
 	}
 }
 
-func isValidHistoryReactorJID(jid types.JID) bool {
-	return jid.User != "" && isPrivateChat(jid)
-}
-
 // historyEmbeddedReactions converts WebMessageInfo.Reactions attached to a
 // synced message into chatstorage Reaction records. WhatsApp history sync
 // primarily embeds historical reactions on the parent WebMessageInfo rather
@@ -290,64 +283,29 @@ func historyEmbeddedReactions(
 	chatJID := chat.String()
 	reactions := make([]*domainChatStorage.Reaction, 0, len(rawReactions))
 	for _, raw := range rawReactions {
-		if raw == nil {
-			continue
-		}
 		key := raw.GetKey()
-		if key == nil || (key.GetID() == "" && !key.GetFromMe() && key.GetParticipant() == "") {
-			log.Warnf("Skipping embedded reaction on %s in chat %s: incomplete key", sanitizeLogText(messageID), sanitizeLogText(chatJID))
-			continue
-		}
-		reactorJID, isFromMe := historyReactionSender(ctx, client, chat, key)
-		if !isValidHistoryReactorJID(reactorJID) {
+		rawSender, reactor := historySender(ctx, client, chat, &waWeb.WebMessageInfo{Key: key})
+		// An empty key in a private chat would otherwise count as the peer.
+		if !isPrivateChat(rawSender) || (key.GetID() == "" && !key.GetFromMe() && key.GetParticipant() == "") {
 			log.Warnf("Skipping embedded reaction on %s in chat %s: reactor unavailable", sanitizeLogText(messageID), sanitizeLogText(chatJID))
 			continue
 		}
 		reactionTS := fallbackTimestamp
 		if tsMS := raw.GetSenderTimestampMS(); tsMS > 0 {
-			reactionTS = time.UnixMilli(tsMS)
+			// A fast sender clock must not outrank later live changes.
+			reactionTS = time.UnixMilli(min(tsMS, time.Now().UnixMilli()))
 		}
 		reactions = append(reactions, &domainChatStorage.Reaction{
 			DeviceID:   deviceID,
 			ChatJID:    chatJID,
 			MessageID:  messageID,
-			ReactorJID: reactorJID.ToNonAD().String(),
-			IsFromMe:   isFromMe,
+			ReactorJID: reactor,
+			IsFromMe:   key.GetFromMe(),
 			Emoji:      raw.GetText(),
 			Timestamp:  reactionTS,
 		})
 	}
 	return reactions
-}
-
-func historyReactionSender(ctx context.Context, client *whatsmeow.Client, chat types.JID, key *waCommon.MessageKey) (types.JID, bool) {
-	if key == nil {
-		return types.EmptyJID, false
-	}
-	if key.GetFromMe() {
-		if client == nil || client.Store == nil || client.Store.GetJID().IsEmpty() {
-			return types.EmptyJID, true
-		}
-		return client.Store.GetJID().ToNonAD(), true
-	}
-	participant := key.GetParticipant()
-	if participant == "" {
-		if !isValidHistoryReactorJID(chat) {
-			return types.EmptyJID, false
-		}
-		return chat.ToNonAD(), false
-	}
-	sender, err := types.ParseJID(participant)
-	if err != nil {
-		return types.EmptyJID, false
-	}
-	if sender.Server == types.LegacyUserServer {
-		sender.Server = types.DefaultUserServer
-	}
-	if !isValidHistoryReactorJID(sender) {
-		return types.EmptyJID, false
-	}
-	return NormalizeJIDFromLID(ctx, sender, client).ToNonAD(), false
 }
 
 // historySender returns the original JID for author checks and the normalized
