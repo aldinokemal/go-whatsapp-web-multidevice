@@ -54,6 +54,22 @@ func forwardMessageToWebhook(ctx context.Context, client *whatsmeow.Client, evt 
 	return forwardPayload(ctx, webhookEvent.body(), webhookEvent.Event, webhookOptions{skipChatwoot: isDualUploadCopy(evt.Message)})
 }
 
+// forwardUnavailableViewOnce reports a view-once message whose content WhatsApp
+// keeps on the phone. Chatwoot is skipped: there is no content to post.
+func forwardUnavailableViewOnce(ctx context.Context, evt *events.UndecryptableMessage, client *whatsmeow.Client) {
+	// Same rule as handleWebhookForward: statuses never reach webhooks.
+	if evt.Info.Chat.Server == types.BroadcastServer || evt.Info.Sender.Server == types.BroadcastServer {
+		return
+	}
+	startMessageTask(ctx, messageWebhookSlots, MessageWebhookTimeout, func(ctx context.Context) {
+		event := createWebhookEvent(ctx, client, &events.Message{Info: evt.Info, IsViewOnce: true})
+		event.Payload["unavailable"] = true
+		if err := forwardPayload(ctx, event.body(), event.Event, webhookOptions{skipChatwoot: true}); err != nil {
+			logrus.Errorf("Failed to forward unavailable view-once message to webhook: %v", err)
+		}
+	})
+}
+
 // ForwardSentMessage sends a message this device sent through the API to the
 // webhooks as a "message" event with is_from_me and source "api", when
 // WHATSAPP_WEBHOOK_INCLUDE_OUTGOING is on. WhatsApp does not echo these sends back
@@ -233,7 +249,8 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 		}
 	}
 
-	if !recognized && payload["body"] == nil {
+	// A nil message is an unavailable view-once: there is no type to recognize.
+	if msg != nil && !recognized && payload["body"] == nil {
 		// Field names identify unsupported kinds without disclosing message
 		// contents, media URLs or decryption keys.
 		logrus.Warnf("Unrecognized message type from %s (id=%s): populated proto fields=%v", sanitizeLogText(evt.Info.Sender.String()), sanitizeLogText(evt.Info.ID), populatedMessageFields(msg))

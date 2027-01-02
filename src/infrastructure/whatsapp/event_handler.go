@@ -89,7 +89,7 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 		}
 		handleMessage(ctx, evt, chatStorageRepo, client)
 	case *events.UndecryptableMessage:
-		handleUndecryptableMessage(evt)
+		handleUndecryptableMessage(ctx, evt, client)
 	case *events.MediaRetry:
 		handleMediaRetry(ctx, client, evt)
 	case *events.Receipt:
@@ -143,10 +143,15 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 }
 
 // handleUndecryptableMessage surfaces messages that arrived but could not be
-// decrypted. They carry no plaintext, so there is nothing to store or forward,
-// but dropping them without a trace makes the common "messages from this
-// contact never arrive" report impossible to diagnose.
-func handleUndecryptableMessage(evt *events.UndecryptableMessage) {
+// decrypted. They carry no plaintext, so there is nothing to store, but dropping
+// them without a trace makes the common "messages from this contact never arrive"
+// report impossible to diagnose. View-once messages are withheld from linked
+// devices on purpose, so webhooks are told that one arrived.
+func handleUndecryptableMessage(ctx context.Context, evt *events.UndecryptableMessage, client *whatsmeow.Client) {
+	if evt.UnavailableType == events.UnavailableTypeViewOnce {
+		forwardUnavailableViewOnce(ctx, evt, client)
+		return
+	}
 	log.Warnf("Undecryptable message %s from %s (unavailable: %v, type: %q, fail mode: %q). No webhook or storage entry is produced for it.",
 		evt.Info.ID,
 		evt.Info.SourceString(),
