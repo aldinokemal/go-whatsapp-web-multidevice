@@ -202,6 +202,18 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			}
 		}
 
+		if latestTimestamp.IsZero() && len(edits) > 0 {
+			// As in live delivery, an edit can create the chat but not change it.
+			// A push name sync may already have stored it with only a name.
+			existing, err := chatStorageRepo.GetChatByDevice(deviceID, chatJID)
+			if err == nil && (existing == nil || existing.LastMessageTime.IsZero()) {
+				for _, edit := range edits {
+					if edit.Timestamp.After(latestTimestamp) {
+						latestTimestamp = edit.Timestamp
+					}
+				}
+			}
+		}
 		if len(messageBatch) > 0 || len(edits) > 0 {
 			chat := &domainChatStorage.Chat{
 				DeviceID:            deviceID,

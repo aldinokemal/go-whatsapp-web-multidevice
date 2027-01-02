@@ -196,16 +196,22 @@ func testHistoryEdit(t *testing.T, repo *SQLRepository) {
 	edit.Content, edit.EditedAt = live.Content, live.Timestamp.Add(123*time.Millisecond)
 	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
 
-	// A different author cannot overwrite a stored snapshot or create an
-	// original by naming a missing target in a separate event.
+	// A different author cannot overwrite a stored snapshot, but a separate
+	// event creates the original. A late original only restores the send time.
 	edit.IsFromMe, edit.Sender, edit.Content = false, "other", "invalid"
 	edit.EditedAt = sent.Add(10 * time.Second)
 	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
-	edit.EventID, edit.DeviceID = "event", "b"
+	edit.EventID, edit.DeviceID, edit.Content = "event", "b", "only the edit"
 	require.NoError(t, repo.StoreHistoryEdit(ctx, edit))
+	late := edit.Message
+	late.Content, late.Timestamp = "before", sent.Add(-time.Minute)
+	require.NoError(t, repo.StoreMessagesBatch([]*domainChatStorage.Message{&late}))
 	other, err := repo.GetMessageByIDChatAndDevice("b", "chat", "original")
 	require.NoError(t, err)
-	require.Nil(t, other)
+	require.NotNil(t, other)
+	require.Equal(t, "only the edit", other.Content)
+	require.Equal(t, "other", other.Sender)
+	require.Equal(t, late.Timestamp.Unix(), other.Timestamp.Unix())
 	row, err := repo.GetMessageByIDChatAndDevice("a", "chat", "original")
 	require.NoError(t, err)
 	require.Equal(t, "second", row.Content)

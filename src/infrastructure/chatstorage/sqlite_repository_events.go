@@ -21,7 +21,7 @@ func (r *SQLRepository) StoreHistoryEdit(ctx context.Context, edit *domainChatSt
 		return fmt.Errorf("history edit requires an edit timestamp")
 	}
 	applied, err := r.applyMessageEdit(ctx, &edit.Message, edit.EventID, edit.SenderAlias, edit.EditedAt)
-	if applied && edit.EventID == edit.ID {
+	if applied {
 		r.notePhoneMessage(&edit.Message)
 	}
 	return err
@@ -39,8 +39,8 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	}
 	defer tx.Rollback()
 
-	// A history snapshot is the original with its final content. A separate
-	// edit event cannot establish the original author's identity.
+	// A history snapshot is the original with its final content. The phone can
+	// also send only the separate edit event, without the original.
 	history := !historyEditAt.IsZero()
 	snapshot := history && eventID == message.ID
 	newsletter := strings.HasSuffix(message.ChatJID, "@newsletter")
@@ -57,7 +57,7 @@ func (r *SQLRepository) applyMessageEdit(ctx context.Context, message *domainCha
 	args := []any{now, message.ID, message.ChatJID, message.DeviceID}
 	fillMedia := snapshot && !newsletter && message.MediaType != ""
 	fillContext := snapshot && message.ContextMetadata != ""
-	if snapshot || (!history && message.IsFromMe) {
+	if history || message.IsFromMe {
 		stub := *message
 		stub.Content = ""
 		lock = messageInsert + messageValues + `
