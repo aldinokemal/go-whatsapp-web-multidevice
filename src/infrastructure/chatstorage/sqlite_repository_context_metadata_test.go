@@ -10,7 +10,9 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -109,6 +111,32 @@ func TestContextMetadataWritesPreserveOmittedContextAndIsolation(t *testing.T) {
 			require.Nil(t, missing)
 		})
 	}
+}
+
+func TestMixedHDReplayClearsStaleCopyMetadata(t *testing.T) {
+	repo := newTestSQLiteRepository(t)
+	const chat = "chat@s.whatsapp.net"
+	row := contextTestMessage("device", chat, "mixed", `{"association":{"type":"hd_video_dual_upload","parent_id":"P"}}`)
+	require.NoError(t, repo.StoreMessage(row))
+	msg := &waE2E.Message{
+		Conversation: proto.String("outer text"),
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: proto.String("P")},
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}}},
+	}
+	row.Content = utils.ExtractMessageTextFromProto(msg)
+	row.ContextMetadata = utils.ExtractContextMetadata(msg)
+	require.NoError(t, repo.StoreMessagesBatch([]*domainChatStorage.Message{row}))
+	got, err := repo.GetMessageByIDChatAndDevice("device", chat, "mixed")
+	require.NoError(t, err)
+	require.Equal(t, "outer text", got.Content)
+	require.False(t, utils.IsDualUploadCopyMetadata(got.ContextMetadata))
+
+	// A partial replay without a parent link cannot disprove earlier context.
+	msg.MessageContextInfo.MessageAssociation.ParentMessageKey = nil
+	require.Empty(t, utils.ExtractContextMetadata(msg))
 }
 
 func TestContextMetadataMigrationFromExistingDatabase(t *testing.T) {

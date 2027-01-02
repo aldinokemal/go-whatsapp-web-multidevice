@@ -793,4 +793,33 @@ func TestMixedHDEnvelopeKeepsOuterContent(t *testing.T) {
 	metadata := utils.ExtractContextMetadata(history)
 	assert.JSONEq(t, `{"replied_to_id":"REPLY"}`, metadata)
 	assert.False(t, utils.IsDualUploadCopyMetadata(metadata))
+
+	// The outer status wrapper disappears when extracting its text.
+	msg.ImageMessage = nil
+	msg.GroupStatusMessageV2 = &waE2E.FutureProofMessage{Message: &waE2E.Message{Conversation: protoString("status")}}
+	_, payload = buildEventPayload(t.Context(), nil, albumEventForTest("STATUS", msg))
+	assert.Equal(t, "status", payload["body"])
+	assert.Equal(t, true, payload["is_group_status"])
+	assert.NotContains(t, payload, "association")
+	assert.False(t, isDualUploadCopy(msg))
+	assert.JSONEq(t, `{"is_group_status":true}`, utils.ExtractContextMetadata(history))
+}
+
+func TestMixedAlbumItemKeepsGrouping(t *testing.T) {
+	download := config.WhatsappAutoDownloadMedia
+	config.WhatsappAutoDownloadMedia = false
+	t.Cleanup(func() { config.WhatsappAutoDownloadMedia = download })
+	msg := &waE2E.Message{
+		ImageMessage: &waE2E.ImageMessage{Caption: protoString("photo")},
+		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: &waE2E.MessageAssociation{
+			AssociationType:  waE2E.MessageAssociation_MEDIA_ALBUM.Enum(),
+			ParentMessageKey: &waCommon.MessageKey{ID: protoString("ALBUM")},
+		}},
+		AssociatedChildMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{VideoMessage: &waE2E.VideoMessage{}}},
+	}
+	_, payload := buildEventPayload(t.Context(), nil, albumEventForTest("ITEM", msg))
+	assert.Equal(t, "photo", payload["body"])
+	assert.Equal(t, "ALBUM", payload["album_id"])
+	assert.Equal(t, map[string]any{"type": "media_album", "parent_id": "ALBUM"}, payload["association"])
+	assert.JSONEq(t, `{"association":{"type":"media_album","parent_id":"ALBUM"}}`, utils.ExtractContextMetadata(msg))
 }

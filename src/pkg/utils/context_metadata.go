@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -27,22 +28,30 @@ type contextMetadata struct {
 // associatedChildMessage envelope, which an unparsed history message can still
 // carry inside an ephemeral or view-once wrapper.
 func ExtractMessageAssociation(msg *waE2E.Message) *MessageAssociation {
-	body := UnwrapMessage(msg)
-	// A retained envelope has its own content. The child's association would
-	// cause consumers to discard the outer message as a duplicate HD upload.
-	if body.GetAssociatedChildMessage() != nil && hasOuterContent(body) {
-		return nil
-	}
-	for _, level := range []*waE2E.Message{msg, events.UnwrapMessage(msg), body} {
+	association, _ := messageAssociation(msg)
+	return association
+}
+
+// The second result distinguishes a discarded HD link from absent metadata.
+func messageAssociation(msg *waE2E.Message) (*MessageAssociation, bool) {
+	levels := []*waE2E.Message{msg, events.UnwrapMessage(msg), UnwrapMessage(msg)}
+	for _, level := range levels {
 		association := level.GetMessageContextInfo().GetMessageAssociation()
 		if parentID := association.GetParentMessageKey().GetID(); parentID != "" {
-			return &MessageAssociation{
-				Type:     strings.ToLower(association.GetAssociationType().String()),
-				ParentID: parentID,
+			kind := strings.ToLower(association.GetAssociationType().String())
+			// A group status can share its envelope with the HD child, so
+			// inspect the envelope as well as the unwrapped message body.
+			if IsDualUploadAssociation(kind) && slices.ContainsFunc(levels, hasMixedChild) {
+				return nil, true
 			}
+			return &MessageAssociation{Type: kind, ParentID: parentID}, false
 		}
 	}
-	return nil
+	return nil, false
+}
+
+func hasMixedChild(msg *waE2E.Message) bool {
+	return msg.GetAssociatedChildMessage() != nil && hasOuterContent(msg)
 }
 
 // IsDualUploadAssociation reports whether an association type names a second,
@@ -57,11 +66,14 @@ func IsDualUploadAssociation(associationType string) bool {
 // supplied; storage preserves any previously known context when replaying such a
 // message.
 func ExtractContextMetadata(msg *waE2E.Message) string {
-	metadata := contextMetadata{IsGroupStatus: IsGroupStatus(msg), Association: ExtractMessageAssociation(msg)}
+	association, discardedHD := messageAssociation(msg)
+	metadata := contextMetadata{IsGroupStatus: IsGroupStatus(msg), Association: association}
 	if contextInfo := ExtractContextInfo(UnwrapMessage(msg)); contextInfo.GetStanzaID() != "" {
 		metadata.RepliedToID, metadata.RepliedToSender = contextInfo.GetStanzaID(), contextInfo.GetParticipant()
 	}
-	if metadata == (contextMetadata{}) {
+	// Write {} to replace a stale HD association on a mixed-message replay.
+	// An empty string would preserve it and keep the row hidden in Chatwoot.
+	if metadata == (contextMetadata{}) && !discardedHD {
 		return ""
 	}
 	// This struct is always JSON-marshalable.
