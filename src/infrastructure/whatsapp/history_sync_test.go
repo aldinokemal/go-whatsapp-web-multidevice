@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -912,16 +913,45 @@ func TestProcessConversationMessagesPersistsEmbeddedDirectChatReactionsAndRemova
 	assert.True(t, msgs[0].Reactions[0].Timestamp.Equal(reactTS))
 }
 
-func TestHistoryEmbeddedReactionIgnoresAFutureSenderTime(t *testing.T) {
-	chat := types.NewJID("628222222222", types.DefaultUserServer)
-	sentAt := time.Now().Add(-time.Hour)
-	got := historyEmbeddedReactions(t.Context(), nil, "device", chat, "m1", sentAt, []*waWeb.Reaction{{
-		Key:               &waCommon.MessageKey{ID: proto.String("r1")},
-		Text:              proto.String("\U0001f44d"),
-		SenderTimestampMS: proto.Int64(time.Now().Add(2 * time.Hour).UnixMilli()),
-	}})
-	require.Len(t, got, 1)
-	assert.Equal(t, sentAt, got[0].Timestamp, "a live removal must win, also when the same history arrives again")
+func TestHistoryEmbeddedReactionReplayAfterClockCatchesUp(t *testing.T) {
+	var first, replay, later *domainChatStorage.Reaction
+	synctest.Test(t, func(t *testing.T) {
+		chat := types.NewJID("628222222222", types.DefaultUserServer)
+		sentAt := time.Now().Add(-time.Hour)
+		snapshot := func(id string, at time.Time) *domainChatStorage.Reaction {
+			got := historyEmbeddedReactions(t.Context(), nil, "device", chat, "m1", sentAt, []*waWeb.Reaction{{
+				Key:               &waCommon.MessageKey{ID: proto.String(id)},
+				Text:              proto.String("👍"),
+				SenderTimestampMS: proto.Int64(at.UnixMilli()),
+			}})
+			require.Len(t, got, 1)
+			return got[0]
+		}
+		fast := time.Now().Add(2 * time.Minute)
+		first = snapshot("r1", fast)
+		require.Equal(t, sentAt, first.Timestamp)
+		time.Sleep(3 * time.Minute)
+		replay = snapshot("r1", fast)
+		later = snapshot("r2", time.Now())
+	})
+
+	repo := eventTestStore(t)
+	require.NoError(t, repo.StoreReaction(first))
+	removed, err := repo.RemoveReaction(t.Context(), &domainChatStorage.Reaction{
+		DeviceID: first.DeviceID, ChatJID: first.ChatJID, MessageID: first.MessageID,
+		ReactorJID: first.ReactorJID, Timestamp: first.Timestamp.Add(61 * time.Minute),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "👍", removed)
+	require.NoError(t, repo.StoreReaction(replay))
+	got, err := repo.GetReaction(t.Context(), first)
+	require.NoError(t, err)
+	require.Nil(t, got, "the same snapshot must not undo a live removal")
+	require.NoError(t, repo.StoreReaction(later))
+	got, err = repo.GetReaction(t.Context(), first)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.True(t, got.Timestamp.Equal(later.Timestamp))
 }
 
 func TestProcessConversationMessagesPersistsWrappedReactionEvent(t *testing.T) {

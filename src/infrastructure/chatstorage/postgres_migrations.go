@@ -38,6 +38,7 @@ func (r *SQLRepository) initializePostgres() error {
 			ADD COLUMN sign_msg BOOLEAN,
 			ADD COLUMN sign_delimiter TEXT`,
 		sendPacingSlots,
+		rejectedReactionClocks,
 	}
 	if version < 0 || version > len(migrations) {
 		return fmt.Errorf("unsupported GOWA PostgreSQL schema version %d", version)

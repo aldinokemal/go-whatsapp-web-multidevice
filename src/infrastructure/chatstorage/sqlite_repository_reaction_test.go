@@ -12,6 +12,66 @@ func TestReactionReplay(t *testing.T) { testReactionReplay(t, newTestSQLiteRepos
 
 func TestPostgresReactionReplay(t *testing.T) { testReactionReplay(t, newPostgresTestRepository(t)) }
 
+func TestReactionClockUpgrade(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { testReactionClockUpgrade(t, newTestSQLiteRepository(t)) })
+	t.Run("postgres", func(t *testing.T) { testReactionClockUpgrade(t, newPostgresTestRepository(t)) })
+}
+
+func testReactionClockUpgrade(t *testing.T, repo *SQLRepository) {
+	if !repo.postgres {
+		repo.db.SetMaxOpenConns(1)
+		_, err := repo.db.Exec("PRAGMA foreign_keys = ON")
+		require.NoError(t, err)
+	}
+	at := time.Unix(1788249600, 0)
+	live := domain.Reaction{DeviceID: "a", ChatJID: "chat", MessageID: "m", ReactorJID: "peer", Emoji: "live", Timestamp: at}
+	require.NoError(t, repo.StoreReaction(&live))
+	// Recreate the previous schema with an existing reaction.
+	_, err := repo.db.Exec("DROP TABLE rejected_reaction_clocks")
+	require.NoError(t, err)
+	if repo.postgres {
+		_, err = repo.db.Exec("DELETE FROM gowa_schema WHERE version = 13")
+	} else {
+		_, err = repo.db.Exec("DELETE FROM schema_info WHERE version = 77")
+	}
+	require.NoError(t, err)
+	require.NoError(t, repo.InitializeSchema())
+	require.NoError(t, repo.InitializeSchema())
+
+	// A future snapshot loses to the existing row on the first import.
+	// Replaying it once the clock catches up must still leave that row alone.
+	snapshot := live
+	snapshot.Emoji, snapshot.Timestamp = "old", at.Add(-time.Hour)
+	snapshot.EmbeddedID, snapshot.EmbeddedSenderMS = "r_%", at.Add(time.Minute).UnixMilli()
+	require.NoError(t, repo.StoreReaction(&snapshot))
+	require.NoError(t, repo.StoreReaction(&snapshot))
+	second := snapshot
+	second.EmbeddedID, second.EmbeddedSenderMS = "another", at.Add(2*time.Minute).UnixMilli()
+	require.NoError(t, repo.StoreReaction(&second))
+	var markers int
+	require.NoError(t, repo.db.QueryRow("SELECT COUNT(*) FROM rejected_reaction_clocks").Scan(&markers))
+	require.Equal(t, 2, markers)
+	snapshot.Timestamp = time.UnixMilli(snapshot.EmbeddedSenderMS)
+	require.NoError(t, repo.StoreReaction(&snapshot))
+	second.Timestamp = time.UnixMilli(second.EmbeddedSenderMS)
+	require.NoError(t, repo.StoreReaction(&second))
+	got, err := repo.GetReaction(t.Context(), &live)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "live", got.Emoji)
+
+	// A different event from the same millisecond is still valid.
+	snapshot.EmbeddedID, snapshot.Emoji = "r2", "new"
+	require.NoError(t, repo.StoreReaction(&snapshot))
+	got, err = repo.GetReaction(t.Context(), &live)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "new", got.Emoji)
+	require.NoError(t, repo.DeleteMessageByDevice("a", "m", "chat"))
+	require.NoError(t, repo.db.QueryRow("SELECT COUNT(*) FROM rejected_reaction_clocks").Scan(&markers))
+	require.Zero(t, markers)
+}
+
 func TestReactionAliasMessageRead(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) { testReactionAliasMessageRead(t, newTestSQLiteRepository(t)) })
 	t.Run("postgres", func(t *testing.T) { testReactionAliasMessageRead(t, newPostgresTestRepository(t)) })

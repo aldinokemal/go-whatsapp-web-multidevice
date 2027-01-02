@@ -282,8 +282,31 @@ func (r *SQLRepository) storePostgresMessageBatch(ctx context.Context, tx *sql.T
 
 // StoreReaction creates, updates, or removes a message reaction.
 func (r *SQLRepository) StoreReaction(reaction *domainChatStorage.Reaction) error {
-	_, err := r.ApplyReaction(reaction)
-	return err
+	if reaction == nil || reaction.EmbeddedSenderMS <= 0 || reaction.EmbeddedSenderMS == reaction.Timestamp.UnixMilli() {
+		_, err := r.ApplyReaction(reaction)
+		return err
+	}
+
+	// Only snapshots with a future sender time need a marker. Record it even
+	// if the fallback lost to an existing reaction or removal.
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := r.writeReaction(tx, reaction, nil); err != nil {
+		return err
+	}
+	_, err = r.bind(`INSERT INTO rejected_reaction_clocks
+		(message_id, reactor_jid, device_id, sender_ms, event_id)
+		SELECT message_id, reactor_jid, device_id, ?, ? FROM message_reactions
+		WHERE message_id = ? AND reactor_jid = ? AND device_id = ? AND chat_jid IN (?, ?)
+		ON CONFLICT DO NOTHING`).exec(tx, reaction.EmbeddedSenderMS, reaction.EmbeddedID,
+		reaction.MessageID, reaction.ReactorJID, reaction.DeviceID, reaction.ChatJID, reaction.ChatAlias)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *SQLRepository) ApplyReaction(reaction *domainChatStorage.Reaction) (bool, error) {
@@ -367,6 +390,13 @@ func (r *SQLRepository) writeReaction(db sqlRunner, reaction *domainChatStorage.
 		  AND (? OR (` + stored + `, message_reactions.emoji = '') <= (excluded.reaction_timestamp, excluded.emoji = ''))`
 	args := []any{reaction.MessageID, reaction.ChatJID, reaction.DeviceID, reaction.ReactorJID,
 		reaction.Emoji, reaction.IsFromMe, stamp, reaction.CreatedAt, reaction.UpdatedAt, reaction.ChatAlias, reaction.Timestamp.IsZero()}
+	if reaction.EmbeddedSenderMS > 0 {
+		query += ` AND NOT EXISTS (
+			SELECT 1 FROM rejected_reaction_clocks c
+			WHERE c.message_id = excluded.message_id AND c.reactor_jid = excluded.reactor_jid
+			  AND c.device_id = excluded.device_id AND c.sender_ms = ? AND c.event_id = ?)`
+		args = append(args, reaction.EmbeddedSenderMS, reaction.EmbeddedID)
+	}
 	if removed != nil {
 		err := r.bind(query+" RETURNING emoji").row(db, args...).Scan(removed)
 		if err != sql.ErrNoRows {
