@@ -186,7 +186,11 @@ func TestSendAppliesChatTimerAlongsideMessageOptions(t *testing.T) {
 	f := newScopeFixture(t)
 	f.storeChat(t, scopeDeviceA, 86400)
 	f.storeMessage(t, domainChatStorage.Message{ID: "quote", DeviceID: scopeDeviceA, Sender: scopeMember.String(), Content: "original"})
-	ctx := scopeContext(scopeDeviceA)
+	account, err := types.ParseJID(scopeDeviceA)
+	require.NoError(t, err)
+	client := scheduledPollClient(t, account)
+	client.DangerousInternals().CacheGroupInfo(&types.GroupInfo{JID: scopeGroup, AddressingMode: types.AddressingModePN}, true)
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance(scopeDeviceA, client, nil))
 	service := NewSendService(f.repo)
 	service.validateRecipient = func(_ *whatsmeow.Client, phone string) (types.JID, error) {
 		return types.ParseJID(phone)

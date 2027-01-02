@@ -9,6 +9,7 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -251,4 +252,42 @@ func TestKeepMentionAfterLookupError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.False(t, keepMentionAfterLookupError(ctx, errors.New("lookup timed out")))
+}
+
+// WhatsApp tags a group member only by the JID the group lists for them.
+func TestResolveMentionsFollowsGroupAddressing(t *testing.T) {
+	client := scheduledPollClient(t, types.NewADJID("628222222222", types.WhatsAppDomain, 3))
+	ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance("sales", client, nil))
+	lidGroup, phoneGroup := scopeGroup, types.NewJID("120363000000000043", types.GroupServer)
+	client.DangerousInternals().CacheGroupInfo(&types.GroupInfo{JID: lidGroup, AddressingMode: types.AddressingModeLID}, true)
+	client.DangerousInternals().CacheGroupInfo(&types.GroupInfo{JID: phoneGroup, AddressingMode: types.AddressingModePN}, true)
+	member, memberLID := scopeMember, types.NewJID("7111", types.HiddenUserServer)
+	require.NoError(t, client.Store.LIDs.PutLIDMapping(ctx, memberLID, member))
+	unmapped := types.NewJID("628444444444", types.DefaultUserServer)
+
+	service := &serviceSend{validateRecipient: func(client *whatsmeow.Client, phone string) (types.JID, error) {
+		// The production parser without its login check.
+		jid, err := utils.ParseJID(phone)
+		return utils.ResolveLIDToPhone(ctx, jid, client), err
+	}}
+
+	for _, tc := range []struct {
+		name     string
+		chat     types.JID
+		text     string
+		mentions []string
+		want     types.JID
+	}{
+		{name: "LID group, phone in text", chat: lidGroup, text: "hi @" + member.User, want: memberLID},
+		{name: "LID group, explicit LID", chat: lidGroup, mentions: []string{memberLID.String()}, want: memberLID},
+		{name: "LID group, both for one member", chat: lidGroup, text: "hi @" + member.User, mentions: []string{memberLID.String()}, want: memberLID},
+		{name: "LID group, phone without a known LID", chat: lidGroup, text: "hi @" + unmapped.User, want: unmapped},
+		{name: "phone group, phone in text", chat: phoneGroup, text: "hi @" + member.User, want: member},
+		{name: "phone group, explicit LID", chat: phoneGroup, mentions: []string{memberLID.String()}, want: member},
+		{name: "direct chat, phone in text", chat: member, text: "hi @" + member.User, want: member},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, []string{tc.want.String()}, service.resolveMentions(ctx, tc.text, tc.mentions, tc.chat))
+		})
+	}
 }

@@ -1998,6 +1998,12 @@ func (service *serviceSend) resolveMentions(ctx context.Context, text string, me
 	// Mentions share one lookup budget, so they never use up the send deadline.
 	lookupCtx, cancel := context.WithTimeout(ctx, mentionLookupBudget)
 	defer cancel()
+	// SendMessage reads the same cached mode next, so this normally adds no request.
+	lidGroup := false
+	if recipientJID.Server == types.GroupServer {
+		group, err := client.DangerousInternals().GetCachedGroupData(lookupCtx, recipientJID)
+		lidGroup = err == nil && group != nil && group.AddressingMode == types.AddressingModeLID
+	}
 	var result []string
 	for _, mention := range utils.UniqueStrings(input) {
 		if ctx.Err() != nil {
@@ -2025,11 +2031,12 @@ func (service *serviceSend) resolveMentions(ctx context.Context, text string, me
 		} else if !keepMentionAfterLookupError(ctx, err) {
 			continue
 		}
-		// A LID-addressed group carries @lid participants, and WhatsApp tags
-		// a participant only by that JID: keep an explicit LID and prefer the
-		// account's known LID for a phone mention, as chatPresenceRecipient does.
-		if lid := utils.ResolvePhoneToLID(ctx, jid, client); !lid.IsEmpty() {
-			jid = lid
+		// WhatsApp tags a member only by the JID the group lists. An explicit
+		// LID was turned into a phone JID above, so this also restores it.
+		if lidGroup {
+			if lid := utils.ResolvePhoneToLID(ctx, jid, client); !lid.IsEmpty() {
+				jid = lid
+			}
 		}
 		result = append(result, jid.String())
 	}
