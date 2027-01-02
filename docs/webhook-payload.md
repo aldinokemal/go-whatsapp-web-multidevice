@@ -19,6 +19,7 @@ The following events can be received via webhook:
 | `message.revoked`    | Deleted/revoked messages                                |
 | `message.edited`     | Edited messages                                         |
 | `message.ack`        | Delivery and read receipts                              |
+| `message.scheduled`  | A message scheduled on a phone was revealed or sent     |
 | `message.deleted`    | Messages deleted for the user                           |
 | `chat_presence`      | Typing and recording indicators from contacts           |
 | `presence`           | Online/offline status of subscribed contacts            |
@@ -236,7 +237,7 @@ All webhook payloads follow a consistent top-level structure:
 
 | **Field**    | **Type** | **Description**                                                                                                     |
 |--------------|----------|---------------------------------------------------------------------------------------------------------------------|
-| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `chat.archive`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock`, `device.qr` |
+| `event`      | string   | Event type: `message`, `message.reaction`, `message.revoked`, `message.edited`, `message.ack`, `message.scheduled`, `message.deleted`, `chat_presence`, `presence`, `group.participants`, `group.info`, `group.joined`, `label.edit`, `label.association`, `chat.archive`, `newsletter.joined`, `newsletter.left`, `newsletter.message`, `newsletter.mute`, `call.offer`, `call.accept`, `call.reject`, `call.terminate`, `device.paired`, `device.connected`, `device.disconnected`, `device.logged_out`, `device.temporary_ban`, `device.reachout_timelock`, `device.qr` |
 | `device_id`  | string   | Device ID, the same value REST takes in `X-Device-Id` and `/devices/{device_id}` (the ID registered via `POST /devices`; auto-created slots may use a WhatsApp JID). Device events always set it; other events omit it when the account JID maps to no device. |
 | `device_jid` | string   | WhatsApp JID of the account that received the event (e.g., `628123456789@s.whatsapp.net`); omitted while a device is not paired |
 | `timestamp`  | string   | RFC 3339 time of the event. Every event sets it; `message` events also keep their copy in `payload.timestamp`.      |
@@ -313,6 +314,7 @@ the chat from HTTP delivery. GOWA omits `payload.raw` for Device API keys.
 Enable this option only if you trust all receiving webhooks and WebSocket subscribers. Raw messages can include media keys, direct paths and
 URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
 which WhatsApp uses to decrypt poll votes and encrypted edits. GOWA omits group sender-key distributions.
+[`message.scheduled`](#scheduled-message) events carry the key of a scheduled message in `raw`.
 Base64 thumbnails and other raw fields increase payload size.
 
 ```json
@@ -2135,6 +2137,55 @@ When a message is edited, the webhook includes the original message ID to track 
 - `original_message_id`: The ID of the message that was edited (use this to update the correct message in your database)
 - `body`: The new text content after editing
 - `id`: The ID of the edit event itself (different from the original message ID)
+
+### Scheduled Message
+
+A message scheduled in the WhatsApp app reaches linked devices as soon as it is scheduled, still encrypted. It arrives as
+a `message` event without a body whose `raw.message.conditionalRevealMessage` holds the encrypted content and a
+`revealKeyID`. `message.scheduled` is the follow-up at the scheduled time:
+
+- `reveal`: you received the message. WhatsApp sends the key that opens it.
+- `post`: this account scheduled the message. WhatsApp reports whether it was sent. The key came with the original
+  message, in `raw.info.MsgMetaInfo.ScheduledMessage.RevealKey`.
+
+GOWA does not decrypt the message. Enable [`WHATSAPP_WEBHOOK_INCLUDE_RAW`](#raw-message) to receive the encrypted content
+and the key; without it the event only says that the message was released.
+
+The two events are delivered independently and can arrive out of order. Match them by `reveal_key_id`.
+
+```json
+{
+  "event": "message.scheduled",
+  "device_id": "my-device",
+  "device_jid": "628123456789@s.whatsapp.net",
+  "timestamp": "2026-11-30T21:40:13Z",
+  "payload": {
+    "action": "reveal",
+    "chat_id": "628987654321@s.whatsapp.net",
+    "from": "628987654321@s.whatsapp.net",
+    "reveal_key_id": "3EB0C127D7BACC83D6A1",
+    "scheduled_at": "2026-11-30T21:40:00Z",
+    "raw": {
+      "chat_jid": "628987654321@s.whatsapp.net",
+      "sender_user_jid": "628987654321@s.whatsapp.net",
+      "rkid": "3EB0C127D7BACC83D6A1",
+      "rk": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+      "st": 1796074800
+    }
+  }
+}
+```
+
+| **Field**               | **Type** | **Description**                                                                  |
+|-------------------------|----------|----------------------------------------------------------------------------------|
+| `payload.action`        | string   | `reveal` or `post`                                                               |
+| `payload.chat_id`       | string   | Chat JID. A LID chat is resolved to its phone JID when known                     |
+| `payload.chat_lid`      | string   | Original LID chat identifier, present only when WhatsApp supplied a LID          |
+| `payload.from`          | string   | Sender JID (`reveal` only), with `from_lid` when WhatsApp supplied a LID         |
+| `payload.reveal_key_id` | string   | Matches `conditionalRevealMessage.revealKeyID` of the encrypted message          |
+| `payload.scheduled_at`  | string   | RFC3339 time the message was scheduled for (`reveal` only, when WhatsApp sends it) |
+| `payload.status`        | string   | Result reported by WhatsApp, such as `SUCCESS` (`post` only)                     |
+| `payload.raw`           | object   | whatsmeow's original event, only with `WHATSAPP_WEBHOOK_INCLUDE_RAW`. On `reveal`, `rk` is the base64 key |
 
 ## Special Flags
 
